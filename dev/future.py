@@ -47,7 +47,6 @@ import sys
 import tempfile
 import threading
 import time
-import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -637,12 +636,8 @@ def count_tests(tests: list[str], exclude: list[str] | None = None) -> int:
             per.setdefault(cls, [])
         elif cls and (m := re.match(r"    def (test\w*)\(", line)):
             per[cls].append(m.group(1))
-    if "PageChecks" in per:   # (its tests made from the page checks' template, a test per check: none written out here)
-        try:
-            with open(os.path.join(ROOT, "tests", "callboard_pagechecks", "template.toml"), "rb") as fh:
-                per["PageChecks"] = [f"test_{c}" for c in tomllib.load(fh).get("checks", {})]
-        except (OSError, ValueError):
-            pass
+    if "PageChecks" in per:   # (its tests made by the page checks' template itself: none written out here)
+        per["PageChecks"] = page_checks()
     n = 0
     for t in tests:
         parts = t.split(".")[2:] if t.startswith("tests.test_plexcache") else []
@@ -653,6 +648,23 @@ def count_tests(tests: list[str], exclude: list[str] | None = None) -> int:
         elif len(parts) == 2:
             n += parts[1] in per.get(parts[0], [])
     return n
+
+
+def page_checks() -> list[str]:
+    """The page checks' tests, as the template makes them (tests/callboard_pagechecks/test_pagechecks.py's make_tests: the
+    plan's test, a test per page pagechecks.json names, a skipped test per check callboard.toml leaves out), so the count
+    follows the template wherever it goes. [] when it can't be read."""
+    import importlib.util
+    path = os.path.join(ROOT, "tests", "callboard_pagechecks", "test_pagechecks.py")
+    try:
+        spec = importlib.util.spec_from_file_location("_future_pagechecks", path)
+        if spec is None or spec.loader is None:
+            return []
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except (OSError, ValueError, ImportError, KeyError):
+        return []
+    return sorted(k for k in vars(mod.PageChecks) if k.startswith("test"))
 
 
 # the tests that need the tools the image builds (ffmpeg, MKVToolNix, oxipng, jpegtran): on callboard's board they run in it
@@ -701,7 +713,7 @@ ONE: list[OneBar | None] = [None]   # (the board's one bar, while image_route ru
 
 class Line:
     """One line of the terminal, redrawn as the build moves (a plain line now and then when the output isn't a terminal).
-    On callboard's board (PLEXCACHE_PROGRESS=feed), its Future Tests section's bar instead, the suite's own (bar "tests",
+    On callboard's board (CALLBOARD_PROGRESS=feed), its Future Tests section's bar instead, the suite's own (bar "tests",
     callboard/progress.py's): one bar for the run, the build's steps then the tests (the suite in the image goes on from the
     steps: PLEXCACHE_BAR_BEFORE), its total the steps and the tests in the checkout (TESTS) until the suite counts its
     own."""
@@ -961,7 +973,7 @@ def parallel_route(tag: str, args: list[str], picks: list[Pick], node_pick: Pick
         if given_up.is_set():
             return
         suite = f"python {' '.join(WARN)} tests/run.py" + "".join(f" --exclude {c}" for c in leave) + f" -j{jobs}"
-        cmd = ["docker", "run", "--rm", "--name", f"{named}-{name}", "-e", "PLEXCACHE_PROGRESS=feed", "-e", "CI=1", "-e", f"PLEXCACHE_PINS={json.dumps(pins)}", *WEB_TARGETS, *suite_context(),
+        cmd = ["docker", "run", "--rm", "--name", f"{named}-{name}", "-e", "CALLBOARD_PROGRESS=feed", "-e", "CI=1", "-e", f"PLEXCACHE_PINS={json.dumps(pins)}", *WEB_TARGETS, *suite_context(),
                "--user", "0", "-v", f"{ROOT}:/src:ro", *install_mount(), *mount, *page.mount(name), "-w", "/src", "--entrypoint", "sh", image, "-c", f"{NODE_SETUP}; {BROWSER_SETUP}; exec {suite}"]
         last = ""
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, errors="replace") as proc:
@@ -1094,10 +1106,10 @@ def image_route(python: str, tag: str | None, tests: list[str], verbose: bool, s
     node = f"{NODE_SETUP}; {BROWSER_SETUP}"
     tty = ["-t"] if sys.stdout.isatty() else []
     if feeding():  # (on callboard's board: tests/run.py's bar sent to it, through docker's output)
-        tty = ["-e", "PLEXCACHE_PROGRESS=feed"]
-    # shown on a terminal later (a log, PLEXCACHE_PROGRESS=bar): tests/run.py's bar all the same, as wide as that terminal
-    elif not tty and os.environ.get("PLEXCACHE_PROGRESS") == "bar":
-        tty = ["-e", "PLEXCACHE_PROGRESS=bar", "-e", f"COLUMNS={os.environ.get('COLUMNS') or 100}"]
+        tty = ["-e", "CALLBOARD_PROGRESS=feed"]
+    # shown on a terminal later (a log, CALLBOARD_PROGRESS=bar): tests/run.py's bar all the same, as wide as that terminal
+    elif not tty and os.environ.get("CALLBOARD_PROGRESS") == "bar":
+        tty = ["-e", "CALLBOARD_PROGRESS=bar", "-e", f"COLUMNS={os.environ.get('COLUMNS') or 100}"]
     print(f"    Adding node {node_pick.version if tarball and node_pick else '(Debian’s)'}, rsync and git to the container, then running the suite:", flush=True)
     # the app image's pins (the Dockerfile's, callboard's Dependencies (callboard tool upkeep) moves them): on the board the suite's line names only what's
     # ahead of them (tests/run.py's ran_on), not what this image shares with the app's

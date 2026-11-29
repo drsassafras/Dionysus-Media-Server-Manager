@@ -1061,7 +1061,7 @@ PCI18N.ready.then(function () {
   function optChoices(key) {
     const lib = ((S.optimizer || {}).libraries || {})[key] || {};
     return { sync: lib.sync !== false, mkv: lib.mkv === true, images: { remove: 1, compress: 1, plex: 1 }[lib.images] ? lib.images : "unmatched",
-      tags: { excessive: 1, strip: 1 }[lib.tags] ? lib.tags : "keep", convert: lib.convert === true };
+      tags: { excessive: 1, strip: 1 }[lib.tags] ? lib.tags : "keep" };
   }
   const AUDIO_COVER_HELP = H("In music and audiobooks, cover art belongs in the file: it’s what music players, phones, car stereos and other libraries (iTunes among them) show, and Plex’s own artwork lookups for music are limited. So for an audio library the optimizer always keeps it, compressed losslessly where that makes it smaller — every pixel the same. Plex’s posters aren’t put into audio files.");
   // The tag choice (optimizer.strips_tags): what tags are, who reads them, and what each choice gives up
@@ -3929,19 +3929,21 @@ PCI18N.ready.then(function () {
       (url.url ? ' <button type="button" class="revert" data-peerurl-revert="' + esc(sid) + '" title="' + H("Back to the default ({value})", { value: T("found by itself") }) + '">↺</button>' : "") +
       '<div class="help">' + H("Found by itself. Enter it when the other one runs on another port, or is reached at another address.") + "</div></div></div>";
     if (lk.window) {  // (open here: this side's one-time code, and a link to the other one's Pair Now, where it's known)
-      const there = ((lk.paired || {}).url || lk.detected || url.url || "").replace(/\/+$/, "");
+      const there = (lk.detected || (lk.paired || {}).url || url.url || "").replace(/\/+$/, "");
       const code = (lk.code || "").replace(/^(.{4})(.{4})$/, "$1-$2");
       out += '<div class="note">' + (code
         ? H("Pairing is open for {n} more minutes. This side’s code is <strong>{code}</strong>: entering it with Pair Now on the other Dionysus proves the pairing.", { n: Math.max(1, Math.ceil(lk.window / 60)), code: code })
         : H("Pairing is open for {n} more minutes: press Pair Now on the other Dionysus too.", { n: Math.max(1, Math.ceil(lk.window / 60)) })) +
-        (there ? ' <a href="' + esc(there) + '/system#peer" target="_blank" rel="noopener">' + H("Open Pair Now on the other one ↗") + "</a>" : "") + "</div>";
+        (there ? ' <a href="' + esc(there) + '/system#peer" target="_blank" rel="noopener">' + H("Open Pair Now on the other one ↗") + "</a>" : "") +
+        // (the code with Copy beside it, as a command is shown: to paste into the other side without selecting it)
+        (code ? '<div class="cmd"><code>' + esc(code) + '</code><button class="btn" type="button" data-copy="' + esc(code) + '">' + H("Copy") + "</button></div>" : "") + "</div>";
     }
     const asked = !!((pe.asked || {})[sid]);
     const unproven = !!(lk.paired && !lk.paired.proven);  // (paired, but nothing vouched for it: Pair Now with the code proves it)
     // one pairing per server: Pair Now while there's none (or the other side asks for a new one, or it isn't proven), Unpair while there is
     out += '<div class="acts">' + (!lk.paired || asked || unproven ? '<input type="text" class="mono" maxlength="9" data-paircode="' + esc(sid) +
       '" placeholder="' + H("code from the other side") + '" aria-label="' + H("Pairing code shown on the other Dionysus") + '">' +
-      '<button class="btn' + ((lt.found && lt.found.status === "ok" && !lk.paired) || asked ? " pri" : "") + '" type="button" data-act="peer-pair" data-server="' + esc(sid) + '"' + (lk.window ? " disabled" : "") + ">" + H("Pair Now") + "</button>" +
+      '<button class="btn' + ((lt.found && lt.found.status === "ok" && !lk.paired) || asked ? " pri" : "") + '" type="button" data-act="peer-pair" data-server="' + esc(sid) + '">' + H("Pair Now") + "</button>" +
       info(H("Opens pairing for 10 minutes, without waiting for the synced folder or the mirror’s address: press it on both. Each side shows a one-time code; type one side’s code into the other before pressing, and the pairing is proven — without it the two still pair, but only read from each other. The fingerprints tell you it’s the right machine: what each shows for the other is what the other shows as its own."), T("Pair Now")) : "") +
       (lk.paired ? '<button class="btn" type="button" data-act="peer-unpair" data-server="' + esc(sid) + '" title="' + H("Forgets the pairing on both sides. Neither pairs again by itself: Pair Now on both does.") + '">' + H("Unpair") + "</button>" : "") + "</div>";
     return out + "</fieldset>";
@@ -5816,13 +5818,14 @@ PCI18N.ready.then(function () {
   // while it's on the screen, else what's in the middle of the window.
   // Its answer: {at: where it is now, again(): it, drawn anew}, or null.
   function middle() {
-    if (!window.scrollY || !document.elementFromPoint) return null;
+    // (the button clicked is held at the top of the page too: what grows above it there would push it down)
     if (CLICKED && main.contains(CLICKED) && Date.now() - CLICKED_AT < 15000) {
       const r = CLICKED.getBoundingClientRect(), was = CLICKED;
       let nth = 0;
       while (sameAs(was, nth) && sameAs(was, nth) !== was) nth++;
       if (sameAs(was, nth) === was && r.bottom > 0 && r.top < window.innerHeight) return { at: r.top, clicked: true, again: function () { return sameAs(was, nth); } };
     }
+    if (!window.scrollY || !document.elementFromPoint) return null;
     // (the smallest thing there that says something: found again by its tag and words, and which of those it is)
     let el = /** @type {HTMLElement | null} */ (document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2));
     const said = function (/** @type {Element} */ x) { return (x.textContent || "").replace(/\s+/g, " ").trim().slice(0, 200); };
@@ -5940,10 +5943,15 @@ PCI18N.ready.then(function () {
   document.addEventListener("pointerup", function () { POINTER_AT = Date.now(); }, true);
   document.addEventListener("pointercancel", function () { POINTER_AT = Date.now(); }, true);
   function interacting() { return Date.now() - POINTER_AT < 400; }
-  // Text selected on the page (to copy): redrawing would lose it, so the refresh waits until it's gone
+  // Text selected on the page (to copy): redrawing would lose it, so the refresh waits until it's gone — or until it's
+  // copied: then it has done its work, and a selection left behind (a pairing code copied to the other Dionysus, say)
+  // doesn't hold the page still for good
+  let COPIED = false;
+  document.addEventListener("copy", function () { COPIED = true; }, true);
+  document.addEventListener("selectionchange", function () { COPIED = false; });
   function selecting() {
     const sel = window.getSelection && window.getSelection();
-    if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+    if (COPIED || !sel || sel.isCollapsed || !sel.rangeCount) return false;
     const node = sel.getRangeAt(0).commonAncestorContainer;
     return main.contains(node);
   }
@@ -6039,16 +6047,20 @@ PCI18N.ready.then(function () {
     placeInfo(btn);
   }
   function placeInfo(btn) {
-    const r = btn.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
+    const y = window.scrollY, r = btn.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
     const left = Math.max(8, Math.min(document.documentElement.clientWidth - w - 8, r.left + r.width / 2 - w / 2));
     let below = r.bottom + 8 + h < window.innerHeight || r.top < h + 16;
     // (never past the end of the page, where it fits above: a bubble that made the page longer took that away again as it
     // closed, or as a shorter one opened, and the page jumped under the button just clicked; the page's own length is
     // read with the bubble at its top, where it adds none)
     pop.style.top = "0px";
-    if (below && r.bottom + 8 + h + window.scrollY > document.documentElement.scrollHeight && r.top - h - 8 + window.scrollY >= 8) below = false;
+    if (below && r.bottom + 8 + h + y > document.documentElement.scrollHeight && r.top - h - 8 + y >= 8) below = false;
     pop.style.left = (left + window.scrollX) + "px";
-    pop.style.top = ((below ? r.bottom + 8 : r.top - h - 8) + window.scrollY) + "px";
+    pop.style.top = ((below ? r.bottom + 8 : r.top - h - 8) + y) + "px";
+    // (where the open bubble had made the page longer and it was scrolled into that, reading its own length shortened it
+    // for a moment and the browser scrolled it back: put where it was, before anything is drawn — a redraw under an open
+    // bubble, or another bubble opened, never moves the page)
+    if (window.scrollY !== y) window.scrollTo(window.scrollX, y);
   }
   function hideInfo() {
     if (!popFor) return;

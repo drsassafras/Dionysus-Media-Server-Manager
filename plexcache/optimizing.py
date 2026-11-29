@@ -65,7 +65,6 @@ STATUS_TTL = 15
 
 DEFAULT_URL = "http://plex-cache-optimizer:8643"  # the second service in the app's YAML
 TOKEN_FILE = "optimizer/token"  # noqa: S105 — (a file's name) in a folder of its own in the config folder: all the optimizer needs mounted
-OLD_TOKEN_FILE = "optimizer-token"  # noqa: S105 — beside the settings and keys, where an older deployment's optimizer mounts the whole folder
 # How a missing service shows up: its name doesn't resolve (no such service in the YAML), or nothing listens
 NOT_THERE = ("name or service not known", "nodename nor servname", "name resolution", "no address associated",
              "name does not resolve", "connection refused", "not set up")
@@ -240,38 +239,24 @@ class Optimizing:
     def token(self) -> str:
         """The token the optimizer accepts, made once and kept in a folder of its own in the config folder
         (optimizer/token): the optimizer mounts just that folder read-only, so nobody has to copy it and the settings
-        and keys beside it stay out of its container. It's kept at the old path too (optimizer-token), which an older
-        deployment's optimizer reads from the whole folder it still mounts."""
-        paths = [os.path.join(self.app.config_dir, p) for p in (TOKEN_FILE, OLD_TOKEN_FILE)]
-        token = ""
-        for p in paths:
-            try:
-                with open(p, encoding="utf-8") as fh:
-                    got = fh.read().strip()
-            except OSError:
-                continue
-            if len(got) >= 32:
-                token = got
-                break
-        token = token or secrets.token_hex(24)
+        and keys beside it stay out of its container."""
+        path = os.path.join(self.app.config_dir, TOKEN_FILE)
         try:
-            # the folder and files readable by the apps group too (568): the optimizer may run as another user in it
-            os.makedirs(os.path.dirname(paths[0]), mode=0o750, exist_ok=True)
+            with open(path, encoding="utf-8") as fh:
+                token = fh.read().strip()
         except OSError:
-            pass
-        for p in paths:
-            try:
-                with open(p, encoding="utf-8") as fh:
-                    if fh.read().strip() == token:
-                        continue
-            except OSError:
-                pass
-            try:
-                fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    fh.write(token)
-            except OSError:
-                pass  # a new one next time, then
+            token = ""
+        if len(token) >= 32:
+            return token
+        token = secrets.token_hex(24)
+        try:
+            # the folder and file readable by the apps group too (568): the optimizer may run as another user in it
+            os.makedirs(os.path.dirname(path), mode=0o750, exist_ok=True)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(token)
+        except OSError:
+            pass  # a new one next time, then
         return token
 
     # ------------------------------------------------------------ setting it up

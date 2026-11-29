@@ -46,9 +46,61 @@ def _host_of(url: str) -> str:
     except ValueError:
         return ""
 
+
+def _bracket(host: str) -> str:
+    """A host as it goes in a URL (an IPv6 address in brackets)."""
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+
+def _runs_syncthing(a: dict) -> bool:
+    """Whether a TrueNAS app (app.query) runs Syncthing: named for it, or one of its images is."""
+    wl = a.get("active_workloads") or {}
+    names = [a.get("name"), a.get("id"), (a.get("metadata") or {}).get("name"), (a.get("metadata") or {}).get("title")]
+    names += list(wl.get("images") or []) + [c.get("image") for c in wl.get("container_details") or [] if isinstance(c, dict)]
+    return any("syncthing" in str(n or "").lower() for n in names)
+
+
+def _app_urls(a: dict, tn_host: str) -> list[str]:
+    """A Syncthing app's web addresses on the TrueNAS host: its portals (TrueNAS's Web UI link, the port and scheme its
+    own settings give), then each published TCP port but the sync (22000) and discovery (21027) ones, 8384's first."""
+    out: list[str] = []
+    for link in (a.get("portals") or {}).values():
+        try:
+            u = urllib.parse.urlsplit(str(link))
+            port = u.port
+        except ValueError:
+            continue
+        if u.scheme not in ("http", "https") or not port:
+            continue
+        host = u.hostname or ""
+        if host in ("", "0.0.0.0", "::", "localhost", "127.0.0.1", "::1"):  # (TrueNAS's "this host")
+            host = tn_host
+        out.append(f"{u.scheme}://{_bracket(host)}:{port}")
+    ports: list[tuple[int, str]] = []
+    for up in (a.get("active_workloads") or {}).get("used_ports") or []:
+        try:
+            inside = int(up.get("container_port") or 0)
+        except (TypeError, ValueError):
+            continue
+        if str(up.get("protocol") or "tcp").lower() != "tcp" or inside in (SYNC_PORT, 21027):
+            continue
+        for h in up.get("host_ports") or []:
+            if h.get("host_port"):
+                ip = str(h.get("host_ip") or "")
+                host = tn_host if ip in ("", "0.0.0.0", "::") else ip
+                ports.append((0 if inside == DEFAULT_PORT else 1, f"http://{_bracket(host)}:{int(h['host_port'])}"))
+    return out + [u for _, u in sorted(ports, key=lambda p: p[0])]
+
+
 log = logging.getLogger("plexcache")
 
 DEFAULT_PORT = 8384
+DISCO_PORT = 21027        # Syncthing's LAN announcements (local discovery): broadcast on UDP to this port every 30 seconds
+DISCO_MAGIC = 0x2EA7D90B  # the first four bytes of one (local discovery v4)
+LAN_LISTEN = 35           # seconds a listen for them lasts: one announcement's interval and a little
+LAN_KEEP = 2 * 3600       # seconds a host heard announcing is still tried
+LAN_MAX = 8               # hosts heard kept at most (the latest): a flood of announcements can't grow what's tried
+TRUENAS_APP_PORT = 20910  # the web port TrueNAS's own Syncthing app listens on (inside its container too: STGUIADDRESS)
 REFRESH = 120          # seconds between askings while set up
 ITEM = "syncthing"     # the item its findings are on (a library's, not a file's): "syncthing:<folder id>" per folder
 MARK = ".plexcache"    # the folder the markers and claims travel in: never to be ignored
@@ -84,10 +136,10 @@ class SyncthingError(Exception):
     "state" (a 404 about the folder itself — paused, or not in Syncthing's database yet — not about the call), "answer"
     (something else)."""
 
-    def __init__(self, why: M, code: str = "answer"):
-        """The error ``why``, of kind ``code``."""
+    def __init__(self, why: M, code: str = "answer", cause: str = ""):
+        """The error ``why``, of kind ``code``; ``cause``: what the connection said, for "reach"."""
         super().__init__(why)
-        self.why, self.code = why, code
+        self.why, self.code, self.cause = why, code, cause
 
 
 class SyncthingClient:
@@ -136,7 +188,8 @@ class SyncthingClient:
         except (urllib.error.URLError, OSError, TimeoutError) as e:
             if self.after_tls is not None:
                 self.after_tls(False)
-            raise SyncthingError(M("Nothing answered at {url}: {why}.", url=self.url, why=str(getattr(e, "reason", None) or e)), "reach") from None
+            cause = str(getattr(e, "reason", None) or e)
+            raise SyncthingError(M("Nothing answered at {url}: {why}.", url=self.url, why=cause), "reach", cause) from None
         if self.after_tls is not None:
             self.after_tls(True)
         if not raw:
@@ -152,10 +205,21 @@ class SyncthingClient:
 
     def healthy(self) -> bool:
         """Whether a Syncthing answers at the address (its health endpoint needs no key)."""
+        return self.probe() is None
+
+    def probe(self) -> M | None:
+        """Why no Syncthing answers at the address (None: one does), in a few words for the Found light."""
         try:
-            return (self._req("GET", HEALTH) or {}).get("status") == "OK"
-        except SyncthingError:
-            return False
+            got = self._req("GET", HEALTH)
+        except SyncthingError as e:
+            if e.code == "reach":
+                return M("nothing answered: {why}", why=re.sub(r"^\[Errno -?\d+\] ", "", e.cause) or M("no reason given"))
+            if e.code in ("missing", "state"):
+                return M("something answers there, but not Syncthing (no health page)")
+            return M("something answers there, but not as Syncthing does: {why}", why=e.why)
+        if isinstance(got, dict) and got.get("status") == "OK":
+            return None
+        return M("something answers there, but not as Syncthing does")
 
     def version(self) -> dict:
         """Syncthing's version."""
@@ -225,9 +289,70 @@ def luhn32(s: str) -> str:
 def device_id_from_cert(der: bytes) -> str:
     """A Syncthing device's ID from its certificate, as Syncthing writes it: the SHA-256 of the certificate in base32, a check
     character after each 13, in groups of 7 — GAEALE5-IUWJBCI-…"""
-    raw = base64.b32encode(hashlib.sha256(der).digest()).decode().rstrip("=")
+    return device_id_from_digest(hashlib.sha256(der).digest())
+
+
+def device_id_from_digest(digest: bytes) -> str:
+    """A Syncthing device's ID from its 32 bytes (its certificate's SHA-256, as a LAN announcement carries it)."""
+    raw = base64.b32encode(digest).decode().rstrip("=")
     full = "".join(raw[i:i + 13] + luhn32(raw[i:i + 13]) for i in range(0, 52, 13))
     return "-".join(full[i:i + 7] for i in range(0, 56, 7))
+
+
+def _varint(data: bytes, i: int) -> tuple[int, int]:
+    """A protobuf varint at ``i``: its value and where the next field starts (ValueError past the end or over 10 bytes)."""
+    out = 0
+    for n in range(10):
+        if i >= len(data):
+            raise ValueError("cut short")
+        b = data[i]
+        i += 1
+        out |= (b & 0x7F) << (7 * n)
+        if not b & 0x80:
+            return out, i
+    raise ValueError("varint too long")
+
+
+def parse_announcement(data: bytes) -> tuple[str, list[str]] | None:
+    """A Syncthing LAN announcement (local discovery v4: the magic, then an Announce message — the device's 32-byte ID, its
+    addresses, an instance id): (device ID, addresses), or None when it isn't one."""
+    if len(data) < 4 or int.from_bytes(data[:4], "big") != DISCO_MAGIC:
+        return None
+    did, addrs, i = None, [], 4
+    try:
+        while i < len(data):
+            key, i = _varint(data, i)
+            field, kind = key >> 3, key & 7
+            if kind == 0:
+                _, i = _varint(data, i)
+            elif kind == 2:
+                n, i = _varint(data, i)
+                if i + n > len(data):
+                    return None
+                val, i = data[i:i + n], i + n
+                if field == 1:
+                    did = val
+                elif field == 2 and len(addrs) < 16:
+                    addrs.append(val.decode("utf-8", "replace"))
+            elif kind in (1, 5):
+                i += 8 if kind == 1 else 4
+            else:
+                return None
+    except ValueError:
+        return None
+    if did is None or len(did) != 32 or i != len(data):
+        return None
+    return device_id_from_digest(did), addrs
+
+
+def _lan_sender(ip: str) -> bool:
+    """Whether an announcement's sender is a LAN address (private or link-local, not this machine, not the tailnet): only
+    those are tried, so nobody beyond the LAN can have their address filled in as Syncthing's."""
+    try:
+        a = _ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return (a.is_private or a.is_link_local) and not a.is_loopback and not a.is_unspecified and a not in TAILNET
 
 
 def cert_device_id(host: str, port: int = SYNC_PORT, timeout: float = 4) -> str | None:
@@ -352,7 +477,11 @@ class Syncthing:
         self.asked_at = 0.0
         self.acted: dict[str, float] = {}  # "<library>/<item>/<check>" -> when its fix was asked
         self._stamp = ""
-        self.found: dict = {}  # the last look for one: {"at", "url" (found, or None), "tried": [urls]}
+        self.found: dict = {}  # the last look for one: {"at", "url" (found, or None), "tried": [urls], "why": {url: why not}, "apps"}
+        self.apps_said: M | None = None  # what TrueNAS's apps said at the last look (app_candidates)
+        self.heard: dict[str, dict] = {}  # LAN announcements: sender's address -> {"id" (device ID), "at"}
+        self.lan_said: M | None = None    # how the last listen for them went
+        self._listening = False
         load = getattr(app, "_load_json", None)
         self.throttled: dict | None = (load(THROTTLE_FILE) if load else None) or None  # {"since", "kbps", "why", "devices": {id: {the limits before}}}
         self.reading: dict = {}  # the throttle's last look: {"at", "playing", "busy"}
@@ -388,18 +517,23 @@ class Syncthing:
     # ------------------------------------------------------------ asking
     def tick_async(self, force: bool = False) -> None:
         """Syncthing asked again in a thread of its own, when it's due (or now, with ``force``)."""
+        look = False
         if not self.wanted():
             if self.status:
                 with self.lock:
                     self.status, self._stamp = {}, ""
-            return
+            if not force:
+                return
+            look = True  # (Test Again with no address: looked for again now, not on the hour)
         if self.busy or (not force and time.time() - self.asked_at < REFRESH):
             return
         self.busy = True
-        threading.Thread(target=self._refresh_safe, name="syncthing", daemon=True).start()
+        threading.Thread(target=self._refresh_safe, args=(look,), name="syncthing", daemon=True).start()
 
-    def _refresh_safe(self) -> None:
+    def _refresh_safe(self, look: bool = False) -> None:
         try:
+            if look:
+                self.discover(force=True)
             self.refresh()
         except Exception:
             log.exception("syncthing")
@@ -942,44 +1076,118 @@ class Syncthing:
 
     # ------------------------------------------------------------ finding one, the calls it knows
     def candidates(self) -> list[str]:
-        """Where a Syncthing may answer on this network, without being told: the web port TrueNAS publishes for an app named
-        for it (app.query), and port 8384 on the TrueNAS and Plex hosts."""
+        """Where a Syncthing may answer on this network, without being told: the web address TrueNAS gives an app that runs
+        it (app_candidates), then the usual ports on the TrueNAS host (8384, and 20910, TrueNAS's own app's), 8384 on the
+        Plex host, and both on each host heard announcing itself on the LAN (listen_lan). What TrueNAS's apps said kept (apps_said) for the Found light."""
         s = self.app.settings.get()
-        out: list[str] = []
         tn_host = _host_of((s.get("truenas") or {}).get("url") or "")
-        if tn_host and (s.get("truenas") or {}).get("api_key"):
-            try:
-                with self.app.truenas() as tn:
-                    apps = tn.apps()
-                for a in apps:
-                    if "syncthing" not in str(a.get("name") or "").lower():
-                        continue
-                    wl = a.get("active_workloads") or {}
-                    ports = [int(h["host_port"]) for up in wl.get("used_ports") or [] if int(up.get("container_port") or 0) == DEFAULT_PORT
-                             for h in up.get("host_ports") or [] if h.get("host_port")]
-                    for p in ports:
-                        out.append(f"http://{tn_host}:{p}")
-            except Exception:  # noqa: BLE001 — no TrueNAS, no permission: the other ways
-                pass
-        for host in (tn_host, _host_of((s.get("plex") or {}).get("url") or "")):
+        out, self.apps_said = self.app_candidates(tn_host)
+        plex_host = _host_of((s.get("plex") or {}).get("url") or "")
+        heard = [h for h, v in sorted(self.heard.items(), key=lambda kv: -kv[1]["at"]) if time.time() - v["at"] < LAN_KEEP]
+        for host, port in ((tn_host, DEFAULT_PORT), (tn_host, TRUENAS_APP_PORT), (plex_host, DEFAULT_PORT)):
             if host and host not in ("127.0.0.1", "localhost", "::1"):  # (inside this app, that's the app itself)
-                out.append(f"http://{host}:{DEFAULT_PORT}")
+                out.append(f"http://{_bracket(host)}:{port}")
+        out += [f"http://{_bracket(h)}:{p}" for h in heard for p in (DEFAULT_PORT, TRUENAS_APP_PORT)]  # (LAN senders only: _lan_sender)
         seen: list[str] = []
         for u in out:
             if u not in seen:
                 seen.append(u)
         return seen
 
+    def app_candidates(self, tn_host: str) -> tuple[list[str], M]:
+        """The web addresses of the TrueNAS apps that run Syncthing (by name or image): the Web UI portal TrueNAS gives each,
+        then its published TCP ports other than the sync and discovery ones. With what was found, for the Found light."""
+        s = self.app.settings.get().get("truenas") or {}
+        if not tn_host:
+            return [], M("TrueNAS isn’t set up, so its apps weren’t looked at")
+        if not s.get("api_key"):
+            return [], M("TrueNAS’s apps weren’t looked at: it has no API key here")
+        try:
+            with self.app.truenas() as tn:
+                apps = tn.apps()
+        except Exception as e:  # noqa: BLE001 — no TrueNAS, no permission: the other ways
+            return [], M("TrueNAS’s apps couldn’t be read: {why}", why=str(e))
+        mine = [a for a in apps or [] if isinstance(a, dict) and _runs_syncthing(a)]
+        if not mine:
+            return [], M("None of TrueNAS’s apps runs Syncthing")
+        out: list[str] = []
+        for a in mine:
+            out += _app_urls(a, tn_host)
+        names = ", ".join(str(a.get("name") or "?") for a in mine)
+        if not out:
+            return [], M("TrueNAS’s app {names} runs Syncthing but publishes no web port", names=names)
+        return out, M("TrueNAS’s app {names} runs Syncthing", names=names)
+
     def discover(self, force: bool = False) -> str | None:
         """A Syncthing found on this network: the first candidate whose health endpoint answers. Looked at most hourly;
-        the look kept (found) for the Found light."""
+        the look kept (found) for the Found light, with why each address didn't answer."""
         if not force and self.found.get("at") and time.time() - self.found["at"] < DISCOVER_EVERY:
             return self.found.get("url")
+        lan_port = int(os.environ.get("PLEXCACHE_SYNCTHING_LAN_PORT") or DISCO_PORT)  # (0: not listened for — the tests)
+        if lan_port and not self.wanted():
+            self.listen_lan(port=lan_port)  # (heard from in the background: a host new to it is looked at again then)
+        self.apps_said = None
         tried = self.candidates()
-        url = next((u for u in tried if SyncthingClient(u, "", timeout=3).healthy()), None)
+        url, why = None, {}
+        for u in tried:
+            no = SyncthingClient(u, "", timeout=3).probe()
+            if no is None:
+                url = u
+                break
+            why[u] = no
         with self.lock:
-            self.found = {"at": time.time(), "url": url, "tried": tried}
+            self.found = {"at": time.time(), "url": url, "tried": tried, "why": why, "apps": self.apps_said}
         return url
+
+    def listen_lan(self, seconds: float = LAN_LISTEN, port: int = DISCO_PORT) -> None:
+        """Syncthing's LAN announcements listened for, in a thread of its own, for ``seconds`` (each Syncthing broadcasts one
+        every 30): each LAN sender kept (heard); one new to it while Syncthing isn't set up has it looked for again at once."""
+        with self.lock:
+            if self._listening:
+                return
+            self._listening = True
+        threading.Thread(target=self._listen, args=(seconds, port), name="syncthing-lan", daemon=True).start()
+
+    def _listen(self, seconds: float, port: int) -> None:
+        new: list[str] = []
+        try:
+            try:
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                if hasattr(socket, "SO_REUSEPORT"):
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+                sock.bind(("", port))
+            except OSError as e:
+                self.lan_said = M("Couldn’t listen for Syncthing’s LAN announcements on UDP {port}: {why}", port=port, why=e.strerror or str(e))
+                return
+            with sock:
+                sock.settimeout(1)
+                until = time.time() + seconds
+                while time.time() < until:
+                    try:
+                        data, sender = sock.recvfrom(1500)
+                    except (TimeoutError, OSError):
+                        continue
+                    got = parse_announcement(data)
+                    ip = str(sender[0])
+                    if not got or not _lan_sender(ip):
+                        continue
+                    with self.lock:
+                        if ip not in self.heard:
+                            new.append(ip)
+                        self.heard[ip] = {"id": got[0], "at": time.time()}
+                        for old in sorted(self.heard, key=lambda h: self.heard[h]["at"])[:-LAN_MAX]:
+                            del self.heard[old]
+                    if new and not self.wanted():
+                        break  # (one to look at now)
+            fresh = {h: v for h, v in self.heard.items() if time.time() - v["at"] < LAN_KEEP}
+            self.lan_said = M("Heard Syncthing announce itself on the LAN from {hosts}", hosts=[M("{host} (device {id})", host=h, id=v["id"][:7]) for h, v in fresh.items()]) if fresh \
+                else M("Heard no Syncthing announce itself on the LAN in {n} seconds (a container on a bridge network doesn’t get the LAN’s broadcasts)", n=round(seconds))
+        finally:
+            with self.lock:
+                self._listening = False
+        if new and not self.wanted():
+            self.tick_async(force=True)
 
     @staticmethod
     def api_compatibility(api: dict, version: str) -> dict:
@@ -1176,8 +1384,7 @@ class Syncthing:
         if not self.wanted():
             looked = self.found.get("at")
             return dict({"found": {"status": "warn" if looked else "off", "text": M("Syncthing not found on this network") if looked else M("Syncthing"),
-                                   "detail": M("Looked at TrueNAS’s apps and on port 8384 of the TrueNAS and Plex hosts ({tried}). Enter its address below when it runs elsewhere.", tried=", ".join(self.found.get("tried") or []) or M("nowhere yet"))
-                                   if looked else M("Looked for by itself: among TrueNAS’s apps, and on port 8384 of the TrueNAS and Plex hosts.")},
+                                   "detail": self._not_found() if looked else M("Looked for by itself: among TrueNAS’s apps, on ports 8384 and 20910 of the TrueNAS host and 8384 of the Plex host, and by its announcements on the LAN.")},
                          "server": {"status": "warn", "text": M("Syncthing not set up (optional)"),
                                     "detail": M("Without it, Mirror Checks can’t see that the folder sync runs and is set up well, and Convert Folder to Child Dataset asks you to pause it and add its ignore patterns yourself.")}}, **rest)
         found = {"status": "ok", "text": M("Syncthing found at {url} by itself", url=self.found["url"]), "detail": M("Its address was filled in from the look; the API key is yours to paste.")} \
@@ -1228,6 +1435,15 @@ class Syncthing:
                               "text": M("{n} devices not connected", one="{n} device not connected", n=len(down)) if down else M("Connected to {names}", names=", ".join(up)),
                               "detail": M("Not connected: {down}. Connected: {up}.", down=", ".join(down), up=", ".join(up) or M("none")) if down else ""}
         return out
+
+    def _not_found(self) -> M:
+        """The Found light's detail when the look found none: what TrueNAS's apps said, and each address tried with why."""
+        f = self.found
+        why = f.get("why") or {}
+        tried = [M("{url} ({why})", url=u, why=why[u]) if u in why else u for u in f.get("tried") or []] \
+            or M("no address: set up TrueNAS or Plex first")
+        lan = M("Listening for Syncthing’s LAN announcements") if self._listening else self.lan_said or M("Not listened for on the LAN yet")
+        return M("{apps}. {lan}. Tried {tried}. Enter its address below when it runs elsewhere.", apps=f.get("apps") or M("TrueNAS’s apps weren’t looked at"), lan=lan, tried=tried)
 
     def snapshot(self) -> dict:
         """For the state (System → Syncthing, the Mirror page, the Mirror Checks page): the last answer without the ignore patterns

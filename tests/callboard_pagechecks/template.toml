@@ -4,7 +4,7 @@
 #     [templates.pagechecks.checks]   <check> = "why that check doesn't apply here"
 
 title = "Page checks"
-version = 4
+version = 6
 about = "How each page behaves for the person using it, drawn in Chromium by Playwright."
 folder = "tests/callboard_pagechecks"           # (where the copy goes in a project)
 files = ["pagechecks.js", "test_pagechecks.py", "template.toml"]
@@ -13,7 +13,8 @@ settings = "tests/pagechecks.json"               # (the project's own: which pag
 settings_start = '{"pages": [], "servers": {}}'
 tool = "pages"                                   # (the DHTML tool it belongs to)
 
-# Each check is a test of its own in the project's suite (test_<check>), and can be left out on its own, with a reason.
+# Each page is a test of its own in the project's suite (test_page_<n>_<page>), every check run on it; a check can be
+# left out on its own, with a reason (a test of its own then, skipped with it: test_left_out_<check>).
 [checks]
 steady_clicks = "A control that opens or closes something stays where it was on the screen when clicked."
 stays_open = "What's opened stays open while the page updates itself."

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Page checks: how each page of the project behaves for the person using it, drawn in Chromium by Playwright.
-// callboard-template: pagechecks 4
+// callboard-template: pagechecks 6
 // This file is a copy of a template (MyStandards' templates/pagechecks/, else callboard's callboard/templates/pagechecks/),
 // kept in step with it: callboard says when the two differ. Say what's this project's in its settings file (the
 // project's tests/pagechecks.json), never here.
 //
-//     node pagechecks.js [pagechecks.json] [--json] [--skip=check,check] [--leave-out=<CSS selector>]...
+//     node pagechecks.js [pagechecks.json] [--json | --stream] [--skip=check,check] [--leave-out=<CSS selector>]...
 //     node pagechecks.js -h, --help | --version
 //
 // pagechecks.json: {"servers": {name: {"cmd": [...], "env": {...}, "ready": "/path"}} (each given a free port as
@@ -18,7 +18,8 @@
 // leaves those out too (the copy's tests: the ones callboard.toml says why of). --leave-out=<selector> (one each):
 // what every check passes over, on every page (the copy's tests: callboard.toml's [templates.pagechecks.leave_out],
 // each with its reason). It prints each finding, or with --json one object: {"pages", "findings":
-// [{"severity", "message", "code"}]} or {"error"}. Exit 0 nothing found (warnings only too), 1 an error found, 2 it
+// [{"severity", "message", "code"}]} or {"error"}; with --stream, a line for each page first, as soon as it's done:
+// {"page": its index in the plan, "label", "findings"} (the copy's tests: a test a page). Exit 0 nothing found (warnings only too), 1 an error found, 2 it
 // couldn't run. Playwright is the project's own (its node_modules), or NODE_PATH's.
 "use strict";
 
@@ -127,13 +128,12 @@ async function run(plan, opts = {}) {
     return { error: `Chromium won't start for Playwright (npx playwright install chromium): ${String(e.message || e).split("\n")[0]}` };
   }
   const named = new Map();   // a running server's origin -> its name in the plan
-  const found = new Map();   // probe + what -> { probe, what, where: [] }
   // (the pages are checked side by side, so each finding is kept with the page it came from, and they're put together at
   // the end in the order one page after another would have found them: the same findings, said the same way, however
   // they ran)
   const task = new (require("async_hooks").AsyncLocalStorage)();
   const heard = [];
-  const say = (probe, what, page) => { heard.push([task.getStore() || 0, heard.length, probe, what, page]); };
+  const say = (probe, what, page) => { const [n, k] = task.getStore() || [0, 0]; heard.push([n, k, heard.length, probe, what, page]); };
   let pages = 0;
   const fresh = async (job, servers) => {
     const ctx = await browser.newContext({ colorScheme: job.scheme === "dark" ? "dark" : "light", viewport: { width: 1280, height: 900 } });
@@ -181,7 +181,7 @@ async function run(plan, opts = {}) {
         if (now !== null && Math.abs(now - was) > MOVED) say("steady_clicks", `${name(f)} (${Math.round(now - was)}px: ${scrolled ? `the page scrolled ${scrolled}px` : "what's above it changed height"})`, label);
       }
     },
-    async stays_open(p, label) {
+    async stays_open(p, label, again) {
       const isOpen = (f) => p.evaluate(([x]) => { const el = window.__cb.find("toggle", x); return !!el && window.__cb.open(el); }, [f]);
       // (opened by the click: open as soon as it's clicked, or a moment after where the page opens it itself; one the page
       // shuts again before that moment is opened all the same, and is what this check is for)
@@ -194,12 +194,20 @@ async function run(plan, opts = {}) {
       await p.waitForTimeout(live);
       // (one a later one shut, as boxes that open one at a time, is no fault: each one found shut is opened again on its
       // own and watched while the page updates, nothing else clicked)
-      for (const f of opened) {
-        if (await isOpen(f)) continue;
-        if (!(await open(f))) { await p.waitForTimeout(200); if (!(await isOpen(f))) continue; }
-        await p.waitForTimeout(live);
-        if (!(await isOpen(f))) say("stays_open", name(f), label);
-      }
+      // (each on a copy of the page of its own, side by side: the same as one after another, in a quarter of the time)
+      const shut = [];
+      for (const f of opened) if (!(await isOpen(f))) shut.push(f);
+      const lost = await Promise.all(shut.map(async (f) => {
+        const { ctx, p: q } = await again();
+        try {
+          const isOpen = (f) => q.evaluate(([x]) => { const el = window.__cb.find("toggle", x); return !!el && window.__cb.open(el); }, [f]);
+          const opened = await q.evaluate(([x]) => { const el = window.__cb.find("toggle", x); if (!el) return false; if (!window.__cb.open(el)) el.click(); return window.__cb.open(el); }, [f]);
+          if (!opened) { await q.waitForTimeout(200); if (!(await isOpen(f))) return false; }
+          await q.waitForTimeout(live);
+          return !(await isOpen(f));
+        } finally { await ctx.close(); }
+      }));
+      shut.forEach((f, k) => { if (lost[k]) say("stays_open", name(f), label); });
     },
     async survives_reload(p, label) {
       // a tab first, then something opened on what it shows (opened first, a tab could hide it); a tab that's a link to
@@ -375,8 +383,17 @@ async function run(plan, opts = {}) {
     }
   }
   const run = [...Object.keys(CHECKS).filter((k) => want.has(k)).map((k) => [k, CHECKS[k]]),
-               ...(SETTING_CHECKS.some((k) => want.has(k)) ? [["settings", settings]] : [])];
+               ...(SETTING_CHECKS.some((k) => want.has(k)) ? [["settings", settings]] : [])].map(([n, check], k) => [n, check, k]);
+  // (what changes what the page's server keeps runs on its own, after the rest, one after another: a tab picked (a
+  // tool's tab can be kept by the server, and every copy of the page then draws it anew) and what's typed in a field
+  // (saved, as a setting is); and the settings, found as those left them. The rest only look, open and shut, scroll,
+  // select or search, each on a copy of the page of its own, so side by side)
+  const ALONE = new Set(["survives_reload", "keeps_typing", "settings"]);
   const up = new Set();   // (every server running, stopped at the end whatever happens)
+  // (and stopped when the run is: a test runner that stops it part way, Ctrl-C — the servers never left running, their
+  // folders filling the disk)
+  const ended = (sig) => { for (const s of up) s.stop(); process.exit(sig === "SIGINT" ? 130 : 143); };
+  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.once(sig, ended);
   const start = async () => {
     const servers = {};
     for (const [n, spec] of Object.entries(plan.servers || {})) {
@@ -419,19 +436,25 @@ async function run(plan, opts = {}) {
         const i = next++, job = jobs[i], label = job.label || job.url || job.path;
         let servers = {};
         try {
-          await task.run(i + 1, async () => {
+          await (async () => {
             for (let k = i; k <= i + workers; k++) startFor(k);   // (this page's, and the next ones', ahead)
             if (job.server) {   // (a page at its own url needs none of the plan's servers)
               const got = ahead.get(i);
               servers = await got.started;
               if (Date.now() - got.at < warm) await new Promise((ok) => setTimeout(ok, warm - (Date.now() - got.at)));
             }
-            for (const [, check] of run) {
+            // (the checks that only watch, side by side, each on a page of its own; then the ones that change what the
+            // page's server keeps, one after another: what one types in and saves is never what another is watching)
+            const one = async ([, check, k]) => {
               if (failed) return;
               const { ctx, p } = await fresh(job, servers);
-              try { await check(p, label); } finally { await ctx.close(); }
-            }
-          });
+              try { await task.run([i + 1, k], () => check(p, label, () => fresh(job, servers))); } finally { await ctx.close(); }
+            };
+            await Promise.all(run.filter(([n]) => !ALONE.has(n)).map(one));
+            for (const r of run.filter(([n]) => ALONE.has(n))) await one(r);
+          })();
+          // (a page's own findings said as soon as it's done, where they're asked for: --stream, a test a page)
+          if (!failed && opts.onPage) opts.onPage({ page: i, label, findings: fold(heard.filter((h) => h[0] === i + 1)) });
         } catch (e) { failed = failed || e; } finally { stop(servers); ahead.delete(i); }
       }
     }));
@@ -442,16 +465,22 @@ async function run(plan, opts = {}) {
     await Promise.allSettled([...ahead.values()].map((got) => got.started));   // (one still starting: stopped with the rest)
     for (const s of up) s.stop();
   }
-  for (const [, , probe, what, page] of heard.sort((a, b) => a[0] - b[0] || a[1] - b[1])) {
+  return { pages, findings: fold(heard) };
+}
+
+// What was heard, as findings: in the order one page after another would have found them, each said once with the
+// pages it was found on
+function fold(heard) {
+  const found = new Map();   // probe + what -> { probe, what, where: [] }
+  for (const [, , , probe, what, page] of [...heard].sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2])) {
     const key = `${probe}\t${what}`;
     if (!found.has(key)) found.set(key, { probe, what, where: [] });
     if (!found.get(key).where.includes(page)) found.get(key).where.push(page);
   }
-  const list = [...found.values()];
-  return { pages, findings: list.map((f) => {
+  return [...found.values()].map((f) => {
     const shown = f.where.slice(0, 3).join(", ") + (f.where.length > 3 ? ` and ${f.where.length - 3} more` : "");
     return { path: "", line: 0, col: 0, severity: PROBE_SEVERITY[f.probe] || "error", message: `${f.what} ${PROBE_SAYS[f.probe]}, on ${shown}`, code: f.probe };
-  }) };
+  });
 }
 
 
@@ -461,7 +490,8 @@ function front(argv) {
   const own = fs.readFileSync(__filename, "utf8");
   if (argv.includes("-h") || argv.includes("--help")) {
     process.stdout.write("Page checks: how each page of the project behaves for the person using it, drawn in Chromium by Playwright.\n\n"
-      + "  node pagechecks.js [pagechecks.json] [--json] [--skip=check,check] [--leave-out=<CSS selector>]...\n"
+      + "  node pagechecks.js [pagechecks.json] [--json | --stream] [--skip=check,check] [--leave-out=<CSS selector>]...\n"
+      + "  (--stream: a JSON line for each page as it's done, {page, label, findings}, then the --json one for them all)\n"
       + "  node pagechecks.js -h, --help      # this help\n  node pagechecks.js --version       # the template's version\n");
     return 0;
   }
@@ -469,7 +499,7 @@ function front(argv) {
     process.stdout.write("pagechecks " + ((/^\/\/ callboard-template: pagechecks (\S+)/m.exec(own) || [])[1] || "unknown") + "\n");
     return 0;
   }
-  const bad = argv.find((a) => a.startsWith("-") && a !== "--json" && !a.startsWith("--skip=") && !a.startsWith("--leave-out="));
+  const bad = argv.find((a) => a.startsWith("-") && a !== "--json" && a !== "--stream" && !a.startsWith("--skip=") && !a.startsWith("--leave-out="));
   if (bad) {
     process.stderr.write(`pagechecks.js: unknown option: ${bad} (see node pagechecks.js --help)\n`);
     return 2;
@@ -480,7 +510,7 @@ function front(argv) {
 async function main(argv) {
   const answered = front(argv);
   if (answered !== null) return answered;
-  const json = argv.includes("--json");
+  const stream = argv.includes("--stream"), json = stream || argv.includes("--json");
   const file = argv.find((a) => !a.startsWith("-")) || path.join(__dirname, "pagechecks.json");   // (--leave-out=… starts with "-" too)
   let plan;
   try {
@@ -494,7 +524,8 @@ async function main(argv) {
   try {
     const skip = argv.filter((a) => a.startsWith("--skip=")).flatMap((a) => a.slice(7).split(",")).filter(Boolean);
     const leave = argv.filter((a) => a.startsWith("--leave-out=")).map((a) => a.slice(12)).filter(Boolean);
-    got = await run(plan, { root: process.env.PAGECHECKS_ROOT || process.cwd(), chromium: process.env.CALLBOARD_CHROMIUM || "", skip, leave });
+    got = await run(plan, { root: process.env.PAGECHECKS_ROOT || process.cwd(), chromium: process.env.CALLBOARD_CHROMIUM || "", skip, leave,
+      onPage: stream ? (done) => process.stdout.write(JSON.stringify(done) + "\n") : null });
   } catch (e) {
     got = { error: String((e && e.message) || e).split("\n")[0] };
   }

@@ -728,7 +728,7 @@ class PeerLinks:
 
     def snapshot(self) -> dict:
         """For the state (asked every few seconds): worked out at most every few seconds, or after a change here."""
-        key = (tuple((lk.server, lk.ticked, bool(lk.paired), lk.window > time.time()) for lk in self.used()), self.busy, self.app.settings.rev,
+        key = (tuple((lk.server, lk.ticked, (lk.paired or {}).get("instance"), (lk.paired or {}).get("proven"), lk.window > time.time()) for lk in self.used()), self.busy, self.app.settings.rev,
                tuple(sorted((sid, a["until"]) for sid, a in self.asked.items())))
         cached = getattr(self, "_snap", None)
         if cached and cached[0] == key and time.time() - cached[1] < 15:
@@ -947,9 +947,13 @@ class PeerLink:
         and an instance unpaired by hand is paired with again. The page shows a one-time code for the other side's
         person to type there; ``code`` is the other side's, typed here, and proves the pairing (F-1-2026-021)."""
         with self.lock:
+            # pressed again while the window is open (to type the other side's code after pressing on both, or to correct
+            # it): this side's code stays the one its page shows, which may already be typed into the other side
+            again = self.window_open() and bool(self.code)
+            if not again:
+                self.code = new_code()
             self.window = time.time() + PAIR_WINDOW
-            self.code = new_code()
-            self.their_code = norm_code(code)
+            self.their_code = norm_code(code) or (self.their_code if again else "")
             self.declined = []
             self.pair_error = None
         self.save()
@@ -1017,6 +1021,7 @@ class PeerLink:
             if proven or kept:
                 self.code = self.their_code = ""  # (a code is one pairing's: spent once something vouches — an unproven
                 # pairing keeps them, so a retry with the typed code can still prove it within the window)
+                self.window = 0.0  # (and Pair Now's window closes: its work is done, on both sides — each keeps the pairing here)
         self.save()
         if not same:
             self.app.activity.event("sync", M("Paired with the Dionysus on {name} ({url})", name=hello.get("name") or hello["instance"], url=url))
@@ -1545,7 +1550,7 @@ class PeerLink:
                                         why=self.find_error or "", tried=self.tried_summary() or "—")}
         if p and not p.get("proven"):
             out["paired"] = {"status": "warn", "text": M("Paired with {name}, but nothing vouches for it", name=p.get("name") or p.get("instance")),
-                             "detail": M("Neither its marker nor a pairing code proved its key, so it may only read here: carrying .plexcache, updates and "
+                             "detail": self.pair_error or M("Neither its marker nor a pairing code proved its key, so it may only read here: carrying .plexcache, updates and "
                                          "reach checks stay off both ways. Press Pair Now on both sides and enter the code one side shows into the other.")}
         elif p:
             out["paired"] = {"status": "ok", "text": M("Paired with {name}", name=p.get("name") or p.get("instance")),

@@ -1,5 +1,7 @@
 """Page checks (a shared test from MyStandards: pagechecks): runs pagechecks.js on the pages ../pagechecks.json names, as
-part of the project's own tests, each check a test of its own (test_<check>). A check is left out only where the
+part of the project's own tests, each page a test of its own (test_page_<n>_<page>, made from pagechecks.json's own list
+of pages, so a page added there is a test without anything else done; and a page the menu reaches that isn't there
+fails every page's test: all_pages), passed as soon as its page is done. A check is left out only where the
 project's callboard.toml says why ([templates.pagechecks.checks] <check> = "<reason>"; all of them: [templates.pagechecks]
 opt_out = "<reason>"): left out any other way (pagechecks.json's "probes" or "skip"), it fails. What the checks pass
 over on every page is said there too, each with why ([templates.pagechecks.leave_out] "<CSS selector>" = "<reason>").
@@ -8,8 +10,11 @@ kept in step with it: never edit it here."""
 
 import json
 import os
+import re
 import shutil
 import subprocess
+import threading
+import time
 import tomllib
 import unittest
 
@@ -60,15 +65,17 @@ def _plan() -> dict:
 
 
 _RAN: dict = {}
+TIMEOUT = 1800   # (s: the whole run, every page)
 
 
-def _run(test: unittest.TestCase) -> dict:
-    """pagechecks.js run once for every test here (each reads its own check's findings): {"findings": […]}, or the
-    test skipped or failed as the run couldn't be made."""
-    if "got" in _RAN:
-        got = _RAN["got"]
-    else:
-        got = _RAN["got"] = _launch()
+def _run(test: unittest.TestCase, page: int) -> dict:
+    """The page's findings, {"findings": […]}, as soon as its page is done (pagechecks.js run once for every test here,
+    each reading its own page's), or the test skipped or failed as the run couldn't be made."""
+    if "got" not in _RAN:
+        _RAN["got"] = _launch()
+    got = _RAN["got"]
+    if "pages" in got:
+        got = got["pages"](page)
     if got.get("skip"):
         test.skipTest(got["skip"])
     if got.get("fail"):
@@ -97,12 +104,30 @@ def _launch() -> dict:
     _, said = _opt_outs()
     left = ",".join(k for k, v in said.items() if isinstance(v, str) and v.strip())
     over = [f"--leave-out={k}" for k, v in _leave_out().items() if isinstance(v, str) and v.strip()]
-    got = subprocess.run(["node", os.path.join(HERE, "pagechecks.js"), SETTINGS, "--json", *([f"--skip={left}"] if left else []), *over],
-                         capture_output=True, text=True, timeout=1800, env=env, cwd=ROOT)
+    proc = subprocess.Popen(["node", os.path.join(HERE, "pagechecks.js"), SETTINGS, "--stream", *([f"--skip={left}"] if left else []), *over],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=ROOT)
+    return {"pages": _Stream(proc).page, "stop": lambda: _stop(proc)}
+
+
+def _stop(proc: subprocess.Popen) -> None:
+    """The run stopped part way: told to (so it stops the servers it started), else, after 10 s, killed."""
+    if proc.poll() is not None:
+        return
+    proc.terminate()
     try:
-        said_back = json.loads(got.stdout)
+        proc.wait(10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
+def _ended(said: str, err: str) -> dict:
+    """What the run's last line says of the run as a whole: {"findings": […]}, or why it couldn't be made."""
+    try:
+        said_back = json.loads(said)
     except ValueError:
-        return {"fail": f"the page checks didn't run: {got.stderr.strip() or got.stdout.strip()}"}
+        said_back = None
+    if not isinstance(said_back, dict):
+        return {"fail": f"the page checks didn't run: {err.strip() or said.strip()}"}
     if said_back.get("error"):
         err = said_back["error"]
         if "playwright" in err.lower() and ("cannot find" in err.lower() or "install" in err.lower()):
@@ -111,42 +136,106 @@ def _launch() -> dict:
     return said_back
 
 
-def _check(name: str):
-    def test(self):
-        reason, said = _opt_outs()
-        if isinstance(reason, str) and reason.strip():
-            self.skipTest(f"opted out in callboard.toml: {reason.strip()}")
+class _Stream:
+    """pagechecks.js --stream as it runs: each page's findings kept as its line comes ({page, label, findings}), and the
+    last line, the run's own, read as _ended reads it."""
+
+    def __init__(self, proc: subprocess.Popen) -> None:
+        self.proc, self.done, self.end, self.err = proc, {}, None, []
+        self.until = time.monotonic() + TIMEOUT
+        self.cond = threading.Condition()
+        threading.Thread(target=lambda: self.err.extend(proc.stderr or []), daemon=True).start()   # (never left full)
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        last = ""
+        for line in self.proc.stdout or []:
+            try:
+                got = json.loads(line)
+            except ValueError:
+                got = None
+            with self.cond:
+                if isinstance(got, dict) and isinstance(got.get("page"), int) and "findings" in got:
+                    self.done[got["page"]] = got
+                    self.cond.notify_all()
+                elif line.strip():
+                    last = line
+        self.proc.wait()
+        time.sleep(0.05)   # (what's left of stderr read)
+        with self.cond:
+            self.end = _ended(last, "".join(self.err))
+            self.cond.notify_all()
+
+    def page(self, i: int) -> dict:
+        with self.cond:
+            self.cond.wait_for(lambda: i in self.done or self.end is not None, max(0.0, self.until - time.monotonic()))
+            if i in self.done:
+                return self.done[i]
+            if self.end is None:
+                _stop(self.proc)
+                return {"fail": f"the page checks didn't finish within {TIMEOUT // 60} minutes"}
+            if self.end.get("skip") or self.end.get("fail"):
+                return self.end
+            return {"fail": "the page checks ended with this page not checked"}
+
+
+def _ready(test: unittest.TestCase) -> dict:
+    """What every test here asks first: what the project leaves out said with why, and a plan that can be used (the
+    plan, read); else the test skipped or failed with what to do."""
+    reason, said = _opt_outs()
+    if isinstance(reason, str) and reason.strip():
+        test.skipTest(f"opted out in callboard.toml: {reason.strip()}")
+    for name, why in said.items():
+        if not (isinstance(why, str) and why.strip()):
+            test.fail(f"callboard.toml [templates.{NAME}.checks] {name}: left out with no reason: say why")
+    for what, why in _leave_out().items():
+        if not (isinstance(why, str) and why.strip()):
+            test.fail(f"callboard.toml [templates.{NAME}.leave_out] {what}: passed over with no reason: say why")
+    if not os.path.isfile(SETTINGS):
+        test.fail(f"no {os.path.relpath(SETTINGS, ROOT)}: name the pages to check there, or opt out in callboard.toml "
+                  f"([templates.{NAME}] opt_out = \"<why>\")")
+    try:
+        plan = _plan()
+    except (OSError, ValueError) as e:
+        raise test.failureException(f"{os.path.relpath(SETTINGS, ROOT)}: {e}") from e
+    only, skip = plan.get("probes"), plan.get("skip") or []
+    for name in CHECKS:
         if name in said:
-            if not (isinstance(said[name], str) and said[name].strip()):
-                self.fail(f"callboard.toml [templates.{NAME}.checks] {name}: left out with no reason: say why")
-            self.skipTest(f"opted out in callboard.toml: {said[name].strip()}")
-        for what, why in _leave_out().items():
-            if not (isinstance(why, str) and why.strip()):
-                self.fail(f"callboard.toml [templates.{NAME}.leave_out] {what}: passed over with no reason: say why")
-        if not os.path.isfile(SETTINGS):
-            self.fail(f"no {os.path.relpath(SETTINGS, ROOT)}: name the pages to check there, or opt out in callboard.toml "
-                      f"([templates.{NAME}] opt_out = \"<why>\")")
-        try:
-            plan = _plan()
-        except (OSError, ValueError) as e:
-            raise self.failureException(f"{os.path.relpath(SETTINGS, ROOT)}: {e}") from e
-        only, skip = plan.get("probes"), plan.get("skip") or []
+            continue
         if (isinstance(only, list) and name not in only) or name in skip:
-            self.fail(f"{os.path.relpath(SETTINGS, ROOT)} leaves {name} out ({'skip' if name in skip else 'probes'}) with no reason: "
+            test.fail(f"{os.path.relpath(SETTINGS, ROOT)} leaves {name} out ({'skip' if name in skip else 'probes'}) with no reason: "
                       f"say why in callboard.toml [templates.{NAME}.checks] {name} = \"<why>\", or let it run")
-        if not plan.get("pages"):
-            self.fail(f"{os.path.relpath(SETTINGS, ROOT)} names no pages: name them, or opt out in callboard.toml "
-                      f"([templates.{NAME}] opt_out = \"<why>\")")
-        got = _run(self)
-        errors = [f["message"] for f in got.get("findings", []) if f.get("code") == name and f.get("severity") == "error"]
+    if not plan.get("pages"):
+        test.fail(f"{os.path.relpath(SETTINGS, ROOT)} names no pages: name them, or opt out in callboard.toml "
+                  f"([templates.{NAME}] opt_out = \"<why>\")")
+    return plan
+
+
+def _page(i: int, label: str):
+    def test(self):
+        _ready(self)
+        errors = [f["message"] for f in _run(self, i).get("findings", []) if f.get("severity") == "error"]
         self.assertEqual(errors, [], "\n".join(errors))   # (a warning is said by callboard, never here)
-    test.__name__ = f"test_{name}"
-    test.__doc__ = CHECKS[name]
+    test.__doc__ = f"Every page check on {label}: an error found fails; a warning is said by callboard, never here."
+    return test
+
+
+def _plan_test(self):
+    """What the project leaves out says why, and pagechecks.json names the pages: a test of its own, so it's said where
+    there's no page to test."""
+    _ready(self)
+
+
+def _left_out(name: str, why: str):
+    def test(self):
+        self.skipTest(f"opted out in callboard.toml: {why.strip()}")   # (the rest said by test_00_plan)
+    test.__doc__ = CHECKS.get(name, name)
     return test
 
 
 class PageChecks(unittest.TestCase):
-    """The page checks on the project's pages, a test each: an error found fails; a warning is said by callboard, never here."""
+    """The page checks on the project's pages, a test each, in the order pagechecks.json names them; and a check the
+    project leaves out, a test skipped with why."""
 
     # (callboard's test runner gives this class a worker of its own, from the start: one run of every page is minutes,
     # and dealt a share of the suite as any other class it was the last thing left running, the rest of it done)
@@ -154,16 +243,46 @@ class PageChecks(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        """One run of pagechecks.js for the whole class (every test reads its own check's findings from it), so the class
-        is set up once: a runner that shares tests out keeps a class with setUpClass together. Without it, each test
-        went to a worker of its own, and each worker drew every page in a Chromium of its own, all at once, till a
-        page timed out under the load (page.reload: Timeout 30000ms exceeded)."""
+        """One run of pagechecks.js for the whole class (every test reads its own page's findings from it, as the run
+        says them, a page at a time), so the class is set up once: a runner that shares tests out keeps a class with
+        setUpClass together. Without it, each test went to a worker of its own, and each worker drew every page in a
+        Chromium of its own, all at once, till a page timed out under the load (page.reload: Timeout 30000ms
+        exceeded)."""
         super().setUpClass()
         _RAN.clear()
 
+    @classmethod
+    def tearDownClass(cls):
+        """The run stopped, where it's still going (only some of the pages' tests run)."""
+        if callable(_RAN.get("got", {}).get("stop")):
+            _RAN["got"]["stop"]()
+        _RAN.clear()
+        super().tearDownClass()
 
-for _name in CHECKS:
-    setattr(PageChecks, f"test_{_name}", _check(_name))
+
+def make_tests() -> None:
+    """The class's tests, made from what pagechecks.json and callboard.toml say now: a page's test for each page named
+    (test_page_<n>_<page>, numbered so a runner that sorts them by name runs them in the plan's order, the order the
+    run checks them in), the plan's own test, and a skipped test for each check left out."""
+    for k in [k for k in vars(PageChecks) if k.startswith("test_")]:
+        delattr(PageChecks, k)
+    PageChecks.test_00_plan = _plan_test  # type: ignore[attr-defined]
+    try:
+        pages = _plan().get("pages")
+    except (OSError, ValueError, AttributeError):
+        pages = None
+    pages = pages if isinstance(pages, list) else []
+    width = len(str(len(pages)))
+    for i, job in enumerate(pages):
+        label = str((job.get("label") or job.get("url") or job.get("path") or "") if isinstance(job, dict) else "")
+        slug = re.sub(r"[^0-9a-z]+", "_", label.lower()).strip("_") or "page"
+        setattr(PageChecks, f"test_page_{i + 1:0{width}d}_{slug}", _page(i, label))
+    for name, why in _opt_outs()[1].items():
+        if isinstance(why, str) and why.strip():
+            setattr(PageChecks, f"test_left_out_{name}", _left_out(name, why))
+
+
+make_tests()
 
 
 if __name__ == "__main__":

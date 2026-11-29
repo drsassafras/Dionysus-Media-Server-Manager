@@ -35,10 +35,16 @@ import dev  # noqa: E402 — (puts the callboard install on the path: dev/__init
 CALLBOARD = dev.HOME   # (the callboard install: bin/callboard, and its Python in callboard/)
 DEVLIB = os.path.join(CALLBOARD, "callboard")
 
+from callboard import unittests as _unittests  # noqa: E402 — (its sweep: the folders runs killed outright left)
+
+for _prefix in ("plexcache-test-", "plexcache-demo-"):   # (a run killed outright can't remove its own, nor a demo left running a day: this one does)
+    _unittests.sweep(_prefix)
+
 # The tests' temp folder, reached through a symlink on every system, as a Mac's own is (/var is /private/var): a path
 # said as given where one as it really is was meant (or the other way round) fails here, on Linux and GitHub too, and
 # not only on a Mac. Every temp folder the tests make (tempfile's, and a program's TMPDIR) is in it.
 _TMP_BASE = tempfile.mkdtemp(prefix="plexcache-test-")
+_unittests.claim(_TMP_BASE)
 os.mkdir(os.path.join(_TMP_BASE, "real"))
 os.symlink(os.path.join(_TMP_BASE, "real"), os.path.join(_TMP_BASE, "link"))
 TMP = os.path.join(_TMP_BASE, "link")
@@ -47,7 +53,7 @@ os.environ["TMPDIR"] = TMP
 # The tests run as they would by hand, wherever they're run from: the board's way of talking to a block (its records,
 # where a block's page detail goes) taken out, so a tool a test runs prints as it would with no board, and nothing a test
 # does reaches the board's Issues or a block's line. (tests/run.py takes these and its context first, for its own.)
-for _k in ("CALLBOARD_PROGRESS", "PLEXCACHE_PROGRESS", "CALLBOARD_DETAIL"):
+for _k in ("CALLBOARD_PROGRESS", "CALLBOARD_DETAIL"):
     os.environ.pop(_k, None)
 # Never the person's own standard (callboard/standard.py: ~/Code/MyStandards' standard.toml, laid over every project's
 # rules), nor their MyStandards checkout's templates: the tests hold to callboard.toml as committed, as callboard's own do.
@@ -61,6 +67,8 @@ def some[T](x: T | None) -> T:
     return x
 # Never ask GitHub for the latest version while testing (an app started by a test would, after 30 s).
 os.environ["PLEXCACHE_UPDATE_SOURCE"] = "http://127.0.0.1:9/never"
+# Never listen for Syncthing's LAN announcements (a test that does picks its own port).
+os.environ["PLEXCACHE_SYNCTHING_LAN_PORT"] = "0"
 # No optimizer service: nothing listens there, so the app sees it as not set up.
 os.environ["PLEXCACHE_OPTIMIZER_URL"] = "http://127.0.0.1:9"
 MEDIA = os.path.join(TMP, "media")
@@ -697,23 +705,6 @@ class PrefetchPlanTests(unittest.TestCase):
         self.assertEqual(pf.resolve(cm.L2ARC, "2", "end", "rest", "tv"), "rest")
         self.assertEqual(pf.resolve(cm.RAM, "2", "end", "none", "tv"), "none")
         self.assertEqual(pf.plan(some(pf.tv_steps(self.show(), "12")), "none"), [])
-        # From the 0.15 betas: "off" near the end becomes Nothing; warm-up switched off becomes no warm-up
-        d = tempfile.mkdtemp(dir=TMP)
-        with open(os.path.join(d, "settings.json"), "w") as fh:
-            json.dump({"nextepisode": {"libraries": {"2": {"end_at": "off", "start": "next"}}}, "warmup": {"enabled": False}}, fh)
-        st = config.Settings(d)
-        self.assertEqual(st.section("nextepisode")["libraries"]["2"], {"start": "next", "end": "none"})
-        self.assertEqual(st.section("warmup")["libraries"], {"*": {"schedule": "none"}})
-        self.assertNotIn("enabled", st.section("warmup"))
-        # Prefetch's switch, turned off, becomes Don't prefetch and Nothing for every library without choices of its own
-        d = tempfile.mkdtemp(dir=TMP)
-        with open(os.path.join(d, "settings.json"), "w") as fh:
-            json.dump({"nextepisode": {"enabled": False, "libraries": {"2": {"start": "next"}}}}, fh)
-        st = config.Settings(d)
-        self.assertNotIn("enabled", st.section("nextepisode"))
-        self.assertEqual(st.section("nextepisode")["libraries"]["*"], {"start": "off", "end": "none"})
-        self.assertEqual(pf.library_settings(st.section("nextepisode"), "7")["start"], "off")  # until it's shared out
-        self.assertEqual(pf.library_settings(st.section("nextepisode"), "2")["start"], "next")
 
     def test_l2arc_only_steps_are_background(self):
         from plexcache import prefetch as pf
@@ -841,13 +832,6 @@ class PrefetchPlanTests(unittest.TestCase):
         self.assertEqual([lib["l2arc"] for lib in l2], [False, True])
         self.assertEqual(cl.HISTORY, 180 * 86400)
         self.assertIsNone(cl.suggest([{"upto": 600, "kept": 2, "gone": 0}]))      # fewer than 3 reads: no suggestion
-        # Cooldowns from before 0.15 were in hours; now minutes
-        d2 = tempfile.mkdtemp(dir=TMP)
-        with open(os.path.join(d2, "settings.json"), "w") as fh:
-            json.dump({"general": {"ram_cooldown_lead_in_hours": 1, "l2arc_cooldown_whole_hours": 5}}, fh)
-        g = config.Settings(d2).section("general")
-        self.assertEqual((g["ram_cooldown_lead_in_minutes"], g["l2arc_cooldown_whole_minutes"]), (60, 360))
-        self.assertNotIn("ram_cooldown_lead_in_hours", g)
 
     def test_automatic_cooldown_follows_the_nas(self):
         from plexcache import cachelog as cl
@@ -976,17 +960,8 @@ class PrefetchPlanTests(unittest.TestCase):
         self.assertEqual(pf.levels_for("movies"), ("off", "next", "rest", "whole", "library"))
         self.assertNotIn("next_group", pf.levels_for("music"))
 
-    def test_old_settings_are_migrated(self):
-        d = tempfile.mkdtemp(dir=TMP)
-        with open(os.path.join(d, "settings.json"), "w") as fh:
-            json.dump({"nextepisode": {"start_at": "after_nowplaying",
-                                       "library_modes": {"2": "next", "3": "album", "4": "off", "5": "artist", "6": "rest"}}}, fh)
-        s = config.Settings(d)
-        ne = s.section("nextepisode")
-        self.assertNotIn("start_at", ne)
-        self.assertNotIn("library_modes", ne)
-        self.assertEqual(ne["libraries"], {"3": {"end": "rest"}, "4": {"start": "off", "end": "none"},
-                                           "5": {"start": "all_groups"}, "6": {"end": "rest"}})
+    def test_library_choices_are_checked(self):
+        s = config.Settings(tempfile.mkdtemp(dir=TMP))
         s.update({"nextepisode": {"libraries": {"2": {"start": "default", "end": "rest", "end_at": "80"}}}})
         self.assertEqual(s.section("nextepisode")["libraries"]["2"], {"end": "rest", "end_at": "80"})
         for bad in ({"2": {"end": "library"}}, {"2": {"end_at": "50"}}, {"2": {"when": "now"}}, {"../2": {}}, ["off"]):
@@ -3642,24 +3617,6 @@ class ThemeTests(unittest.TestCase):
                 self.assertEqual(again[m]["colors"], {k: v.upper() for k, v in t[m]["colors"].items()}, (t["id"], m))
         self.assertNotIn("about", themes.validate(json.loads(themes.download(themes.everything({})[0]))))
 
-    def test_theme_settings_from_before(self):
-        """Settings kept when each theme was one look: the theme and its mode carry over, Auto stays Auto, and a theme
-        added then holds its colours as the look it was, the other look from the theme it was based on."""
-        from plexcache import config, themes
-        d = tempfile.mkdtemp(dir=TMP)
-        old = {"id": "wine", "name": "Wine", "mode": "dark", "based_on": "dionysus-dark", "colors": {"accent": "#C04070"},
-               "fonts": {"text": "Source Sans 3", "headings": "Cinzel"}, "decor": {"logo": "theatre", "spots": 5, "vines": True, "film": True}}
-        for saved, want in (({"selected": "classic-dark"}, ("classic", "dark")), ({"selected": "auto", "auto_light": "dionysus-light"}, ("dionysus", "auto")),
-                            ({"selected": "wine", "custom": {"wine": old}}, ("wine", "dark"))):
-            with open(os.path.join(d, "settings.json"), "w", encoding="utf-8") as fh:
-                json.dump({"themes": saved}, fh)
-            ts = config.Settings(d).section("themes")
-            self.assertEqual((ts["theme"], ts["mode"]), want)
-            self.assertFalse({"selected", "auto_light", "auto_dark"} & set(ts))
-        wine = ts["custom"]["wine"]
-        self.assertEqual((wine["dark"]["colors"]["accent"], wine["light"]["colors"]["bg"]),
-                         ("#C04070", themes.built_in("dionysus")["light"]["colors"]["bg"].upper()))
-
     def test_theme_routes(self):
         """/theme.css holds every theme's light and dark colours, /theme.js names the theme and mode to show (never kept by
         the browser); a theme downloads as a file, uploads into the settings (one of the same id replaced), shows when
@@ -4390,22 +4347,6 @@ class WarmupScheduleTests(unittest.TestCase):
             with self.assertRaises(config.SettingsError):
                 app.settings.update({"warmup": {"libraries": bad}})
 
-    def test_old_shared_schedule_carries_over(self):
-        d = tempfile.mkdtemp(dir=TMP)
-        with open(os.path.join(d, "settings.json"), "w") as fh:
-            json.dump({"warmup": {"enabled": True, "schedule": "weekly", "every_hours": 6}}, fh)
-        st = config.Settings(d)
-        w = st.section("warmup")
-        self.assertNotIn("schedule", w)
-        self.assertEqual(w["libraries"], {"*": {"schedule": "weekly"}})
-        app = _new_app()
-        st.update({"plex": app.settings.section("plex")})
-        app.settings = st
-        app.scan_library()                                                           # once the libraries are known...
-        libs = st.section("warmup")["libraries"]
-        self.assertNotIn("*", libs)
-        self.assertEqual({k: v["schedule"] for k, v in libs.items()}, {l["key"]: "weekly" for l in app.libraries if l.get("kind")})
-
 
 class AppEdgeTests(unittest.TestCase):
     def test_small_app_paths(self):
@@ -4792,7 +4733,7 @@ class TestRunnerTests(unittest.TestCase):
         self.assertNotIn("workers", got.stdout)
 
     def test_run_py_sends_its_bar_to_the_board_and_can_leave_a_class_out(self):
-        """tests/run.py on the board (PLEXCACHE_PROGRESS=feed): its bar as records (bar "tests"), its summary as text;
+        """tests/run.py on the board (CALLBOARD_PROGRESS=feed): its bar as records (bar "tests"), its summary as text;
         --exclude <Class> leaves that class out (callboard runs WebCheckTests' checks in a section of its own: DHTML), in this process or
         shared out among workers."""
         import subprocess
@@ -4815,7 +4756,7 @@ class TestRunnerTests(unittest.TestCase):
         runner = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run.py")
         for jobs in ("1", "2"):
             got = subprocess.run([sys.executable, runner, "-j", jobs, "--exclude", "Left", "feed_probe_tests"], capture_output=True, text=True, timeout=60,
-                                 env=dict(os.environ, PYTHONPATH=folder, XDG_CACHE_HOME=folder, PLEXCACHE_PROGRESS="feed"))
+                                 env=dict(os.environ, PYTHONPATH=folder, XDG_CACHE_HOME=folder, CALLBOARD_PROGRESS="feed"))
             self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
             recs = [r for r in map(record, got.stdout.split("\n")) if r is not None and "bar" in r]   # (its bar's records: not its lights)
             self.assertEqual(sorted({(r["bar"], r["done"], r["total"]) for r in recs if r["done"] and not r["ticking"]}), [("tests", 1, 2), ("tests", 2, 2)], jobs)
@@ -4852,7 +4793,7 @@ class TestRunnerTests(unittest.TestCase):
         with open(os.path.join(d, "tmod.py"), "w", encoding="utf-8") as fh:
             fh.write("import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual(1, 2)\n"
                      "    def test_b(self):\n        pass\n")
-        env = dict(os.environ, PYTHONPATH=d, PLEXCACHE_PROGRESS="feed")
+        env = dict(os.environ, PYTHONPATH=d, CALLBOARD_PROGRESS="feed")
         got = subprocess.run([sys.executable, os.path.join(ROOT, "tests", "run.py"), "tmod", "-j2"], env=env, capture_output=True,
                              text=True, timeout=120)
         recs = [json.loads(x[1:]) for x in got.stdout.split("\n") if x.startswith("\036")]
@@ -5204,7 +5145,7 @@ class TestRunnerTests(unittest.TestCase):
 
         from callboard.progress import record
         got = subprocess.run([sys.executable, os.path.join(DEVLIB, "style.py"), "check"], cwd=ROOT, capture_output=True, text=True, timeout=120,
-                             env=dict(os.environ, PLEXCACHE_PROGRESS="feed", CALLBOARD_SAMPLE="0"))
+                             env=dict(os.environ, CALLBOARD_PROGRESS="feed", CALLBOARD_SAMPLE="0"))
         bars = [r for r in map(record, got.stdout.split("\n")) if r and "bar" in r]
         self.assertEqual([(b["label"], b["workers"], b["done"] == b["total"]) for b in bars], [("looks · against the style guide", 1, True)])
         self.assertNotIn("sample", " ".join(str(b) for b in bars))
@@ -5242,7 +5183,7 @@ class TestRunnerTests(unittest.TestCase):
             fh.write("TN_HOST=nas.example\nTN_USER=me\n")
         env = dict(os.environ, PATH=fake + os.pathsep + os.environ.get("PATH", ""), CALLBOARD_CONFIG=os.path.join(folder, "config"),
                    XDG_STATE_HOME=os.path.join(folder, "state"), TMPDIR=folder)
-        env.pop("PLEXCACHE_PROGRESS", None)
+        env.pop("CALLBOARD_PROGRESS", None)
 
         def run(*args, test="echo 1 test passed", terminal=True):
             with open(os.path.join(project, ".callboard"), "w", encoding="utf-8") as fh:
@@ -5343,7 +5284,7 @@ class DevToolsUITests(unittest.TestCase):
             found = checks.Finding("Ruff", "a.py", 3, 1, "warning", "unused", "F401", True)
             cs = [checks.Check("Ruff", lambda: checks.Outcome("Ruff", "0.1", [found]), lambda: ["a.py", "b.py"]),
                   checks.Check("pyright", lambda: checks.Outcome("pyright", "1.1", None, "pyright didn't start"), lambda: ["a.py"])]
-            with mock.patch.dict(os.environ, {"PLEXCACHE_PROGRESS": "feed"}):
+            with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}):
                 self.assertEqual(checks.run(cs, stream=io.StringIO()), 2)
             with open(path, encoding="utf-8") as fh:
                 got = json.load(fh)
@@ -5365,7 +5306,7 @@ class DevToolsUITests(unittest.TestCase):
         for jobs in ("1", "2"):
             os.unlink(path)
             got = subprocess.run([sys.executable, runner, "-j", jobs, "detail_probe_tests"], capture_output=True, text=True, timeout=60,
-                                 env=dict(os.environ, PYTHONPATH=folder, XDG_CACHE_HOME=folder, PLEXCACHE_PROGRESS="feed", CALLBOARD_DETAIL=path))
+                                 env=dict(os.environ, PYTHONPATH=folder, XDG_CACHE_HOME=folder, CALLBOARD_PROGRESS="feed", CALLBOARD_DETAIL=path))
             self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
             with open(path, encoding="utf-8") as fh:
                 d = json.load(fh)
@@ -5396,7 +5337,7 @@ class DevToolsUITests(unittest.TestCase):
         self.assertEqual(got["files"][0], {"path": "plexcache/a.py", "lines": 4, "ran": 3, "pct": 75.0, "fresh": 1, "fresh_ran": 0, "missing": "4",
                                            "units": [{"kind": "function", "name": "f", "line": 4, "fresh": True, "ran": False}]})
         self.assertEqual(got["files"][1]["units"], [])
-        with mock.patch.dict(os.environ, {"CALLBOARD_DETAIL": path, "PLEXCACHE_PROGRESS": "feed"}):
+        with mock.patch.dict(os.environ, {"CALLBOARD_DETAIL": path, "CALLBOARD_PROGRESS": "feed"}):
             checks.run([checks.Check("Fresh code", lambda: coverage.fresh_check([a, b]))], bar="coverage", stream=io.StringIO(), more=got)
         with open(path, encoding="utf-8") as fh:
             written = json.load(fh)
@@ -5422,7 +5363,7 @@ class DevToolsUITests(unittest.TestCase):
             def __exit__(self, *a):
                 return False
         picks = [future.Pick("Python", "3.16.0a1", "alpha", "newest", "python:3.16.0a1-slim-trixie")]
-        with mock.patch.dict(os.environ, {"PLEXCACHE_PROGRESS": "feed", "CALLBOARD_DETAIL": path}), mock.patch.object(sys, "stdout", io.StringIO()), \
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed", "CALLBOARD_DETAIL": path}), mock.patch.object(sys, "stdout", io.StringIO()), \
                 mock.patch.object(future, "TESTS", [6]), mock.patch.object(future, "build_image", return_value=True), \
                 mock.patch.object(future, "docker_cpus", return_value=2), mock.patch.object(future, "fetch_node", return_value=None), \
                 mock.patch.object(future, "install_web", return_value=[]), mock.patch.object(future, "test_classes", return_value=["AppTests", "OptimizerTests"]), \
@@ -5606,31 +5547,31 @@ class DevToolsUITests(unittest.TestCase):
                 open(hold, "w").close()
                 status, body = ask("POST", "/api/rerun", {"id": "build"})
                 self.assertEqual((status, json.loads(body)["what"]), (200, "build again"))
-                self.assertTrue(json.loads(ask("GET", "/api/run")[1])["job"]["running"])
+                self.assertTrue(json.loads(ask("GET", "/api/run")[1])["jobs"]["checks"]["running"])
                 status, body = ask("POST", "/api/scan", {})
                 self.assertEqual(status, 400)
                 self.assertIn("still running", json.loads(body)["error"])
                 self.assertEqual(ask("POST", "/api/rerun", {"id": "../x"})[0], 400)
                 os.remove(hold)   # (the run may end now)
                 for _ in range(100):
-                    if not json.loads(ask("GET", "/api/run")[1])["job"]["running"]:
+                    if not json.loads(ask("GET", "/api/run")[1])["jobs"]["checks"]["running"]:
                         break
                     time.sleep(0.05)
                 view = json.loads(ask("GET", "/api/run")[1])
-                self.assertEqual((view["job"]["running"], view["job"]["rc"]), (False, 0))
+                self.assertEqual((view["jobs"]["checks"]["running"], view["jobs"]["checks"]["rc"]), (False, 0))
                 self.assertEqual(view["blocks"][0]["last"], "ran: dev --only build")   # (the record the run wrote: the newest word)
                 self.assertEqual(view["blocks"][1]["last"], "2 findings")
                 status, body = ask("POST", "/api/push", {"mode": "local"})
                 self.assertEqual(status, 200)
                 for _ in range(100):
-                    if not json.loads(ask("GET", "/api/run")[1])["job"]["running"]:
+                    if not json.loads(ask("GET", "/api/run")[1])["jobs"]["remote"]["running"]:
                         break
                     time.sleep(0.05)
                 self.assertEqual(json.loads(ask("GET", "/api/run")[1])["blocks"][0]["last"], "ran: push local --sync-only")
                 status, body = ask("POST", "/api/restart", {})
                 self.assertEqual(status, 200)
                 for _ in range(100):
-                    if not json.loads(ask("GET", "/api/run")[1])["job"]["running"]:
+                    if not json.loads(ask("GET", "/api/run")[1])["jobs"]["remote"]["running"]:
                         break
                     time.sleep(0.05)
                 self.assertEqual(json.loads(ask("GET", "/api/run")[1])["blocks"][0]["last"], "ran: restart")
@@ -5644,7 +5585,7 @@ class DevToolsUITests(unittest.TestCase):
                 status, body = ask("POST", "/api/scan", {})
                 self.assertEqual(status, 200)
                 for _ in range(100):
-                    if not json.loads(ask("GET", "/api/run")[1])["job"]["running"]:
+                    if not json.loads(ask("GET", "/api/run")[1])["jobs"]["checks"]["running"]:
                         break
                     time.sleep(0.05)
                 self.assertEqual(json.loads(ask("GET", "/api/run")[1])["blocks"][0]["last"], "ran: dev --checks-only")
@@ -5954,10 +5895,9 @@ class SmallModuleTests(unittest.TestCase):
         for patch in bad:
             with self.assertRaises(config.SettingsError, msg=patch):
                 s.update(patch)
-        s.update({"general": {"disk_speeds": {"tank/a": {"mb_s": 200}, "tank/b": None}, "debug": True},
+        s.update({"general": {"disk_speeds": {"tank/a": {"mb_s": 200}, "tank/b": None}},
                   "plex": {"token_set": True}, "warmup": {"time": "06:30"}})
         self.assertEqual(s.section("general")["disk_speeds"], {"tank/a": {"mb_s": 200, "measured_at": None}})
-        self.assertTrue(s.section("general")["debug"])
         self.assertEqual(config.normalize_url("plex", "  "), "")
         os.environ["PLEX_URL"] = "10.0.0.9"
         try:
@@ -6455,29 +6395,6 @@ class DataLayerTests(unittest.TestCase):
         with self.assertRaises(config.SettingsError):
             app.settings.update({"tools": {"nosuch": {}}})
         self.assertEqual(set(app.settings.section("tools")), set(app.tools))                        # (every tool has its key: config.TOOL_NAMES)
-        # the kinds once chosen for Convert to MKV in the optimizer's settings become the tool's "*" options
-        d = tempfile.mkdtemp(dir=TMP)
-        with open(os.path.join(d, "settings.json"), "w") as fh:
-            json.dump({"optimizer": {"convert_types": {"mp4": True, "avi": False}}}, fh)
-        from plexcache.config import Settings
-        st = Settings(d)
-        self.assertEqual(st.section("tools")["convert"], {"*": {"mp4": True, "avi": False}})
-        self.assertNotIn("convert_types", st.section("optimizer"))
-        # Library Sync's settings become Sync Libraries' options: whose edits win and what's brought in line for every
-        # library ("grouping" covered the files not listed too), every option off for a library left out; the review and
-        # the timer are gone, and the Mirror page keeps only the mirror and what Plex's own sync carries
-        d = tempfile.mkdtemp(dir=TMP)
-        with open(os.path.join(d, "settings.json"), "w") as fh:
-            json.dump({"sync": {"mirrors": "plex2", "watched": "both", "source": "mirror", "mode": "apply", "approved": "x", "compare_hours": 12, "ask_over": 50,
-                                "what": {"grouping": False, "art": False, "edits": True}, "libraries": {"2": False, "3": True}}}, fh)
-        st = Settings(d)
-        self.assertEqual(st.section("tools")["sync"], {"*": {"source": "mirror", "scan": False, "grouping": False, "art": False, "edits": True},
-                                                       "2": dict.fromkeys(("scan", "grouping", "matches", "edits", "art", "collections", "editions"), False)})
-        self.assertEqual(set(st.section("sync")), {"discover", "watched", "users"})
-        self.assertEqual((st.section("plex2")["libraries"], st.section("sync")["watched"]), ({"*": {"state": "mirror", "server": "", "key": ""}}, "both"))  # (the one choice, for every library)
-        with open(os.path.join(d, "settings.json"), "w") as fh:                                      # (already moved: what's there stays)
-            json.dump({"sync": {"source": "this"}, "tools": {"sync": {"*": {"source": "mirror"}}}}, fh)
-        self.assertEqual(Settings(d).section("tools")["sync"], {"*": {"source": "mirror"}})
 
     def test_one_gathering_serves_every_tool(self):
         """The request budget: one library gathered means one Plex listing of its records and one of its files — then every
@@ -6581,6 +6498,80 @@ class DataLayerTests(unittest.TestCase):
 
 
 class PageStructureTests(unittest.TestCase):
+    def test_a_copied_selection_doesnt_hold_the_page_still(self):
+        """Text selected on a page holds its refresh off (redrawing would lose it) — until it's copied: a pairing code
+        selected and copied to the other Dionysus, left selected, would otherwise keep System's Mirror Dionysus card on
+        "Pairing is open" and the unproven pairing after the two paired, until the page was reloaded. Run in node on the
+        shared stand-in page (tests/dom.js), with the app's own script, its state changing under it."""
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node isn't installed")
+        tt = ToolsTests()
+        app, plex, client, cat, other = tt._app(mirror=True)
+        app.settings.update({"plex2": {"libraries": {"1": {"state": "mirror", "server": "xyz", "key": ""}}}})
+        lk = app.peerlinks.link("xyz")
+        pub = "ab" * 32
+        lk.found = {"url": "http://10.0.0.9:8642", "hello": {"instance": "i", "name": "Cabin box", "public": pub, "version": "1"}, "at": time.time()}
+        lk.paired = {"instance": "i", "name": "Cabin box", "url": "http://10.0.0.9:8642", "public": pub, "at": time.time(), "how": "manual", "proven": ""}
+        lk.window, lk.code = time.time() + 600, "QVH3ZK7M"
+        before = jsonable(app.state())
+        lk.window, lk.code = 0.0, ""
+        lk.paired = dict(lk.paired, proven="code")
+        after = jsonable(app.state())
+        self.assertIn("xyz", before["peer"]["links"])
+        script = r"""
+const fs = require("fs"), path = require("path"), [dom, web, file] = process.argv.slice(2), { page, Element } = require(dom);
+const states = JSON.parse(fs.readFileSync(file, "utf-8"));
+let now = states.before;
+// (each answer a copy of its own, as from a server: the page keeps and changes what it's given)
+const answer = (got) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(got))) });
+const p = page(/<body[^>]*>([\s\S]*?)<script\b/i.exec(fs.readFileSync(path.join(web, "index.html"), "utf-8"))[1], {
+  base: "http://localhost/system",
+  fetch: (u) => { const w = new URL(u).pathname;
+    // (Test Again answers with the card as it was: only the page's own refresh can bring what changed)
+    return w.startsWith("/api/state") ? answer(now) : w === "/api/peer/test" ? answer(states.before.peer) : new Promise(() => {}); },
+  globals: { location: { pathname: "/system", hash: "", search: "", origin: "http://localhost", href: "http://localhost/system", reload() {} },
+    navigator: { language: "en-CA", languages: ["en-CA"], clipboard: { writeText: () => Promise.resolve() } } } });
+p.run(fs.readFileSync(path.join(web, "i18n.js"), "utf-8"));
+p.run(fs.readFileSync(path.join(web, "app.js"), "utf-8"));
+const main = () => p.document.getElementById("main");
+// text selected on the card, as a person selects the pairing code to copy it
+p.window.getSelection = () => ({ isCollapsed: false, rangeCount: 1, toString: () => "QVH3-ZK7M",
+  getRangeAt: () => ({ commonAncestorContainer: main().querySelector("strong") || main() }) });
+const shows = () => ({ open: p.text(main()).includes("Pairing is open"), unproven: p.text(main()).includes("nothing vouches for it") });
+(async () => {
+  const out = {};
+  await p.wait(() => p.text(main()).includes("Pairing is open"), "the System page");
+  out.start = shows();
+  now = states.after;
+  p.click(p.button("Test Again"));
+  await new Promise((ok) => setTimeout(ok, 2600));   // (the page asks for its state again 2 s after Test Again)
+  out.held = shows();                               // (selected, not copied: the refresh waits)
+  p.document.dispatchEvent({ type: "copy", bubbles: true, preventDefault() {}, stopPropagation() {} });
+  p.click(p.button("Test Again"));
+  await new Promise((ok) => setTimeout(ok, 2600));
+  out.copied = shows();                             // (copied: the refresh draws what changed)
+  out.errors = p.errors.map(String);
+  p.close();
+  console.log(JSON.stringify(out));
+  process.exit(0);
+})().catch((e) => { console.error((e && e.stack || e) + "\nThe page: " + p.text(main()).slice(0, 600)); process.exit(1); });
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "states.json"), "w", encoding="utf-8") as fh:
+                json.dump({"before": before, "after": after}, fh)
+            with open(os.path.join(tmp, "run.js"), "w", encoding="utf-8") as fh:
+                fh.write(script)
+            r = subprocess.run([node, os.path.join(tmp, "run.js"), os.path.join(ROOT, "tests", "dom.js"), os.path.join(ROOT, "plexcache", "web"),
+                                os.path.join(tmp, "states.json")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        self.assertEqual(got["errors"], [])
+        self.assertEqual(got["start"], {"open": True, "unproven": True})
+        self.assertEqual(got["held"], {"open": True, "unproven": True})
+        self.assertEqual(got["copied"], {"open": False, "unproven": False})
+
     def test_mirror_page_lists_each_library_with_its_state(self):
         """The Mirror page: one card, Mirrored Libraries — one row per library, its mirror chosen from a list: not decided, no
         mirror, or a library of one of the account's servers (the ones in use first, then those found by looking, each with
@@ -6679,10 +6670,13 @@ class PageStructureTests(unittest.TestCase):
         self.assertIn("No library here is mirrored by Starlit yet: choose one on the Mirror page", self._render(st, "tools")["text"])
         lk = app.peerlinks.link("xyz")
         lk.window, lk.found = time.time() + 600, {"url": "http://10.0.0.9:8642", "hello": {"instance": "i", "name": "Cabin box", "public": "0", "version": "1"}, "at": time.time()}
+        lk.code = "QVH3ZK7M"
         got = self._render(app.state(), "system")
         self.assertIn("Pairing is open for 10 more minutes", got["text"])
         self.assertIn('<a href="http://10.0.0.9:8642/system#peer" target="_blank" rel="noopener">', got["html"])
-        lk.window, lk.found = 0.0, None
+        # this side's one-time code with Copy beside it, as a command is shown: copied without selecting it
+        self.assertIn('<div class="cmd"><code>QVH3-ZK7M</code><button class="btn" type="button" data-copy="QVH3-ZK7M">Copy</button></div>', got["html"])
+        lk.window, lk.found, lk.code = 0.0, None, ""
         # two servers, Audiobooks mirrored by Cabin's Books: a light for each (Cabin not answering), an address field for it
         assert other is not None
         app.settings.update({"plex2": {"servers": {"xyz": {"name": "Starlit", "url": other.url, "token": "other-token"}, "zzz": {"name": "Cabin", "url": "http://127.0.0.1:1", "token": "t"}},
@@ -8596,9 +8590,9 @@ class OptimizerTests(unittest.TestCase):
         os.utime(clip, (time.time() - 1800, time.time() - 1800))
         self.assertIsNone(op.convert_skipped(clip, os.stat(clip)))                                  # (changed since: tried again)
         self.assertEqual(op.convert_one(os.path.join(d, "film.mkv"), "1")["result"], "skipped")    # (written just now: left for later)
-        # the old per-library switch is dropped quietly; the kinds are checked
-        app.settings.update({"optimizer": {"libraries": {"1": {"convert": True, "sync": False}}}})
-        self.assertNotIn("convert", op.options("1"))
+        # converting is the Convert to MKV tool's: a library's optimizer choices have no switch for it
+        with self.assertRaises(config.SettingsError):
+            app.settings.update({"optimizer": {"libraries": {"1": {"convert": True, "sync": False}}}})
 
     def test_second_plex_server(self):
         """A second Plex server with the same files: its libraries paired with these by name and kind (or
@@ -8662,7 +8656,7 @@ class OptimizerTests(unittest.TestCase):
         app.mirrors.rates["1"] = 0.4
         self.assertEqual(app.mirrors.where({"library": "1", "plex_original": b}, time.time()), "unpaired")
         # unpaired by choice: not watched there
-        app.settings.update({"plex2": {"libraries": {"1": ""}}})
+        app.settings.update({"plex2": {"libraries": {"1": {"state": "none", "server": "", "key": ""}}}})
         self.assertIsNone(app.mirrors.where({"library": "1", "plex_original": b}, time.time()))
         # plex.tv's list of servers, and the first address that answers as that server
         got = [{"provides": "server", "clientIdentifier": "abc", "name": "Cabin", "owned": True, "accessToken": "srv",
@@ -12428,8 +12422,7 @@ class OptimizerSetupTests(unittest.TestCase):
         path = os.path.join(app.config_dir, "optimizer", "token")             # a folder of its own: all the optimizer mounts
         self.assertEqual(oct(os.stat(path).st_mode & 0o777), "0o640")         # the apps group can read it
         self.assertEqual(oct(os.stat(os.path.dirname(path)).st_mode & 0o777), "0o750")
-        with open(os.path.join(app.config_dir, "optimizer-token"), encoding="utf-8") as fh:
-            self.assertEqual(fh.read(), token)                                # the old path too: an older deployment mounts the whole folder
+        self.assertFalse(os.path.exists(os.path.join(app.config_dir, "optimizer-token")))  # only in its own folder
         self.assertEqual(app.optimizing.client.token, token)
         with mock.patch.dict(os.environ, {"PLEXCACHE_OPTIMIZER_URL": ""}):
             self.assertEqual(OptimizerClient(token="x" * 20).url, DEFAULT_URL)  # the second service in the YAML
@@ -12565,9 +12558,8 @@ class OptimizerSetupTests(unittest.TestCase):
             with mock.patch.object(app, "truenas", lambda: tn):
                 self.assertIsNone(op._containers())
         # a token that can't be written is made again next time
-        from plexcache.optimizing import OLD_TOKEN_FILE, TOKEN_FILE
+        from plexcache.optimizing import TOKEN_FILE
         os.remove(os.path.join(app.config_dir, TOKEN_FILE))
-        os.remove(os.path.join(app.config_dir, OLD_TOKEN_FILE))
         with mock.patch.object(os, "open", mock.Mock(side_effect=PermissionError("read-only"))):
             self.assertEqual(len(Optimizing(app).client.token), 48)
         # a check in the background that fails just leaves it as it was
@@ -12650,7 +12642,7 @@ class OptimizerSetupTests(unittest.TestCase):
     def test_service_reads_the_apps_token_and_its_own_mounts(self):
         from plexcache.optimize import server as osrv
         d = tempfile.mkdtemp(dir=TMP)
-        token_file = os.path.join(d, "optimizer-token")
+        token_file = os.path.join(d, "token")
         svc = osrv.Service([d], token_file=token_file)
         self.assertEqual(svc.token, "")                                         # not made yet: refuses everything
         with open(token_file, "w") as fh:
@@ -12718,12 +12710,12 @@ class CoverArtTests(unittest.TestCase):
     def test_settings(self):
         from plexcache.config import Settings, SettingsError
         st = Settings(tempfile.mkdtemp(dir=TMP))
-        st.update({"optimizer": {"libraries": {"1": {"images": "keep"}, "2": {"images": "plex", "mkv": True}, "3": {"sync": False},
+        st.update({"optimizer": {"libraries": {"1": {"images": "compress"}, "2": {"images": "plex", "mkv": True}, "3": {"sync": False},
                                                "4": {"images": "unmatched"}}}})
         self.assertEqual(st.section("optimizer")["libraries"],
                          {"1": {"images": "compress"}, "2": {"images": "plex", "mkv": True}, "3": {"sync": False},
                           "4": {"images": "unmatched"}})
-        for bad in ({"images": "sometimes"}, {"mkv": "yes"}, {"other": 1}):
+        for bad in ({"images": "sometimes"}, {"images": "keep"}, {"mkv": "yes"}, {"other": 1}):
             with self.assertRaises(SettingsError):
                 st.update({"optimizer": {"libraries": {"1": bad}}})
 
@@ -13495,18 +13487,12 @@ class ValidationTests(unittest.TestCase):
         with self.assertRaises(config.SettingsError):
             config._coerce("general", "no_such_setting", 1, None)
 
-    def test_old_settings_are_brought_up_to_date(self):
-        """Settings from earlier versions load as today's: unticked libraries, the whole season near the
-        end, a monthly warm-up, retired choices; a settings file that can't be moved aside is left."""
+    def test_retired_choices_and_a_broken_file(self):
+        """A choice no longer offered falls back to its default; a settings file that can't be moved aside is left."""
         d = tempfile.mkdtemp(dir=TMP)
         with open(os.path.join(d, "settings.json"), "w") as fh:
-            json.dump({"nextepisode": {"excluded_libraries": [3], "libraries": {"2": {"end": "whole"}}},
-                       "warmup": {"libraries": {"2": {"schedule": "monthly"}}},
-                       "general": {"poll_seconds": 7}}, fh)
+            json.dump({"general": {"poll_seconds": 7}}, fh)
         s = config.Settings(d)
-        ne = s.section("nextepisode")["libraries"]
-        self.assertEqual((ne["3"], ne["2"]["end"]), ({"start": "off", "end": "none"}, "rest"))
-        self.assertEqual(s.section("warmup")["libraries"]["2"]["schedule"], "twice_monthly")
         self.assertEqual(s.section("general")["poll_seconds"], config.DEFAULTS["general"]["poll_seconds"])
         with open(os.path.join(d, "settings.json"), "w") as fh:
             fh.write("{broken")
@@ -14280,14 +14266,13 @@ class MQTTTests(unittest.TestCase):
         health = next(t for t in self.broker.retained_now() if t.endswith("/health/config"))
         node = health.split("/")[2]
         self.app.ha.close()
-        stale = [f"homeassistant/sensor/{node}/arc_max/config", f"homeassistant/sensor/{node}/l2arc_needed/config",
-                 f"homeassistant/select/{node}/library_999_preload/config"]
+        stale = [f"homeassistant/select/{node}/library_999_preload/config"]
         for t in stale:
             self.broker.inject(t, "{}")
             with self.broker.lock:
                 self.broker.retained[t] = b"{}"
         # A library that existed last time it ran (remembered in the config folder)
-        self.app._save_json("mqtt-entities.json", {"topics": [stale[2]]})
+        self.app._save_json("mqtt-entities.json", {"topics": [stale[0]]})
         self.app.ha = type(self.app.ha)(self.app)
         self.app.ha.start()
         self.assertTrue(wait_for(lambda: not any(t in self.broker.retained_now() for t in stale)), [t for t in stale if t in self.broker.retained_now()])
@@ -15193,7 +15178,87 @@ class SyncthingTests(unittest.TestCase):
         self.enterContext(mock.patch.object(app, "truenas", lambda: TN()))
         app.settings.update({"truenas": {"url": "https://192.168.50.222", "api_key": "k"}, "plex": {"url": "http://192.168.50.10:32400"}})
         self.assertEqual(sy.candidates(), ["http://192.168.50.222:20910", "http://192.168.50.222:8384", "http://192.168.50.10:8384"])
+        # TrueNAS's own Syncthing app: named anything, known by its image; its web port (20910 by default) is the same inside
+        # its container (STGUIADDRESS), and its Web UI portal gives the scheme; on the host's network, the portal alone
+        TN.apps = lambda self: [{"name": "files", "portals": {"Web UI": "https://0.0.0.0:20911/"},
+                                 "active_workloads": {"images": ["ghcr.io/syncthing/syncthing:2.1.7"],
+                                                      "used_ports": [{"container_port": "20911", "protocol": "tcp", "host_ports": [{"host_port": "20911", "host_ip": "0.0.0.0"}]},
+                                                                     {"container_port": "22000", "protocol": "tcp", "host_ports": [{"host_port": "22000", "host_ip": "0.0.0.0"}]},
+                                                                     {"container_port": "21027", "protocol": "udp", "host_ports": [{"host_port": "21027", "host_ip": "0.0.0.0"}]}]}},
+                                {"name": "sync-host", "metadata": {"name": "syncthing"}, "portals": {"Web UI": "http://0.0.0.0:21000/"}, "active_workloads": {"used_ports": []}}]
+        self.assertEqual(sy.candidates(), ["https://192.168.50.222:20911", "http://192.168.50.222:20911", "http://192.168.50.222:21000",
+                                           "http://192.168.50.222:8384", "http://192.168.50.222:20910", "http://192.168.50.10:8384"])
+        TN.apps = lambda self: [{"name": "plex", "active_workloads": {"images": ["plexinc/pms-docker"]}}]
+        self.assertEqual(sy.candidates(), ["http://192.168.50.222:8384", "http://192.168.50.222:20910", "http://192.168.50.10:8384"])  # (20910 tried anyway)
+        # not found: the light says what TrueNAS's apps said, and each address tried with why it didn't answer
+        TN.apps = lambda self: [{"name": "syncthing", "portals": {"Web UI": "http://0.0.0.0:1/"}}]
+        app.settings.update({"truenas": {"url": "https://127.0.0.1", "api_key": "k"}, "plex": {"url": "http://127.0.0.1:32400"}, "syncthing": {"url": ""}})
+        self.assertIsNone(sy.discover(force=True))
+        found = sy.lights()["found"]
+        self.assertEqual((found["status"], en(found["text"])), ("warn", "Syncthing not found on this network"))
+        self.assertTrue(en(found["detail"]).startswith("TrueNAS’s app syncthing runs Syncthing. Not listened for on the LAN yet. Tried http://127.0.0.1:1 (nothing answered: Connection refused)."), en(found["detail"]))
+        TN.apps = lambda self: []
+        sy.discover(force=True)
+        self.assertEqual(en(sy.lights()["found"]["detail"]), "None of TrueNAS’s apps runs Syncthing. Not listened for on the LAN yet. Tried no address: set up TrueNAS or Plex first. Enter its address below when it runs elsewhere.")
+        app.settings.update({"truenas": {"api_key": ""}})
+        sy.discover(force=True)
+        self.assertIn("TrueNAS’s apps weren’t looked at: it has no API key here", en(sy.lights()["found"]["detail"]))
+        # Test Again with no address set looks again now, not on the hour
+        TN.apps = lambda self: [{"name": "syncthing", "portals": {"Web UI": st.url + "/"}}]
+        app.settings.update({"truenas": {"api_key": "k"}})
+        sy.tick_async(force=True)
+        for _ in range(100):
+            if not sy.busy:
+                break
+            time.sleep(0.05)
+        self.assertEqual(app.settings.get()["syncthing"]["url"], st.url)
         del SimpleNamespace
+
+    def test_found_by_its_lan_announcement(self):
+        """Syncthing's LAN announcements (local discovery v4, UDP 21027): read (device ID, addresses), anything else refused;
+        a LAN sender heard while Syncthing isn't set up has its usual web ports tried at once, and the Found light says what
+        was heard; a sender beyond the LAN is never tried."""
+        import socket as _socket
+
+        from plexcache import syncthing as stmod
+        digest = hashlib.sha256(b"cert").digest()
+        def pb(field, val):
+            return bytes([field << 3 | 2, len(val)]) + val
+        packet = (0x2EA7D90B).to_bytes(4, "big") + pb(1, digest) + pb(2, b"tcp://0.0.0.0:22000") + bytes([3 << 3, 0x96, 0x01])
+        self.assertEqual(stmod.parse_announcement(packet), (stmod.device_id_from_cert(b"cert"), ["tcp://0.0.0.0:22000"]))
+        for bad in (b"", packet[:3], b"\x00" + packet[1:], packet[:-1], packet + b"\xff", (0x2EA7D90B).to_bytes(4, "big") + pb(1, digest[:31])):
+            self.assertIsNone(stmod.parse_announcement(bad))
+        self.assertEqual([stmod._lan_sender(ip) for ip in ("192.168.60.222", "fe80::1", "127.0.0.1", "8.8.8.8", "100.100.1.1")], [True, True, False, False, False])
+        st = self._fake()
+        tt = ToolsTests()
+        self.addCleanup(tt.doCleanups)
+        app, *_ = tt._app(mirror=True)
+        app.settings.update({"truenas": {"url": "", "api_key": ""}, "plex": {"url": "http://127.0.0.1:32400"}, "syncthing": {"url": ""}})
+        sy = app.syncthing
+        port = st.url.rsplit(":", 1)[1]
+        self.enterContext(mock.patch.object(stmod, "DEFAULT_PORT", int(port)))
+        self.enterContext(mock.patch.object(stmod, "_lan_sender", lambda ip: ip == "127.0.0.1"))  # (here the LAN is this machine)
+        with _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            lan_port = probe.getsockname()[1]
+        sy.discover(force=True)
+        self.assertIn("TrueNAS isn’t set up, so its apps weren’t looked at. Not listened for on the LAN yet. Tried no address", en(sy.lights()["found"]["detail"]))
+        sy.listen_lan(seconds=10, port=lan_port)
+        with _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM) as out:
+            for _ in range(100):
+                out.sendto(b"not syncthing", ("127.0.0.1", lan_port))
+                out.sendto(packet, ("127.0.0.1", lan_port))
+                if "127.0.0.1" in sy.heard:
+                    break
+                time.sleep(0.05)
+        self.assertEqual(sy.heard["127.0.0.1"]["id"], stmod.device_id_from_cert(b"cert"))
+        for _ in range(100):
+            if app.settings.get()["syncthing"]["url"]:
+                break
+            time.sleep(0.05)
+        self.assertEqual(app.settings.get()["syncthing"]["url"], f"http://127.0.0.1:{port}")
+        self.assertIn("Heard Syncthing announce itself on the LAN from 127.0.0.1 (device ", en(sy.lan_said))
+        self.assertEqual(en(sy.lights()["found"]["text"]), f"Syncthing found at http://127.0.0.1:{port} by itself")
         with mock.patch.dict(os.environ, {"SYNCTHING_URL": "nas.local", "SYNCTHING_API_KEY": "abc"}):
             fresh = App(tempfile.mkdtemp(dir=TMP))
         self.assertEqual({k: v for k, v in fresh.settings.get()["syncthing"].items() if k in ("url", "api_key")}, {"url": "http://nas.local:8384", "api_key": "abc"})
@@ -16065,7 +16130,7 @@ class TranslationTests(unittest.TestCase):
         releases (the Dev gate: targets of 0) every language has met its target (exit 0: the share is only told), and where the catalogs gate (strict_now: the
         Release gate, and a pull request into main at the Stable gate — targets of 100% held as "fail") a language short of its target is a finding, red — the one
         place that decides, for this suite's strictness too."""
-        quiet = _policy_env("development", PLEXCACHE_PROGRESS="")
+        quiet = _policy_env("development", CALLBOARD_PROGRESS="")
         catalogs = lambda code: {"Idle": "x", "Busy": "y" if code == "de" else None}
         patched = lambda: (mock.patch.object(self.tool, "all_keys", return_value={"Idle": None, "Busy": None}),
                            mock.patch.object(self.tool, "TRANSLATED", ["de", "fr"]), mock.patch.object(self.tool, "_setup"),
@@ -16080,7 +16145,7 @@ class TranslationTests(unittest.TestCase):
         for role in ("release", "hotfix", "freeze"):   # (a release's code, a hotfix's pull request into main, a release candidate)
             with self.subTest(role), contextlib.ExitStack() as stack:
                 out = io.StringIO()
-                for m in patched() + (mock.patch.dict(os.environ, _policy_env(role, PLEXCACHE_PROGRESS="")), contextlib.redirect_stdout(out)):
+                for m in patched() + (mock.patch.dict(os.environ, _policy_env(role, CALLBOARD_PROGRESS="")), contextlib.redirect_stdout(out)):
                     stack.enter_context(m)
                 self.assertTrue(self.tool.strict_now())
                 self.assertEqual(self.tool.main(["i18n.py", "--callboard"]), 1)   # (main must ship complete: red)
@@ -16088,7 +16153,7 @@ class TranslationTests(unittest.TestCase):
                           out.getvalue())
         with contextlib.ExitStack() as stack:   # (a preview: the release's rules, capped at a warning)
             out = io.StringIO()
-            for m in patched() + (mock.patch.dict(os.environ, _policy_env("preview", PLEXCACHE_PROGRESS="")), contextlib.redirect_stdout(out)):
+            for m in patched() + (mock.patch.dict(os.environ, _policy_env("preview", CALLBOARD_PROGRESS="")), contextlib.redirect_stdout(out)):
                 stack.enter_context(m)
             self.assertFalse(self.tool.strict_now())
             self.assertEqual(self.tool.main(["i18n.py", "--callboard"]), 4)
@@ -16144,7 +16209,7 @@ class TranslationTests(unittest.TestCase):
         folder = tempfile.mkdtemp(dir=TMP)
         path = os.path.join(folder, "i18n.json")
         for role, strict, rc in (("development", False, 0), ("release", True, 1)):
-            with mock.patch.dict(os.environ, _policy_env(role, CALLBOARD_DETAIL=path, PLEXCACHE_PROGRESS="")), \
+            with mock.patch.dict(os.environ, _policy_env(role, CALLBOARD_DETAIL=path, CALLBOARD_PROGRESS="")), \
                     mock.patch.object(tool, "all_keys", return_value=keys), mock.patch.object(tool, "TRANSLATED", ["fr", "de"]), mock.patch.object(tool, "_setup"), \
                     mock.patch.object(tool, "load", side_effect=lambda code: cats.get(code, {})), mock.patch.object(tool, "leftovers", return_value=[]), \
                     contextlib.redirect_stdout(io.StringIO()):
@@ -16453,7 +16518,7 @@ class FutureTests(unittest.TestCase):
             line.show("#3 RUN x", 3, None)
             line.end("image built")
             return True
-        with mock.patch.dict(os.environ, {"PLEXCACHE_PROGRESS": "feed"}), mock.patch.object(sys, "stdout", out), \
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), mock.patch.object(sys, "stdout", out), \
                 mock.patch.object(future, "TESTS", [520]), mock.patch.object(future, "build_image", side_effect=build), \
                 mock.patch.object(future, "docker_cpus", return_value=4), mock.patch.object(future, "fetch_node", return_value=None), \
                 mock.patch.object(future, "install_web", return_value=[]), mock.patch.object(future, "test_classes", return_value=["AppTests", "OptimizerTests", "StyleGuideTests"]), \
@@ -16726,7 +16791,7 @@ class FutureTests(unittest.TestCase):
                 return 1
         with mock.patch.object(future, "has_buildkit", return_value=True), mock.patch.object(future, "docker_cpus", return_value=0), \
                 mock.patch.object(future, "LOG", os.path.join(TMP, "future-broken.log")), mock.patch.object(future.subprocess, "Popen", Build), \
-                mock.patch.dict(os.environ, {"PLEXCACHE_PROGRESS": ""}), contextlib.redirect_stdout(io.StringIO()) as shown, \
+                mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": ""}), contextlib.redirect_stdout(io.StringIO()) as shown, \
                 self.assertRaises(future.DockerBroken) as raised:
             future.build_image("3.16.0a2-slim-trixie", [], False)
         self.assertEqual(str(raised.exception), f"ERROR: failed to build: failed to solve: {io_error}")
@@ -16756,7 +16821,7 @@ class FutureTests(unittest.TestCase):
 
             def __exit__(self, *a):
                 return False
-        with mock.patch.dict(os.environ, {"PLEXCACHE_PROGRESS": "feed"}), contextlib.redirect_stdout(io.StringIO()) as shown, \
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), contextlib.redirect_stdout(io.StringIO()) as shown, \
                 mock.patch.object(future, "TESTS", [520]), mock.patch.object(future, "build_image", side_effect=future.DockerBroken(io_error)), \
                 mock.patch.object(future, "docker_cpus", return_value=1), mock.patch.object(future, "fetch_node", return_value=None), \
                 mock.patch.object(future, "install_web", return_value=[]), mock.patch.object(future, "test_classes", return_value=["AppTests", "OptimizerTests"]), \
@@ -16806,7 +16871,7 @@ class FutureTests(unittest.TestCase):
                 killed.set()
             return mock.Mock(returncode=0)
         started = time.time()
-        with mock.patch.dict(os.environ, {"PLEXCACHE_PROGRESS": "feed"}), mock.patch.object(sys, "stdout", io.StringIO()) as out, \
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), mock.patch.object(sys, "stdout", io.StringIO()) as out, \
                 mock.patch.object(future, "TESTS", [520]), mock.patch.object(future, "build_image", side_effect=lambda *a: time.sleep(0.3) or False), \
                 mock.patch.object(future, "docker_cpus", return_value=1), mock.patch.object(future, "fetch_node", return_value=None), \
                 mock.patch.object(future, "install_web", return_value=[]), mock.patch.object(future, "test_classes", return_value=["AppTests", "OptimizerTests"]), \
@@ -16904,7 +16969,7 @@ class FutureTests(unittest.TestCase):
 
         from dev import future
         out = io.StringIO()
-        with mock.patch.dict(os.environ, {"PLEXCACHE_PROGRESS": "feed"}), mock.patch.object(sys, "stdout", out), \
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), mock.patch.object(sys, "stdout", out), \
                 mock.patch.object(future, "TESTS", [574]), mock.patch.object(future, "BUILD_STEPS", [0]):
             line = future.Line("Building the image")
             line.show("starting")
@@ -18270,7 +18335,7 @@ class GateTests(unittest.TestCase):
         git("add", "-A")
         git("commit", "-qm", "one")
         env = dict(os.environ, XDG_STATE_HOME=os.path.join(folder, "state"), CALLBOARD_CONFIG="")
-        for k in ("PLEXCACHE_PROGRESS", "CALLBOARD_RUNS", "GITHUB_ACTIONS", "GITHUB_EVENT_NAME", "GITHUB_REF", "GITHUB_REF_TYPE", "GITHUB_REF_NAME"):
+        for k in ("CALLBOARD_PROGRESS", "CALLBOARD_RUNS", "GITHUB_ACTIONS", "GITHUB_EVENT_NAME", "GITHUB_REF", "GITHUB_REF_TYPE", "GITHUB_REF_NAME"):
             env.pop(k, None)
         return folder, git, env
 
@@ -18409,7 +18474,7 @@ class CheckToolTests(unittest.TestCase):
             time.sleep(0.3)
             seen.append(out.getvalue())
             return Outcome("pyright", "1.1", [], facts=["0 errors"])
-        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed", "PLEXCACHE_PROGRESS": ""}), mock.patch("callboard.progress.Progress._feed", lambda self: None):
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), mock.patch("callboard.progress.Progress._feed", lambda self: None):
             self.assertEqual(checks.run([Check("pyright", pyright), Check("Ruff", ruff)], stream=out), 1)
         lines = out.getvalue().split("\n")   # (not splitlines: the board's mark, \x1e, is a line end to it)
         told = [r["issue"]["log"] for r in map(record, lines) if r and "issue" in r]
@@ -18419,7 +18484,7 @@ class CheckToolTests(unittest.TestCase):
         self.assertIn("0 errors · 1 Ruff finding", lines)
         fast = Check("Ruff", lambda: found)
         out = io.StringIO()   # (no board: what it found at the end, as it always was)
-        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "", "PLEXCACHE_PROGRESS": ""}):
+        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": ""}):
             self.assertEqual(checks.run([fast], stream=out), 1)
         self.assertEqual(out.getvalue().splitlines(), ["  dev/x.py:3:1 - error: unused noqa (Ruff RUF100)", "1 Ruff finding"])
         # and the tests' failures by the same call (tests/run.py), so no tool says a failure another way
@@ -18675,7 +18740,6 @@ class ToolsTests(unittest.TestCase):
         every library, an ignore list, string pairs) become states on load."""
         from plexcache import checks
         from plexcache import sync as syncmod
-        from plexcache.config import Settings
         from plexcache.plex import Library
         from plexcache.tools import mirrored
         app, plex, client, cat, other = self._app(mirror=True)                                      # ("*": every library mirrored)
@@ -18735,13 +18799,6 @@ class ToolsTests(unittest.TestCase):
         self.assertEqual((o.state_of("1"), o.state_of("2")), ("unset", "none"))
         with self.assertRaises(config.SettingsError):
             app.settings.update({"plex2": {"libraries": {"1": {"state": "maybe"}}}})
-        # the settings before: the one choice for every library, the ignore list, and string pairs — states now
-        d = tempfile.mkdtemp(dir=TMP)
-        with open(os.path.join(d, "settings.json"), "w") as fh:
-            json.dump({"sync": {"mirrors": "none", "ignored": ["x"]}, "plex2": {"libraries": {"1": "7", "2": ""}}}, fh)
-        st2 = Settings(d)
-        self.assertEqual(st2.section("plex2")["libraries"], {"*": {"state": "none", "server": "", "key": ""}, "1": {"state": "mirror", "server": "", "key": "7"}, "2": {"state": "none", "server": "", "key": ""}})
-        self.assertTrue("mirrors" not in st2.section("sync") and "ignored" not in st2.section("sync"))
 
     def test_mirror_chosen_from_the_list(self):
         """A library's mirror chosen on the Mirror page (plex2.choose, /api/plex2/choose): not decided or no mirror set as such;
@@ -22297,6 +22354,16 @@ class PeerLinkEdgeTests(unittest.TestCase):
         # remote update is off as shipped, even for a proven pairing
         self.assertFalse(config.DEFAULTS["peer"]["remote_update"])
         self.assertIn("off here", b.mirror_link.handle_update({"channel": "x"})["why"])
+        # Pair Now pressed on both before a code is typed, then again with the other side's code: the button still takes
+        # it, and this side's code stays the one its page showed (it may already be typed into the other side)
+        b.mirror_link.pair_now()
+        shown = b.mirror_link.code
+        b.mirror_link.pair_now()
+        self.assertEqual(b.mirror_link.code, shown)
+        # why proving it failed is said on the paired light, not hidden behind its standing words
+        a.mirror_link.pair_error = pl.M("It didn’t pair: {why}", why="the pairing code doesn’t match")
+        self.assertIn("code doesn’t match", en(jsonable(a.mirror_link.lights()["paired"]["detail"])))
+        a.mirror_link.pair_error = None
         # the code b's page shows, typed into a with Pair Now: both sides mark the pairing proven, and the code is spent
         b.mirror_link.pair_now()
         a.mirror_link.pair_now("  " + b.mirror_link.code.lower() + " ")
@@ -22306,6 +22373,20 @@ class PeerLinkEdgeTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(((a.mirror_link.paired or {}).get("proven"), (b.mirror_link.paired or {}).get("proven")), ("code", "code"))
         self.assertEqual((a.mirror_link.their_code, b.mirror_link.code), ("", ""))
+        # Pair Now's window closes on both sides once the pairing is proven (its banner gone, nothing left to press), and
+        # the state the page asks for says so at once: a pairing proven since the last answer isn't held back by its cache
+        idle(a.mirror_link, b.mirror_link)
+        self.assertEqual((a.mirror_link.window_open(), b.mirror_link.window_open()), (False, False))
+        for side in (a, b):
+            got = side.peerlinks.snapshot()["links"][side.mirror_link.server]
+            self.assertEqual((got["window"], got["code"], (got["paired"] or {}).get("proven")), (0, "", "code"))
+        # (the state's cache knows when a pairing's proof changes, with nothing else changed: its proof taken away, and back)
+        sid = a.mirror_link.server
+        assert a.mirror_link.paired is not None
+        a.mirror_link.paired["proven"] = ""
+        self.assertEqual(a.peerlinks.snapshot()["links"][sid]["paired"]["proven"], "")
+        a.mirror_link.paired["proven"] = "code"
+        self.assertEqual(a.peerlinks.snapshot()["links"][sid]["paired"]["proven"], "code")
         self.assertEqual(a.mirror_link.lights()["paired"]["status"], "ok")
         self.assertIn("pairing code", en(jsonable(a.mirror_link.lights()["paired"]["detail"])))
         self.assertTrue(a.mirror_link.talk())                           # (talking: the key is the same)
@@ -22328,6 +22409,8 @@ class PeerLinkEdgeTests(unittest.TestCase):
         self.assertIn("proven pairing stays", en(jsonable(b.mirror_link.pair_error)))
         # a side that pairs at another version of the pair command (its proof means something else): the one behind updates
         older = dict(b.mirror_link.probe(ua) or {}, commands=dict(pl.COMMANDS, pair=pl.COMMANDS["pair"] - 1))
+        self.assertFalse(b.mirror_link.window_open())                 # (the proven pairing just made closed Pair Now's window)
+        b.mirror_link.pair_now()
         with mock.patch.object(b.mirror_link, "probe", return_value=older):
             self.assertIn("update it first", b.mirror_link.handle_pair(ask, "127.0.0.1")["why"])
         b.mirror_link.found = {"url": ua, "hello": dict(older, commands=dict(pl.COMMANDS, pair=pl.COMMANDS["pair"] + 1)), "at": time.time()}
@@ -24542,18 +24625,6 @@ class TlsPinTests(unittest.TestCase):
             srv.server_close()
         self.assertEqual(seen, [("/first", "tok"), ("/second", None)])
 
-    def test_saved_plex_addresses_move_to_https(self):
-        d = tempfile.mkdtemp(dir=TMP)
-        with open(os.path.join(d, "settings.json"), "w", encoding="utf-8") as fh:
-            json.dump({"plex": {"url": "http://10.0.0.9:32400"},
-                       "plex2": {"servers": {"m1": {"url": "http://nas.local", "token": "t"}, "m2": {"url": "http://127.0.0.1:32400", "token": "t"},
-                                             "m3": {"url": "https://10.0.0.8:32401", "token": "t"}}}}, fh)
-        s = config.Settings(d)
-        self.assertEqual(s.section("plex")["url"], "https://10.0.0.9:32400")
-        self.assertEqual({k: v["url"] for k, v in s.section("plex2")["servers"].items()},
-                         {"m1": "https://nas.local:32400", "m2": "http://127.0.0.1:32400", "m3": "https://10.0.0.8:32401"})
-        self.assertEqual(config.plex_https("http://nas:bad"), "http://nas:bad")
-
     def test_the_token_stays_home_only_to_this_machine(self):
         from plexcache import tlspin
         from plexcache.optimizing import OptimizerClient
@@ -24828,12 +24899,13 @@ class SettingsEdgeTests(unittest.TestCase):
         from plexcache.config import SettingsError, _coerce
         for section, key, value in (("tls", "pins", ["truenas"]), ("tls", "pins", {"truenas": "not-a-sha"}), ("tls", "pins", {"TrueNAS!": "ab" * 32}),
                                     ("syncthing", "folders", {"1": "media"}), ("syncthing", "folders", {"not a key!": {"folder": "media"}}),
-                                    ("plex2", "libraries", ["1"]), ("plex2", "libraries", {"not a key!": {"state": "none", "key": ""}})):
+                                    ("plex2", "libraries", ["1"]), ("plex2", "libraries", {"not a key!": {"state": "none", "key": ""}}),
+                                    ("plex2", "libraries", {"1": "7"})):  # (the shape before a library had a state: refused, not read)
             with self.assertRaises(SettingsError, msg=(section, key, value)):
                 _coerce(section, key, value, {})
         self.assertEqual(_coerce("tls", "pins", {"truenas": "AB" * 32, "plex": ""}, {}), {"truenas": "ab" * 32})  # (lower case; "" forgets one)
         self.assertEqual(_coerce("syncthing", "folders", {"1": {"folder": "media"}, "2": {"folder": ""}}, {}), {"1": {"folder": "media"}})
-        self.assertNotIn("2", cast(dict, _coerce("plex2", "libraries", {"1": "", "2": None}, {})))  # (a library given as nothing isn't kept)
+        self.assertNotIn("2", cast(dict, _coerce("plex2", "libraries", {"1": {"state": "none", "key": ""}, "2": None}, {})))  # (a library given as nothing isn't kept)
 
     def _saved(self, data):
         from plexcache.config import Settings
@@ -24842,27 +24914,17 @@ class SettingsEdgeTests(unittest.TestCase):
             json.dump(data, fh)
         return Settings(d).get()
 
-    def test_an_older_releases_settings_are_read_as_they_are_kept_now(self):
-        """The one length that was the snapshots' alone; the one mirrored server, now the first of the servers (its
-        libraries and the other Dionysus's address by hand going with it); the per-library convert switch, gone."""
-        got = self._saved({"general": {"snapshot_days": 9},
-                           "plex2": {"machine_id": "abc123", "url": "https://mirror.example:32400", "token": "tok", "name": "Mirror",
-                                     "libraries": {"1": "7", "2": ""}},
-                           "peer": {"url": "https://mirror.example:8765"},
-                           "optimizer": {"libraries": {"1": {"convert": True, "enabled": True}, "2": "not a choice"}}})
-        self.assertEqual(got["general"]["backup_days"], 9)
-        self.assertNotIn("snapshot_days", got["general"])
-        self.assertEqual(got["plex2"]["servers"]["abc123"], {"name": "Mirror", "url": "https://mirror.example:32400", "token": "tok"})
-        self.assertEqual(got["plex2"]["libraries"]["1"], {"state": "mirror", "server": "abc123", "key": "7"})
-        self.assertEqual(got["plex2"]["libraries"]["2"]["state"], "none")
-        self.assertEqual(got["peer"]["servers"]["abc123"], {"url": "https://mirror.example:8765"})
-        self.assertNotIn("url", got["plex2"])
-        self.assertNotIn("convert", got["optimizer"]["libraries"]["1"])
-
-    def test_a_theme_of_the_old_kind_that_no_longer_passes_is_left_out(self):
-        """Themes were one look each: a custom one that can't be read as a theme now is dropped, the rest kept."""
-        got = self._saved({"themes": {"selected": "mine", "custom": {"mine": {"name": "Mine", "mode": "dark", "based_on": "classic-dark", "colors": {"bg": "not a colour"}}}}})
-        self.assertEqual(got["themes"]["custom"], {})
+    def test_an_older_releases_settings_are_not_converted(self):
+        """Settings as an older release kept them are read as nothing now: a setting retired or renamed since (the snapshots'
+        length, the one mirrored server's address) is dropped, never moved to the name it has now."""
+        got = self._saved({"general": {"snapshot_days": 9, "debug": True},
+                           "plex2": {"machine_id": "abc123", "url": "https://mirror.example:32400", "token": "tok", "name": "Mirror"},
+                           "peer": {"url": "https://mirror.example:8765"}})
+        self.assertEqual(got["general"]["backup_days"], 30)
+        self.assertFalse({"snapshot_days", "debug"} & set(got["general"]))
+        self.assertEqual(got["plex2"]["servers"], {})
+        self.assertFalse({"machine_id", "url", "token", "name"} & set(got["plex2"]))
+        self.assertEqual(got["peer"]["servers"], {})
 
     def test_an_export_blanks_each_mirrored_servers_token(self):
         app = _new_app(plex2={"servers": {"abc123": {"name": "Mirror", "url": "https://mirror.example:32400", "token": "secret-token"}}})
@@ -24937,10 +24999,10 @@ class UpdateEdgeTests(unittest.TestCase):
 
 # The page checks (a callboard template: tests/callboard_pagechecks, kept in step with it and never edited here), part
 # of this suite so tests/run.py and GitHub run them. tests/pagechecks.json names the pages they draw. A class of this
-# module (its tests the template's, one per check), not the template's own imported: a test of another module would
+# module (its tests the template's: the plan's, one per page, one per check left out), not the template's own imported: a test of another module would
 # have unittest end this one first (tearDownModule: TMP and the fake servers gone) for every test a worker runs after it.
 from tests.callboard_pagechecks import test_pagechecks as _pagechecks  # noqa: E402
 
 
 class PageChecks(_pagechecks.PageChecks):
-    """The page checks, each check a test (test_<check>: tests/callboard_pagechecks/template.toml's [checks])."""
+    """The page checks: the plan's test, a test per page tests/pagechecks.json names, a skipped test per check left out."""

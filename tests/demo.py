@@ -31,6 +31,21 @@ import signal as _signal  # noqa: E402 — (where the demo uses it)
 
 _atexit.register(_shutil.rmtree, tmp, True)
 _signal.signal(_signal.SIGTERM, lambda *_: (_shutil.rmtree(tmp, True), os._exit(0)))   # (its threads not waited for)
+
+
+def _orphaned(parent: int = os.getppid()) -> None:
+    """Gone with what started it: the page checks' run killed outright (nothing told this demo to stop), its folder
+    taken away all the same, and its port let go, rather than left running till the computer restarts."""
+    import time as _time
+    while os.getppid() == parent:
+        _time.sleep(2)
+    _shutil.rmtree(tmp, True)
+    os._exit(0)
+
+
+if os.getppid() != 1:   # (started by something: a page check's run, a terminal)
+    import threading as _threading
+    _threading.Thread(target=_orphaned, daemon=True).start()
 # DEMO_ROOT puts the sample media at a realistic path (e.g. /mnt/tank/plexfiles) for screenshots.
 media = os.environ.get("DEMO_ROOT") or os.path.join(tmp, "media")
 cat = fakes.make_media(media, movies=12, seasons=3, episodes=8, tracks=10)

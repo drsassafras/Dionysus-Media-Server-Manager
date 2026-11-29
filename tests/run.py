@@ -15,8 +15,8 @@ the end. Most tests spend their time waiting (on a fake server, a retry, a subpr
 default is two workers per core. The warnings options the run was started with (-W, -X) are the workers' too. With one
 test, or -j 1, it runs in this process, as unittest would.
 
-PLEXCACHE_PROGRESS=bar draws the bar even when the output isn't a terminal (a log shown on one later); COLUMNS then says
-how wide. PLEXCACHE_PROGRESS=feed sends it to callboard's board instead (callboard/board.py), which draws it in the tests' section.
+CALLBOARD_PROGRESS=bar draws the bar even when the output isn't a terminal (a log shown on one later); COLUMNS then says
+how wide. CALLBOARD_PROGRESS=feed sends it to callboard's board instead (callboard/board.py), which draws it in the tests' section.
 
 GitHub runs the suite with unittest itself (build.yml), one test at a time: this file is for runs by hand, callboard
 and dev/future.py.
@@ -61,13 +61,13 @@ from callboard.progress import FEED as FEED_MARK  # noqa: E402 — (a record's m
 from callboard.progress import OFF, RED, Progress, detail, drawn, feeding, issue, short_version, tell, tested, timed  # noqa: E402 — the bar the dev tools share (callboard tool upkeep's too)
 from callboard.progress import result as result_line  # noqa: E402 — (``result`` is run's: the result line every dev tool says)
 
-FEED = feeding()  # (read before main() takes PLEXCACHE_PROGRESS out of the tests' environment)
+FEED = feeding()  # (read before main() takes CALLBOARD_PROGRESS out of the tests' environment)
 # How this run talks to the board (callboard/board.py sets them for the block): its bars as records, and where its page's
 # detail goes. Taken here and out of the environment (_run), as CONTEXT is — a test that runs a callboard tool, a check tool or
 # tests/run.py itself would otherwise send the board its own records ("upstream not reached: x" in the board's Issues, the
 # Unit Tests block's line a test's), and a test of what a tool prints with no board would see records instead. This run's
 # own (its result's note, its page) are sent with them put back: board_says.
-BOARD_KEYS = ("CALLBOARD_PROGRESS", "PLEXCACHE_PROGRESS", "CALLBOARD_DETAIL")
+BOARD_KEYS = ("CALLBOARD_PROGRESS", "CALLBOARD_DETAIL")
 BOARD = {k: os.environ[k] for k in BOARD_KEYS if k in os.environ}
 
 

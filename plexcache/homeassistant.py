@@ -496,7 +496,6 @@ NOT_OVER_MQTT = {
     "general.l2arc_cooldown_*": "the cache log's timings, on the SSD Cache page",
     "general.no_l2arc": "a choice about the hardware, on the SSD Cache page",
     "general.lan_only": "who may reach the web UI: never changed from outside it",
-    "general.debug": "unused",
     "general.excluded_libraries": "which libraries are cached: set up in the web UI",
     "general.path_map": "media mappings: set up in the web UI",
     "general.client_id": "this installation's id, not a setting",
@@ -531,13 +530,6 @@ DISCOVERY_KEYS = {
     "device": {"configuration_url", "identifiers", "manufacturer", "model", "name", "sw_version", "via_device"},
     "origin": {"name", "support_url", "sw_version"},
 }
-
-# Entities dropped in an update, removed from Home Assistant if they're still there.
-RETIRED = [("sensor", "arc_max"), ("sensor", "l2arc_needed"), ("select", "start_at"), ("switch", "warmup_enabled"),
-           ("switch", "nextepisode_enabled"),
-           # "Next episodes ready" was taken off the Metrics page
-           ("sensor", "next_total"), ("sensor", "next_ready"), ("sensor", "next_ready_pct"), ("sensor", "next_lead_min"),
-           ("sensor", "total_next"), ("sensor", "total_next_ready")]
 
 # Entities are spread over a main device and three linked ones, so Home Assistant shows them
 # under clear headings (each with its own page and dashboard card).
@@ -945,8 +937,7 @@ class HomeAssistantBridge:
             topics.add(topic)
         # Entities that no longer exist (a removed library, or one dropped in an update — remembered
         # across restarts, since the broker keeps them until told otherwise)
-        retired = {f"{cfg['discovery_prefix']}/{comp}/{node}/{oid}/config" for comp, oid in RETIRED}
-        for gone in (self._published | self._load_published() | retired) - topics:
+        for gone in (self._published | self._load_published()) - topics:
             c.publish(gone, "", retain=True)
         self._published = topics
         self._save_published(topics)

@@ -13,6 +13,7 @@ include = ['plexcache/**/*.py', 'plexcache/web/*.js', 'plexcache/web/*.html', 'p
 [records]
 public = 'security/audits'
 private = '../Dionysus-Media-Server-Manager-audits'
+project = 'Dionysus-Media-Server-Manager'
 
 [git]
 
@@ -32,12 +33,6 @@ path = 'PROMPT.md'
 light = 'PROMPT-light.md'
 
 [page]
-port = 0
-idle = 1800
-quiet = 1800
-open = true
-name = 'ghostlight'
-bench = true
 own_cases = true
 
 [public]

@@ -15,7 +15,6 @@ import threading
 import urllib.parse
 import uuid
 
-from . import tlspin
 from .i18n import CODES, M
 
 TOOL_NAMES = ("merge", "versions", "folders", "unlink", "convert", "sync")  # the tools (tools/), as the "tools" section keys them
@@ -98,7 +97,6 @@ DEFAULTS: dict = {
         # Only answer devices on the local network (and VPNs into it): nothing from the internet, signed
         # in or not (server.py, local_address()). Behind a reverse proxy, the proxy's address is what counts.
         "lan_only": True,
-        "debug": False,  # unused: logging detail comes from PLEXCACHE_DEBUG (kept so older exports still import)
         "excluded_libraries": [],
         # Optional rewrites when Plex sees media at a different path than
         # this app does: [{"plex": "/data", "local": "/media"}]
@@ -190,15 +188,9 @@ DEFAULTS: dict = {
 
 WARMUP_SCHEDULES = ("default", "none", "boot", "twice_monthly", "weekly", "twice_weekly", "daily")
 SECONDS_LIMITS = {"movie": (0, 180), "tv": (0, 180), "audio": (0, 60)}  # per library, by its kind; 0: one record
-# Before 0.15 warm-up had one schedule for every library; what it becomes.
-OLD_SCHEDULE = {"daily": "daily", "weekly": "weekly", "hours": "daily", "manual": "none"}
-OLD_LIBRARY_SCHEDULE = {"monthly": "twice_monthly"}  # 0.15 betas
 PREFETCH_FIELDS = {"start": ("default", "off", "next", "rest", "whole", "next_group", "all_groups", "library"),
                    "end": ("default", "none", "next", "rest"),
                    "end_at": ("80", "90")}
-# Before 0.15 each library had one choice ("library_modes"); what each becomes.
-OLD_MODES = {"off": {"start": "off", "end": "none"}, "rest": {"end": "rest"}, "album": {"end": "rest"},
-             "artist": {"start": "all_groups"}}
 
 # What each setting accepts. Every change — from the web UI, the API or MQTT — goes
 # through _coerce(), so these are the only rules. Numbers are whole numbers in the same
@@ -307,18 +299,6 @@ def normalize_url(section: str, value: str) -> str:
         if not has_port:
             value = f"{scheme}://{hostport}:{8642 if section == 'peer' else 8384 if section == 'syncthing' else PLEX_DEFAULT_PORT}" + (rest[len(hostport):] if "/" in rest else "")
     return value
-
-
-def plex_https(url: str) -> str:
-    """A saved Plex address as https, its host and port kept: Plex answers both on the one port, and its token is only
-    sent over https (PlexClient), so an http address from before that would otherwise stop working. This machine's stays."""
-    try:
-        u = urllib.parse.urlsplit(url)
-        if u.scheme.lower() != "http" or not u.hostname or tlspin.on_this_machine(url):
-            return url
-        return urllib.parse.urlunsplit(("https", u.netloc if u.port else f"{u.netloc}:{PLEX_DEFAULT_PORT}", u.path, u.query, u.fragment))
-    except ValueError:
-        return url  # (a bad port: the settings' own check says so)
 
 
 def _text(section: str, key: str, value, max_len: int = 255, spaces: bool = True) -> str:
@@ -455,8 +435,6 @@ def _coerce(section: str, key: str, value, current):
         for k, v in value.items():
             if not (k == "*" or _LIB_KEY.fullmatch(str(k))):
                 raise SettingsError(M("plex2.libraries must map this server’s library keys (or “*”) to each one’s state"))
-            if isinstance(v, str):  # (the shape before: the library there, or "" for none)
-                v = {"state": "mirror", "key": v} if v else {"state": "none", "key": ""}
             if v is None:
                 continue
             if (not isinstance(v, dict) or v.get("state") not in ("unset", "none", "mirror")
@@ -520,10 +498,6 @@ def _coerce(section: str, key: str, value, current):
                 raise SettingsError(M("unknown library: {key}", key=str(lib)))
             if choice is None:
                 continue
-            if isinstance(choice, dict) and choice.get("images") == "keep":
-                choice = dict(choice, images="compress")  # the name before the three choices
-            if isinstance(choice, dict):
-                choice = {k: v for k, v in choice.items() if k != "convert"}  # (a library's converting, before the Convert to MKV tool)
             if (not isinstance(choice, dict) or any(k not in ("sync", "mkv", "images", "tags") for k in choice)
                     or choice.get("images", "unmatched") not in ("unmatched", "compress", "remove", "plex")
                     or choice.get("tags", "keep") not in ("keep", "excessive", "strip")
@@ -643,59 +617,6 @@ class Settings:
         os.makedirs(config_dir, exist_ok=True)
         self._data = self._load()
         changed = False
-        # 0.9.0 had per-library checkboxes for Prefetch; an unticked one becomes "Don't preload".
-        ne = self._data.get("nextepisode", {})
-        if ne.get("excluded_libraries"):
-            modes = ne.setdefault("library_modes", {})
-            for k in ne["excluded_libraries"]:
-                modes.setdefault(str(k), "off")
-        # Before 0.15: one warm-up schedule for every library ("*" is shared out once Plex's libraries are known).
-        w = self._data.get("warmup", {})
-        if "schedule" in w and w.get("schedule") in OLD_SCHEDULE and not (w.get("libraries") or {}).get("*"):
-            if w.get("enabled") or w["schedule"] == "manual":
-                w.setdefault("libraries", {})["*"] = {"schedule": OLD_SCHEDULE[w["schedule"]]}
-            changed = True
-        # 0.15 betas: near-the-end "off" became the choice "Nothing"; warm-up had an on/off switch
-        # besides each library's schedule (off: every library without its own schedule gets none).
-        for row in (ne.get("libraries") or {}).values():
-            if isinstance(row, dict) and row.get("end_at") == "off":
-                del row["end_at"]
-                row["end"] = "none"
-                changed = True
-            # ... and the whole season in full (including what was already watched) became the rest of it
-            if isinstance(row, dict) and row.get("end") == "whole":
-                row["end"] = "rest"
-                changed = True
-        if w.get("enabled") is False and not (w.get("libraries") or {}):
-            w.setdefault("libraries", {})["*"] = {"schedule": "none"}
-            changed = True
-        # 0.15 betas: cooldowns were in hours; now minutes (a value no longer offered becomes the nearest one)
-        gen = self._data.get("general", {})
-        for key in [k for k in gen if k.endswith("_cooldown_lead_in_hours") or k.endswith("_cooldown_whole_hours")]:
-            mins = gen.pop(key) * 60
-            new = key[:-len("hours")] + "minutes"
-            offered = COOLDOWN_L2ARC if new.startswith("l2arc") else COOLDOWN_RAM
-            gen[new] = min(offered, key=lambda m: abs(m - mins)) if isinstance(mins, (int, float)) else DEFAULTS["general"][new]
-            changed = True
-        # 0.15 betas: a monthly warm-up became twice monthly
-        for row in (w.get("libraries") or {}).values():
-            if isinstance(row, dict) and row.get("schedule") in OLD_LIBRARY_SCHEDULE:
-                row["schedule"] = OLD_LIBRARY_SCHEDULE[row["schedule"]]
-                changed = True
-        # Prefetch had an on/off switch until 0.15: off becomes "Don't prefetch" and "Nothing" for
-        # every library without its own choices ("*" is shared out once Plex's libraries are known).
-        if ne.get("enabled") is False:
-            libs = ne.setdefault("libraries", {})
-            if "*" not in libs:
-                libs["*"] = {"start": "off", "end": "none"}
-            changed = True
-        # Before 0.15: one preload choice per library, and one start time for all of them.
-        if ne.get("library_modes"):
-            libs = ne.setdefault("libraries", {})
-            for k, mode in ne["library_modes"].items():
-                if mode in OLD_MODES and str(k) not in libs:
-                    libs[str(k)] = dict(OLD_MODES[mode])
-            changed = True
         for sec, values in DEFAULTS.items():
             for key in [k for k in self._data.get(sec, {}) if k not in values]:
                 del self._data[sec][key]  # settings retired in a later version
@@ -727,88 +648,6 @@ class Settings:
         try:
             with open(self.path, encoding="utf-8") as fh:
                 saved = json.load(fh)
-            g = saved.get("general") if isinstance(saved, dict) and isinstance(saved.get("general"), dict) else None
-            if g is not None and "snapshot_days" in g:  # (renamed: the one length covers snapshots and file backups alike)
-                g.setdefault("backup_days", g["snapshot_days"])
-                del g["snapshot_days"]
-            p2 = saved.get("plex2") if isinstance(saved, dict) and isinstance(saved.get("plex2"), dict) else None
-            p2l = p2.get("libraries") if p2 is not None else None
-            if isinstance(p2l, dict):  # (the shape before: the library there, or "" for none — a state now)
-                for k, v in list(p2l.items()):
-                    if isinstance(v, str):
-                        p2l[k] = {"state": "mirror", "server": "", "key": v} if v else {"state": "none", "server": "", "key": ""}
-            if p2 is not None and any(k in p2 for k in ("url", "token", "name", "machine_id")):  # (one server watched before: the first of the mirrors)
-                sid = str(p2.pop("machine_id", "") or "")
-                url, token, name = str(p2.pop("url", "") or ""), str(p2.pop("token", "") or ""), str(p2.pop("name", "") or "")
-                if sid and url:
-                    p2.setdefault("servers", {})[sid] = {"name": name, "url": url, "token": token}
-                    for v in (p2l or {}).values():
-                        if isinstance(v, dict) and v.get("state") == "mirror" and not v.get("server"):
-                            v["server"] = sid
-                    pe = saved.get("peer") if isinstance(saved.get("peer"), dict) else None
-                    if pe is not None and pe.get("url"):  # (the other Dionysus's address by hand: that server's)
-                        pe.setdefault("servers", {})[sid] = {"url": str(pe.pop("url"))}
-            pe = saved.get("peer") if isinstance(saved, dict) and isinstance(saved.get("peer"), dict) else None
-            if pe is not None:
-                pe.pop("url", None)
-            sy = saved.get("sync") if isinstance(saved, dict) and isinstance(saved.get("sync"), dict) else None
-            if sy is not None and ("mirrors" in sy or "ignored" in sy):  # (the mirror is a choice per library now: the one choice stands for every library)
-                choice, p2 = sy.pop("mirrors", None), saved.setdefault("plex2", {}) if isinstance(saved.get("plex2", {}), dict) else {}
-                sy.pop("ignored", None)
-                libs = p2.setdefault("libraries", {}) if isinstance(p2.get("libraries", {}), dict) else {}
-                if choice in ("none", "plex2") and "*" not in libs:
-                    libs["*"] = {"state": "none", "server": "", "key": ""} if choice == "none" else {"state": "mirror", "server": "", "key": ""}
-            pl = saved.get("plex") if isinstance(saved, dict) and isinstance(saved.get("plex"), dict) else None
-            if pl is not None and isinstance(pl.get("url"), str):  # (the token goes only over https now: see plex_https)
-                pl["url"] = plex_https(pl["url"])
-            p2 = saved.get("plex2") if isinstance(saved, dict) and isinstance(saved.get("plex2"), dict) else None
-            for sv in ((p2.get("servers") if p2 is not None and isinstance(p2.get("servers"), dict) else None) or {}).values():
-                if isinstance(sv, dict) and isinstance(sv.get("url"), str):
-                    sv["url"] = plex_https(sv["url"])
-            o = saved.get("optimizer") if isinstance(saved, dict) and isinstance(saved.get("optimizer"), dict) else None
-            if o is not None:  # (converting is the Convert to MKV tool's now: no hold, and no per-library switch)
-                o.pop("convert_hold_days", None)
-                for choice in (o.get("libraries") or {}).values():
-                    if isinstance(choice, dict):
-                        choice.pop("convert", None)
-                kinds = o.pop("convert_types", None)
-                if isinstance(kinds, dict) and kinds and isinstance(saved.get("tools", {}), dict):  # (the kinds chosen once for every library: the tool's "*" options now)
-                    saved.setdefault("tools", {}).setdefault("convert", {}).setdefault("*", {k: bool(v) for k, v in kinds.items()})
-            sy = saved.get("sync") if isinstance(saved, dict) and isinstance(saved.get("sync"), dict) else None
-            if sy is not None and isinstance(saved.get("tools", {}), dict) and any(k in sy for k in ("source", "what", "libraries")):
-                # (Library Sync is the Sync Libraries tool now: whose edits win and what's brought in line are its options — for
-                # every library, and none for a library left out; a review before applying, and comparing on a timer, are gone)
-                mine = saved.setdefault("tools", {}).setdefault("sync", {})
-                every = {}
-                if sy.get("source") in ("this", "mirror"):
-                    every["source"] = sy["source"]
-                what = sy.get("what") if isinstance(sy.get("what"), dict) else {}
-                for k, v in what.items():
-                    for opt in (("scan", "grouping") if k == "grouping" else (k,)):
-                        if opt in ("scan", "grouping", "matches", "edits", "art", "collections", "editions"):
-                            every[opt] = bool(v)
-                if every:
-                    mine.setdefault("*", every)
-                for lib, on in (sy.get("libraries") or {}).items() if isinstance(sy.get("libraries"), dict) else ():
-                    if on is False:
-                        mine.setdefault(str(lib), dict.fromkeys(("scan", "grouping", "matches", "edits", "art", "collections", "editions"), False))
-            if sy is not None:
-                for k in ("source", "mode", "what", "compare_hours", "ask_over", "approved", "libraries"):
-                    sy.pop(k, None)
-            th = saved.get("themes") if isinstance(saved, dict) and isinstance(saved.get("themes"), dict) else None
-            if th is not None and "selected" in th:  # (a theme was one look before: now each holds its light and dark one)
-                from .themes import ThemeError, validate
-                custom, modes = {}, {}
-                for tid, t in (th.get("custom") or {}).items() if isinstance(th.get("custom"), dict) else ():
-                    if isinstance(t, dict) and "colors" in t and t.get("mode") in ("light", "dark"):
-                        old = dict(t, based_on=str(t.get("based_on") or "").rsplit("-", 1)[0], **{t["mode"]: {"colors": t["colors"]}})
-                        try:
-                            custom[tid], modes[tid] = validate(old), t["mode"]
-                        except ThemeError:
-                            pass
-                pick = str(th.get("auto_light") if th.get("selected") == "auto" else th.get("selected") or "")
-                saved["themes"] = {"theme": pick if pick in custom else pick.rsplit("-", 1)[0], "custom": custom,
-                                   "mode": "auto" if th.get("selected") == "auto" else modes.get(pick, pick.rsplit("-", 1)[-1])}
             return _merge(DEFAULTS, saved)
         except FileNotFoundError:
             return copy.deepcopy(DEFAULTS)
