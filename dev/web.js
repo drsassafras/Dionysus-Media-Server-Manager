@@ -60,7 +60,8 @@ function presetEnv() {
 async function buildCss(src, text, minify) {
   const postcss = need("postcss");
   const plugins = [presetEnv(), need("autoprefixer")({ overrideBrowserslist: TARGETS })];
-  if (minify) plugins.push(need("cssnano")({ preset: "default" }));
+  // (no options: its default preset, which cssnano 10 only takes as an imported preset and 9 by name, runs in both)
+  if (minify) plugins.push(need("cssnano")());
   const result = await postcss(plugins).process(text, { from: src, map: false });
   const warnings = result.warnings();
   if (warnings.length) return { warnings: warnings.map((w) => `${rel(src)}:${w.line || "?"}: ${w.text} (${w.plugin})`) };

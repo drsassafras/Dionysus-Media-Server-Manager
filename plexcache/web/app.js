@@ -5843,7 +5843,11 @@ PCI18N.ready.then(function () {
     const now = el && sameAs(el);
     if (now) window.scrollBy(0, now.getBoundingClientRect().top - was);
   }
-  function render() {
+  // the page's own refresh (load), when it can't keep the button clicked a moment ago where it was: what changed above it
+  // is more than the page can scroll back by (its top, or its end, in the way), so the redraw waits — the page as it was,
+  // until the next refresh after HOLD_BACK, or one that can keep the button still. A click's own redraw always goes ahead.
+  const HOLD_BACK = 3000;  // ms after a click
+  function render(refresh) {
     if (!ST) return;
     document.querySelectorAll(".nav").forEach(function (a) {
       const on = a.dataset.page === page || (a.dataset.page === "tools" && !!TOOL_PAGES[page]);
@@ -5898,6 +5902,7 @@ PCI18N.ready.then(function () {
     }
     applyTheme();
     const held = middle();
+    const y = window.scrollY, keep = refresh && held && held.clicked && Date.now() - CLICKED_AT < HOLD_BACK ? Array.prototype.slice.call(main.childNodes) : null;
     setHtml(main, PAGES[page]());
     fitBars();
     fitPosters();
@@ -5907,6 +5912,13 @@ PCI18N.ready.then(function () {
     if (window.PCDECOR) window.PCDECOR.paint(main);  // the theme's decorations (decor.js): vines round the cards, film under the title
     const again = held && held.again();
     if (again) window.scrollBy(0, again.getBoundingClientRect().top - held.at);
+    if (keep && again && Math.abs(again.getBoundingClientRect().top - held.at) > 1) {  // (couldn't be kept still: as it was, for now)
+      main.replaceChildren.apply(main, keep);
+      window.scrollTo(window.scrollX, y);
+      reattachInfo();
+      if (window.PCDECOR) window.PCDECOR.paint(main);
+      return;
+    }
     if (CLICKED && !main.contains(CLICKED) && document.body.contains(main)) CLICKED = held && held.clicked ? again : sameAs(CLICKED);  // (the button clicked, as it's drawn now)
   }
   // Library Health's legend stays at the top of the window, and the table's column names just under it
@@ -5979,7 +5991,7 @@ PCI18N.ready.then(function () {
       ST = st;
       retriesChanged(st);
       if (!Object.keys(pending).length) S = st.settings;
-      if (!editing() && !selecting() && !interacting()) render();
+      if (!editing() && !selecting() && !interacting()) render(true);
       lookIfDue();
     }).catch(function () {
       if (!ST) setHtml(main, '<p class="muted">' + H("Can’t reach the Dionysus service. Retrying…") + "</p>");

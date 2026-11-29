@@ -24088,6 +24088,10 @@ class MigratingEdgeTests2(unittest.TestCase):
             lk.settled = False
             app.peerlinks.started -= pl.SETTLE + 1                                        # or long enough since the start
             self.assertFalse(lk.settling())
+            from types import SimpleNamespace
+            app.peerlinks.started += pl.SETTLE + 1                                        # just started again, and the wall clock set back
+            with mock.patch.object(pl, "time", SimpleNamespace(time=lambda: 0.0, monotonic=lambda: app.peerlinks.started + pl.SETTLE + 1)):
+                self.assertFalse(lk.settling())                                           # (by an hour or a day: what counts is how long it ran)
 
     def test_mirror_view_files_and_copy_end(self):
         from plexcache import migrating

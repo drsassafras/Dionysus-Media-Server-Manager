@@ -264,7 +264,9 @@ class PeerLinks:
         """The links to the other Dionysus at each mirror's site: this side's key and what's been paired, as saved."""
         self.app = app
         self.lock = threading.Lock()
-        self.started = time.time()  # when this process started looking: PeerLink.settling
+        # when this process started looking: PeerLink.settling. Monotonic, as an interval is: the wall clock can be set back
+        # (a VM or container catching up with its host), and a link would then be "just started" again
+        self.started = time.monotonic()
         keys = app._load_json("peer-key.json") or {}
         self.private = int(keys["private"], 16) if isinstance(keys.get("private"), str) and valid_public(keys.get("public")) else 0
         if not self.private:
@@ -814,7 +816,7 @@ class PeerLink:
         """Whether what this link knows is still being worked out, just after a start: a Dionysus is looked for at the
         mirror's site and the first look (tick) hasn't finished — for at most SETTLE seconds after the start. The pages say
         they're connecting meanwhile, rather than concluding from what isn't known yet."""
-        return self.wanted() and not self.settled and time.time() - self.links.started < SETTLE
+        return self.wanted() and not self.settled and time.monotonic() - self.links.started < SETTLE
 
     def save(self) -> None:
         """Every link's pairing saved."""
