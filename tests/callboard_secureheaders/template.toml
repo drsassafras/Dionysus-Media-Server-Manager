@@ -4,7 +4,7 @@
 #     [templates.secureheaders.checks]   <check> = "why that check doesn't apply here"
 
 title = "Secure headers"
-version = 2
+version = 3
 about = "What every response of every server sends, built by one library and held to one standard: the strictest Content-Security-Policy a browser takes (nothing inline, Trusted Types), other sites kept apart, every browser feature off."
 folder = "tests/callboard_secureheaders"         # (where the copy goes in a project; the app's own copy is checked against it: runtime_copy)
 files = ["secureheaders.py", "secureheaders.go", "test_secureheaders.py", "secureheaders_test.go", "cases.json", "template.toml"]
@@ -22,3 +22,10 @@ runtime_copy = "The app's own copy of the library (what it runs) is this copy, f
 only_source = "No code of the app's names a security header itself: each is the library's to send, so none is set a second way."
 every_server = "Every file of the app's that answers a request sends the library's headers."
 allowances_explained = "Everything the server's headers let in is declared (\"allow\"), each with why: a source, a Trusted Types policy, a browser feature."
+
+# As callboard's Web Security groups them (see the page checks' template.toml: the same table, the same settings).
+[levels]
+runtime_copy = ["library", 1]
+only_source = ["library", 1]
+every_server = ["library", 1]
+allowances_explained = ["let_in", 2]

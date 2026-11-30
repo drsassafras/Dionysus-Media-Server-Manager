@@ -58,7 +58,35 @@ def _opt_outs() -> tuple[str | None, dict]:
         return None, {}
     reason = got.get("opt_out") if isinstance(got, dict) else None
     said = got.get("checks") if isinstance(got, dict) else None
-    return reason, said if isinstance(said, dict) else {}
+    return reason, _above_level(said if isinstance(said, dict) else {})
+
+
+def _above_level(said: dict) -> dict:
+    """``said`` with the checks above the project's level left out too. callboard's Web Security groups the checks
+    about security into settings, each asked up to a level (template.toml's [levels]: the setting a check belongs to
+    and the level it's asked from); a project asks every level unless its callboard.toml sets one lower, with why
+    ([websecurity] <setting> = "<level>", <setting>_why = "<why>"). A check above that level is left out with that
+    reason (none given: "", said as a check left out with no reason)."""
+    try:
+        with open(os.path.join(HERE, "template.toml"), "rb") as fh:
+            levels = tomllib.load(fh).get("levels") or {}
+        with open(os.path.join(ROOT, "callboard.toml"), "rb") as fh:
+            asked = tomllib.load(fh).get("websecurity") or {}
+    except (OSError, tomllib.TOMLDecodeError):
+        return said
+    if not isinstance(asked, dict) or not isinstance(levels, dict):
+        return said
+    out = dict(said)
+    for check, place in levels.items():
+        try:
+            setting, level = place
+            at = int(asked[setting])
+        except (KeyError, TypeError, ValueError):
+            continue   # (no level set for its setting: every level asked)
+        if level > at and check not in out:
+            why = asked.get(f"{setting}_why")
+            out[check] = why if isinstance(why, str) else ""
+    return out
 
 
 def _plan(test: unittest.TestCase) -> dict:

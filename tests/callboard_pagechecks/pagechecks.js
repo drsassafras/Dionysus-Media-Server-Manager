@@ -78,8 +78,12 @@ async function startServer(name, spec, root) {
 // other checks use the page (the page, each file it loads, each answer it asks for, and an address that isn't there):
 //
 //   headers_basic       nosniff, no-referrer, never framed, same-origin only, never a shared cache
-//   csp_strict          a Content-Security-Policy that starts from default-src 'none' and names only 'self', nonces
-//                       and hashes: nothing unsafe (no inline styles or scripts, no eval), no wildcard, scheme or host
+//   csp_basic           one Content-Security-Policy, with no eval and no wildcard: the least a policy is
+//   csp_no_inline       its sources are only 'self', nonces and hashes (data: for images and fonts): nothing inline, no
+//                       scheme, no other host
+//   csp_strict          it starts from default-src 'none', with base-uri and frame-ancestors 'none', form-action
+//                       'none' or 'self', and no directive but those that fetch: the three together are the standard's
+//                       policy, each a step stricter (callboard's Web Security: the Content policy's levels)
 //   trusted_types       the policy asks for Trusted Types, and names the policies a script may make (or none)
 //   isolation           Cross-Origin-Opener-Policy same-origin, Cross-Origin-Embedder-Policy require-corp
 //   permissions_policy  every browser feature off, but for the page itself
@@ -113,7 +117,9 @@ const PROBE_SAYS = {
   info_paragraphs: "has an info bubble that doesn't say each part in a paragraph of its own, led by its label and a colon",
   revert_buttons: "has no revert button", no_default_words: "says its default in its own words",
   headers_basic: "was sent, where every response says nosniff, no-referrer, never framed, same-origin only and never a shared cache",
-  csp_strict: "was sent, where every response's policy starts from default-src 'none' and names only 'self', nonces and hashes",
+  csp_basic: "was sent, where every response has one Content-Security-Policy, with no eval and no wildcard",
+  csp_no_inline: "was sent, where every response's policy names only 'self', nonces and hashes: nothing inline, no scheme, no other host",
+  csp_strict: "was sent, where every response's policy starts from default-src 'none' (base-uri and frame-ancestors too) and has no directive but those that fetch",
   trusted_types: "was sent, where every response's policy asks for Trusted Types and names the policies a script may make",
   isolation: "was sent, where every response says Cross-Origin-Opener-Policy same-origin and Cross-Origin-Embedder-Policy require-corp",
   permissions_policy: "was sent, where every response turns every browser feature off, but for the page itself",
@@ -129,7 +135,7 @@ const DECLARED_CHECKS = ["nothing_undeclared", "nothing_spare"];
 const REQUEST_CHECKS = ["cookies_guarded", "foreign_refused", "types_said"];
 const TOGETHER = "the pages together";   // (what's found of every page at once is said of this)
 // (what the server sends, heard on every copy of the page the other checks draw: no check of their own to run)
-const SENT_CHECKS = ["headers_basic", "csp_strict", "trusted_types", "isolation", "permissions_policy"];
+const SENT_CHECKS = ["headers_basic", "csp_basic", "csp_no_inline", "csp_strict", "trusted_types", "isolation", "permissions_policy"];
 
 // The secure-headers standard (MyStandards' templates/secureheaders: secureheaders.py's problems, the same checks by the
 // same names), on one response's headers as sent ([{name, value}]): each thing wrong as [check, what]
@@ -151,9 +157,9 @@ function headerProblems(sent) {
   plain("headers_basic", "Cache-Control", (have) => have.split(/[,\s]+/).some((w) => ["no-store", "no-cache", "private"].includes(w)));
   for (const [name, want] of ISOLATION) plain("isolation", name, (have) => have === want);
   const policies = got.get("content-security-policy");
-  if (!policies) out.push(["csp_strict", "no Content-Security-Policy"], ["trusted_types", "no Content-Security-Policy"]);
+  if (!policies) out.push(["csp_basic", "no Content-Security-Policy"], ["trusted_types", "no Content-Security-Policy"]);
   else {
-    if (policies.length > 1) out.push(["csp_strict", "a second Content-Security-Policy"]);
+    if (policies.length > 1) out.push(["csp_basic", "a second Content-Security-Policy"]);
     const d = new Map();
     for (const part of policies[0].split(";")) { const w = part.trim().split(/\s+/).filter(Boolean); if (w.length && !d.has(w[0].toLowerCase())) d.set(w[0].toLowerCase(), w.slice(1)); }
     const is = (name, want) => d.has(name) && d.get(name).length === 1 && d.get(name)[0] === want;
@@ -166,7 +172,9 @@ function headerProblems(sent) {
     for (const [name, sources] of d) {
       if (["default-src", "base-uri", "frame-ancestors", "form-action", "require-trusted-types-for", "trusted-types"].includes(name) || is(name, "'none'")) continue;
       if (!FETCH.includes(name)) { out.push(["csp_strict", `a Content-Security-Policy with ${said(name)}`]); continue; }
-      for (const t of sources) if (!source(name, t)) out.push(["csp_strict", `a Content-Security-Policy with ${name} ${t}`]);
+      // (a source that isn't the standard's: eval or a wildcard the least policy has none of — csp_basic; anything else
+      // inline, a scheme, another host — csp_no_inline)
+      for (const t of sources) if (!source(name, t)) out.push([/^'(wasm-)?unsafe-eval'$/.test(t) || t.includes("*") ? "csp_basic" : "csp_no_inline", `a Content-Security-Policy with ${name} ${t}`]);
     }
     if (!is("require-trusted-types-for", "'script'")) out.push(["trusted_types", "a Content-Security-Policy with no require-trusted-types-for 'script'"]);
     const names = d.get("trusted-types") || [];

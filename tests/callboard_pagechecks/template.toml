@@ -4,7 +4,7 @@
 #     [templates.pagechecks.checks]   <check> = "why that check doesn't apply here"
 
 title = "Page checks"
-version = 8
+version = 9
 about = "How each page behaves for the person using it, drawn in Chromium by Playwright."
 folder = "tests/callboard_pagechecks"           # (where the copy goes in a project)
 files = ["pagechecks.js", "test_pagechecks.py", "template.toml"]
@@ -31,7 +31,9 @@ info_paragraphs = "An info button's bubble says each of its parts in a paragraph
 revert_buttons = "Each setting has a button that puts it back (revert, reset, ↺)."
 no_default_words = "A setting's own words don't say what its default is: its revert button does."
 headers_basic = "Every response of the page's server says nosniff, no-referrer, never framed, same-origin only and never a shared cache (the secure-headers standard)."
-csp_strict = "Every response's Content-Security-Policy starts from default-src 'none' and names only the server's own files, nonces and hashes: nothing inline, no eval, no wildcard, scheme or other host."
+csp_basic = "Every response has one Content-Security-Policy, with no eval and no wildcard in it."
+csp_no_inline = "Every response's Content-Security-Policy names only the server's own files, nonces and hashes: nothing inline, no scheme, no other host."
+csp_strict = "Every response's Content-Security-Policy starts from default-src 'none' (base-uri and frame-ancestors too, form-action 'none' or 'self'), with no directive but those that fetch."
 trusted_types = "Every response's Content-Security-Policy asks for Trusted Types, and names the policies a script may make (or none)."
 isolation = "Every response says Cross-Origin-Opener-Policy same-origin and Cross-Origin-Embedder-Policy require-corp."
 permissions_policy = "Every response turns every browser feature off (Permissions-Policy), but for the page itself."
@@ -41,3 +43,22 @@ nothing_spare = "Nothing declared in tests/secureheaders.json goes unused: some 
 cookies_guarded = "Every cookie the server sets is HttpOnly and SameSite=Strict or Lax."
 foreign_refused = "Each request of a page's that changes something, sent again as another site's page would send it, is refused."
 types_said = "Every answer says what it is (Content-Type), and JSON is never sent as a page."
+
+# The checks that are about security, as callboard's Web Security groups them: the setting each belongs to, and the
+# level of that setting it's asked from. A project asks every level unless its callboard.toml sets one lower, with why:
+#     [websecurity]   <setting> = "<level>"   <setting>_why = "<why it isn't at the top>"
+# A check above the project's level is left out, with that reason, as one named in [templates.pagechecks.checks] is.
+[levels]
+headers_basic = ["headers", 1]
+types_said = ["headers", 1]
+isolation = ["headers", 2]
+permissions_policy = ["headers", 3]
+csp_basic = ["content_policy", 1]
+nothing_blocked = ["content_policy", 1]
+csp_no_inline = ["content_policy", 2]
+csp_strict = ["content_policy", 3]
+trusted_types = ["content_policy", 3]
+nothing_undeclared = ["let_in", 1]
+nothing_spare = ["let_in", 3]
+cookies_guarded = ["requests", 1]
+foreign_refused = ["requests", 2]

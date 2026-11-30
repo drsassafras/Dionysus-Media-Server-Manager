@@ -1,5 +1,5 @@
 {
- "about": "The style guide: every look the app may wear, each approved by the maintainer from a sample (dev/style.py; StyleGuideTests). Written by dev/style.py approve only: never edit it by hand.",
+ "about": "The style guide: every look the app may wear, each approved by the maintainer from a sample (callboard/style.py; StyleGuideTests). Written by callboard/style.py approve only: never edit it by hand.",
  "format": 1,
  "approvals": [
   {
@@ -648,15 +648,21 @@
    "sample": "a34af509f7473d4543ae7b073c36068f11fc15caf96b9cff826789855b7387ba",
    "looks": 2,
    "on": "review page"
+  },
+  {
+   "date": "2026-11-30",
+   "sample": "b18eed9975260273c241497c36986208e4008310bf7bb1a3fcd8c3761536556d",
+   "looks": 1,
+   "on": "review page"
   }
  ],
- "seal": "685b8eef44700c368661bb29df18c23582684c03569ddfc8cd8d3c854e2c42db",
+ "seal": "608025178168eb73d94e030f8a47cba501c178a14bd6fb4bde33db57a579025d",
  "files": {
-  "plexcache/themes.py": "d621e631091c29da3df6ae017b2a817813512766",
+  "plexcache/themes.py": "1cf8d0bc108d390a36d954f7649d0ffaf423a3b3",
   "plexcache/web/app.css": "461d13df9246466a8df7cffa03ce639a425b75fa",
-  "plexcache/web/app.js": "d00c10bdfc6f7c5bde97e285b2aa7f56e89af28e",
+  "plexcache/web/app.js": "01530d181037b7d356a39f95a725e2882527d12f",
   "plexcache/web/apple-touch-icon.png": "5c81853ad26b960043b08ce08002ba01fc43e8c1",
-  "plexcache/web/decor.js": "e5255a933fdcc1c923f20d763e91802217f6cc90",
+  "plexcache/web/decor.js": "2d8729fac144996038435c741fca2b39a5f2fa30",
   "plexcache/web/favicon.ico": "e42931ec410a8ef8cc1a2499eae89962913f4b2c",
   "plexcache/web/fonts/cinzel-latin-ext.woff2": "3cfa50b430ef22ec529317ff0cfc63c633d45f44",
   "plexcache/web/fonts/cinzel-latin.woff2": "a54fd00bf0e964d4d13688d8e8907cf04350e214",
@@ -668,7 +674,7 @@
   "plexcache/web/fonts/sourcesans3-italic-latin.woff2": "7c4bc85b493cd84381dd1c95e655a673fdb6147b",
   "plexcache/web/fonts/sourcesans3-latin-ext.woff2": "7f78ca99b433c5e3ef9a72779397c30efa5c3169",
   "plexcache/web/fonts/sourcesans3-latin.woff2": "2622b1332b25c5a6f41264d563c43498b19c1c0d",
-  "plexcache/web/i18n.js": "101f7caf42e2bad86535482fe30be674fd869756",
+  "plexcache/web/i18n.js": "16227554c971c795c1f0a32bd8cf8a9fabb6e684",
   "plexcache/web/icon-192.png": "ade999d83e58ae40d7775f1793bada1c04ec2135",
   "plexcache/web/icon-512.png": "716dc6055c488fa3c03792f8d0a8d174f3627381",
   "plexcache/web/icon-maskable-512.png": "b2830ebae60c2f8dc2471cbd5ad5b2e6d194145b",
@@ -1587,7 +1593,7 @@
   "mark decor.js draws | phone, decorations on: body > div.shell > div.main[1] | filmline at 1": "70b52ed50faa6ae6483b6418beac9a0aee16644295ff95fbcd3cc00835287265",
   "mark decor.js draws | phone, decorations on: body > div.shell | seamvine across at 2": "33ac47dcae4c1baec130a90686b2b9e96da249555e7864e6f1118e506ba7ffb3",
   "mark themes.py css": "def css(themes_settings: dict | None) -> str: out = [\"/* Dionysus themes (plexcache/themes.py): the page shows the one named by <html data-theme data-mode> */\"] for t in everything((themes_settings or {}).get(\"custom\")): for mode in (\"light\", \"dark\"): props = [f\"--{k}:{v}\" for k, v in t[mode][\"colors\"].items()] props += [f\"--sans:{_FONT_STACK[t['fonts']['text']]}\", f\"--head:{_FONT_STACK[t['fonts']['headings']]}\", f\"--spots-a:{t['decor']['spots'] / 100:g}\", f\"color-scheme:{mode}\"] out.append(f':root[data-theme=\"{t[\"id\"]}\"][data-mode=\"{mode}\"]{{{\";\".join(props)}}}') return \"\\n\".join(out) + \"\\n\"",
-  "mark themes.py script": "def script(themes_settings: dict | None) -> str: v = \"?v=__BUILD__\" info = {t[\"id\"]: t[\"decor\"] for t in everything((themes_settings or {}).get(\"custom\"))} return (\"(function(){let INFO=\" + json.dumps(info, separators=(\",\", \":\")) + \",SEL=\" + json.dumps(resolve(themes_settings), separators=(\",\", \":\")) + \";\\n\" \"const d=document.documentElement,mq=window.matchMedia?window.matchMedia(\\\"(prefers-color-scheme: dark)\\\"):null;\\n\" \"const ME=document.currentScript,NONCE=ME&&ME.nonce||\\\"\\\",ASSETS=\" + json.dumps(ASSETS, separators=(\",\", \":\")) + \",GOT={};\\n\" \"function need(x){Object.keys(ASSETS).forEach(function(f){if(GOT[f]||!ASSETS[f].some(function(k){return x[k];}))return;GOT[f]=true;\\n\" \"const s=document.createElement(\\\"script\\\");s.src=\\\"/static/\\\"+f+\" + json.dumps(v) + \";if(NONCE)s.nonce=NONCE;(document.head||d).appendChild(s);});}\\n\" \"function own(){try{const o=JSON.parse(localStorage.getItem(\\\"pc-theme\\\")||\\\"null\\\");return o&&typeof o===\\\"object\\\"?o:null;}catch{return null;}}\\n\" \"function apply(){const o=own()||{};let id=INFO[o.theme]?o.theme:SEL.theme,m=o.mode||SEL.mode;if(!INFO[id])id=\\\"\" + DEFAULT + \"\\\";\\n\" \"if(m===\\\"auto\\\")m=mq&&mq.matches?\\\"dark\\\":\\\"light\\\";if(m!==\\\"dark\\\")m=\\\"light\\\";const x=INFO[id];\\n\" \"d.setAttribute(\\\"data-theme\\\",id);d.setAttribute(\\\"data-mode\\\",m);d.setAttribute(\\\"data-vines\\\",x.vines?\\\"on\\\":\\\"off\\\");d.setAttribute(\\\"data-film\\\",x.film?\\\"on\\\":\\\"off\\\");d.setAttribute(\\\"data-spots\\\",x.spots?\\\"on\\\":\\\"off\\\");d.setAttribute(\\\"data-grapes\\\",x.grapes?\\\"on\\\":\\\"off\\\");\\n\" \"need(x);if(window.PCDECOR)window.PCDECOR.themed();}\\n\" \"apply();if(mq){if(mq.addEventListener)mq.addEventListener(\\\"change\\\",apply);else if(mq.addListener)mq.addListener(apply);}\\n\" \"window.PCTHEME={apply:apply,use:function(sel,info){if(info)INFO=info;SEL=sel;apply();},own:own,\\n\" \"setOwn:function(o){try{if(o)localStorage.setItem(\\\"pc-theme\\\",JSON.stringify(o));else localStorage.removeItem(\\\"pc-theme\\\");}catch{/* storage unavailable */}apply();}};})();\\n\")",
+  "mark themes.py script": "def script(themes_settings: dict | None) -> str: v = \"?v=__BUILD__\" info = {t[\"id\"]: t[\"decor\"] for t in everything((themes_settings or {}).get(\"custom\"))} return (\"(function(){let INFO=\" + json.dumps(info, separators=(\",\", \":\")) + \",SEL=\" + json.dumps(resolve(themes_settings), separators=(\",\", \":\")) + \";\\n\" \"const d=document.documentElement,mq=window.matchMedia?window.matchMedia(\\\"(prefers-color-scheme: dark)\\\"):null;\\n\" \"const ME=document.currentScript,NONCE=ME&&ME.nonce||\\\"\\\",ASSETS=\" + json.dumps(ASSETS, separators=(\",\", \":\")) + \",GOT={};\\n\" \"let TT=null;function SRC(u){if(!TT&&window.trustedTypes&&window.trustedTypes.createPolicy)TT=window.trustedTypes.createPolicy(\\\"dionysus-theme\\\",{createScriptURL:function(x){if(!/^\\\\/static\\\\/\\\\w[\\\\w.-]*\\\\.js(\\\\?v=[\\\\w.+-]*)?$/.test(x))throw new TypeError(\\\"not one of the app's files\\\");return x;}});return TT?TT.createScriptURL(u):u;}\\n\" \"function need(x){Object.keys(ASSETS).forEach(function(f){if(GOT[f]||!ASSETS[f].some(function(k){return x[k];}))return;GOT[f]=true;\\n\" \"const s=document.createElement(\\\"script\\\");s.src=SRC(\\\"/static/\\\"+f+\" + json.dumps(v) + \");if(NONCE)s.nonce=NONCE;(document.head||d).appendChild(s);});}\\n\" \"function own(){try{const o=JSON.parse(localStorage.getItem(\\\"pc-theme\\\")||\\\"null\\\");return o&&typeof o===\\\"object\\\"?o:null;}catch{return null;}}\\n\" \"function apply(){const o=own()||{};let id=INFO[o.theme]?o.theme:SEL.theme,m=o.mode||SEL.mode;if(!INFO[id])id=\\\"\" + DEFAULT + \"\\\";\\n\" \"if(m===\\\"auto\\\")m=mq&&mq.matches?\\\"dark\\\":\\\"light\\\";if(m!==\\\"dark\\\")m=\\\"light\\\";const x=INFO[id];\\n\" \"d.setAttribute(\\\"data-theme\\\",id);d.setAttribute(\\\"data-mode\\\",m);d.setAttribute(\\\"data-vines\\\",x.vines?\\\"on\\\":\\\"off\\\");d.setAttribute(\\\"data-film\\\",x.film?\\\"on\\\":\\\"off\\\");d.setAttribute(\\\"data-spots\\\",x.spots?\\\"on\\\":\\\"off\\\");d.setAttribute(\\\"data-grapes\\\",x.grapes?\\\"on\\\":\\\"off\\\");\\n\" \"need(x);if(window.PCDECOR)window.PCDECOR.themed();}\\n\" \"apply();if(mq){if(mq.addEventListener)mq.addEventListener(\\\"change\\\",apply);else if(mq.addListener)mq.addListener(apply);}\\n\" \"window.PCTHEME={apply:apply,use:function(sel,info){if(info)INFO=info;SEL=sel;apply();},own:own,\\n\" \"setOwn:function(o){try{if(o)localStorage.setItem(\\\"pc-theme\\\",JSON.stringify(o));else localStorage.removeItem(\\\"pc-theme\\\");}catch{/* storage unavailable */}apply();}};})();\\n\")",
   "scripted --lstick": "",
   "scripted left": "",
   "scripted minHeight": "",

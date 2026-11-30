@@ -5551,7 +5551,7 @@ class DevToolsUITests(unittest.TestCase):
                 _assert_not_in_page(self, "b.before.ended", page_text)
                 _assert_in_page(self, "failedOutput());", page_text)
                 _assert_in_page(self, 'filter(b => (b.shown || b.state) === "fail")', page_text)
-                _assert_in_page(self, 'api("/api/log?id=" + encodeURIComponent(b.id))', page_text)
+                _assert_in_page(self, 'ask(LOGS, b.id, "/api/output?id=" + encodeURIComponent(b.id), "hub")', page_text)
                 _assert_in_page(self, "navigator.clipboard.writeText(text)", page_text)
                 self.assertEqual(ask("GET", "/static/app.css")[0], 200)
                 self.assertEqual(box["headers"]["Content-Type"], "text/css; charset=utf-8")
@@ -5571,9 +5571,9 @@ class DevToolsUITests(unittest.TestCase):
                 self.assertFalse(os.path.exists(os.path.join(record, "wanted")))
                 status, body = ask("GET", "/api/detail?id=build")
                 self.assertEqual(json.loads(body)["detail"]["findings"][0]["text"], "SC2086")
-                status, body = ask("GET", "/api/log?id=build")
+                status, body = ask("GET", "/api/output?id=build")
                 self.assertEqual(json.loads(body)["text"], "2 findings\n")
-                self.assertEqual(ask("GET", "/api/log?id=nope")[0], 400)
+                self.assertEqual(ask("GET", "/api/output?id=nope")[0], 400)
                 # the buttons: callboard run, with the last full run's mode; one at a time
                 open(hold, "w").close()
                 status, body = ask("POST", "/api/rerun", {"id": "build"})
@@ -5648,7 +5648,7 @@ class DevToolsUITests(unittest.TestCase):
         _assert_in_page(self, "catch (e) { e.gone = true; throw e; }", page)
         _assert_in_page(self, "if (VIEW.run !== SHOWN) { SHOWN = VIEW.run; LOGS = {}; DETAILS = {}; }", page)
         _assert_in_page(self, "if (kept[id] && kept[id].gone) delete kept[id];", page)
-        self.assertEqual(page.count("gone: !!err.gone"), 3)
+        self.assertEqual(page.count("gone: !!err.gone"), 1)   # (every read of a block's output or detail goes by ask: said in one place)
 
     def test_the_config_tabs_and_the_gates_page(self):
         """callboard.toml in the UI (dev/devui.py): the Integrations page and the Config tabs read the file as dev/policy.py
