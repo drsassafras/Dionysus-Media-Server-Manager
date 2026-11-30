@@ -68,6 +68,14 @@
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
   }
+
+  // Every bit of HTML a script of the app's hands the page goes through this one Trusted Types policy: the page's
+  // Content-Security-Policy names it and lets a string in no other way (plexcache/server.py SOURCES), so the places that
+  // do are found by one name: here (apply, picker) and app.js's setHtml (PCI18N.html). A browser without Trusted Types
+  // takes the string as it is.
+  const policy = window.trustedTypes && window.trustedTypes.createPolicy
+    ? window.trustedTypes.createPolicy("dionysus", { createHTML: function (s) { return s; } }) : null;
+  function trusted(s) { return policy ? policy.createHTML(s) : s; }
   function num(v) {
     try { return v.toLocaleString(locale, { maximumFractionDigits: 2 }); } catch { return String(v); }
   }
@@ -129,7 +137,7 @@
   // data-i18n-title / -label / -placeholder for attributes.
   function apply(root) {
     root.querySelectorAll("[data-i18n]").forEach(function (el) { el.textContent = T(el.textContent.trim().replace(/\s+/g, " ")); });
-    root.querySelectorAll("[data-i18n-html]").forEach(function (el) { el.innerHTML = T(el.innerHTML.trim().replace(/\s+/g, " ")); });
+    root.querySelectorAll("[data-i18n-html]").forEach(function (el) { el.innerHTML = trusted(T(el.innerHTML.trim().replace(/\s+/g, " "))); });
     ["title", "aria-label", "placeholder"].forEach(function (a) {
       root.querySelectorAll("[data-i18n-" + a + "]").forEach(function (el) { el.setAttribute(a, T(el.getAttribute(a))); });
     });
@@ -164,7 +172,7 @@
       LANGUAGES.slice(3).map(function (l) { return item(l[0], esc(l[1])); }).join("") +
       '</ul><p class="langnote">' + esc(T("Other languages were translated with AI and may contain mistakes.")) +
       ' <a href="' + REPO + '/issues" target="_blank" rel="noopener">' + esc(T("Suggest a fix")) + "</a></p></div>";
-    wrap.innerHTML = html;
+    wrap.innerHTML = trusted(html);
     const btn = wrap.querySelector(".langbtn"), menu = wrap.querySelector(".langmenu");
     function open(show) {
       menu.hidden = !show;
@@ -198,6 +206,6 @@
 
   window.PCI18N = {
     T: T, H: H, P: P, PH: PH, N: N, msg: msg, esc: esc, lang: lang, locale: locale, choice: choice,
-    ready: ready, picker: picker, match: match, LANGUAGES: LANGUAGES
+    ready: ready, picker: picker, match: match, LANGUAGES: LANGUAGES, html: trusted
   };
 })();

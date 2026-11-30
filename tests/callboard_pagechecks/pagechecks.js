@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Page checks: how each page of the project behaves for the person using it, drawn in Chromium by Playwright.
-// callboard-template: pagechecks 6
+// callboard-template: pagechecks 8
 // This file is a copy of a template (MyStandards' templates/pagechecks/, else callboard's callboard/templates/pagechecks/),
 // kept in step with it: callboard says when the two differ. Say what's this project's in its settings file (the
 // project's tests/pagechecks.json), never here.
@@ -72,6 +72,37 @@ async function startServer(name, spec, root) {
 //                       own words, and a sentence starts with a capital
 //   revert_buttons      each setting has a button that puts it back (revert, reset, ↺)
 //   no_default_words    a setting's own words don't say what its default is: its revert button does
+//
+// And what the page's server sends, held to the secure-headers standard (MyStandards' templates/secureheaders, whose
+// library builds them: the same checks, by the same names), on every response from the page's own server while the
+// other checks use the page (the page, each file it loads, each answer it asks for, and an address that isn't there):
+//
+//   headers_basic       nosniff, no-referrer, never framed, same-origin only, never a shared cache
+//   csp_strict          a Content-Security-Policy that starts from default-src 'none' and names only 'self', nonces
+//                       and hashes: nothing unsafe (no inline styles or scripts, no eval), no wildcard, scheme or host
+//   trusted_types       the policy asks for Trusted Types, and names the policies a script may make (or none)
+//   isolation           Cross-Origin-Opener-Policy same-origin, Cross-Origin-Embedder-Policy require-corp
+//   permissions_policy  every browser feature off, but for the page itself
+//   nothing_blocked     nothing the page does is blocked by its own policy while it's used (an inline style, a script
+//                       handing it HTML outside a Trusted Types policy): what's blocked is something that stopped working
+//
+// What the project says it lets in, held to what its pages use (the project's tests/secureheaders.json, beside
+// pagechecks.json: "allow", each source, Trusted Types policy and browser feature the server's headers let in, with
+// why; a project with none: these two aren't run):
+//
+//   nothing_undeclared  nothing the server's headers let in goes unsaid: each is declared there, with its reason
+//   nothing_spare       nothing declared goes unused: each was used by some page while the checks ran (a file loaded
+//                       from that source, a policy made by that name, a feature a script of the page's calls), or says
+//                       where it's used ("used": a place the checks don't reach). Said once, for the pages together
+//
+// And how the server answers what a page of another site could send (the pages' own requests, heard as above):
+//
+//   cookies_guarded     every cookie the server sets is HttpOnly (no script reads it) and SameSite=Strict or Lax (no
+//                       other site's request carries it)
+//   foreign_refused     each request of the page's that changes something (not a GET), sent again as another site's
+//                       page would send it (its cookies, that site's Origin, Sec-Fetch-Site: cross-site, a form's
+//                       content type, none of the page's own headers), is refused
+//   types_said          every answer says what it is (Content-Type), and JSON is never sent as a page (text/html)
 const PROBE_SAYS = {
   steady_clicks: "moved on the screen when clicked", stays_open: "closed by itself while the page updated",
   survives_reload: "was lost on a reload", keeps_typing: "lost what was typed", search_holds: "was cut off while typing",
@@ -81,8 +112,121 @@ const PROBE_SAYS = {
   info_popovers: "has an info button that doesn't open a browser popover (the popover attribute)",
   info_paragraphs: "has an info bubble that doesn't say each part in a paragraph of its own, led by its label and a colon",
   revert_buttons: "has no revert button", no_default_words: "says its default in its own words",
+  headers_basic: "was sent, where every response says nosniff, no-referrer, never framed, same-origin only and never a shared cache",
+  csp_strict: "was sent, where every response's policy starts from default-src 'none' and names only 'self', nonces and hashes",
+  trusted_types: "was sent, where every response's policy asks for Trusted Types and names the policies a script may make",
+  isolation: "was sent, where every response says Cross-Origin-Opener-Policy same-origin and Cross-Origin-Embedder-Policy require-corp",
+  permissions_policy: "was sent, where every response turns every browser feature off, but for the page itself",
+  nothing_blocked: "was blocked by the page's own Content-Security-Policy while it was used",
+  nothing_undeclared: "is let in by the server's headers and isn't declared with its reason (tests/secureheaders.json's \"allow\")",
+  nothing_spare: "is declared (tests/secureheaders.json's \"allow\") and nothing used it while the pages were checked: take it out, or say where it's used (its \"used\")",
+  cookies_guarded: "is a cookie set without it, where every cookie is HttpOnly and SameSite=Strict or Lax",
+  foreign_refused: "was answered when sent as another site's page would send it, where a request that changes something is refused",
+  types_said: "was sent, where every answer says what it is (Content-Type) and JSON is never sent as a page",
 };
-const PROBE_SEVERITY = { info_buttons: "warning", info_popovers: "warning", revert_buttons: "warning", no_default_words: "warning" };
+// (what the project declares, held to what's sent and used; and how the server answers the pages' own requests)
+const DECLARED_CHECKS = ["nothing_undeclared", "nothing_spare"];
+const REQUEST_CHECKS = ["cookies_guarded", "foreign_refused", "types_said"];
+const TOGETHER = "the pages together";   // (what's found of every page at once is said of this)
+// (what the server sends, heard on every copy of the page the other checks draw: no check of their own to run)
+const SENT_CHECKS = ["headers_basic", "csp_strict", "trusted_types", "isolation", "permissions_policy"];
+
+// The secure-headers standard (MyStandards' templates/secureheaders: secureheaders.py's problems, the same checks by the
+// same names), on one response's headers as sent ([{name, value}]): each thing wrong as [check, what]
+const FEATURES = ["accelerometer", "autoplay", "bluetooth", "camera", "clipboard-read", "clipboard-write", "display-capture",
+  "encrypted-media", "fullscreen", "gamepad", "geolocation", "gyroscope", "hid", "idle-detection", "local-fonts", "magnetometer",
+  "microphone", "midi", "payment", "picture-in-picture", "publickey-credentials-create", "publickey-credentials-get",
+  "screen-wake-lock", "serial", "usb", "web-share", "window-management", "xr-spatial-tracking"];
+const BASIC = [["X-Content-Type-Options", "nosniff"], ["X-Frame-Options", "DENY"], ["Referrer-Policy", "no-referrer"],
+  ["Cross-Origin-Resource-Policy", "same-origin"], ["X-Permitted-Cross-Domain-Policies", "none"], ["Origin-Agent-Cluster", "?1"]];
+const ISOLATION = [["Cross-Origin-Opener-Policy", "same-origin"], ["Cross-Origin-Embedder-Policy", "require-corp"]];
+const FETCH = ["script-src", "style-src", "img-src", "font-src", "connect-src", "media-src", "manifest-src", "worker-src"];
+function headerProblems(sent) {
+  const got = new Map();
+  for (const { name, value } of sent) { const k = name.toLowerCase(); got.set(k, [...(got.get(k) || []), String(value).trim()]); }
+  const one = (name) => (got.has(name.toLowerCase()) ? got.get(name.toLowerCase()).join(", ") : null);
+  const out = [];
+  const plain = (check, name, ok) => { const have = one(name); if (have === null) out.push([check, `no ${name}`]); else if (!ok(have.toLowerCase())) out.push([check, `${name}: ${have}`]); };
+  for (const [name, want] of BASIC) plain("headers_basic", name, (have) => have === want.toLowerCase());
+  plain("headers_basic", "Cache-Control", (have) => have.split(/[,\s]+/).some((w) => ["no-store", "no-cache", "private"].includes(w)));
+  for (const [name, want] of ISOLATION) plain("isolation", name, (have) => have === want);
+  const policies = got.get("content-security-policy");
+  if (!policies) out.push(["csp_strict", "no Content-Security-Policy"], ["trusted_types", "no Content-Security-Policy"]);
+  else {
+    if (policies.length > 1) out.push(["csp_strict", "a second Content-Security-Policy"]);
+    const d = new Map();
+    for (const part of policies[0].split(";")) { const w = part.trim().split(/\s+/).filter(Boolean); if (w.length && !d.has(w[0].toLowerCase())) d.set(w[0].toLowerCase(), w.slice(1)); }
+    const is = (name, want) => d.has(name) && d.get(name).length === 1 && d.get(name)[0] === want;
+    const said = (name) => (d.has(name) ? `${name} ${d.get(name).join(" ")}` : `no ${name}`);
+    const scripted = (name) => name === "script-src" || name === "style-src";
+    const source = (name, t) => t === "'self'" || (scripted(name) && (/^'nonce-[A-Za-z0-9+/_-]{16,}={0,2}'$/.test(t) || /^'sha(256|384|512)-[A-Za-z0-9+/_-]{43,}={0,2}'$/.test(t)))
+      || ((name === "img-src" || name === "font-src") && t === "data:");
+    for (const name of ["default-src", "base-uri", "frame-ancestors"]) if (!is(name, "'none'")) out.push(["csp_strict", `a Content-Security-Policy with ${said(name)}`]);
+    if (!is("form-action", "'none'") && !is("form-action", "'self'")) out.push(["csp_strict", `a Content-Security-Policy with ${said("form-action")}`]);
+    for (const [name, sources] of d) {
+      if (["default-src", "base-uri", "frame-ancestors", "form-action", "require-trusted-types-for", "trusted-types"].includes(name) || is(name, "'none'")) continue;
+      if (!FETCH.includes(name)) { out.push(["csp_strict", `a Content-Security-Policy with ${said(name)}`]); continue; }
+      for (const t of sources) if (!source(name, t)) out.push(["csp_strict", `a Content-Security-Policy with ${name} ${t}`]);
+    }
+    if (!is("require-trusted-types-for", "'script'")) out.push(["trusted_types", "a Content-Security-Policy with no require-trusted-types-for 'script'"]);
+    const names = d.get("trusted-types") || [];
+    if (!names.length) out.push(["trusted_types", "a Content-Security-Policy with no trusted-types"]);
+    else if (!is("trusted-types", "'none'")) for (const t of names) if (!/^[A-Za-z0-9#=_/@.%-]+$/.test(t) || t === "default" || t === "allow-duplicates") out.push(["trusted_types", `a Content-Security-Policy with trusted-types ${t}`]);
+  }
+  const features = one("Permissions-Policy");
+  if (features === null) out.push(["permissions_policy", "no Permissions-Policy"]);
+  else {
+    const f = new Map();
+    for (const part of features.split(",")) { const i = part.indexOf("="); if (i > 0) f.set(part.slice(0, i).trim().toLowerCase(), part.slice(i + 1).trim()); }
+    const lacks = FEATURES.filter((name) => !f.has(name));
+    if (lacks.length) out.push(["permissions_policy", `a Permissions-Policy without ${lacks.slice(0, 3).map((n) => n + "=()").join(", ")}${lacks.length > 3 ? ` and ${lacks.length - 3} more` : ""}`]);
+    for (const [name, value] of f) if (!["()", "(self)", "self"].includes(value)) out.push(["permissions_policy", `a Permissions-Policy with ${name}=${value}`]);
+  }
+  return out;
+}
+// What a response's headers let in, each as "<kind> <what>" ("img data:", "policies app", "features clipboard-write"):
+// the kinds tests/secureheaders.json's "allow" declares them by. A nonce is the response's own, never declared.
+function allowances(sent) {
+  const out = new Set(), get = (name) => sent.filter((h) => h.name.toLowerCase() === name).map((h) => String(h.value));
+  for (const part of (get("content-security-policy")[0] || "").split(";")) {
+    const w = part.trim().split(/\s+/).filter(Boolean);
+    if (!w.length) continue;
+    const name = w[0].toLowerCase();
+    const kind = name === "form-action" ? "form" : name === "trusted-types" ? "policies" : name.endsWith("-src") && name !== "default-src" ? name.slice(0, -4) : null;
+    if (kind) for (const t of w.slice(1)) if (t !== "'none'" && !/^'nonce-/.test(t)) out.add(`${kind} ${t}`);
+  }
+  for (const part of get("permissions-policy").join(",").split(",")) {
+    const i = part.indexOf("=");
+    if (i > 0 && !/^\(\s*\)$/.test(part.slice(i + 1).trim())) out.add(`features ${part.slice(0, i).trim().toLowerCase()}`);
+  }
+  return out;
+}
+// What the project declares it lets in ("allow": {kind: {what: why, or {"why", "used"}}}), as {"<kind> <what>": {why, used}}
+function declaredAllow(allow) {
+  const out = new Map();
+  for (const [kind, said] of Object.entries(allow && typeof allow === "object" ? allow : {})) {
+    for (const [what, v] of Object.entries(said && typeof said === "object" ? said : {})) {
+      const o = v && typeof v === "object" ? v : { why: v };
+      out.set(`${kind} ${what}`, { why: typeof o.why === "string" ? o.why.trim() : "", used: typeof o.used === "string" ? o.used.trim() : "" });
+    }
+  }
+  return out;
+}
+// A browser feature a script of the page's calls, found in the scripts the page loads (a feature isn't used till a
+// person does something: a copy button's click), by what calling it looks like. One with no pattern here can't be seen.
+const FEATURE_USE = {
+  "clipboard-write": /\bclipboard\s*\.\s*write(Text)?\b|execCommand\(\s*["']copy/, "clipboard-read": /\bclipboard\s*\.\s*read(Text)?\b/,
+  geolocation: /\bnavigator\s*\.\s*geolocation\b/, camera: /\bgetUserMedia\b/, microphone: /\bgetUserMedia\b/, "display-capture": /\bgetDisplayMedia\b/,
+  fullscreen: /\brequestFullscreen\b/, "screen-wake-lock": /\bwakeLock\b/, "web-share": /\bnavigator\s*\.\s*share\b/, payment: /\bPaymentRequest\b/,
+  "picture-in-picture": /\brequestPictureInPicture\b/, midi: /\brequestMIDIAccess\b/, usb: /\bnavigator\s*\.\s*usb\b/, serial: /\bnavigator\s*\.\s*serial\b/,
+  hid: /\bnavigator\s*\.\s*hid\b/, bluetooth: /\bnavigator\s*\.\s*bluetooth\b/, "idle-detection": /\bIdleDetector\b/, "local-fonts": /\bqueryLocalFonts\b/,
+  "publickey-credentials-get": /\bcredentials\s*\.\s*get\b/, "publickey-credentials-create": /\bcredentials\s*\.\s*create\b/, gamepad: /\bgetGamepads\b/,
+  autoplay: /\bautoplay\b/, "encrypted-media": /\brequestMediaKeySystemAccess\b/, "window-management": /\bgetScreenDetails\b/, "xr-spatial-tracking": /\bnavigator\s*\.\s*xr\b/,
+  accelerometer: /\bAccelerometer\b|devicemotion/, gyroscope: /\bGyroscope\b|devicemotion/, magnetometer: /\bMagnetometer\b/,
+};
+// (a file's kind as Playwright names it -> the kind its source is declared by)
+const SOURCE_KIND = { script: "script", stylesheet: "style", image: "img", font: "font", fetch: "connect", xhr: "connect", eventsource: "connect", websocket: "connect", media: "media", manifest: "manifest" };
+const PROBE_SEVERITY = { info_buttons: "warning", info_popovers: "warning", revert_buttons: "warning", no_default_words: "warning", nothing_spare: "warning" };
 const MOVED = 4;   // px: more than this is a move a person sees
 
 // In the page: the controls a check works on, each with a fingerprint that finds it again after the page draws it anew
@@ -135,15 +279,171 @@ async function run(plan, opts = {}) {
   const heard = [];
   const say = (probe, what, page) => { const [n, k] = task.getStore() || [0, 0]; heard.push([n, k, heard.length, probe, what, page]); };
   let pages = 0;
+  // What the page's server sends and what its policy blocks, heard on every copy of a page the checks draw: kept by
+  // page (its job), said once the page's checks are done. Only the page's own server's responses: the origin the page
+  // is drawn at (a server of the tests' own that only sends the browser on to it isn't the app's).
+  const declared = opts.declared ? declaredAllow(opts.declared) : null;   // (none: a project that declares nothing, and the two checks of it aren't run)
+  if (!declared) for (const k of DECLARED_CHECKS) want.delete(k);
+  const asks = REQUEST_CHECKS.some((k) => want.has(k)), told = DECLARED_CHECKS.some((k) => want.has(k));
+  const sent = SENT_CHECKS.some((k) => want.has(k)) || asks || told, blocked = want.has("nothing_blocked");
+  const usedByAny = new Set(), security = {};   // (what any page used, for nothing_spare; and what was heard of each page, by its label)
+  const heardOf = new Map();   // job -> what was heard of the page: its responses, what its policy blocked, what it used, what it asked
+  const ears = (job) => { if (!heardOf.has(job)) heardOf.set(job, { responses: [], origins: new Set(), blocked: new Map(), asked: new Set(), used: new Set(), changes: new Map(), foreign: new Map(), scans: [] }); return heardOf.get(job); };
+  const short = (url) => { try { const u = new URL(url); return u.pathname.split("/").pop() || u.pathname; } catch { return String(url); } };
   const fresh = async (job, servers) => {
     const ctx = await browser.newContext({ colorScheme: job.scheme === "dark" ? "dark" : "light", viewport: { width: 1280, height: 900 } });
     if (job.storage) await ctx.addInitScript((o) => { try { for (const [k, v] of Object.entries(o)) localStorage.setItem(k, v); } catch { /* none */ } }, job.storage);
     await ctx.addInitScript(inPage, opts.leave || []);
+    const ear = ears(job);
+    if (blocked) {
+      await ctx.exposeBinding("__cbBlocked", (_, v) => {
+        const what = `${v.directive}: ${v.blocked}${v.sample ? ` "${v.sample}"` : ""}${v.file ? ` (${short(v.file)}${v.line ? ":" + v.line : ""})` : ""}`;
+        ear.blocked.set(what, true);
+      });
+      await ctx.addInitScript(() => {
+        document.addEventListener("securitypolicyviolation", (e) => {
+          try { window.__cbBlocked({ directive: e.effectiveDirective, blocked: e.blockedURI, sample: (e.sample || "").slice(0, 60), file: e.sourceFile || "", line: e.lineNumber || 0 }); } catch { /* the page is going */ }
+        });
+      });
+    }
+    if (told) {   // (a Trusted Types policy made by a script of the page's: used, by its name)
+      await ctx.exposeBinding("__cbUsed", (_, what) => { ear.used.add(String(what)); });
+      await ctx.addInitScript(() => {
+        const tt = window.trustedTypes;
+        if (!tt || !tt.createPolicy) return;
+        const make = tt.createPolicy.bind(tt);
+        tt.createPolicy = function (name, rules) { try { window.__cbUsed("policies " + name); } catch { /* the page is going */ } return make(name, rules); };
+      });
+    }
     const p = await ctx.newPage();
     p.on("dialog", (d) => d.dismiss().catch(() => {}));
+    if (sent) {
+      p.on("response", (res) => {
+        const req = res.request(), type = req.resourceType();
+        // (a script's or a page's own text, kept where a feature's use is looked for in it; JSON sent as a page, by its text)
+        const body = (told && (type === "script" || type === "document")) || (want.has("types_said") && (type === "fetch" || type === "xhr") && /text\/html/i.test(res.headers()["content-type"] || ""))
+          ? res.text().catch(() => "") : Promise.resolve("");
+        ear.responses.push(Promise.all([res.headersArray(), body]).then(([h, text]) => [res.url(), req.method(), h, type, res.status(), text], () => null));
+      });
+      p.on("request", (req) => {
+        const type = req.resourceType(), url = req.url();
+        if (url.startsWith("data:")) { if (SOURCE_KIND[type]) ear.used.add(`${SOURCE_KIND[type]} data:`); return; }
+        if (!want.has("foreign_refused") || ["GET", "HEAD", "OPTIONS"].includes(req.method())) return;
+        try { const u = new URL(url); if (!ear.changes.has(`${req.method()} ${u.pathname}`)) ear.changes.set(`${req.method()} ${u.pathname}`, { method: req.method(), url, data: req.postDataBuffer() }); } catch { /* not an address */ }
+      });
+    }
     await p.goto(job.url || `${servers[job.server].url}${job.path}`);
+    if (sent && /^https?:$/.test(new URL(p.url()).protocol)) {   // (a page that's a file has no server to send anything)
+      const origin = new URL(p.url()).origin;
+      ear.origins.add(origin);
+      if (!ear.asked.has(origin)) {   // (and an address that isn't there, once: what's refused or not found sends them too)
+        ear.asked.add(origin);
+        ear.responses.push(await ctx.request.get(origin + "/pagechecks-nothing-here", { maxRedirects: 0, failOnStatusCode: false }).then((res) => [res.url(), "GET", res.headersArray()], () => null));
+      }
+    }
     await drawn(p);
+    ear.scans.push(p);
     return { ctx, p };
+  };
+  // What a copy of the page shows of what it uses, looked for before it's shut: a picture or a font given as data:, a
+  // form sent to the page's own server, a manifest of its own, a <style> by its hash
+  const scan = async (p, ear) => {
+    if (!told || p.isClosed()) return;
+    const got = await p.evaluate(() => {
+      const used = [], styles = [], own = location.origin;
+      const data = (v) => /url\(\s*["']?data:/i.test(v || "");
+      if (document.querySelector("img[src^='data:'], link[rel~='icon'][href^='data:'], image[href^='data:'], input[type=image][src^='data:']")) used.push("img data:");
+      for (const el of document.querySelectorAll("*")) {
+        const cs = getComputedStyle(el);
+        if (data(cs.backgroundImage) || data(cs.maskImage) || data(cs.webkitMaskImage) || data(cs.listStyleImage) || data(cs.content) || data(cs.borderImageSource)) { used.push("img data:"); break; }
+      }
+      for (const sheet of document.styleSheets) {
+        let rules = [];
+        try { rules = [...sheet.cssRules]; } catch { /* another origin's */ }
+        for (const r of rules) if (r.type === 5 && data(r.cssText)) used.push("font data:");
+      }
+      for (const f of document.forms) { try { if (new URL(f.action || location.href, location.href).origin === own) used.push("form 'self'"); } catch { /* no address */ } }
+      const m = document.querySelector("link[rel~='manifest'][href]");
+      if (m) { try { if (new URL(m.href, location.href).origin === own) used.push("manifest 'self'"); } catch { /* no address */ } }
+      for (const st of document.querySelectorAll("style")) styles.push(st.textContent || "");
+      return { used, styles };
+    }).catch(() => null);
+    if (!got) return;
+    for (const what of got.used) ear.used.add(what);
+    const crypto = require("crypto");
+    for (const text of got.styles) for (const how of ["sha256", "sha384", "sha512"]) ear.used.add(`style '${how}-${crypto.createHash(how).update(text, "utf8").digest("base64")}'`);
+  };
+  // Each request of the page's that changes something, sent again as another site's page would send it: with the
+  // browser's cookies for the server, that site's Origin, and nothing only a page of the server's own could add (its
+  // own headers; a content type a form can't send). Answered (2xx, 3xx), it's one another site could make for the person
+  const foreign = async (ctx, ear) => {
+    for (const [key, ask] of ear.changes) {
+      if (ear.foreign.has(key) || !ear.origins.has(new URL(ask.url).origin)) continue;
+      ear.foreign.set(key, null);
+      const res = await ctx.request.fetch(ask.url, { method: ask.method, data: ask.data || undefined, maxRedirects: 0, failOnStatusCode: false,
+        headers: { Origin: "https://another-site.example", Referer: "https://another-site.example/", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "empty", "Content-Type": "text/plain;charset=UTF-8" } }).catch(() => null);
+      if (res) ear.foreign.set(key, res.status());
+    }
+  };
+  // What was heard of a page, said: each response of its own server's held to the standard, and what its policy blocked
+  const sayHeard = async (job, label) => {
+    const ear = heardOf.get(job);
+    if (!ear) return;
+    // (each thing wrong said once, with the responses that sent it: "every response", where every one did)
+    const found = new Map(), wrong = new Map(), all = new Set();
+    const note = (check, what, who) => {
+      if (!want.has(check)) return;
+      if (!wrong.has(`${check}\t${what}`)) wrong.set(`${check}\t${what}`, new Set());
+      wrong.get(`${check}\t${what}`).add(who);
+    };
+    const let_in = new Set(), cookies = new Map(), policies = new Set();
+    let texts = "";
+    for (const got of await Promise.all(ear.responses)) {
+      if (!got) continue;   // (a response of a page already shut)
+      const [url, method, headers, type, status, text] = got;
+      const u = new URL(url), who = `${method} ${u.pathname}`;
+      if (!ear.origins.has(u.origin)) continue;
+      all.add(who);
+      for (const [check, what] of headerProblems(headers)) note(check, what, who);
+      for (const what of allowances(headers)) {
+        let_in.add(what);
+        if (declared && !declared.has(what)) note("nothing_undeclared", what, who);
+      }
+      for (const h of headers) {
+        const name = h.name.toLowerCase();
+        if (name === "content-security-policy") policies.add(String(h.value).replace(/'nonce-[^']+'/g, "'nonce-…'"));
+        if (name !== "set-cookie") continue;
+        const parts = String(h.value).split(";").map((x) => x.trim()), cookie = parts[0].split("=")[0];
+        const http = parts.slice(1).some((x) => /^httponly$/i.test(x)), same = (parts.slice(1).find((x) => /^samesite=/i.test(x)) || "").split("=")[1] || "";
+        cookies.set(cookie, { name: cookie, http_only: http, same_site: same });
+        const lacks = [...(http ? [] : ["HttpOnly"]), ...(/^(strict|lax)$/i.test(same) ? [] : [same ? `SameSite=Strict or Lax (it says ${same})` : "SameSite"])];
+        if (lacks.length) note("cookies_guarded", `"${cookie}" (no ${lacks.join(", no ")})`, who);
+      }
+      if (SOURCE_KIND[type] && status < 400) ear.used.add(`${SOURCE_KIND[type]} 'self'`);
+      if (type !== undefined && want.has("types_said") && ![204, 205, 304].includes(status) && !(status >= 300 && status < 400)) {
+        const ctype = (headers.find((h) => h.name.toLowerCase() === "content-type") || {}).value || "";
+        if (!ctype.trim()) note("types_said", "no Content-Type", who);
+        else if (/text\/html/i.test(ctype) && /^\s*[[{]/.test(text || "") && (() => { try { JSON.parse(text); return true; } catch { return false; } })()) note("types_said", "JSON as text/html", who);
+      }
+      if (type === "script" || type === "document") texts += "\n" + (text || "");
+    }
+    for (const [what] of declared || []) {   // (a feature some script of the page's calls: used)
+      const m = /^features (.+)$/.exec(what);
+      if (m && FEATURE_USE[m[1]] && FEATURE_USE[m[1]].test(texts)) ear.used.add(what);
+      if (m && !FEATURE_USE[m[1]]) ear.used.add(what);   // (one that can't be seen: never called spare)
+    }
+    for (const [key, status] of ear.foreign) if (status !== null && status < 400) note("foreign_refused", `${key} (answered ${status})`, key);
+    for (const what of ear.used) usedByAny.add(what);
+    security[label] = { responses: all.size, policies: [...policies].sort(), lets_in: [...let_in].sort(), used: [...ear.used].filter((x) => let_in.has(x)).sort(),
+      blocked: [...ear.blocked.keys()].sort(), cookies: [...cookies.values()], foreign: [...ear.foreign].filter(([, st]) => st !== null).map(([ask, st]) => ({ ask, status: st })) };
+    for (const [key, by] of wrong) {
+      const [check, what] = key.split("\t"), who = [...by].sort();
+      const said = by.size === all.size && all.size > 1 ? "every response" : who.slice(0, 3).join(", ") + (who.length > 3 ? ` and ${who.length - 3} more` : "");
+      found.set(key, [check, check === "foreign_refused" ? what : `${what} (${said})`]);
+    }
+    for (const what of ear.blocked.keys()) found.set(`nothing_blocked\t${what}`, ["nothing_blocked", what]);
+    for (const key of [...found.keys()].sort()) say(found.get(key)[0], found.get(key)[1], label);
+    heardOf.delete(job);
   };
   const drawn = async (p) => {
     if (plan.wait_for) await p.waitForSelector(plan.wait_for, { timeout: 30000 }).catch(() => {});
@@ -384,6 +684,10 @@ async function run(plan, opts = {}) {
   }
   const run = [...Object.keys(CHECKS).filter((k) => want.has(k)).map((k) => [k, CHECKS[k]]),
                ...(SETTING_CHECKS.some((k) => want.has(k)) ? [["settings", settings]] : [])].map(([n, check], k) => [n, check, k]);
+  // (what the server sends and what's blocked are heard on the copies the others draw; none of them asked for, one drawn
+  // for it, and left to update itself a while)
+  if (!run.length && (sent || blocked)) run.push(["heard", async (p) => { await p.waitForTimeout(live); }, 0]);
+  // (the requests that change something are the ones a person makes: where no other check runs to make them, none is heard)
   // (what changes what the page's server keeps runs on its own, after the rest, one after another: a tab picked (a
   // tool's tab can be kept by the server, and every copy of the page then draws it anew) and what's typed in a field
   // (saved, as a setting is); and the settings, found as those left them. The rest only look, open and shut, scroll,
@@ -448,24 +752,37 @@ async function run(plan, opts = {}) {
             const one = async ([, check, k]) => {
               if (failed) return;
               const { ctx, p } = await fresh(job, servers);
-              try { await task.run([i + 1, k], () => check(p, label, () => fresh(job, servers))); } finally { await ctx.close(); }
+              try {
+                await task.run([i + 1, k], () => check(p, label, () => fresh(job, servers)));
+                const ear = heardOf.get(job);
+                if (ear) {   // (what this copy of the page used and asked, looked at before it's shut)
+                  for (const copy of ear.scans.splice(0)) await scan(copy, ear);
+                  if (want.has("foreign_refused")) await foreign(ctx, ear);
+                }
+              } finally { await ctx.close(); }
             };
             await Promise.all(run.filter(([n]) => !ALONE.has(n)).map(one));
             for (const r of run.filter(([n]) => ALONE.has(n))) await one(r);
+            if (!failed) await task.run([i + 1, run.length], () => sayHeard(job, label));
           })();
           // (a page's own findings said as soon as it's done, where they're asked for: --stream, a test a page)
-          if (!failed && opts.onPage) opts.onPage({ page: i, label, findings: fold(heard.filter((h) => h[0] === i + 1)) });
+          if (!failed && opts.onPage) opts.onPage({ page: i, label, findings: fold(heard.filter((h) => h[0] === i + 1)), security: security[label] || null });
         } catch (e) { failed = failed || e; } finally { stop(servers); ahead.delete(i); }
       }
     }));
     if (failed) throw failed;
     pages = jobs.length;
+    // What's declared and no page used, said once for the pages together (a page alone uses only some of it)
+    if (declared && want.has("nothing_spare")) {
+      task.run([jobs.length + 1, 0], () => { for (const [what, said] of declared) if (!usedByAny.has(what) && !said.used) say("nothing_spare", what, TOGETHER); });
+    }
+    if (opts.onPage) opts.onPage({ page: jobs.length, label: TOGETHER, findings: fold(heard.filter((h) => h[0] === jobs.length + 1)), security: null });
   } finally {
     await browser.close();
     await Promise.allSettled([...ahead.values()].map((got) => got.started));   // (one still starting: stopped with the rest)
     for (const s of up) s.stop();
   }
-  return { pages, findings: fold(heard) };
+  return { pages, findings: fold(heard), security: { pages: security, declared: declared ? Object.fromEntries(declared) : null, used: [...usedByAny].filter((x) => !declared || declared.has(x)).sort() } };
 }
 
 // What was heard, as findings: in the order one page after another would have found them, each said once with the
@@ -491,7 +808,8 @@ function front(argv) {
   if (argv.includes("-h") || argv.includes("--help")) {
     process.stdout.write("Page checks: how each page of the project behaves for the person using it, drawn in Chromium by Playwright.\n\n"
       + "  node pagechecks.js [pagechecks.json] [--json | --stream] [--skip=check,check] [--leave-out=<CSS selector>]...\n"
-      + "  (--stream: a JSON line for each page as it's done, {page, label, findings}, then the --json one for them all)\n"
+      + "  (--stream: a JSON line for each page as it's done, {page, label, findings, security}, one more for the pages\n"
+      + "   together, then the --json one for them all; secureheaders.json beside pagechecks.json: what the project declares)\n"
       + "  node pagechecks.js -h, --help      # this help\n  node pagechecks.js --version       # the template's version\n");
     return 0;
   }
@@ -524,7 +842,10 @@ async function main(argv) {
   try {
     const skip = argv.filter((a) => a.startsWith("--skip=")).flatMap((a) => a.slice(7).split(",")).filter(Boolean);
     const leave = argv.filter((a) => a.startsWith("--leave-out=")).map((a) => a.slice(12)).filter(Boolean);
-    got = await run(plan, { root: process.env.PAGECHECKS_ROOT || process.cwd(), chromium: process.env.CALLBOARD_CHROMIUM || "", skip, leave,
+    // (what the project declares it lets in: tests/secureheaders.json's "allow", beside the plan; none there, none held to)
+    let declared = null;
+    try { declared = JSON.parse(fs.readFileSync(path.join(path.dirname(path.resolve(file)), "secureheaders.json"), "utf8")).allow || null; } catch { /* a project that declares nothing */ }
+    got = await run(plan, { root: process.env.PAGECHECKS_ROOT || process.cwd(), chromium: process.env.CALLBOARD_CHROMIUM || "", skip, leave, declared,
       onPage: stream ? (done) => process.stdout.write(JSON.stringify(done) + "\n") : null });
   } catch (e) {
     got = { error: String((e && e.message) || e).split("\n")[0] };
@@ -538,5 +859,5 @@ async function main(argv) {
   return got.error ? 2 : got.findings.some((f) => f.severity === "error") ? 1 : 0;
 }
 
-module.exports = { run, startServer, PROBE_SAYS };
+module.exports = { run, startServer, PROBE_SAYS, headerProblems, allowances, declaredAllow };
 if (require.main === module) main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(e.message || e); process.exitCode = 2; });

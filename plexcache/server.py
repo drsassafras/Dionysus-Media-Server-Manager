@@ -13,7 +13,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import filehistory, plexbackup, themes
+from . import filehistory, plexbackup, secureheaders, themes
 from .auth import SESSION_DAYS, Auth
 from .config import SettingsError
 from .i18n import M, jsonable, msg
@@ -29,11 +29,25 @@ SIGNED_ONLY = {"/api/plex2/address"}
 HEALTH_WAIT = 120  # seconds a library's first Library Health answer is waited for (the evaluator's: evaluate.py)
 # The refusal page's own look (_refuse): a page that may not load the stylesheet, so its one <style>, allowed by its hash
 REFUSED_CSS = "p{font:16px system-ui;margin:3em auto;max-width:36em}"
-# style-src takes no 'unsafe-inline' (F-1-2026-058): the pages' looks are app.css's, what a script works out is set through
-# the CSSOM (app.js setHtml), and the one <style> is allowed by its hash
-CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'sha256-"
-       + base64.b64encode(hashlib.sha256(REFUSED_CSS.encode()).digest()).decode() + "'; img-src 'self' data:; "
-       "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
+# What every response sends is the shared standard's (secureheaders: MyStandards' library, the app's copy), with what this
+# app is: only its own files run or load, nothing else at all (default-src 'none'). style-src takes no 'unsafe-inline'
+# (F-1-2026-058): the pages' looks are app.css's, what a script works out is set through the CSSOM (app.js setHtml), and
+# the one <style> is allowed by its hash. A script hands the page HTML or another script's address only through a Trusted
+# Types policy named here (i18n.js: dionysus, which app.js uses too; decor.js: dionysus-decor; theme.js: dionysus-theme). The one browser feature the pages use is copying a command (clipboard-write).
+SOURCES = {"script": ("'self'",),
+           "style": ("'self'", "'sha256-" + base64.b64encode(hashlib.sha256(REFUSED_CSS.encode()).digest()).decode() + "'"),
+           "img": ("'self'", "data:"), "font": ("'self'",), "connect": ("'self'",), "manifest": ("'self'",), "form": "'self'",
+           "policies": ("dionysus", "dionysus-decor", "dionysus-theme")}
+ALLOW = ("clipboard-write",)
+CSP = secureheaders.csp(**SOURCES)
+_SENT: dict[str, list[tuple[str, str]]] = {}
+
+
+def sent(cache: str = "no-store") -> list[tuple[str, str]]:
+    """What every response sends (secureheaders), with its Cache-Control: built once for each."""
+    if cache not in _SENT:
+        _SENT[cache] = secureheaders.headers(cache=cache, allow=ALLOW, **SOURCES)
+    return _SENT[cache]
 
 
 def _plex_urls(app) -> list:
@@ -188,14 +202,12 @@ def make_handler(app):
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("X-Frame-Options", "DENY")
-            self.send_header("Referrer-Policy", "no-referrer")
-            # Only this app's own files may run or load; nothing may frame the page (clickjacking).
-            self.send_header("Content-Security-Policy", CSP)
-            self.send_header("Cross-Origin-Opener-Policy", "same-origin-allow-popups")  # keeps the plex.tv sign-in window
-            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
-            for k, v in (extra or {}).items():
+            # Only this app's own files may run or load; nothing may frame the page (clickjacking), no other site's
+            # window keeps a hold on it; never kept by a shared cache (no-store, unless the response says its own).
+            extra = dict(extra or {})
+            for k, v in sent(extra.pop("Cache-Control", "no-store")):
+                self.send_header(k, v)
+            for k, v in extra.items():
                 self.send_header(k, v)
             self.end_headers()
             if self.command != "HEAD":
@@ -224,6 +236,14 @@ def make_handler(app):
             if etag in (self.headers.get("If-None-Match") or ""):
                 return self._send(304, b"", ctype, {"Cache-Control": "no-cache", "ETag": etag})
             self._send(200, body, ctype, {"Cache-Control": "no-cache", "ETag": etag})
+
+        def _back(self) -> str:
+            """Where the plex.tv sign-in window comes back to, to close itself (app.js): this app, at the address the
+            browser asking has it at (its Origin, taken only where it's the Host it asked), "" where it doesn't say."""
+            origin = urllib.parse.urlsplit(self.headers.get("Origin") or "")
+            if origin.scheme not in ("http", "https") or not origin.netloc or origin.netloc.lower() != (self.headers.get("Host") or "").strip().lower():
+                return ""
+            return f"{origin.scheme}://{origin.netloc}/?plexauth=done"
 
         def _body(self) -> dict:
             # Only JSON is accepted, which also stops cross-site form posts.
@@ -491,6 +511,9 @@ def make_handler(app):
         def _same_origin(self) -> bool:
             """A browser says which page a request came from (Origin). Changes are only
             taken from this app's own pages; scripts and tools send no Origin at all."""
+            # (and says when another site's page sent it, whatever else it carries: Sec-Fetch-Site)
+            if (self.headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
+                return False
             origin = self.headers.get("Origin")
             if not origin:
                 return True
@@ -883,7 +906,7 @@ def make_handler(app):
                     raise SettingsError(e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))) from None
             if path in ("/api/plex/pin", "/api/plex2/pin"):
                 try:
-                    return self._json(create_pin(app.settings.section("general")["client_id"]))
+                    return self._json(create_pin(app.settings.section("general")["client_id"], self._back()))
                 except PlexError as e:
                     return self._error(msg(e), 502)
             return _UNMATCHED

@@ -3467,6 +3467,31 @@ class ServerTests(unittest.TestCase):
         pin = json.loads(body)
         self.assertEqual(pin["id"], 4242)
         self.assertIn("code=ABCD1234", pin["auth_url"])
+        self.assertNotIn("forwardUrl", pin["auth_url"])   # (a request that doesn't say where it's from: nowhere to come back to)
+        # The sign-in window comes back to the app's own page, which closes it (app.js): the page that opened it lets go
+        # of a window that's gone to plex.tv (Cross-Origin-Opener-Policy: same-origin), so it can't. Only to the address
+        # the browser asking has the app at: its Origin, where that's the Host it asked.
+        r = urllib.request.Request(self.base + "/api/plex/pin", data=b"{}", method="POST", headers={"Content-Type": "application/json", "Origin": self.base})
+        with urllib.request.urlopen(r) as resp:
+            back = urllib.parse.parse_qs(json.loads(resp.read())["auth_url"].split("#?", 1)[1])
+        self.assertEqual(back["forwardUrl"], [self.base + "/?plexauth=done"])
+        r = urllib.request.Request(self.base + "/api/plex/pin", data=b"{}", method="POST", headers={"Content-Type": "application/json", "Origin": "http://evil.example"})
+        with self.assertRaises(urllib.error.HTTPError) as refused:   # (another site's page asking: refused outright)
+            urllib.request.urlopen(r)
+        refused.exception.close()
+        self.assertEqual(refused.exception.code, 403)
+        # (and one the browser itself says another site's page sent, with no Origin to go by: Sec-Fetch-Site)
+        r = urllib.request.Request(self.base + "/api/plex/pin", data=b"{}", method="POST", headers={"Content-Type": "text/plain", "Sec-Fetch-Site": "cross-site"})
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(r)
+        refused.exception.close()
+        self.assertEqual(refused.exception.code, 403)
+        from plexcache.plex import create_pin
+        with mock.patch("plexcache.plex._plextv", return_value={"id": 1, "code": "X"}):
+            self.assertNotIn("forwardUrl", create_pin("me")["auth_url"])
+            self.assertIn("forwardUrl=http%3A%2F%2Fnas.local%3A8642%2F%3Fplexauth%3Ddone", create_pin("me", "http://nas.local:8642/?plexauth=done")["auth_url"])
+        js = _read(os.path.join(ROOT, "plexcache", "web", "app.js"), encoding="utf-8")
+        self.assertIn('if (location.search === "?plexauth=done") window.close();', js[:js.index("PCI18N.ready.then")])
         self.plextv.approved = False
         self.assertEqual(json.loads(self.req("POST", "/api/plex/pin/4242", {})[1]), {"done": False})
         self.plextv.approved = True
@@ -3685,7 +3710,7 @@ class ThemeTests(unittest.TestCase):
         self.assertEqual(themes.ASSETS, {"decor.js": tuple(themes.DECOR)})
         body = self.req("GET", "/theme.js")[1].decode()
         from plexcache.server import BUILD
-        self.assertIn('s.src="/static/"+f+"?v=' + BUILD + '"', body)
+        self.assertIn('s.src=SRC("/static/"+f+"?v=' + BUILD + '")', body)   # (its address through the script's Trusted Types policy)
         self.assertIn("if(NONCE)s.nonce=NONCE", body)
         self.assertEqual(self.req("GET", "/static/decor.js")[0], 200)
         page = devui.page()
@@ -4295,6 +4320,12 @@ class StartupTests(unittest.TestCase):
             conn.close()
             self.assertEqual(resp.status, 503)
             self.assertIn("give user", page)
+            # (held to the standard's headers, as the app's own pages: its one <style> and its reload by this answer's nonce)
+            from plexcache import secureheaders
+            self.assertEqual(secureheaders.problems(resp.getheaders()), [])
+            nonce = some(re.search(r"script-src 'nonce-([^']+)'; style-src 'nonce-\1'", some(resp.getheader("Content-Security-Policy")))).group(1)
+            self.assertEqual((page.count(f"<style nonce='{nonce}'>"), page.count(f"<script nonce='{nonce}'>")), (1, 1))
+            self.assertEqual((page.count("<style"), page.count("<script"), page.count("style=")), (1, 1, 0))
             os.remove(blocker)  # fixed: it carries on by itself
             t.join(5)
             self.assertEqual(result, [True])
@@ -13170,7 +13201,8 @@ class LoginTests(unittest.TestCase):
             self.assertNotIn("unsafe-inline", csp)
         self.assertIn("'sha256-" + base64.b64encode(hashlib.sha256(srv.REFUSED_CSS.encode()).digest()).decode() + "'", srv.CSP)
         not_real = {
-            # the page shown while the app can't start (no settings folder): its own small server, no policy, nothing from a user
+            # the page shown while the app can't start (no settings folder): its own small server, its one <style> let in by
+            # that response's nonce (test_setup_needed's page is held to the standard's headers)
             "plexcache/__main__.py",
         }
         inline = re.compile(r"""(?<![\w-])style\s*=\s*\\?["']|<style[\s>]""")
@@ -13205,6 +13237,78 @@ class LoginTests(unittest.TestCase):
         self.assertNotIn("Secure", headers["Set-Cookie"])
         _, _, headers = self.req("POST", "/login", {"username": "admin", "password": "hunter2"}, headers={"X-Forwarded-Proto": "https"})
         self.assertIn("; Secure", headers["Set-Cookie"])
+
+    def test_every_answer_sends_the_standards_headers(self):
+        """Every kind of answer the server gives is held to the shared standard (plexcache/secureheaders.py, the app's
+        copy of MyStandards' library, which builds them: server.py sent): a page, the sign-in page, a file of the app's
+        (and its short 304), the theme's script, an answer of the API's, one refused, an address that isn't there.
+        Nothing loads or runs but the app's own files (default-src 'none', no 'unsafe-inline', no eval, no other host);
+        a script hands the page HTML only through the Trusted Types policies named; no other site's window keeps a hold
+        on the page (same-origin: the plex.tv sign-in window closes itself, test_sign_in_with_plex); every browser
+        feature is off but copying a command; and nothing is kept by a shared cache."""
+        import plexcache.server as srv
+        from plexcache import secureheaders
+        _, cookie = self.sign_in()
+        etag = self.req("GET", "/static/app.css")[2]["ETag"]
+        asked = [("GET", "/", None, {}), ("GET", "/", None, {"Cookie": cookie}), ("GET", "/static/app.js", None, {}),
+                 ("GET", "/static/app.css", None, {"If-None-Match": etag}), ("GET", "/theme.js", None, {}), ("GET", "/theme.css", None, {}),
+                 ("GET", "/api/state", None, {}), ("GET", "/api/state", None, {"Cookie": cookie}), ("GET", "/healthz", None, {}),
+                 ("GET", "/nothing-here", None, {"Cookie": cookie}), ("POST", "/login", {"username": "admin", "password": "no"}, {}),
+                 ("POST", "/api/nothing-here", {}, {"Cookie": cookie})]
+        seen = set()
+        for method, path, body, headers in asked:
+            status, _, sent = self.req(method, path, body, headers=headers)
+            seen.add(status)
+            self.assertEqual(secureheaders.problems(sent.items()), [], f"{method} {path} ({status})")
+            self.assertEqual(sent["Content-Security-Policy"], srv.CSP, path)
+        self.assertLessEqual({200, 304, 401, 404}, seen)   # (each kind of answer was one of them)
+        self.assertEqual(secureheaders.problems(dict(srv.sent())), [])
+        self.assertTrue(srv.CSP.startswith("default-src 'none'; script-src 'self'; style-src 'self' 'sha256-"), srv.CSP)
+        self.assertIn("require-trusted-types-for 'script'; trusted-types dionysus dionysus-decor dionysus-theme", srv.CSP)
+        sent = dict(srv.sent())
+        self.assertEqual((sent["Cross-Origin-Opener-Policy"], sent["Cross-Origin-Embedder-Policy"]), ("same-origin", "require-corp"))
+        self.assertIn("clipboard-write=(self)", sent["Permissions-Policy"])
+        self.assertEqual(sent["Permissions-Policy"].count("=()"), len(secureheaders.FEATURES) - 1)
+        # (each answer's own Cache-Control, and no-store where it says none)
+        self.assertEqual(self.req("GET", "/static/app.js")[2]["Cache-Control"], "no-cache")
+        self.assertEqual(self.req("GET", "/api/state")[2]["Cache-Control"], "no-store")
+        self.assertEqual(self.req("GET", "/static/app.js")[2].get_all("Cache-Control"), ["no-cache"])   # (said once)
+
+    def test_html_reaches_the_page_only_through_a_trusted_types_policy(self):
+        """The pages' policy takes a string as HTML, or as a script's address, only from a Trusted Types policy it names
+        (require-trusted-types-for 'script'), so every place a script of the app's does is one that goes through one:
+        i18n.js's (dionysus: its own two, and app.js's setHtml through PCI18N.html), decor.js's (dionysus-decor) and
+        theme.js's, which takes only the app's own files as a script's address (dionysus-theme). Each is made once, and
+        none is the default policy, which would take any string from anywhere."""
+        import plexcache.server as srv
+        from plexcache import themes
+        web = os.path.join(ROOT, "plexcache", "web")
+        sink = re.compile(r"\.(innerHTML|outerHTML|srcdoc)\s*=(?!=)\s*([^;]+)|\.insertAdjacentHTML\(\s*[^,]+,\s*([^;]+)\)|document\.write\(")
+        made = {}
+        for name in sorted(os.listdir(web)):
+            if not name.endswith(".js"):
+                continue
+            text = _read(os.path.join(web, name), encoding="utf-8")
+            for m in sink.finditer(text):
+                given = (m.group(2) or m.group(3) or "").strip()
+                self.assertRegex(given, r"^(trusted|PCI18N\.html)\(", f"{name}: HTML handed to the page outside a policy: {m.group(0)[:80]}")
+            for m in re.finditer(r"createPolicy\(\s*\"([^\"]+)\"", text):
+                made.setdefault(m.group(1), []).append(name)
+            self.assertNotRegex(text, r"\beval\(|new Function\(|setTimeout\(\s*[\"'`]|setInterval\(\s*[\"'`]", name)
+        script = themes.script(None)
+        for m in re.finditer(r'createPolicy\("([^"]+)"', script):
+            made.setdefault(m.group(1), []).append("theme.js")
+        self.assertEqual(made, {"dionysus": ["i18n.js"], "dionysus-decor": ["decor.js"], "dionysus-theme": ["theme.js"]})
+        self.assertEqual(srv.SOURCES["policies"], tuple(sorted(made)))
+        self.assertIn('s.src=SRC("/static/"+f+', script)   # (the one script it loads: its address through the policy)
+        self.assertNotRegex(script, r"\.innerHTML|createHTML")
+        # (and the policy takes only the app's own files)
+        takes = re.search(r"if\(!(/.+?/)\.test\(x\)\)throw", script)
+        self.assertIsNotNone(takes)
+        ok = re.compile(some(takes).group(1)[1:-1].replace("\\/", "/"))
+        self.assertTrue(ok.search("/static/decor.js?v=" + srv.BUILD))
+        for bad in ("https://example.com/x.js", "//example.com/x.js", "/static/../api/x", "/static/..", "/static/..js", "/static/app.css", "data:text/javascript,1", "/static/decor.js?v=1&x=<"):
+            self.assertIsNone(ok.search(bad), bad)
 
     def test_security_headers_and_host(self):
         _, body, headers = self.req("GET", "/")
@@ -17118,7 +17222,7 @@ class WebBuildTests(unittest.TestCase):
         graceful = self._settings()["graceful"]
         self.assertEqual(set(graceful), {"css-focus-visible", "css-has", "css3-cursors", "css-touch-action",
                                          "html.global_attributes.autofocus", "html.global_attributes.autocapitalize",
-                                         "html.elements.img.loading"})
+                                         "html.elements.img.loading", "js.trustedTypes"})
         for feature, why in graceful.items():
             self.assertGreater(len(why), 20, feature)
         # what an old Safari can't read throws out a whole rule: a selector it lacks (:focus-visible before 15.4, :has()
@@ -23343,6 +23447,17 @@ class OptimizerServiceRouteTests(unittest.TestCase):
                     return e.code, json.loads(e.read() or b"{}")
 
         self.assertIn(post("/api/folder", {"action": "probe", "path": root}, token="wrong")[0], (401, 403))
+        # (every answer of the service's, one refused too, held to the standard's headers: nothing may run or load)
+        from plexcache import secureheaders
+        for path in ("/healthz", "/api/status", "/nothing-here"):
+            try:
+                with urllib.request.urlopen(base + path, timeout=10) as r:
+                    sent = r.headers
+            except urllib.error.HTTPError as e:
+                with e:
+                    sent = e.headers
+            self.assertEqual(secureheaders.problems(sent.items()), [], path)
+            self.assertTrue(sent["Content-Security-Policy"].startswith("default-src 'none'; script-src 'none'; style-src 'none';"), path)
         self.assertEqual(post("/api/optimize", {"path": f, "tags": "weird"}), (400, {"error": "bad request"}))
         with mock.patch.object(svc, "start", return_value={"started": True}) as st:
             self.assertEqual(post("/api/convert", {"path": f, "name": "/x/a MKV-AVI.mkv"})[1], {"started": True})

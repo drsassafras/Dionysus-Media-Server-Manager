@@ -49,11 +49,13 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .. import secureheaders
 from . import VERSION, claims, migrate, mkv, tools
 from . import images as imgs
 from .optimizer import IMAGE_MODES, Skipped, optimize_file, resolve_conflict, rewrite_file
 
 RECENT = 200  # results kept for the app to read back
+SENT = secureheaders.headers()  # what every answer sends: the shared standard's, with nothing let in (it serves no page)
 MAX_BODY = 48 * 1024 * 1024  # room for a large poster, base64
 
 
@@ -273,6 +275,8 @@ def make_handler(svc: Service):
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
+            for k, v in SENT:   # (the shared standard's: nothing here is a page, so nothing may run or load at all)
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(data)
 

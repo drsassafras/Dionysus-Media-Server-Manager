@@ -1,0 +1,24 @@
+# A shared library (a MyStandards template): what Callboard needs to copy it into a project and keep the copy in step.
+# Every one of these is in each of my projects; a project leaves one out only in its callboard.toml, with the reason:
+#     [templates.secureheaders]          opt_out = "why the whole of it doesn't apply here (a project that serves nothing)"
+#     [templates.secureheaders.checks]   <check> = "why that check doesn't apply here"
+
+title = "Secure headers"
+version = 2
+about = "What every response of every server sends, built by one library and held to one standard: the strictest Content-Security-Policy a browser takes (nothing inline, Trusted Types), other sites kept apart, every browser feature off."
+folder = "tests/callboard_secureheaders"         # (where the copy goes in a project; the app's own copy is checked against it: runtime_copy)
+files = ["secureheaders.py", "secureheaders.go", "test_secureheaders.py", "secureheaders_test.go", "cases.json", "template.toml"]
+# (secureheaders.go: the library for Go, secureheaders.py's twin. cases.json: what both libraries' own tests hold them to)
+empty = ["__init__.py"]                          # (made empty in the copy: it's a Python package)
+settings = "tests/secureheaders.json"            # (the project's own: its code, where the app's copy is; never in the copy)
+settings_start = '{"code": [], "runtime": {}, "allow": {}}'
+
+# Each check is a test of its own in the project's suite (test_<check>), and can be left out on its own, with a reason.
+# What a browser is sent is checked where it's drawn, by the page checks (pagechecks: headers_basic, csp_strict,
+# trusted_types, isolation, permissions_policy, nothing_blocked), on every page and every file it loads; and what's
+# declared here is held there to what's sent and used (nothing_undeclared, nothing_spare).
+[checks]
+runtime_copy = "The app's own copy of the library (what it runs) is this copy, file for file."
+only_source = "No code of the app's names a security header itself: each is the library's to send, so none is set a second way."
+every_server = "Every file of the app's that answers a request sends the library's headers."
+allowances_explained = "Everything the server's headers let in is declared (\"allow\"), each with why: a source, a Trusted Types policy, a browser feature."

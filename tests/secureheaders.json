@@ -1,0 +1,63 @@
+{
+ "code": [
+  "plexcache/**/*.py",
+  "plexcache/web/*.html",
+  "plexcache/web/*.js"
+ ],
+ "runtime": {
+  "plexcache": [
+   "secureheaders.py"
+  ]
+ },
+ "allow": {
+  "script": {
+   "'self'": "the app's own scripts (plexcache/web), and nothing inline"
+  },
+  "style": {
+   "'self'": "the app's own stylesheets (app.css, the theme's)",
+   "'sha256-apgtxjPTXjoJ2Xjc38nZKfFYkVo6QA95iPF4sZ+pKIM='": {
+    "why": "the one <style> of the page a browser is refused with (server.py REFUSED_CSS)",
+    "used": "the refused page: a browser the app turns away, which the page checks never are"
+   }
+  },
+  "img": {
+   "'self'": "posters, the app's icons and the themes' pictures",
+   "data:": {
+    "why": "the tab icon and the decorations' drawings, made in the page",
+    "used": "the Dionysus theme, with its decorations on: the page checks draw the classic theme"
+   }
+  },
+  "font": {
+   "'self'": {
+    "why": "the themes' own fonts",
+    "used": "every theme but the classic one, which the page checks draw"
+   }
+  },
+  "connect": {
+   "'self'": "the app's own API (/api), which every page reads"
+  },
+  "manifest": {
+   "'self'": "the web app's manifest, for the home screen"
+  },
+  "form": {
+   "'self'": {
+    "why": "the sign-in form, sent to the app itself",
+    "used": "the sign-in page: the page checks' demo is signed in already"
+   }
+  },
+  "policies": {
+   "dionysus": "the translations and setHtml hand the page HTML (i18n.js, app.js)",
+   "dionysus-decor": {
+    "why": "the themes' decorations are drawn as SVG (decor.js)",
+    "used": "the Dionysus theme, with its decorations on: the page checks draw the classic theme"
+   },
+   "dionysus-theme": {
+    "why": "the theme loads the decorations' script (theme.js)",
+    "used": "the Dionysus theme, with its decorations on: the page checks draw the classic theme"
+   }
+  },
+  "features": {
+   "clipboard-write": "copying a command or an address to paste elsewhere"
+  }
+ }
+}

@@ -723,11 +723,13 @@ def _plextv(method: str, path: str, client_id: str, data: bytes | None = None, t
         raise PlexError(M("Can’t reach plex.tv: {why}", why=str(e))) from None
 
 
-def create_pin(client_id: str) -> dict:
-    """A Plex sign-in PIN made: its id, code and the address to sign in at."""
+def create_pin(client_id: str, forward: str = "") -> dict:
+    """A Plex sign-in PIN made: its id, code and the address to sign in at. ``forward``: where plex.tv sends the
+    sign-in window once it's done (the app's own page, which closes it: the page that opened the window can't, as it
+    lets go of a window that's gone to another site, Cross-Origin-Opener-Policy: same-origin)."""
     pin = _plextv("POST", "/api/v2/pins?strong=true", client_id, data=b"")
     params = urllib.parse.urlencode(
-        {"clientID": client_id, "code": pin["code"], "context[device][product]": PRODUCT}
+        {"clientID": client_id, "code": pin["code"], "context[device][product]": PRODUCT, **({"forwardUrl": forward} if forward else {})}
     )
     return {"id": pin["id"], "auth_url": f"https://app.plex.tv/auth#?{params}"}
 

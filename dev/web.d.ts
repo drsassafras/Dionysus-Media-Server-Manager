@@ -5,6 +5,8 @@
 declare const PCI18N: any;
 declare const PCDECOR: any;
 interface Window { PCI18N: any; PCDECOR: any; PCTHEME: any; PCINFO: any; PCBLOCKS: any; }
+// Trusted Types, where the browser has them (the scripts ask first): a policy's own name, and what it hands the page
+interface Window { trustedTypes?: { createPolicy(name: string, rules: { createHTML?(s: string): string; createScriptURL?(s: string): string }): { createHTML(s: string): any; createScriptURL(s: string): any } }; }
 
 // The element an event came from or a lookup found, as the scripts read it: a form field, a <details>, a link, or anything
 // with data-*. The pages are HTML (the SVG they draw isn't looked up), so a lookup's Element is one of these.

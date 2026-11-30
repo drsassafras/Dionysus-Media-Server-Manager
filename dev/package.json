@@ -17,7 +17,8 @@
     "css-touch-action": "desktop Safari has no touch to act on",
     "html.global_attributes.autofocus": "iOS before 15 leaves the sign-in field for a tap",
     "html.global_attributes.autocapitalize": "desktop Safari and Firefox have no on-screen keyboard to capitalize on",
-    "html.elements.img.loading": "Safari before 15.4 loads the posters straight away instead of as they scroll in"
+    "html.elements.img.loading": "Safari before 15.4 loads the posters straight away instead of as they scroll in",
+    "js.trustedTypes": "an older Safari has no Trusted Types: each script asks first, and hands the page the string as it is there"
   },
   "stylelint": {
     "extends": [
@@ -85,7 +86,7 @@
     "@mdn/browser-compat-data": "8.1.11",
     "browserslist": "4.29.6",
     "html-minifier-terser": "7.2.0",
-    "html-validate": "11.23.0",
+    "html-validate": "11.24.0",
     "stylelint-no-unsupported-browser-features": "8.1.2"
   }
 }

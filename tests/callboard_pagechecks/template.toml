@@ -4,7 +4,7 @@
 #     [templates.pagechecks.checks]   <check> = "why that check doesn't apply here"
 
 title = "Page checks"
-version = 6
+version = 8
 about = "How each page behaves for the person using it, drawn in Chromium by Playwright."
 folder = "tests/callboard_pagechecks"           # (where the copy goes in a project)
 files = ["pagechecks.js", "test_pagechecks.py", "template.toml"]
@@ -30,3 +30,14 @@ info_popovers = "An info button opens a popover of the browser's own (the popove
 info_paragraphs = "An info button's bubble says each of its parts in a paragraph of its own, led by its label in bold and a colon."
 revert_buttons = "Each setting has a button that puts it back (revert, reset, ↺)."
 no_default_words = "A setting's own words don't say what its default is: its revert button does."
+headers_basic = "Every response of the page's server says nosniff, no-referrer, never framed, same-origin only and never a shared cache (the secure-headers standard)."
+csp_strict = "Every response's Content-Security-Policy starts from default-src 'none' and names only the server's own files, nonces and hashes: nothing inline, no eval, no wildcard, scheme or other host."
+trusted_types = "Every response's Content-Security-Policy asks for Trusted Types, and names the policies a script may make (or none)."
+isolation = "Every response says Cross-Origin-Opener-Policy same-origin and Cross-Origin-Embedder-Policy require-corp."
+permissions_policy = "Every response turns every browser feature off (Permissions-Policy), but for the page itself."
+nothing_blocked = "Nothing the page does is blocked by its own Content-Security-Policy while the checks use it."
+nothing_undeclared = "Nothing the server's headers let in goes unsaid: each source, Trusted Types policy and browser feature is declared in tests/secureheaders.json, with its reason."
+nothing_spare = "Nothing declared in tests/secureheaders.json goes unused: some page used each while the checks ran, or it says where it's used."
+cookies_guarded = "Every cookie the server sets is HttpOnly and SameSite=Strict or Lax."
+foreign_refused = "Each request of a page's that changes something, sent again as another site's page would send it, is refused."
+types_said = "Every answer says what it is (Content-Type), and JSON is never sent as a page."

@@ -1,7 +1,8 @@
 """Page checks (a shared test from MyStandards: pagechecks): runs pagechecks.js on the pages ../pagechecks.json names, as
 part of the project's own tests, each page a test of its own (test_page_<n>_<page>, made from pagechecks.json's own list
 of pages, so a page added there is a test without anything else done; and a page the menu reaches that isn't there
-fails every page's test: all_pages), passed as soon as its page is done. A check is left out only where the
+fails every page's test: all_pages), passed as soon as its page is done; and one more for what's found of the pages
+together (test_pages_together: what the project declares and no page uses). A check is left out only where the
 project's callboard.toml says why ([templates.pagechecks.checks] <check> = "<reason>"; all of them: [templates.pagechecks]
 opt_out = "<reason>"): left out any other way (pagechecks.json's "probes" or "skip"), it fails. What the checks pass
 over on every page is said there too, each with why ([templates.pagechecks.leave_out] "<CSS selector>" = "<reason>").
@@ -65,6 +66,7 @@ def _plan() -> dict:
 
 
 _RAN: dict = {}
+TOGETHER = "the pages together"   # (pagechecks.js's own word for its last line of a page: what's found of them all)
 TIMEOUT = 1800   # (s: the whole run, every page)
 
 
@@ -106,7 +108,8 @@ def _launch() -> dict:
     over = [f"--leave-out={k}" for k, v in _leave_out().items() if isinstance(v, str) and v.strip()]
     proc = subprocess.Popen(["node", os.path.join(HERE, "pagechecks.js"), SETTINGS, "--stream", *([f"--skip={left}"] if left else []), *over],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=ROOT)
-    return {"pages": _Stream(proc).page, "stop": lambda: _stop(proc)}
+    stream = _Stream(proc)
+    return {"pages": stream.page, "stop": lambda: (stream.finish(), _stop(proc))}
 
 
 def _stop(proc: subprocess.Popen) -> None:
@@ -141,7 +144,7 @@ class _Stream:
     last line, the run's own, read as _ended reads it."""
 
     def __init__(self, proc: subprocess.Popen) -> None:
-        self.proc, self.done, self.end, self.err = proc, {}, None, []
+        self.proc, self.done, self.end, self.err, self.kept = proc, {}, None, [], False
         self.until = time.monotonic() + TIMEOUT
         self.cond = threading.Condition()
         threading.Thread(target=lambda: self.err.extend(proc.stderr or []), daemon=True).start()   # (never left full)
@@ -165,6 +168,17 @@ class _Stream:
         with self.cond:
             self.end = _ended(last, "".join(self.err))
             self.cond.notify_all()
+        _keep(self.done, self.end)
+        with self.cond:
+            self.kept = True
+            self.cond.notify_all()
+
+    def finish(self, wait: float = 30.0) -> None:
+        """A run whose every page is done, let end by itself (its last line said, and the run kept: _keep) before it's
+        stopped; one stopped part way isn't waited for."""
+        with self.cond:
+            if any(got.get("label") == TOGETHER for got in self.done.values()):
+                self.cond.wait_for(lambda: self.kept, wait)
 
     def page(self, i: int) -> dict:
         with self.cond:
@@ -177,6 +191,51 @@ class _Stream:
             if self.end.get("skip") or self.end.get("fail"):
                 return self.end
             return {"fail": "the page checks ended with this page not checked"}
+
+
+def _record_file() -> str:
+    """Where a whole run's record is kept, for what reads it afterwards (callboard's Web Security: its page of how each
+    page stands): $PAGECHECKS_RECORD, else, run by callboard, where it keeps the project's (callboard/websecurity.py's
+    record_file); "" where there's nowhere (run by hand: nothing is kept)."""
+    named = os.environ.get("PAGECHECKS_RECORD", "")
+    if named or checks is None:
+        return named
+    try:
+        from callboard import websecurity
+    except ImportError:
+        return ""
+    return websecurity.record_file(ROOT)
+
+
+def _keep(done: dict, end: dict | None) -> None:
+    """A run that checked every page, kept whole (_record_file): when, the checks the project leaves out, each page (its
+    label, its address, its server, what was found on it, what was heard of its security: the headers' policies, what
+    they let in, what was used, what was blocked, its cookies, what a foreign request was answered), what was found of
+    the pages together, and what the project declares and what was used of it. A run cut short keeps nothing: the last
+    whole one stands."""
+    where = _record_file()
+    if not where or not isinstance(end, dict) or "findings" not in end:
+        return
+    try:
+        pages = _plan().get("pages") or []
+    except (OSError, ValueError, AttributeError):
+        return
+    if any(i not in done for i in range(len(pages))):
+        return
+    whole = end.get("security") if isinstance(end.get("security"), dict) else {}
+    out = {"template": NAME, "at": time.time(), "left_out": {k: v for k, v in _opt_outs()[1].items() if isinstance(v, str)},
+           "pages": [{"label": done[i].get("label", ""), "path": str(job.get("path") or job.get("url") or "") if isinstance(job, dict) else "",
+                      "server": str(job.get("server") or "") if isinstance(job, dict) else "",
+                      "findings": done[i].get("findings") or [], "security": done[i].get("security")} for i, job in enumerate(pages)],
+           "together": (done.get(len(pages)) or {}).get("findings") or [],
+           "declared": whole.get("declared"), "used": whole.get("used") or []}
+    try:
+        os.makedirs(os.path.dirname(where) or ".", exist_ok=True)
+        with open(where + ".part", "w", encoding="utf-8") as fh:
+            json.dump(out, fh)
+        os.replace(where + ".part", where)
+    except OSError:
+        pass   # (nowhere to keep it: the tests' own answer is the same)
 
 
 def _ready(test: unittest.TestCase) -> dict:
@@ -217,6 +276,15 @@ def _page(i: int, label: str):
         errors = [f["message"] for f in _run(self, i).get("findings", []) if f.get("severity") == "error"]
         self.assertEqual(errors, [], "\n".join(errors))   # (a warning is said by callboard, never here)
     test.__doc__ = f"Every page check on {label}: an error found fails; a warning is said by callboard, never here."
+    return test
+
+
+def _together(i: int):
+    def test(self):
+        _ready(self)
+        errors = [f["message"] for f in _run(self, i).get("findings", []) if f.get("severity") == "error"]
+        self.assertEqual(errors, [], "\n".join(errors))
+    test.__doc__ = "What's found of the pages together (what the project declares and no page uses): an error found fails."
     return test
 
 
@@ -277,6 +345,8 @@ def make_tests() -> None:
         label = str((job.get("label") or job.get("url") or job.get("path") or "") if isinstance(job, dict) else "")
         slug = re.sub(r"[^0-9a-z]+", "_", label.lower()).strip("_") or "page"
         setattr(PageChecks, f"test_page_{i + 1:0{width}d}_{slug}", _page(i, label))
+    if pages:
+        PageChecks.test_pages_together = _together(len(pages))  # type: ignore[attr-defined]
     for name, why in _opt_outs()[1].items():
         if isinstance(why, str) and why.strip():
             setattr(PageChecks, f"test_left_out_{name}", _left_out(name, why))

@@ -4,12 +4,13 @@ import argparse
 import html
 import logging
 import os
+import secrets
 import signal
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import version_label
+from . import secureheaders, version_label
 from .app import App
 from .i18n import M
 from .server import serve
@@ -39,18 +40,25 @@ def config_problem(config_dir: str) -> str | None:
 
 def _problem_server(host: str, port: int, message: str) -> ThreadingHTTPServer:
     """A one-page server that explains what's wrong, until it's fixed."""
-    body = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+    # (its own look and its reload, each let in by this response's nonce alone: the shared standard's headers
+    # (secureheaders) take no style="…" and no script of anyone else's, here as on the app's pages)
+    page = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
             "<title>Dionysus – setup needed</title>"
-            "<body style='font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:48px auto;padding:0 16px'>"
-            "<h1>Dionysus can’t start yet</h1><p>" + html.escape(message) + "</p>"
-            "<p style='color:#666'>This page reloads itself.</p>"
-            f"<script>setTimeout(function(){{location.reload()}},{RETRY_SECONDS * 1000})</script>").encode()
+            "<style nonce='{nonce}'>body{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:48px auto;padding:0 16px}"
+            ".note{color:#666}</style>"
+            "<body><h1>Dionysus can’t start yet</h1><p>" + html.escape(message) + "</p>"
+            "<p class=note>This page reloads itself.</p>"
+            "<script nonce='{nonce}'>setTimeout(function(){location.reload()}," + str(RETRY_SECONDS * 1000) + ")</script>")
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            nonce = secrets.token_urlsafe(18)
+            body = page.replace("{nonce}", nonce).encode()
             self.send_response(503)  # /healthz too: the container is up, the app isn't
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            for k, v in secureheaders.headers(nonce):
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
 

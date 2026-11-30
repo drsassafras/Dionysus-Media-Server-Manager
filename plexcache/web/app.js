@@ -1,4 +1,8 @@
 /* Dionysus web UI — plain JS, no build step. Text goes through i18n.js (T, H, P...). */
+// The plex.tv sign-in window comes back here once it's done (the PIN's forwardUrl: plexcache/server.py _back), to close
+// itself: the page that opened it can't, as it lets go of a window that's gone to another site (the pages'
+// Cross-Origin-Opener-Policy: same-origin). Anywhere else the address is the app's own page, and is drawn.
+if (location.search === "?plexauth=done") window.close();
 PCI18N.ready.then(function () {
   "use strict";
 
@@ -172,7 +176,8 @@ PCI18N.ready.then(function () {
   // The page takes no style="…" (the CSP has no 'unsafe-inline', F-1-2026-058): fixed looks are app.css classes, and what's
   // worked out as the page is drawn (a bar's width, a chart's colour, a drawing's lengths) is written data-css="…" and set
   // here through the CSSOM — only these properties, and only numbers (with a unit), colours (#hex) or var(--name), so no
-  // markup can bring a style of its own. Every bit of HTML the page puts in goes through setHtml, which sets them.
+  // markup can bring a style of its own. Every bit of HTML the page puts in goes through setHtml, which sets them, and
+  // hands it over through the one Trusted Types policy the page's Content-Security-Policy names (PCI18N.html: i18n.js).
   const CSS_PROPS = /^(width|height|left|top|flex|color|background|stroke|fill|stroke-width|stroke-dasharray|opacity|--[A-Za-z][\w-]*)$/;
   const CSS_VALUE = /^(-?\d+(\.\d+)?(px|%|s)?( -?\d+(\.\d+)?(px|%|s)?){0,2}|#[0-9a-fA-F]{3,8}|var\(--[\w-]+\))$/;
   function cssSet(root) {
@@ -192,13 +197,13 @@ PCI18N.ready.then(function () {
     if (!el) return;
     if (how === "outer") {
       const parent = el.parentNode;
-      el.outerHTML = html;
+      el.outerHTML = PCI18N.html(html);
       cssSet(parent);
     } else if (how === "beforeend") {
-      el.insertAdjacentHTML("beforeend", html);
+      el.insertAdjacentHTML("beforeend", PCI18N.html(html));
       cssSet(el);
     } else {
-      el.innerHTML = html;
+      el.innerHTML = PCI18N.html(html);
       cssSet(el);
     }
   }
@@ -6603,7 +6608,7 @@ PCI18N.ready.then(function () {
         api(base + "/" + pin.id, {}).then(function (r) {
           if (r.done) {
             clearInterval(timer);
-            if (win) try { win.close(); } catch { /* ignore */ }
+            if (win) try { win.close(); } catch { /* ignore */ }   // (one still on a page of the app's: at plex.tv it closes itself, as above)
             toast(T("Signed in with Plex")); load();
           }
         }).catch(function () { /* keep polling */ });

@@ -22,6 +22,12 @@
   function hs(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
   function ease(a, b, t) { const x = Math.max(0, Math.min(1, (t - a) / (b - a))); return x * x * (3 - 2 * x); }
   function css(name) { return getComputedStyle(d).getPropertyValue(name).trim(); }
+  // The drawings made here are handed to the page through a Trusted Types policy of this file's own, one the page's
+  // Content-Security-Policy names (plexcache/server.py SOURCES): this file is loaded by theme.js, before i18n.js and its
+  // policy may be there. A browser without Trusted Types takes the string.
+  const policy = window.trustedTypes && window.trustedTypes.createPolicy
+    ? window.trustedTypes.createPolicy("dionysus-decor", { createHTML: function (s) { return s; } }) : null;
+  const trusted = function (s) { return policy ? policy.createHTML(s) : s; };
   const enc = function (s) { return 'url("data:image/svg+xml;charset=utf-8,' + encodeURIComponent(s) + '")'; };
 
   // ------------------------------------------------------------------ spots
@@ -104,7 +110,7 @@
     const old = el.querySelector(":scope > ." + cls);
     if (!html) { if (old) old.remove(); return; }
     if (old && old.getAttribute("data-k") === html.k) return;
-    const t = document.createElement("div"); t.innerHTML = html.svg; styled(t);
+    const t = document.createElement("div"); t.innerHTML = trusted(html.svg); styled(t);
     const svg = /** @type {Element} */ (t.firstChild); svg.setAttribute("data-k", html.k);
     if (old && !before) old.replaceWith(svg);
     else { if (old) { if (before === old) before = old.nextSibling; old.remove(); } el.insertBefore(svg, before || null); }
@@ -441,7 +447,7 @@
     if (old && old.getAttribute("data-k") === k) return;
     const div = document.createElement("div");
     div.className = "filmline"; div.setAttribute("data-k", k);
-    div.innerHTML = cached("film" + k, function () { return band(name, W); }); styled(div);
+    div.innerHTML = trusted(cached("film" + k, function () { return band(name, W); })); styled(div);
     if (old) old.replaceWith(div); else top.insertAdjacentElement("afterend", div);
   }
 

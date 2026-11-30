@@ -96,6 +96,11 @@ kind = "shared"
 cmd = "callboard tool shared"
 requires = ["git"]
 
+[integrations.websecurity]
+title = "Web Security"
+kind = "websecurity"
+cmd = "callboard tool websecurity"
+
 [unit.dev]
 failures = "fail"
 warnings = "info"
@@ -257,6 +262,7 @@ demo_tree = ["plexcache", "tests", "dev/cli.py"]
 sample_pages = ["health", "tools", "merge", "system"]
 page_names = "app.js /(?:var|let|const) PAGES = \\{(.*?)\\};/ /([a-z]+):\\s*page[A-Z]/"
 opens = ["info: #infopop opened by .info[data-info] id data-info"]
+not_drawn = ["Loading…", "Can’t reach the Dionysus service. Retrying…"]
 made_from = ["tests/demo.py", "tests/fakes.py", "tests/fixtures", "dev/decor-draws.js", "dev/package-lock.json"]
 packages = "dev"
 
@@ -275,3 +281,9 @@ no_reason = "fail"
 [shared.release]
 test_missing = "fail"
 test_behind = "fail"
+
+[websecurity.dev]
+not_held = "fail"
+no_reason = "fail"
+spare = "warn"
+not_run = "warn"
