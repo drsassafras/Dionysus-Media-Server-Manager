@@ -114,9 +114,16 @@ os.environ["PLEXCACHE_SYS"] = fakes.make_sys(tmp, {"l2arc_noprefetch": 1, "l2arc
                                                    "l2arc_rebuild_enabled": 1, "l2arc_mfuonly": 0})
 
 from plexcache import mapping, peerlink, zfs  # noqa: E402
+from plexcache import plex as _plexmod  # noqa: E402
 from plexcache import syncthing as syncthing_mod  # noqa: E402
 from plexcache.app import App  # noqa: E402
 from plexcache.server import serve  # noqa: E402
+
+# Never plex.tv itself, as the tests have it: nothing listens here. The demo's checks ask it as the app starts (the
+# addresses Plex publishes), and the real one held that start for as long as the network took (up to its 20 seconds):
+# the libraries were read in after, for the pages' first reads, and saved by the scheduler half a minute in — under a
+# page the page checks were only reading. Refused at once, the start is done before the demo answers, wherever it runs.
+_plexmod.PLEX_TV = "http://127.0.0.1:9"
 
 
 # The demo files sit on an ordinary filesystem (4K blocks). Pretend the TV dataset was moved to
