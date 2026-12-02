@@ -49,7 +49,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .. import safewrites, secureheaders
+from .. import routes, safewrites, secureheaders
 from . import VERSION, claims, migrate, mkv, tools
 from . import images as imgs
 from .optimizer import IMAGE_MODES, Skipped, optimize_file, resolve_conflict, rewrite_file
@@ -57,6 +57,10 @@ from .optimizer import IMAGE_MODES, Skipped, optimize_file, resolve_conflict, re
 RECENT = 200  # results kept for the app to read back
 SENT = secureheaders.headers()  # what every answer sends: the shared standard's, with nothing let in (it serves no page)
 MAX_BODY = 48 * 1024 * 1024  # room for a large poster, base64
+# Everything that can be asked of the service, declared (routes: the shared library's copy; routes.json beside this file).
+# For now the door only says what it would refuse and lets the request on, as the app's own server does.
+with open(os.path.join(os.path.dirname(__file__), "routes.json"), encoding="utf-8") as _fh:
+    TABLE = routes.load(_fh.read())
 
 
 class Service:
@@ -280,6 +284,10 @@ def make_handler(svc: Service):
             self.end_headers()
             self.wfile.write(data)
 
+        def routes_refused(self, status: int, message: str):
+            """The door's refusal (routes), sent with this service's headers."""
+            self._send(status, {"error": message})
+
         def _authed(self) -> bool:
             got = self.headers.get("X-Plexcache-Token", "")
             token = svc.token
@@ -347,7 +355,8 @@ def make_handler(svc: Service):
                 return self._send(200, svc.start(path, action="conflict", original=original))
             self._send(404, {"error": "not found"})
 
-    return safewrites.handler(Handler)   # (each request said, so a read that writes is caught: safewrites)
+    # (each request said, so a read that writes is caught: safewrites; and before that, held to the table: routes)
+    return routes.handler(TABLE, refuse=False)(safewrites.handler(Handler))
 
 
 TOKEN_FILE = "/config/optimizer/token"  # noqa: S105 — (a path) made by the app in a folder of its own: all this container needs mounted

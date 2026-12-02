@@ -75,6 +75,8 @@ def _needing(said: dict) -> dict:
         template, _, check = ref.rpartition(".")
         if not template or template == NAME:
             return check in said
+        if not os.path.isdir(os.path.join(ROOT, "tests", f"callboard_{template}")):
+            return True   # (a shared test the project has no copy of: nothing of its is checked here)
         of = all_said.get(template)
         return isinstance(of, dict) and (isinstance(of.get("opt_out"), str) or (isinstance(of.get("checks"), dict) and check in of["checks"]))
 
@@ -167,12 +169,16 @@ def _ended(said: str, err: str) -> dict:
     return said_back
 
 
+_STARTED: dict[str, str] = {}   # (the run now going: "served", the fingerprint of the files as it started)
+
+
 class _Stream:
     """pagechecks.js --stream as it runs: each page's findings kept as its line comes ({page, label, findings}), and the
     last line, the run's own, read as _ended reads it."""
 
     def __init__(self, proc: subprocess.Popen) -> None:
         self.proc, self.done, self.end, self.err, self.kept = proc, {}, None, [], False
+        _STARTED["served"] = _served()   # (what the servers are started from, as this run starts: kept with its record)
         self.until = time.monotonic() + TIMEOUT
         self.cond = threading.Condition()
         threading.Thread(target=lambda: self.err.extend(proc.stderr or []), daemon=True).start()   # (never left full)
@@ -189,10 +195,21 @@ class _Stream:
                 if isinstance(got, dict) and isinstance(got.get("page"), int) and "findings" in got:
                     self.done[got["page"]] = got
                     self.cond.notify_all()
-                elif line.strip():
+                    continue
+                if line.strip():
                     last = line
+            # (the run's own last line, its whole answer: kept as soon as it's said, never left till the run has ended.
+            # A server's program can outlive it — "go run" stopped leaves what it ran, its output still open — and the
+            # tests are done by then: a run that ended with them, its record not yet kept, kept nothing)
+            if isinstance(got, dict) and ("findings" in got or "error" in got) and self.end is None:
+                self._settle(line)
         self.proc.wait()
         time.sleep(0.05)   # (what's left of stderr read)
+        if self.end is None:
+            self._settle(last)
+
+    def _settle(self, last: str) -> None:
+        """The run's end as its last line says it (_ended), and the run kept (_keep)."""
         with self.cond:
             self.end = _ended(last, "".join(self.err))
             self.cond.notify_all()
@@ -235,6 +252,19 @@ def _record_file() -> str:
     return websecurity.record_file(ROOT)
 
 
+def _served() -> str:
+    """A fingerprint of what the pages are served from, as the files stand now (callboard/websecurity.py's served): kept
+    with the run, so what reads the record afterwards can tell a run drawn from other code than there is by then. ""
+    where callboard isn't here to say."""
+    if checks is None:
+        return ""
+    try:
+        from callboard import websecurity
+        return str(websecurity.served(ROOT))
+    except (ImportError, AttributeError, OSError):
+        return ""
+
+
 def _keep(done: dict, end: dict | None) -> None:
     """A run that checked every page, kept whole (_record_file): when, the checks the project leaves out, each page (its
     label, its address, its server, what was found on it, what was heard of its security: the headers' policies, what
@@ -253,7 +283,7 @@ def _keep(done: dict, end: dict | None) -> None:
     whole = end.get("security")
     if not isinstance(whole, dict):
         whole = {}
-    out = {"template": NAME, "at": time.time(), "left_out": {k: v for k, v in _opt_outs()[1].items() if isinstance(v, str)},
+    out = {"template": NAME, "at": time.time(), "served": _STARTED.get("served", ""), "left_out": {k: v for k, v in _opt_outs()[1].items() if isinstance(v, str)},
            "pages": [{"label": done[i].get("label", ""), "path": str(job.get("path") or job.get("url") or "") if isinstance(job, dict) else "",
                       "server": str(job.get("server") or "") if isinstance(job, dict) else "",
                       "findings": done[i].get("findings") or [], "security": done[i].get("security")} for i, job in enumerate(pages)],
@@ -377,7 +407,8 @@ def make_tests() -> None:
         setattr(PageChecks, f"test_page_{i + 1:0{width}d}_{slug}", _page(i, label))
     if pages:
         PageChecks.test_pages_together = _together(len(pages))  # type: ignore[attr-defined]
-    for name, why in _opt_outs()[1].items():
+    whole, each = _opt_outs()
+    for name, why in ({} if isinstance(whole, str) and whole.strip() else each).items():   # (the whole of it left out: no check is one by one)
         if isinstance(why, str) and why.strip():
             setattr(PageChecks, f"test_left_out_{name}", _left_out(name, why))
 

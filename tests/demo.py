@@ -23,6 +23,17 @@ if __name__ == "__main__":   # (asked for its help or its version, or given an o
 
 import fakes  # noqa: E402
 
+_begun = time.time()
+
+
+def _say(what: str) -> None:
+    """How far its start has got, said as it goes (on stderr, at once, with the seconds since it began): a start that
+    takes too long, or stops, says where it was (the page checks show the last of what a server that didn't start said)."""
+    print(f"demo ({time.time() - _begun:.0f}s): {what}", file=sys.stderr, flush=True)
+
+
+_say("making the sample library")
+
 tmp = tempfile.mkdtemp(prefix="plexcache-demo-")
 # (its media and settings gone with it, stopped as the page checks stop it, a demo for each page, or with Ctrl-C)
 import atexit as _atexit  # noqa: E402 — (where the demo uses it)
@@ -167,6 +178,16 @@ app.settings.update({
 if showcase:
     app.settings.update({"nowplaying": {"enabled": True, "delay_sec": 15},
                          "general": {"excluded_libraries": ["4"]}})  # no music in the sample library
+_say("putting in its history")
+# The history put in all at once, and saved once after: saved as the app saves it, after each entry, its whole file was
+# written again for each of the hundreds here (seconds of a start the page checks give a minute, on a machine running
+# the rest of the tests too).
+import contextlib as _contextlib  # noqa: E402 — (where the demo uses it)
+from unittest import mock as _mock  # noqa: E402 — (where the demo uses it)
+
+_unsaved = _contextlib.ExitStack()
+_unsaved.enter_context(_mock.patch.object(app.coverage, "save"))
+_unsaved.enter_context(_mock.patch.object(app.activity, "_save"))
 now = time.time()
 for i, (hit, growth, files) in enumerate([(0.02, 11e9, 25598), (0.64, 171e9, 25611), (0.71, 148e9, 25640)]):
     start = now - (2 - i) * 86400 - 15 * 3600
@@ -248,7 +269,18 @@ for day in range(7, 365):
         app.activity.metrics.append({"what": "retention", "t": t, "pct": _r.choice([80, 90, 100])})
         app.activity.metrics.append({"what": "read", "t": t, "cached": 10 ** 9, "disk": _r.randint(5, 30) * 10 ** 9})
 app.activity.metrics.sort(key=lambda m: m["t"])
+_unsaved.close()
+app.coverage.save()   # (and the activity's with its next entry, just below)
 app.activity.record("stream", label="Just now", player="Phone", transcoding=False, local=True, media="movie")
+_say("starting the app")
+# Its reads at boot not held to the disk's share while it starts (the warm-up's pacing, a few MB a second against the
+# demo's L2ARC fill rate): paced, the warm-up at boot took longer than the 20 seconds waited for it below, so every demo
+# waited all of them before it answered, and its Caching page still changed under a check after. Paced again once it's
+# answering, as a server's reads are.
+from plexcache.reader import Pacer as _Pacer  # noqa: E402 — (where the demo uses it)
+
+_unpaced = _mock.patch.object(_Pacer, "wait_for", return_value=0.0)
+_unpaced.start()
 app.start()
 app.syncthing.refresh()  # (its first answer in before the pages are: none of them shows a server without its identity)
 # Every library read in before the pages are, as on a server that's been running a while: a page opened on a demo just
@@ -257,6 +289,7 @@ app.syncthing.refresh()  # (its first answer in before the pages are: none of th
 # The warm-up at boot done too: running, the Caching page has its Stop button and "Hasn't run yet", and a moment later
 # neither. (Read again till they all stay read: the app's own first look at the media, as it starts, can set a
 # library's files to be read again.)
+_say("reading its libraries in, and waiting for its warm-up at boot (20 seconds at most)")
 _started = time.time()
 _until, _still = _started + 20, 0
 while time.time() < _until and _still < 3:
@@ -267,6 +300,8 @@ while time.time() < _until and _still < 3:
     _warm = app.warmup_run is None and (app.last_warmup is not None or time.time() - _started > 10)
     _still = _still + 1 if _warm and not _waiting and not _ld["current"] and not _ld["queue"] else 0
     time.sleep(0.1)
+_unpaced.stop()
+_say(f"read in{'' if _still >= 3 else ' as far as it got'}")
 port = int(sys.argv[1]) if len(sys.argv) > 1 else 8642
 if os.environ.get("DEMO_INLINE_STYLES"):
     # the style sample's Before (dev/style.py _demo): approved look files from before F-1-2026-058 wrote style="…", which

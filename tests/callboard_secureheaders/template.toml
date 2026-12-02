@@ -4,7 +4,7 @@
 #     [templates.secureheaders.checks]   <check> = "why that check doesn't apply here"
 
 title = "Secure headers"
-version = 7
+version = 8
 about = "What every response of every server sends, built by one library and held to one standard: the strictest Content-Security-Policy a browser takes (nothing inline, Trusted Types), other sites kept apart, every browser feature off."
 folder = "tests/callboard_secureheaders"         # (where the copy goes in a project; the app's own copy is checked against it: runtime_copy)
 files = ["secureheaders.py", "secureheaders.go", "test_secureheaders.py", "secureheaders_test.go", "cases.json", "template.toml"]

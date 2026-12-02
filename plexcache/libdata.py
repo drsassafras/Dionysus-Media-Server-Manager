@@ -42,6 +42,7 @@ import os
 import threading
 import time
 
+from . import safewrites
 from .i18n import M
 
 VERSION = 1  # (raised when the data's shape changes: older copies on disk are gathered again)
@@ -234,6 +235,7 @@ class Gatherer:
         self.listeners: list = []    # called with (key, what) after a gathering: the evaluator (evaluate.py)
         self.urgent: str | None = None  # the library a page has open (fast_track): what's being read breaks off for it
         self._reading: tuple[str, ...] = ()  # the kinds the library being read (current) is read for
+        self._unsaved: set[str] = set()  # libraries gathered while a page's read was answered: their copy saved by the next tick
         self._inside = threading.local()  # (a gathering under way in this thread: a listener asking for the data gets it as it is, never a gathering within a gathering)
 
     # ------------------------------------------------------------ reading
@@ -423,7 +425,7 @@ class Gatherer:
         if done or changed:
             if changed:
                 d.stamp += 1
-            self.app._save_json(f"libdata-{key}.json", d.to_json())
+            self._save(key, d)
             for fn in list(self.listeners):
                 try:
                     fn(key, tuple(done))
@@ -634,9 +636,24 @@ class Gatherer:
                     seen[dirpath] = 0
         return seen != d.dirs
 
+    def _save(self, key: str, d: LibraryData) -> None:
+        """The library's copy saved (libdata-<key>.json) — unless a page's read is being answered (gathered for it, before
+        the evaluator runs): a read changes nothing on disk (safewrites), so it's kept in memory and the next tick saves it."""
+        if safewrites.reading():
+            with self.lock:
+                self._unsaved.add(key)
+            return
+        with self.lock:
+            self._unsaved.discard(key)
+        self.app._save_json(f"libdata-{key}.json", d.to_json())
+
     def tick(self) -> list[str]:
         """Looks for changes: Plex's change stamp per library (its records), the folders' mtimes (its files); what
-        changed is queued. The libraries changed."""
+        changed is queued. The libraries changed. (And a copy a read gathered, saved now: _save.)"""
+        with self.lock:
+            unsaved = sorted(self._unsaved)
+        for key in unsaved:
+            self._save(key, self.data(key))
         if time.time() - self.last_tick < TICK_EVERY:
             return []
         self.last_tick = time.time()

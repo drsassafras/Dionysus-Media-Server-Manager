@@ -10,7 +10,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import safewrites, secureheaders, version_label
+from . import routes, safewrites, secureheaders, version_label
 from .app import App
 from .i18n import M
 from .server import serve
@@ -65,7 +65,10 @@ def _problem_server(host: str, port: int, message: str) -> ThreadingHTTPServer:
         def log_message(self, format, *args):  # noqa: A002 — (http.server's name for it)
             pass
 
-    httpd = ThreadingHTTPServer((host, port), safewrites.handler(Handler))   # (each request said: safewrites)
+    # (each request said: safewrites; held to the page's own table first: routes. Only reporting, as the app's server is)
+    with open(os.path.join(os.path.dirname(__file__), "routes_setup.json"), encoding="utf-8") as fh:
+        table = routes.load(fh.read())
+    httpd = ThreadingHTTPServer((host, port), routes.handler(table, refuse=False)(safewrites.handler(Handler)))
     httpd.daemon_threads = True
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd

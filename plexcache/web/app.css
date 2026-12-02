@@ -821,9 +821,9 @@ fieldset.greyed *{cursor:not-allowed}
 .toolguide{margin:4px 0 14px;grid-template-columns:1fr}
 /* what Apply will do, right before it (every tool): what it does, what it changes, the backup */
 .note.applybox>div+div{margin-top:6px}
-.shell.collapsed .brand>div,.shell.collapsed .lbl{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.shell.collapsed .brand>div,.shell.collapsed .side .lbl{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media (max-width:720px){
-  .shell.collapsed .brand>div,.shell.collapsed .lbl{position:static;width:auto;height:auto;overflow:visible;clip-path:none}
+  .shell.collapsed .brand>div,.shell.collapsed .side .lbl{position:static;width:auto;height:auto;overflow:visible;clip-path:none}
 }
 .fhalf.L .fbar div:last-child{border-radius:4px 0 0 4px}.fhalf.R .fbar div:last-child{border-radius:0 4px 4px 0}
 .undo{margin-top:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}

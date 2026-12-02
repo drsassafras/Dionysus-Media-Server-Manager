@@ -4,7 +4,7 @@
 #     [templates.pagechecks.checks]   <check> = "why that check doesn't apply here"
 
 title = "Page checks"
-version = 13
+version = 16
 about = "How each page behaves for the person using it, drawn in Chromium by Playwright."
 folder = "tests/callboard_pagechecks"           # (where the copy goes in a project)
 files = ["pagechecks.js", "test_pagechecks.py", "template.toml"]
@@ -68,6 +68,9 @@ wrong_host_refused = "The page, and each request of its that changes something, 
 get_never_writes = "No request that only reads (GET, HEAD, OPTIONS) writes anything while it's answered: the server's own guard (safewrites) says, on every page and every GET the server could answer."
 nothing_changed_on_read = "What the server keeps is as it was after a page is only read, and after each GET it could answer: no file added, written or removed."
 text_stays_text = "Text that isn't the page's own code is shown as text, never drawn as HTML: a marker with tags in it, typed in each field, put in the page's address and handed to the server for its sample's data, is nowhere in the page as an element."
+undeclared_refused = "What a server's table of routes doesn't declare is refused when it's really asked: an address that's no route, a route asked with a field it doesn't declare."
+limits_held = "A value past what its route declares is refused when it's really sent: text too long, a number out of range, a word that's none of its words, a body too big."
+asks_as_declared = "A page asks only what its server's table of routes declares: nothing its own requests sent is refused at the door, or reported by a door that only reports."
 
 # What a check needs before it has anything to check: with every check it names left out, it's left out too (said so,
 # as its reason). The checks about the Content-Security-Policy read the one policy csp_one finds; an unused allowance
@@ -86,3 +89,7 @@ csp_form_action = ["csp_one"]
 trusted_types_required = ["csp_one"]
 trusted_types_named = ["csp_one"]
 nothing_spare = ["sources_declared", "policies_declared", "features_declared"]
+# (the door checks hold a table of routes: a project that declares none — routes left out — has nothing for them to hold)
+undeclared_refused = ["routes.routes_declared"]
+limits_held = ["routes.routes_declared"]
+asks_as_declared = ["routes.routes_declared"]

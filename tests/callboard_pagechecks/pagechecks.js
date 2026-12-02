@@ -12,7 +12,8 @@
 // {port}, and a temp folder of its own as TMPDIR, where what it keeps is looked at before and after a read; "data":
 // other folders it keeps things in, from the project's folder; "routes_from": the files of its code that name the
 // addresses it answers, as globs, and "routes": addresses besides — each is asked with a GET; "routes_skip":
-// {address: why} the ones not to ask), "quiet": ms a page is left to itself while it's only read (1000), "pages": [{"url"} or {"server", "path"}, with "label", "scheme": "light" | "dark", "storage": {key: value}],
+// {address: why} the ones not to ask; "table": the file of its table of routes, from the project's folder (MyStandards'
+// routes: everything it can be asked, held at its door — each route of it is asked too, and the door is tried), "quiet": ms a page is left to itself while it's only read (1000), "still": ms what a server keeps goes unchanged before a page of it is only read (twice "quiet", 2000 at least; a minute at most), "pages": [{"url"} or {"server", "path"}, with "label", "scheme": "light" | "dark", "storage": {key: value}],
 // "wait_for": a selector the page has once it's drawn, "settle": ms after it, "live_wait", "settings", "skip": the
 // checks to leave out (none, not set; "probes": the only ones to run, where a project names them that way), "workers":
 // how many pages are checked at once (PAGECHECKS_WORKERS says it too; not set: one a core, 2 to 6)}. Each page has
@@ -35,15 +36,18 @@ async function startServer(name, spec, root, guard = {}) {
   // looked at before and after a read, and it's gone with the server; and the guard's own file, where safewrites keeps
   // what a read wrote — SAFEWRITES_LOG — with a write during a read refused: SAFEWRITES_STRICT)
   const tmp = guard.tmp ? fs.mkdtempSync(path.join(fs.realpathSync(require("os").tmpdir()), "pagechecks-")) : "";
-  const data = tmp ? path.join(tmp, "data") : "", kept = tmp ? path.join(tmp, "safewrites.log") : "";
+  const data = tmp ? path.join(tmp, "data") : "", kept = tmp ? path.join(tmp, "safewrites.log") : "", door = tmp ? path.join(tmp, "routes.log") : "";
   if (tmp) fs.mkdirSync(data);
-  const held = { ...(tmp ? { TMPDIR: data, TMP: data, TEMP: data, SAFEWRITES_LOG: kept, ...(guard.strict ? { SAFEWRITES_STRICT: "1" } : {}) } : {}),
+  const held = { ...(tmp ? { TMPDIR: data, TMP: data, TEMP: data, SAFEWRITES_LOG: kept, ROUTES_LOG: door, ...(guard.strict ? { SAFEWRITES_STRICT: "1" } : {}) } : {}),
     ...(guard.inject ? { PAGECHECKS_INJECT: guard.inject } : {}) };
   const port = await new Promise((ok) => { const srv = net.createServer().listen(0, "127.0.0.1", () => { const p = srv.address().port; srv.close(() => ok(p)); }); });
   const cmd = spec.cmd.map((a) => String(a).replace("{port}", String(port)));
   // What the server prints is kept (its last few thousand characters), so a server that didn't start says why here:
-  // its own error, not only that it didn't.
-  const proc = spawn(cmd[0], cmd.slice(1), { cwd: root, env: { ...process.env, ...held, ...(spec.env || {}) }, stdio: ["ignore", "pipe", "pipe"] });
+  // its own error, not only that it didn't; and how far it got, one still starting when the minute was up. (A Python
+  // server's printing let through as it prints, not held till its buffer fills: PYTHONUNBUFFERED, where the plan doesn't
+  // say otherwise.)
+  const began = Date.now();
+  const proc = spawn(cmd[0], cmd.slice(1), { cwd: root, env: { ...process.env, PYTHONUNBUFFERED: "1", ...held, ...(spec.env || {}) }, stdio: ["ignore", "pipe", "pipe"] });
   let printed = "", spawned = "", tried = "";
   for (const out of [proc.stdout, proc.stderr]) out.on("data", (d) => { printed = (printed + d).slice(-4000); });
   proc.on("error", (e) => { spawned = e.message; });   // (the command itself couldn't be run: not found, not allowed)
@@ -62,15 +66,17 @@ async function startServer(name, spec, root, guard = {}) {
       req.on("error", (e) => { tried = `nothing answered at ${url}${ready} (${e.code || e.message})`; ok(false); });
       req.setTimeout(10000, () => req.destroy(Object.assign(new Error("no answer in 10 seconds"), { code: "no answer in 10 seconds" })));
     });
-    if (up) return { url, stop, name, spec, tmp: data, kept, dirs };
+    if (up) return { url, stop, name, spec, tmp: data, kept, door, dirs, table: tableOf(spec, root, name) };
     await new Promise((ok) => setTimeout(ok, 500));
   }
   stop();
   const lines = printed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-6).join(" | ").slice(-700);
   const what = spawned ? `couldn't be run: ${spawned}`
     : i < 120 ? `stopped as it started (${proc.signalCode ? `ended by ${proc.signalCode}` : `exit code ${proc.exitCode}`})`
-      : `didn't start within a minute: ${tried}`;
-  throw new Error(`the ${name} server ${what}${lines ? `; it printed: ${lines}` : "; it printed nothing"} (to see why: ${spec.cmd.join(" ")})`);
+      : `didn't start within a minute (still running ${Math.round((Date.now() - began) / 1000)} seconds after it was started, not answering): ${tried}`;
+  // (the command as it was run, its port and the plan's env with it, to be run by hand as it was here)
+  const again = [...Object.entries(spec.env || {}).map(([k, v]) => `${k}=${v}`), ...cmd].join(" ");
+  throw new Error(`the ${name} server ${what}${lines ? `; it printed: ${lines}` : "; it printed nothing, on stdout or stderr"} (to see why: ${again})`);
 }
 
 // How each page behaves for the person using it, drawn in Chromium by Playwright as axe-core's are (the same "a11y":
@@ -159,6 +165,15 @@ async function startServer(name, spec, root, guard = {}) {
 //   nothing_changed_on_read  what the server keeps (its temp folder, its "data") is as it was after the page is only
 //                       read, and after each of those GETs: no file added, written or removed — but what it writes by
 //                       itself with nobody asking, and what a read is let write (a log, a cache: safewrites says)
+//   undeclared_refused  what a server's table of routes (its "table": MyStandards' routes) doesn't declare is refused
+//                       when it's really asked: an address that's no route of it, each route that reads asked with
+//                       a field it doesn't declare, each route that changes something sent a body with one (a
+//                       server with no table has nothing declared to hold it to)
+//   limits_held         and a value past what its route declares is refused: each field of a route that reads sent
+//                       past its limit (longer than its text may be, over its range, a word that's none of its
+//                       words), each route that takes a body sent one bigger than it takes
+//   asks_as_declared    the page itself asks only what the table declares: nothing its own requests sent was refused
+//                       at the door, or reported by a door that only reports (the door's own file says: ROUTES_LOG)
 //   foreign_refused     each request of the page's that changes something (not a GET), sent again as another site's
 //                       page would send it (its cookies, that site's Origin, Sec-Fetch-Site: cross-site, a form's
 //                       content type, none of the page's own headers), is refused
@@ -201,6 +216,9 @@ const PROBE_SAYS = {
   get_never_writes: "wrote while it was answered, where a request that only reads (GET, HEAD, OPTIONS) changes nothing",
   nothing_changed_on_read: "while it was only read, where reading leaves what the server keeps as it was",
   text_stays_text: "was drawn as HTML, where text that isn't the page's own code is only ever shown as text",
+  undeclared_refused: "wasn't refused, where what the server's table of routes doesn't declare is refused at its door",
+  limits_held: "wasn't refused, where a value past what its route declares is refused at the door",
+  asks_as_declared: "was asked by the page, where a page asks only what its server's table of routes declares",
 };
 // The marker of text_stays_text: text with tags in it that do nothing (no address to fetch, no script), each with an
 // attribute of its own, so one that's in the page as an element was drawn as HTML. ``from``: where it was put.
@@ -210,6 +228,7 @@ const INJECT = (from) => `cb-${from}<b ${INJECT_ATTR}="${from}">b</b><img ${INJE
 const DECLARED_CHECKS = ["sources_declared", "policies_declared", "features_declared", "nothing_spare"];
 const REQUEST_CHECKS = ["cookies_httponly", "cookies_samesite", "foreign_refused", "type_said", "json_not_page", "foreign_routes_refused", "neighbour_refused", "wrong_host_refused"];
 const READ_CHECKS = ["get_never_writes", "nothing_changed_on_read"];   // (what a read changes: the server's own data looked at, not the page)
+const DOOR_CHECKS = ["undeclared_refused", "limits_held", "asks_as_declared"];   // (the server's table of routes, held at its door)
 const TOGETHER = "the pages together";   // (what's found of every page at once is said of this)
 // (what the server sends, heard on every copy of the page the other checks draw: no check of their own to run)
 const SENT_CHECKS = ["frame_refused", "no_sniffing", "no_referrer", "same_origin_only", "no_plugin_policies", "no_shared_cache", "opener_isolated", "embedder_isolated",
@@ -377,6 +396,47 @@ function keptBy(server, from = 0) {
   try { text = fs.readFileSync(server.kept, "utf8"); } catch { return []; }
   return text.split("\n").slice(from).filter(Boolean).map((line) => { try { return JSON.parse(line); } catch { return null; } }).filter((e) => e && typeof e === "object");
 }
+// What a server's door said of what it was asked (its ROUTES_LOG, a line of JSON each), from a line on: [{method, path,
+// status, why, refused}] each request its table doesn't allow
+function saidBy(server, from = 0) { return keptBy({ kept: server.door }, from); }
+// A server's table of routes (the plan's "table": the file its door is held to, MyStandards' routes), read: [{key,
+// method, path, under: it ends in /*, query: [{name, needed, kind}], body: the same, "any" or null, max: bytes}]; null
+// where the plan names none
+function tableOf(spec, root, name) {
+  if (!spec.table) return null;
+  let data;
+  try { data = JSON.parse(fs.readFileSync(path.resolve(root, String(spec.table)), "utf8")); } catch (e) { throw new Error(`the ${name} server's table of routes (${spec.table}) can't be read: ${e.message}`); }
+  const said = data && data.routes && typeof data.routes === "object" ? data.routes : data;
+  const fields = (f) => Object.entries(f && typeof f === "object" ? f : {}).map(([n, k]) => ({ name: n.replace(/!$/, ""), needed: n.endsWith("!"), kind: String(k) }));
+  return Object.entries(said && typeof said === "object" ? said : {}).map(([key, e]) => {
+    const [method, at] = key.split(" ");
+    return { key, method, path: at || "", under: (at || "").endsWith("/*"), query: fields(e.query), body: e.body === "any" ? "any" : e.body === undefined || e.body === null ? null : fields(e.body), max: Number(e.max) || 1048576 };
+  });
+}
+// A value of a kind, as the table says kinds (routes): one that fits it, and one past its limit (null: it has none)
+function fitting(kind) {
+  let m;
+  if ((m = /^(?:int|number) (-?\d+)\.\./.exec(kind))) return Number(m[1]);
+  if ((m = /^one of (.+)$/.exec(kind))) return m[1].split("|")[0].trim();
+  if ((m = /^list of (.+)$/.exec(kind))) return [fitting(m[1])];
+  return kind === "bool" ? true : kind === "url" ? "http://127.0.0.1/" : kind === "object" ? {} : kind === "json" ? null : "a";
+}
+function past(kind) {
+  let m;
+  if ((m = /^text (\d+)$/.exec(kind))) return Number(m[1]) < 200000 ? "a".repeat(Number(m[1]) + 1) : null;
+  if ((m = /^(?:int|number) -?\d+\.\.(-?\d+)$/.exec(kind))) return Number(m[1]) + 1;
+  if ((m = /^list of (.+)$/.exec(kind))) { const one = past(m[1]); return one === null ? null : [one]; }
+  return /^one of /.test(kind) ? "cb-not-one-of-them" : kind === "id" ? "a".repeat(129) : kind === "bool" ? "cb-not-a-bool" : kind === "url" ? "cb-not-an-address" : kind === "path" ? "../cb" : null;
+}
+// A route's address with its query: the fields it needs, each with a value that fits, and ``more`` ({field: value})
+function asking(route, more = {}) {
+  const q = new URLSearchParams();
+  const put = (n, v) => { for (const one of Array.isArray(v) ? v : [v]) q.append(n, String(one)); };
+  for (const f of route.query) if (f.needed && !(f.name in more)) put(f.name, fitting(f.kind));
+  for (const [n, v] of Object.entries(more)) put(n, v);
+  const text = q.toString();
+  return route.path + (text ? "?" + text : "");
+}
 // A path as a finding says it: under the server's temp folder as {tmp}, a folder made there with a name of chance
 // (mkdtemp) without it, under the project's folder from there — the same words on every page and every run
 function tidy(file, server, root) {
@@ -401,6 +461,7 @@ function routesOf(spec, root) {
       for (const m of text.matchAll(/["'`](\/[A-Za-z0-9_\-./]{0,80})["'`]/g)) if (!m[1].includes("//") && !m[1].includes("..")) out.add(m[1]);
     }
   }
+  for (const route of tableOf(spec, root, "") || []) if (!route.under) out.add(route.path);   // (and each route of its table)
   const not = new Set(Object.keys(spec.routes_skip && typeof spec.routes_skip === "object" ? spec.routes_skip : {}));
   return [...out].filter((r) => !not.has(r)).sort().slice(0, 400);
 }
@@ -434,7 +495,8 @@ async function run(plan, opts = {}) {
   const declared = opts.declared ? declaredAllow(opts.declared) : null;   // (none: a project that declares nothing, and the two checks of it aren't run)
   if (!declared) for (const k of DECLARED_CHECKS) want.delete(k);
   const asks = REQUEST_CHECKS.some((k) => want.has(k)), told = DECLARED_CHECKS.some((k) => want.has(k));
-  const reads = READ_CHECKS.some((k) => want.has(k));
+  const reads = READ_CHECKS.some((k) => want.has(k)), doors = DOOR_CHECKS.some((k) => want.has(k));
+  const doorOf = new Map();   // (what was tried at the door of the page's server, by page: how many asks, how many refused)
   const sent = SENT_CHECKS.some((k) => want.has(k)) || asks || told, blocked = want.has("nothing_blocked");
   const usedByAny = new Set(), security = {};   // (what any page used, for nothing_spare; and what was heard of each page, by its label)
   const heardOf = new Map();   // job -> what was heard of the page: its responses, what its policy blocked, what it used, what it asked
@@ -539,7 +601,8 @@ async function run(plan, opts = {}) {
     wrong_host: (u) => { const h = REBOUND + (u.port ? ":" + u.port : ""); return { Host: h, Origin: `${u.protocol}//${h}`, Referer: `${u.protocol}//${h}/`, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty", "Content-Type": "application/json" }; },
   };
   const WAYS = [["foreign", "foreign_refused"], ["neighbour", "neighbour_refused"], ["wrong_host", "wrong_host_refused"]].filter(([, check]) => want.has(check));
-  const sendAs = (ctx, way, method, url, data) => ctx.request.fetch(url, { method, data: data || undefined, maxRedirects: 0, failOnStatusCode: false, timeout: 15000, headers: AS[way](new URL(url)) }).then((res) => res.status(), () => null);
+  const resent = new Set();   // (each request sent again as another would send it: "METHOD /path")
+  const sendAs = (ctx, way, method, url, data) => resent.add(`${method} ${new URL(url).pathname}`) && ctx.request.fetch(url, { method, data: data || undefined, maxRedirects: 0, failOnStatusCode: false, timeout: 15000, headers: AS[way](new URL(url)) }).then((res) => res.status(), () => null);
   const foreign = async (ctx, ear) => {
     for (const [key, ask] of ear.changes) {
       if (!ear.origins.has(new URL(ask.url).origin)) continue;
@@ -614,7 +677,7 @@ async function run(plan, opts = {}) {
       blocked: [...ear.blocked.keys()].sort(), cookies: [...cookies.values()], foreign: [...ear.foreign].filter(([, st]) => st !== null).map(([ask, st]) => ({ ask, status: st })),
       neighbour: [...ear.neighbour].filter(([, st]) => st !== null).map(([ask, st]) => ({ ask, status: st })),
       wrong_host: [...ear.wrong_host].filter(([, st]) => st !== null).map(([ask, st]) => ({ ask, status: st })),
-      ...(injected.has(label) ? { injected: injected.get(label) } : {}) };
+      ...(injected.has(label) ? { injected: injected.get(label) } : {}), ...(doorOf.has(label) ? { door: doorOf.get(label) } : {}) };
     for (const [key, by] of wrong) {
       const [check, what] = key.split("\t"), who = [...by].sort();
       const said = by.size === all.size && all.size > 1 ? "every response" : who.slice(0, 3).join(", ") + (who.length > 3 ? ` and ${who.length - 3} more` : "");
@@ -733,7 +796,7 @@ async function run(plan, opts = {}) {
       await drawn(p);
       for (const [f, text] of typed) if (!(await kept(f, text))) say("keeps_typing", `${name(f)}, on a reload`, label);
     },
-    async text_stays_text(p, label) {
+    async text_stays_text(p, label, _fresh, tables) {
       // (each element of the marker's in the page, by where the marker was put: said once each, with what it's in)
       const said = new Set();
       const FROM = { server: "what the server was handed (PAGECHECKS_INJECT)", url: "what was put in the page's address" };
@@ -749,12 +812,19 @@ async function run(plan, opts = {}) {
       };
       const names = new Map();
       await look("", names);   // (as the page is drawn: what its server shows of what it was handed)
-      const at = new URL(p.url());
-      at.searchParams.set("cbinj", INJECT("url"));
-      at.searchParams.set("q", INJECT("url"));
-      await p.goto(at.href).catch(() => {});
-      await drawn(p);
-      await look(", with it in the address", names);
+      // (in the address: where the page's server has a table of routes, in each field of the page's own that takes
+      // words enough — one it doesn't declare is refused at the door, and that's held by undeclared_refused; where it
+      // has none, in two made up. A page that wasn't drawn for it (refused) is drawn again as it was, for what's typed)
+      const was = p.url(), at = new URL(was), mark = INJECT("url");
+      const table = tables && tables();
+      const mine = table ? table.filter((r) => r.method === "GET" && r.path === at.pathname).flatMap((r) => r.query).filter((f) => { const m = /^text (\d+)$/.exec(f.kind); return m && Number(m[1]) >= mark.length; }).map((f) => f.name) : ["cbinj", "q"];
+      if (mine.length) {
+        for (const f of mine) at.searchParams.set(f, mark);
+        const res = await p.goto(at.href).catch(() => null);
+        await drawn(p).catch(() => {});
+        await look(", with it in the address", names);
+        if (!res || res.status() >= 400) { await p.goto(was).catch(() => {}); await drawn(p); }
+      }
       // (and typed in, on the page as it is now, its address and all — a page drawn once more is a page's worth of work: each field that takes words — a number, an address or a date takes none of it)
       const fields = (await p.evaluate(() => window.__cb.list("type").filter((x) => { const e = window.__cb.find("type", x); return e && (e.tagName === "TEXTAREA" || /^(text|search|)$/.test(e.getAttribute("type") || "")); }))).slice(0, 5);
       for (const [i, f] of fields.entries()) {
@@ -917,7 +987,7 @@ async function run(plan, opts = {}) {
   const start = async () => {
     const servers = {};
     for (const [n, spec] of Object.entries(plan.servers || {})) {
-      const s = servers[n] = await startServer(n, spec, root, { tmp: reads, strict: want.has("get_never_writes"), inject: want.has("text_stays_text") ? INJECT("server") : "" });
+      const s = servers[n] = await startServer(n, spec, root, { tmp: reads || doors, strict: want.has("get_never_writes"), inject: want.has("text_stays_text") ? INJECT("server") : "" });
       up.add(s);
       named.set(new URL(s.url).origin, n);
       // (what the server changes by itself, with nobody asking: looked at every second from its start till its page is
@@ -937,10 +1007,31 @@ async function run(plan, opts = {}) {
   // that sends something that changes as it's drawn isn't only read, and isn't held here), so nothing's changed — but
   // what the server changes by itself, and what a read is let write (a log, a cache: safewrites says which files)
   const QUIET = Number(plan.quiet) || 1000;
+  // (and first, its servers let go still: what one keeps unchanged for "still" ms, its own going-on aside, with nothing
+  // asked of it. A server finishing its start writes each of its files once as it gets there — its libraries read in,
+  // a warm-up at boot done — and on a slow machine that's after its "warm": landing while its page was read, it was put
+  // down to the read. Looked at each second, as from its start, so a file it keeps writing is its own all the same; a
+  // server that never goes still is read after a minute, what it was still writing then put down to it as before.)
+  const STILL = Number(plan.still) || Math.max(2000, 2 * QUIET);
+  const goStill = async (mine) => {
+    for (const s of mine) clearInterval(s.watch);
+    const until = Date.now() + 60000;
+    let was = mine.map((s) => snapshot(s.dirs)), still = Date.now();
+    while (Date.now() - still < STILL && Date.now() < until) {
+      await new Promise((ok) => setTimeout(ok, 1000));
+      const now = mine.map((s) => snapshot(s.dirs));
+      mine.forEach((s, n) => {
+        const self = SELF(s), moved = changed(was[n], now[n]).filter(([file, how]) => !(file.endsWith(path.sep) && how === "changed"));
+        for (const [file] of moved) s.times.set(file, (s.times.get(file) || 0) + 1);
+        if (moved.some(([file]) => !self.has(file))) still = Date.now();
+      });
+      was = now;
+    }
+  };
   const onlyRead = async (job, servers, label) => {
     const mine = Object.values(servers).filter((s) => s.dirs && s.dirs.length);
     if (!mine.length) return;
-    for (const s of mine) { clearInterval(s.watch); await new Promise((ok) => setTimeout(ok, 0)); }
+    await goStill(mine);
     const before = mine.map((s) => snapshot(s.dirs)), from = mine.map((s) => keptBy(s).length);
     const { ctx, p } = await fresh(job, servers);
     let wrote = false;
@@ -988,6 +1079,61 @@ async function run(plan, opts = {}) {
         }
       }
     } finally { await ctx.close(); }
+  };
+  // What the page itself asked that its server's table doesn't declare, as the door said it (refused, or let on by a
+  // door that only reports): said before the door is tried, so only the page's own asks are heard
+  const sayDoor = (servers, label) => {
+    if (!want.has("asks_as_declared")) return;
+    for (const s of Object.values(servers)) {
+      const told = new Set();
+      for (const e of s.table ? saidBy(s) : []) {
+        // (the checks' own asks aren't the page's: the address that isn't there, asked to hear what's sent with a
+        // 404; and a request of the page's sent again as another site's page would, a form's content type with it)
+        if (e.path === "/pagechecks-nothing-here" || (e.why === "the body isn't sent as JSON" && resent.has(`${e.method} ${e.path}`))) continue;
+        const what = `${e.method} ${e.path}: ${e.why} (${e.refused ? `refused, ${e.status}` : "let on: its door only reports"})`;
+        if (!told.has(what)) { told.add(what); say("asks_as_declared", what, label); }
+      }
+    }
+  };
+  // A server's door, tried (once for each server of the plan, with the first page that has it), as the page's own
+  // browser would ask: an address that's no route of its table, each route that reads asked with a field it doesn't
+  // declare and with each field past its limit, each route that changes something sent a body with a field it
+  // doesn't declare and one bigger than it takes — never one that fits, so nothing's changed by it. Refused is a 4xx
+  // (the door's own 400, 404 or 413; a 401 or 403 where the server asks who's there first)
+  const tried = new Set();
+  const askTable = async (job, servers, label) => {
+    const s = servers[job.server];
+    if (!s || tried.has(s.name) || !(want.has("undeclared_refused") || want.has("limits_held"))) return;
+    tried.add(s.name);
+    if (!s.table) return;   // (a server with no table: nothing declared to hold it to — the routes' own checks say where a table's door goes untried)
+    const { ctx, p } = await fresh(job, servers);
+    const at = /^https?:$/.test(new URL(p.url()).protocol) ? new URL(p.url()).origin : s.url;
+    const count = { tried: 0, refused: 0 };
+    const ask = async (check, what, method, target, body) => {
+      if (!want.has(check)) return;
+      const res = await ctx.request.fetch(at + target, { method, ...(body === undefined ? {} : { data: body, headers: { "Content-Type": "application/json" } }), maxRedirects: 0, failOnStatusCode: false, timeout: 15000 }).catch(() => null);
+      const status = res ? res.status() : 0;
+      count.tried++;
+      if (status >= 400 && status < 500) count.refused++;
+      else say(check, `${what} (${status ? `answered ${status}` : "no answer"})`, label);
+    };
+    try {
+      await ask("undeclared_refused", "GET /cb-not-a-route", "GET", "/cb-not-a-route");
+      for (const route of s.table) {
+        if (route.under) continue;   // (everything under an address: what's a file of it is the server's to say)
+        if (SAFE.includes(route.method)) {
+          await ask("undeclared_refused", `${route.key} with a field it doesn't declare`, route.method, asking(route, { cbundeclared: 1 }));
+          for (const f of route.query) {
+            const over = past(f.kind);
+            if (over !== null) await ask("limits_held", `${route.key} with ${f.name} past its limit (${f.kind})`, route.method, asking(route, { [f.name]: over }));
+          }
+        } else {
+          await ask("undeclared_refused", `${route.key} with a field it doesn't declare`, route.method, asking(route), JSON.stringify({ cbundeclared: 1 }));
+          if (route.body !== null && route.max < 16e6) await ask("limits_held", `${route.key} with a body past its limit (${route.max} bytes)`, route.method, asking(route), JSON.stringify({ cbundeclared: "a".repeat(route.max) }));
+        }
+      }
+    } finally { await ctx.close(); }
+    doorOf.set(label, { routes: s.table.length, ...count });
   };
   // What safewrites kept of the page's servers, said: each write a read made, by the request that made it
   const sayKept = (servers, label) => {
@@ -1046,7 +1192,7 @@ async function run(plan, opts = {}) {
               if (failed) return;
               const { ctx, p } = await fresh(job, servers);
               try {
-                await task.run([i + 1, k], () => check(p, label, () => fresh(job, servers)));
+                await task.run([i + 1, k], () => check(p, label, () => fresh(job, servers), () => (servers[job.server] || {}).table || null));
                 const ear = heardOf.get(job);
                 if (ear) {   // (what this copy of the page used and asked, looked at before it's shut)
                   for (const copy of ear.scans.splice(0)) await scan(copy, ear);
@@ -1056,6 +1202,7 @@ async function run(plan, opts = {}) {
             };
             await Promise.all(run.filter(([n]) => !ALONE.has(n)).map(one));
             for (const r of run.filter(([n]) => ALONE.has(n))) await one(r);
+            if (!failed && doors && job.server) await task.run([i + 1, run.length], async () => { sayDoor(servers, label); await askTable(job, servers, label); });
             if (!failed && (reads || want.has("foreign_routes_refused")) && job.server) await task.run([i + 1, run.length], async () => { await askRoutes(job, servers, label); sayKept(servers, label); });
             if (!failed) await task.run([i + 1, run.length], () => sayHeard(job, label));
           })();
@@ -1129,7 +1276,7 @@ async function main(argv) {
     plan = JSON.parse(fs.readFileSync(file, "utf8"));
   } catch (e) {
     const got = { error: `${file}: ${e.message}` };
-    process.stdout.write(json ? JSON.stringify(got) : got.error + "\n");
+    process.stdout.write(json ? JSON.stringify(got) + (stream ? "\n" : "") : got.error + "\n");
     return 2;
   }
   let got;
@@ -1144,7 +1291,7 @@ async function main(argv) {
   } catch (e) {
     got = { error: String((e && e.message) || e).split("\n")[0] };
   }
-  if (json) process.stdout.write(JSON.stringify(got));
+  if (json) process.stdout.write(JSON.stringify(got) + (stream ? "\n" : ""));   // (--stream: a line of its own, read as soon as it's said)
   else if (got.error) process.stdout.write(`page checks couldn't run: ${got.error}\n`);
   else {
     for (const f of got.findings) process.stdout.write(`${f.severity}: ${f.message} (${f.code})\n`);

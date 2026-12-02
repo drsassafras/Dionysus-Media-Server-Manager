@@ -892,17 +892,20 @@ def build_image(tag: str, args: list[str], verbose: bool) -> bool:
 # build, fetched here and mounted in; Debian's package when it can't be had), which the image doesn't carry (it serves no
 # pages through it), and rsync, which callboard's tests copy with, and git, which the build check's test lists the checkout
 # with (the image has no use for either; the checkout is the host's, so git is told it's safe to read)
-NODE_SETUP = ("if [ -f /node.tar.xz ]; then python -c \"import tarfile; tarfile.open('/node.tar.xz').extractall('/opt', filter='tar')\" && "
+NODE_SETUP = (
+        # (Debian's packages, tried three times: a mirror or the network failing once mustn't leave a test without its tool)
+        "apt_add() { for _ in 1 2 3; do (apt-get update && apt-get install -y --no-install-recommends \"$@\") >/dev/null 2>&1 && return 0; sleep 5; done; return 1; }; "
+        "if [ -f /node.tar.xz ]; then python -c \"import tarfile; tarfile.open('/node.tar.xz').extractall('/opt', filter='tar')\" && "
         "PATH=\"$(echo /opt/node-*/bin):$PATH\" && export PATH; fi; "
         # (node's own build needs libatomic, which the plain Python image lacks — the project's image has it: a node that
         # doesn't start gets it)
-        "if command -v node >/dev/null 2>&1 && ! node -v >/dev/null 2>&1; then (apt-get update && apt-get install -y --no-install-recommends libatomic1) >/dev/null 2>&1; "
+        "if command -v node >/dev/null 2>&1 && ! node -v >/dev/null 2>&1; then apt_add libatomic1; "
         "node -v >/dev/null 2>&1 || echo '    node does not start: the page tests fail'; fi; "
-        "command -v node >/dev/null 2>&1 || (apt-get update && apt-get install -y --no-install-recommends nodejs) >/dev/null 2>&1 || echo '    node not added: the page tests skip'; "
+        "command -v node >/dev/null 2>&1 || apt_add nodejs || echo '    node not added: the page tests skip'; "
         # and rsync, which callboard's tests copy with, and git, which the build check's test lists the checkout with (the
         # image has no use for either; the checkout is the host's, so git is told it's safe to read)
-        "command -v rsync >/dev/null 2>&1 && command -v git >/dev/null 2>&1 || (apt-get update && apt-get install -y --no-install-recommends rsync git) "
-        ">/dev/null 2>&1 || echo '    rsync and git not added'; git config --global --add safe.directory /src 2>/dev/null || true")
+        "command -v rsync >/dev/null 2>&1 && command -v git >/dev/null 2>&1 || apt_add rsync git "
+        "|| echo '    rsync and git not added, after three tries: the tests that use them fail'; git config --global --add safe.directory /src 2>/dev/null || true")
 
 
 def test_classes() -> list[str]:

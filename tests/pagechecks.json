@@ -13,7 +13,8 @@
    "warm": 30000,
    "routes_from": [
     "plexcache/server.py"
-   ]
+   ],
+   "table": "plexcache/routes.json"
   }
  },
  "pages": [

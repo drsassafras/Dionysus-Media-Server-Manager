@@ -24,7 +24,7 @@ ARG FFMPEG_SOURCE=""
 ARG FFMPEG_STAMP=""
 # The Node that builds the web app's CSS, scripts and pages (the web stage below): its current LTS release. Only the build uses
 # it; the image has none.
-ARG NODE_TAG=26-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
+ARG NODE_TAG=26-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
 
 # What each download must hash to (SHA-256) before it's unpacked, and the signing key's fingerprint: a compromised release
 # or a man in the middle on the build network fails the build instead of reaching the image. Each hash moves with its

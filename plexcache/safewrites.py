@@ -89,13 +89,16 @@ class request:
     """Around the answering of one request: ``with request("GET", "/api/state"):``."""
 
     def __init__(self, method: str, path: str = ""):
+        """Hold the request: its method, in capitals, and its path, without the query."""
         self.now = (str(method).upper(), str(path).split("?", 1)[0])
 
     def __enter__(self):
+        """Say this is the request being answered, until the block ends."""
         self.token = _request.set(self.now)
         return self
 
     def __exit__(self, *exc):
+        """Say it's answered: the request before it (or none) is the one being answered again. An error goes on up."""
         _request.reset(self.token)
         return False
 
@@ -132,6 +135,7 @@ class allowed:
     (``@allowed("cache", "…")``)."""
 
     def __init__(self, kind: str, why: str):
+        """Take the kind of write and why a read may make it: a kind there isn't, or no reason, is refused (ValueError)."""
         if kind not in KINDS:
             raise ValueError(f"allowed({kind!r}, …): not a kind of write a read may make ({', '.join(KINDS)})")
         if not isinstance(why, str) or len(why.strip()) < REASON:
@@ -140,14 +144,17 @@ class allowed:
         self.tokens: list = []
 
     def __enter__(self):
+        """Let a read make this kind of write, until the block ends."""
         self.tokens.append(_allowed.set((*_allowed.get(), self.said)))
         return self
 
     def __exit__(self, *exc):
+        """Stop letting it: what was allowed before the block is again all that is. An error goes on up."""
         _allowed.reset(self.tokens.pop())
         return False
 
     def __call__(self, fn):
+        """Wrap a function so that, while it runs, a read may make this kind of write."""
         said = self.said
 
         @functools.wraps(fn)
@@ -207,13 +214,16 @@ class writing:
     """A declared writer: a block (``with writing("settings"):``). A read that reaches it is a breach."""
 
     def __init__(self, name: str):
+        """Name the writer, as it's declared."""
         self.name = str(name)
 
     def __enter__(self):
+        """Say the writer is about to write: a breach if a read is being answered."""
         check(f"writer {self.name}")
         return self
 
     def __exit__(self, *exc):
+        """Nothing to undo when the writer's done. An error goes on up."""
         return False
 
 

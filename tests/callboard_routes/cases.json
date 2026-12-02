@@ -1,0 +1,973 @@
+{
+ "about": "What both libraries (routes.py, routes.go) are held to, read by each one's own tests. table: a table. cases: a request each (method, target, length: the bytes its body says it has, null where it doesn't say; type: its Content-Type; sent: its body) and how the door answers: status 200 with what was asked, checked (entry, query, body, rest), or the status it's refused with and why, word for word. bad_tables: tables that can't be loaded.",
+ "table": {
+  "GET /api/library": {
+   "query": {
+    "id!": "id",
+    "page": "int 1..10000",
+    "tags": "list of text 5",
+    "deep": "bool",
+    "ratio": "number 0..1",
+    "sort": "one of name|size|date",
+    "at": "url",
+    "file": "path",
+    "q": "text 8"
+   }
+  },
+  "POST /api/settings": {
+   "body": {
+    "name": "text 5",
+    "on": "bool",
+    "count": "int -5..5",
+    "share": "number 0..100",
+    "general": "object",
+    "ids": "list of id",
+    "mode!": "one of a|b",
+    "value": "json"
+   },
+   "changes": "the settings"
+  },
+  "POST /api/run": {
+   "changes": "starts a run"
+  },
+  "POST /api/upload": {
+   "body": "any",
+   "max": 10,
+   "query": {
+    "name!": "id"
+   },
+   "changes": "keeps the file sent"
+  },
+  "GET /static/*": {
+   "serves": "the app's own files"
+  },
+  "GET /files/*": {
+   "rest": "id"
+  },
+  "DELETE /api/item": {
+   "query": {
+    "id!": "id"
+   },
+   "changes": "removes the item"
+  },
+  "GET /": {}
+ },
+ "cases": [
+  {
+   "name": "a read with what it needs",
+   "method": "GET",
+   "target": "/api/library?id=ab-1",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 200,
+   "entry": "GET /api/library",
+   "query": {
+    "id": "ab-1"
+   },
+   "body": null,
+   "rest": ""
+  },
+  {
+   "name": "every kind of a query, read as its kind",
+   "method": "GET",
+   "target": "/api/library?id=x&page=3&tags=a&tags=b&deep=1&ratio=0.25&sort=size&at=http%3A%2F%2F192.0.2.1%3A80%2Fa&file=a%2Fb.mkv&q=h%C3%A9llo",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 200,
+   "entry": "GET /api/library",
+   "query": {
+    "id": "x",
+    "page": 3,
+    "tags": [
+     "a",
+     "b"
+    ],
+    "deep": true,
+    "ratio": 0.25,
+    "sort": "size",
+    "at": "http://192.0.2.1:80/a",
+    "file": "a/b.mkv",
+    "q": "héllo"
+   },
+   "body": null,
+   "rest": ""
+  },
+  {
+   "name": "a HEAD is its GET",
+   "method": "HEAD",
+   "target": "/api/library?id=x",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 200,
+   "entry": "GET /api/library",
+   "query": {
+    "id": "x"
+   },
+   "body": null,
+   "rest": ""
+  },
+  {
+   "name": "an OPTIONS of a declared path",
+   "method": "OPTIONS",
+   "target": "/api/settings",
+   "length": 0,
+   "type": "",
+   "sent": "",
+   "status": 200,
+   "entry": "",
+   "query": {},
+   "body": null,
+   "rest": ""
+  },
+  {
+   "name": "an OPTIONS of none",
+   "method": "OPTIONS",
+   "target": "/api/nope",
+   "length": 0,
+   "type": "",
+   "sent": "",
+   "status": 404,
+   "why": "no such route"
+  },
+  {
+   "name": "no such route",
+   "method": "GET",
+   "target": "/api/nope",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 404,
+   "why": "no such route"
+  },
+  {
+   "name": "a route asked another way",
+   "method": "POST",
+   "target": "/api/library?id=x",
+   "length": 0,
+   "type": "",
+   "sent": "",
+   "status": 405,
+   "why": "the route isn't asked that way"
+  },
+  {
+   "name": "a needed field missing",
+   "method": "GET",
+   "target": "/api/library",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "id (in the query) is missing"
+  },
+  {
+   "name": "a field that isn't declared",
+   "method": "GET",
+   "target": "/api/library?id=x&extra=1",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "the query has a field that isn't declared"
+  },
+  {
+   "name": "a field said twice",
+   "method": "GET",
+   "target": "/api/library?id=x&id=y",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "id (in the query) is said twice"
+  },
+  {
+   "name": "an id with a slash",
+   "method": "GET",
+   "target": "/api/library?id=a%2Fb",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "id (in the query) isn't an id (letters, digits, _ and -, at most 128)"
+  },
+  {
+   "name": "a number past its range",
+   "method": "GET",
+   "target": "/api/library?id=x&page=10001",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "page (in the query) isn't from 1 to 10000"
+  },
+  {
+   "name": "a number that isn't one",
+   "method": "GET",
+   "target": "/api/library?id=x&page=3x",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "page (in the query) isn't a whole number"
+  },
+  {
+   "name": "a whole number with a point",
+   "method": "GET",
+   "target": "/api/library?id=x&page=3.0",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "page (in the query) isn't a whole number"
+  },
+  {
+   "name": "a bool that isn't one",
+   "method": "GET",
+   "target": "/api/library?id=x&deep=yes",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "deep (in the query) isn't true or false"
+  },
+  {
+   "name": "a number in its range",
+   "method": "GET",
+   "target": "/api/library?id=x&ratio=1",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 200,
+   "entry": "GET /api/library",
+   "query": {
+    "id": "x",
+    "ratio": 1
+   },
+   "body": null,
+   "rest": ""
+  },
+  {
+   "name": "a number out of its range",
+   "method": "GET",
+   "target": "/api/library?id=x&ratio=1.5",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "ratio (in the query) isn't from 0 to 1"
+  },
+  {
+   "name": "a word that isn't one of them",
+   "method": "GET",
+   "target": "/api/library?id=x&sort=colour",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "sort (in the query) isn't one of its words"
+  },
+  {
+   "name": "an address that isn't http",
+   "method": "GET",
+   "target": "/api/library?id=x&at=javascript%3Aalert(1)",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "at (in the query) isn't an http or https address"
+  },
+  {
+   "name": "a path that climbs",
+   "method": "GET",
+   "target": "/api/library?id=x&file=a%2F..%2Fb",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "file (in the query) isn't a path without .. in it"
+  },
+  {
+   "name": "text at its limit",
+   "method": "GET",
+   "target": "/api/library?id=x&q=12345678",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 200,
+   "entry": "GET /api/library",
+   "query": {
+    "id": "x",
+    "q": "12345678"
+   },
+   "body": null,
+   "rest": ""
+  },
+  {
+   "name": "text one past its limit",
+   "method": "GET",
+   "target": "/api/library?id=x&q=123456789",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "q (in the query) is longer than 8"
+  },
+  {
+   "name": "text counted in characters, not bytes",
+   "method": "GET",
+   "target": "/api/library?id=x&q=%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9%C3%A9",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 200,
+   "entry": "GET /api/library",
+   "query": {
+    "id": "x",
+    "q": "éééééééé"
+   },
+   "body": null,
+   "rest": ""
+  },
+  {
+   "name": "a list with one too long",
+   "method": "GET",
+   "target": "/api/library?id=x&tags=a&tags=toolong",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "tags (in the query) has one that is longer than 5"
+  },
+  {
+   "name": "a read with a body",
+   "method": "GET",
+   "target": "/api/library?id=x",
+   "length": 2,
+   "type": "application/json",
+   "sent": "{}",
+   "status": 400,
+   "why": "the route takes no body"
+  },
+  {
+   "name": "a body with every kind",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 124,
+   "type": "application/json; charset=utf-8",
+   "sent": "{\"name\": \"ab\", \"on\": true, \"count\": -5, \"share\": 12.5, \"general\": {\"a\": [1, {\"b\": null}]}, \"ids\": [\"a\", \"b-2\"], \"mode\": \"a\"}",
+   "status": 200,
+   "entry": "POST /api/settings",
+   "query": {},
+   "body": {
+    "name": "ab",
+    "on": true,
+    "count": -5,
+    "share": 12.5,
+    "general": {
+     "a": [
+      1,
+      {
+       "b": null
+      }
+     ]
+    },
+    "ids": [
+     "a",
+     "b-2"
+    ],
+    "mode": "a"
+   },
+   "rest": ""
+  },
+  {
+   "name": "a body with no fields but the needed",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 13,
+   "type": "application/json",
+   "sent": "{\"mode\": \"b\"}",
+   "status": 200,
+   "entry": "POST /api/settings",
+   "query": {},
+   "body": {
+    "mode": "b"
+   },
+   "rest": ""
+  },
+  {
+   "name": "a body missing what's needed",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 2,
+   "type": "application/json",
+   "sent": "{}",
+   "status": 400,
+   "why": "mode (in the body) is missing"
+  },
+  {
+   "name": "an empty body where one is needed",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 0,
+   "type": "application/json",
+   "sent": "",
+   "status": 400,
+   "why": "mode (in the body) is missing"
+  },
+  {
+   "name": "a body field that isn't declared",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 28,
+   "type": "application/json",
+   "sent": "{\"mode\": \"a\", \"admin\": true}",
+   "status": 400,
+   "why": "the body has a field that isn't declared"
+  },
+  {
+   "name": "a body that isn't JSON",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 5,
+   "type": "application/json",
+   "sent": "{mode",
+   "status": 400,
+   "why": "the body isn't JSON"
+  },
+  {
+   "name": "a body that isn't an object",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 3,
+   "type": "application/json",
+   "sent": "[1]",
+   "status": 400,
+   "why": "the body isn't an object"
+  },
+  {
+   "name": "a body sent as a form",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 6,
+   "type": "application/x-www-form-urlencoded",
+   "sent": "mode=a",
+   "status": 400,
+   "why": "the body isn't sent as JSON"
+  },
+  {
+   "name": "a bool sent as a number",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 22,
+   "type": "application/json",
+   "sent": "{\"mode\": \"a\", \"on\": 1}",
+   "status": 400,
+   "why": "on (in the body) isn't true or false"
+  },
+  {
+   "name": "a whole number sent as text",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 27,
+   "type": "application/json",
+   "sent": "{\"mode\": \"a\", \"count\": \"3\"}",
+   "status": 400,
+   "why": "count (in the body) isn't a whole number"
+  },
+  {
+   "name": "a whole number sent with a point",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 27,
+   "type": "application/json",
+   "sent": "{\"mode\": \"a\", \"count\": 1.5}",
+   "status": 400,
+   "why": "count (in the body) isn't a whole number"
+  },
+  {
+   "name": "a number sent as true",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 28,
+   "type": "application/json",
+   "sent": "{\"mode\": \"a\", \"share\": true}",
+   "status": 400,
+   "why": "share (in the body) isn't a number"
+  },
+  {
+   "name": "text sent as a number",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 24,
+   "type": "application/json",
+   "sent": "{\"mode\": \"a\", \"name\": 5}",
+   "status": 400,
+   "why": "name (in the body) isn't text"
+  },
+  {
+   "name": "text with a NUL",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 33,
+   "type": "application/json",
+   "sent": "{\"mode\": \"a\", \"name\": \"a\\u0000b\"}",
+   "status": 400,
+   "why": "name (in the body) has a character no text has"
+  },
+  {
+   "name": "an object sent as text",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 29,
+   "type": "application/json",
+   "sent": "{\"mode\": \"a\", \"general\": \"x\"}",
+   "status": 400,
+   "why": "general (in the body) isn't an object"
+  },
+  {
+   "name": "a list sent as text",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 25,
+   "type": "application/json",
+   "sent": "{\"mode\": \"a\", \"ids\": \"a\"}",
+   "status": 400,
+   "why": "ids (in the body) isn't a list"
+  },
+  {
+   "name": "a list with one that isn't its kind",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 34,
+   "type": "application/json",
+   "sent": "{\"mode\": \"a\", \"ids\": [\"a\", \"b c\"]}",
+   "status": 400,
+   "why": "ids (in the body) has one that isn't an id (letters, digits, _ and -, at most 128)"
+  },
+  {
+   "name": "a body too big",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 1048577,
+   "type": "application/json",
+   "sent": "",
+   "status": 413,
+   "why": "the body is more than 1048576 bytes"
+  },
+  {
+   "name": "a body that doesn't say how long",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": null,
+   "type": "application/json",
+   "sent": "",
+   "status": 411,
+   "why": "the body doesn't say how long it is"
+  },
+  {
+   "name": "a route that takes no body, sent none",
+   "method": "POST",
+   "target": "/api/run",
+   "length": 0,
+   "type": "",
+   "sent": "",
+   "status": 200,
+   "entry": "POST /api/run",
+   "query": {},
+   "body": null,
+   "rest": ""
+  },
+  {
+   "name": "a route that takes no body, sent one",
+   "method": "POST",
+   "target": "/api/run",
+   "length": 8,
+   "type": "application/json",
+   "sent": "{\"a\": 1}",
+   "status": 400,
+   "why": "the route takes no body"
+  },
+  {
+   "name": "an upload within its most",
+   "method": "POST",
+   "target": "/api/upload?name=film",
+   "length": 10,
+   "type": "application/octet-stream",
+   "sent": "0123456789",
+   "status": 200,
+   "entry": "POST /api/upload",
+   "query": {
+    "name": "film"
+   },
+   "body": "0123456789",
+   "rest": ""
+  },
+  {
+   "name": "an upload past its most",
+   "method": "POST",
+   "target": "/api/upload?name=film",
+   "length": 11,
+   "type": "application/octet-stream",
+   "sent": "01234567890",
+   "status": 413,
+   "why": "the body is more than 10 bytes"
+  },
+  {
+   "name": "an upload without its name",
+   "method": "POST",
+   "target": "/api/upload",
+   "length": 1,
+   "type": "application/octet-stream",
+   "sent": "0",
+   "status": 400,
+   "why": "name (in the query) is missing"
+  },
+  {
+   "name": "a file under a path",
+   "method": "GET",
+   "target": "/static/css/app.css?v=3",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "the query has a field that isn't declared"
+  },
+  {
+   "name": "a file under a path, climbing",
+   "method": "GET",
+   "target": "/static/../secret",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "the path isn't a path without .. in it"
+  },
+  {
+   "name": "a file under a path, climbing in code",
+   "method": "GET",
+   "target": "/static/%2e%2e/secret",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "the path isn't a path without .. in it"
+  },
+  {
+   "name": "what's left held to its kind",
+   "method": "GET",
+   "target": "/files/abc",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 200,
+   "entry": "GET /files/*",
+   "query": {},
+   "body": null,
+   "rest": "abc"
+  },
+  {
+   "name": "what's left not its kind",
+   "method": "GET",
+   "target": "/files/a/b",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "the path isn't an id (letters, digits, _ and -, at most 128)"
+  },
+  {
+   "name": "the folder itself isn't under it",
+   "method": "GET",
+   "target": "/static",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 404,
+   "why": "no such route"
+  },
+  {
+   "name": "a DELETE with its id",
+   "method": "DELETE",
+   "target": "/api/item?id=7",
+   "length": 0,
+   "type": "",
+   "sent": "",
+   "status": 200,
+   "entry": "DELETE /api/item",
+   "query": {
+    "id": "7"
+   },
+   "body": null,
+   "rest": ""
+  },
+  {
+   "name": "the root",
+   "method": "GET",
+   "target": "/",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 200,
+   "entry": "GET /",
+   "query": {},
+   "body": null,
+   "rest": ""
+  },
+  {
+   "name": "the root with a query that isn't declared",
+   "method": "GET",
+   "target": "/?cbinj=x",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "the query has a field that isn't declared"
+  },
+  {
+   "name": "a query that can't be read",
+   "method": "GET",
+   "target": "/api/library?id=x&&=",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "the query has a field that isn't declared"
+  },
+  {
+   "name": "a file under a path, read",
+   "method": "GET",
+   "target": "/static/css/app.css",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 200,
+   "entry": "GET /static/*",
+   "query": {},
+   "body": null,
+   "rest": "css/app.css"
+  },
+  {
+   "name": "a query with a % that starts no byte",
+   "method": "GET",
+   "target": "/api/library?id=x&q=%zz",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "the query can't be read"
+  },
+  {
+   "name": "a query that is not UTF-8",
+   "method": "GET",
+   "target": "/api/library?id=x&q=%ff",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "the query can't be read"
+  },
+  {
+   "name": "a path with a % that starts no byte",
+   "method": "GET",
+   "target": "/static/%zz",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "the path can't be read"
+  },
+  {
+   "name": "a + in a query is a space",
+   "method": "GET",
+   "target": "/api/library?id=x&q=a+b",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 200,
+   "entry": "GET /api/library",
+   "query": {
+    "id": "x",
+    "q": "a b"
+   },
+   "body": null,
+   "rest": ""
+  },
+  {
+   "name": "a field with no =",
+   "method": "GET",
+   "target": "/api/library?id=x&deep",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 400,
+   "why": "deep (in the query) isn't true or false"
+  },
+  {
+   "name": "empty pairs are no fields",
+   "method": "GET",
+   "target": "/api/library?&id=x&&",
+   "length": null,
+   "type": "",
+   "sent": "",
+   "status": 200,
+   "entry": "GET /api/library",
+   "query": {
+    "id": "x"
+   },
+   "body": null,
+   "rest": ""
+  },
+  {
+   "name": "any JSON value, null",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 28,
+   "type": "application/json",
+   "sent": "{\"mode\": \"a\", \"value\": null}",
+   "status": 200,
+   "entry": "POST /api/settings",
+   "query": {},
+   "body": {
+    "mode": "a",
+    "value": null
+   },
+   "rest": ""
+  },
+  {
+   "name": "any JSON value, a word",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 27,
+   "type": "application/json",
+   "sent": "{\"mode\": \"a\", \"value\": \"x\"}",
+   "status": 200,
+   "entry": "POST /api/settings",
+   "query": {},
+   "body": {
+    "mode": "a",
+    "value": "x"
+   },
+   "rest": ""
+  },
+  {
+   "name": "null where a kind is said",
+   "method": "POST",
+   "target": "/api/settings",
+   "length": 25,
+   "type": "application/json",
+   "sent": "{\"mode\": \"a\", \"on\": null}",
+   "status": 400,
+   "why": "on (in the body) isn't true or false"
+  }
+ ],
+ "bad_tables": [
+  {
+   "name": "a kind that isn't one",
+   "table": {
+    "GET /a": {
+     "query": {
+      "x": "string"
+     }
+    }
+   }
+  },
+  {
+   "name": "a range the wrong way round",
+   "table": {
+    "GET /a": {
+     "query": {
+      "x": "int 5..1"
+     }
+    }
+   }
+  },
+  {
+   "name": "an object in a query",
+   "table": {
+    "GET /a": {
+     "query": {
+      "x": "object"
+     }
+    }
+   }
+  },
+  {
+   "name": "a read with a body",
+   "table": {
+    "GET /a": {
+     "body": {
+      "x": "bool"
+     }
+    }
+   }
+  },
+  {
+   "name": "a key that isn't an entry's",
+   "table": {
+    "GET /a": {
+     "params": {}
+    }
+   }
+  },
+  {
+   "name": "a route with no method",
+   "table": {
+    "/a": {}
+   }
+  },
+  {
+   "name": "a HEAD of its own",
+   "table": {
+    "HEAD /a": {}
+   }
+  },
+  {
+   "name": "a star in the middle",
+   "table": {
+    "GET /a/*/b": {}
+   }
+  },
+  {
+   "name": "a list of lists",
+   "table": {
+    "POST /a": {
+     "body": {
+      "x": "list of list of bool"
+     }
+    }
+   }
+  },
+  {
+   "name": "a most that isn't a number",
+   "table": {
+    "POST /a": {
+     "body": "any",
+     "max": "big"
+    }
+   }
+  },
+  {
+   "name": "any JSON in a query",
+   "table": {
+    "GET /a": {
+     "query": {
+      "x": "json"
+     }
+    }
+   }
+  },
+  {
+   "name": "a list of any JSON",
+   "table": {
+    "POST /a": {
+     "body": {
+      "x": "list of json"
+     },
+     "changes": "something or other"
+    }
+   }
+  }
+ ]
+}

@@ -1990,7 +1990,8 @@ class AppTests(unittest.TestCase):
         ins.pause("1")
         self.assertEqual(ins.start("1", force=True)["libs"]["1"]["total"], 4)
         self.assertTrue(wait_for(lambda: ins.snapshot()["libs"]["1"]["finished"]))
-        self.assertTrue(any("inspected 3 files in Movies 1" in en(e["message"]) for e in app.activity.snapshot()["events"]))
+        # (said once the job's wrapped up — missing files forgotten, the map saved, the history kept — just after it shows finished)
+        self.assertTrue(wait_for(lambda: any("inspected 3 files in Movies 1" in en(e["message"]) for e in app.activity.snapshot()["events"])))
 
     def test_every_check_has_a_place_on_the_page(self):
         """Library Health shows each check beside what it's about (a part's line, or a block's heading):
@@ -2597,8 +2598,8 @@ def swap(test: unittest.TestCase, obj: object, name: str, value: object) -> None
 
 
 def wait_for(cond, timeout=10.0, step=0.05):
-    end = time.time() + timeout
-    while time.time() < end:
+    end = time.monotonic() + timeout   # (the steady clock: the wall clock can be set back or forward meanwhile)
+    while time.monotonic() < end:
         if cond():
             return True
         time.sleep(step)
@@ -5568,7 +5569,8 @@ class DevToolsUITests(unittest.TestCase):
                 with open(os.path.join(record, "wanted"), "w", encoding="utf-8") as fh:   # (the board's: u pressed)
                     fh.write("")
                 self.assertEqual(json.loads(ask("GET", "/api/run")[1])["wanted"], "hub")
-                self.assertFalse(os.path.exists(os.path.join(record, "wanted")))
+                self.assertEqual(json.loads(ask("GET", "/api/run")[1])["wanted"], "")   # (taken once again)
+                self.assertTrue(os.path.exists(os.path.join(record, "wanted")))   # (and left where it was: a read changes nothing, safewrites)
                 status, body = ask("GET", "/api/detail?id=build")
                 self.assertEqual(json.loads(body)["detail"]["findings"][0]["text"], "SC2086")
                 status, body = ask("GET", "/api/output?id=build")
@@ -13160,13 +13162,17 @@ class LoginTests(unittest.TestCase):
     def test_failed_attempts_queue_up(self):
         self.authmod.FAIL_DELAY = 0.3
         try:
-            start = time.time()
-            threads = [threading.Thread(target=self.sign_in, kwargs={"pw": "nope"}) for _ in range(4)]
+            answers = []
+            # (timed by the steady clock: the wall clock can be set back or forward meanwhile — a VM's catching up with its host)
+            start = time.monotonic()
+            threads = [threading.Thread(target=lambda: answers.append(self.sign_in(pw="nope")[0])) for _ in range(4)]
             for t in threads:
                 t.start()
             for t in threads:
                 t.join()
-            self.assertGreaterEqual(time.time() - start, 1.1)  # 4 x 0.3 s, not 0.3 s in parallel
+            took = time.monotonic() - start
+            self.assertEqual(answers, [401] * 4)    # (each one checked and turned down: none answered another way)
+            self.assertGreaterEqual(took, 1.1)      # 4 x 0.3 s, not 0.3 s in parallel
         finally:
             self.authmod.FAIL_DELAY = 0
 
@@ -13347,8 +13353,11 @@ class LoginTests(unittest.TestCase):
         self.req("GET", "/healthz", headers={"Host": "10.9.8.7:9999"})
         self.assertIsNone(self.app.web_url)
         _, cookie = self.sign_in()
+        signed_in = self.app.web_url   # (the sign-in's own address, noted as it signed in)
         self.req("GET", "/api/state", headers={"Cookie": cookie, "Host": "10.9.8.7:9999"})
-        self.assertEqual(self.app.web_url, "http://10.9.8.7:9999")
+        self.assertEqual(self.app.web_url, signed_in)   # (signed in, a read still changes nothing: safewrites)
+        self.req("POST", "/api/nothing-here", {}, headers={"Cookie": cookie, "Host": "10.9.8.7:9999"})
+        self.assertEqual(self.app.web_url, "http://10.9.8.7:9999")   # (a change sent: noted)
         # Bad request sizes
         r = urllib.request.Request(self.base + "/login", data=b"{}", method="POST",
                                    headers={"Content-Type": "application/json", "Content-Length": "-1"})
@@ -17038,6 +17047,30 @@ class FutureTests(unittest.TestCase):
             self.assertIn("libatomic1", _read(os.path.join(d, "apt"), encoding="utf-8"))
             self.assertTrue(os.path.exists(os.path.join(d, "fixed")))
 
+    def test_the_container_gets_rsync_and_git_though_apt_fails_once(self):
+        """rsync and git (callboard's tests copy with one, the build check's test lists the checkout with the other) are
+        installed from Debian's packages, tried three times: a mirror or the network failing once leaves no test without
+        them; failing every time, it's said, with what it means."""
+        import subprocess
+
+        from dev import future
+        true = shutil.which("true") or "/usr/bin/true"   # (a Mac has it in /usr/bin only, Linux in /bin too)
+        for fails, added in ((2, True), (3, False)):
+            with tempfile.TemporaryDirectory() as d:   # (an apt-get that fails ``fails`` times, then installs both)
+                apt = os.path.join(d, "apt-get")
+                with open(apt, "w", encoding="utf-8") as fh:
+                    fh.write(f'#!/bin/sh\n[ "$1" = install ] || exit 0\necho x >> {d}/tries\n[ "$(($(wc -l < {d}/tries)))" -gt {fails} ] || exit 1\n'
+                             f'for t in rsync git; do ln -sf {true} {d}/$t; done\n')
+                os.chmod(apt, 0o755)
+                for tool in ("node", "sleep"):   # (a node that starts; no waiting between tries here)
+                    os.symlink(true, os.path.join(d, tool))
+                for tool in ("wc", "ln"):   # (only these from the system: its own rsync and git, where it has them, aren't found)
+                    os.symlink(shutil.which(tool) or f"/bin/{tool}", os.path.join(d, tool))
+                got = subprocess.run(["/bin/sh", "-c", future.NODE_SETUP], env=dict(os.environ, PATH=d), capture_output=True, text=True, timeout=30)
+                self.assertEqual(os.path.exists(os.path.join(d, "git")), added)
+                self.assertEqual("rsync and git not added, after three tries" in got.stdout, not added)
+                self.assertEqual(len(_read(os.path.join(d, "tries"), encoding="utf-8").split()), 3)
+
     def test_the_web_packages_are_installed_for_linux_in_a_container(self):
         """The suite's containers don't get the checkout's node_modules (the host's: a Mac's binaries, TypeScript's and the
         rest, which Linux can't load) nor go without Playwright's Chromium: dev/package.json's packages, at the channels'
@@ -17087,6 +17120,16 @@ class FutureTests(unittest.TestCase):
                          unittest.defaultTestLoader.loadTestsFromTestCase(FutureTests).countTestCases())
         self.assertEqual(future.count_tests(["tests.test_plexcache.FutureTests.test_the_bar_counts_the_tests_before_the_build",
                                              "tests.test_plexcache.FutureTests.no_such_test"]), 1)
+
+    def test_the_shared_tests_loaded_are_this_projects_own(self):
+        """``tests.<a shared test>`` is this checkout's copy, wherever callboard's folder is on the path (it has a ``tests``
+        folder with shared tests of the same names: its page checks loaded for ours, the suite ran callboard's pages and
+        the bar's count was 10 off the loader's)."""
+        import subprocess
+        code = ("import os, sys; sys.path.insert(0, os.getcwd()); import dev; "   # (as tests/run.py starts: callboard's folder put first)
+                "from tests.callboard_pagechecks import test_pagechecks as t; print(os.path.realpath(t.__file__))")
+        got = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.stdout.strip(), os.path.realpath(os.path.join(ROOT, "tests", "callboard_pagechecks", "test_pagechecks.py")), got.stderr)
 
     def test_the_build_and_the_tests_are_one_bar_with_a_total_from_the_start(self):
         """On callboard's board the build's steps and the tests are one bar: its total the steps and the tests counted in
@@ -20057,6 +20100,16 @@ class MirrorLinkTests(unittest.TestCase):
         b.peerlinks.nonces, b.peerlinks.born = {}, now + 1  # a restart (F-1-2026-055): the nonces gone, and that request refused all the same
         self.assertEqual(send(now, "n2", good), (403, {"error": "sent before this side started: send it again"}))
         b.peerlinks.born = now
+        # this side's clock set back an hour since it started (NTP, a VM's clock caught up with its host's): its start moves
+        # back with it, so what's sent now isn't refused as sent before it; set forward a minute, what was sent before the
+        # real start still is
+        began = now - 10   # (started 10 s ago, its clock then an hour ahead: steady time since, the start as the clock reads now)
+        b.peerlinks.born, b.peerlinks._born_clock = began + 3600, (began + 3600, time.monotonic() - (time.time() - began))
+        self.assertEqual(send(now, "n4", pl.signature(a.mirror_link._key(), "GET", "/peer/v1/status", str(now), "n4", b""))[0], 200)
+        b.peerlinks.born, b.peerlinks._born_clock = now - 60, (now - 60, time.monotonic())
+        self.assertEqual(send(now - 30, "n5", pl.signature(a.mirror_link._key(), "GET", "/peer/v1/status", str(now - 30), "n5", b"")),
+                         (403, {"error": "sent before this side started: send it again"}))
+        b.peerlinks.born, b.peerlinks._born_clock = now, (time.time(), time.monotonic())
         old = now - pl.MAX_AGE - 60
         self.assertEqual(send(old, "n3", pl.signature(a.mirror_link._key(), "GET", "/peer/v1/status", str(old), "n3", b""))[0], 403)
         with urllib.request.urlopen(ub + "/peer/v1/hello", timeout=10) as r:                    # (the hello is open: public facts only)
@@ -22169,7 +22222,7 @@ class PeerLinkEdgeTests(unittest.TestCase):
         self.enterContext(mock.patch.object(a.mirror_link, "_marker_public", lambda inst: b.mirror_link.public()))
         self.enterContext(mock.patch.object(b.mirror_link, "_marker_public", lambda inst: a.mirror_link.public()))
         a.mirror_link.tick(force=True)
-        self.assertTrue(a.mirror_link.talking())
+        self.assertTrue(a.mirror_link.talking(), (a.mirror_link.find_error, a.mirror_link.pair_error, a.mirror_link.last_error))
         for _ in range(200):  # (b, asked for its status before talking, looks at a in the background: settled before the test goes on)
             if b.mirror_link.talking() and not a.peerlinks.busy and not b.peerlinks.busy:
                 break

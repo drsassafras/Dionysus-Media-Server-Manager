@@ -79,6 +79,8 @@ def _needing(said: dict) -> dict:
         template, _, check = ref.rpartition(".")
         if not template or template == NAME:
             return check in said
+        if not os.path.isdir(os.path.join(ROOT, "tests", f"callboard_{template}")):
+            return True   # (a shared test the project has no copy of: nothing of its is checked here)
         of = all_said.get(template)
         return isinstance(of, dict) and (isinstance(of.get("opt_out"), str) or (isinstance(of.get("checks"), dict) and check in of["checks"]))
 
@@ -152,8 +154,10 @@ def only_source(root: str, plan: dict) -> list[str]:
     code = _code(root, plan)
     if not code:
         return [f"{os.path.relpath(SETTINGS, ROOT)}: \"code\" names none of the app's code (globs from the project's folder)"]
-    out = []
+    out, others = [], _other_copies(root)
     for path, text in code.items():
+        if path in others:   # (another shared library's copy: held to the shared one by its own tests)
+            continue
         for n, line in enumerate(text.splitlines(), 1):
             for m in _NAMED.finditer(line):
                 out.append(f"{path}:{n}: {m.group(2) or m.group(3)} is named here: the library sends it (secureheaders.headers), and nothing else does")
@@ -221,7 +225,8 @@ def policies_listed(root: str, plan: dict) -> list[str]:
     string it's handed without its declaration saying what it's handed ("takes")."""
     where = os.path.relpath(SETTINGS, ROOT)
     allow = plan.get("allow")
-    said = allow.get("policies") if isinstance(allow, dict) and isinstance(allow.get("policies"), dict) else {}
+    got = allow.get("policies") if isinstance(allow, dict) else None
+    said: dict = got if isinstance(got, dict) else {}
     out, told = [], set()
     for made in policies(root, plan):
         at, name = f"{made['path']}:{made['line']}", made["name"]

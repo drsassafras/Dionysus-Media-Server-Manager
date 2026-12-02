@@ -13,7 +13,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import filehistory, plexbackup, safewrites, secureheaders, themes
+from . import filehistory, plexbackup, routes, safewrites, secureheaders, themes
 from .auth import SESSION_DAYS, Auth
 from .config import SettingsError
 from .i18n import M, jsonable, msg
@@ -23,6 +23,12 @@ log = logging.getLogger("plexcache")
 WEB_DIR = os.path.join(os.path.dirname(__file__), "web")
 PAGES = {"/", "/health", "/caching", "/ssd", "/library", "/tools", "/optimizer", "/convert", "/dataset", "/merge", "/versions", "/folders", "/unlink", "/filechecks", "/plexchecks", "/mirrorchecks", "/processes", "/sync", "/mirrors", "/activity", "/system", "/features", "/settings", "/mirror"}  # the last three: links from before (0.15; Mirror Checks, once Mirror Health)
 MAX_BODY = 1024 * 1024
+# Everything that can be asked of this server, declared (routes: MyStandards' library, the app's copy; routes.json: each
+# route, its inputs with their kinds and limits, what it changes). The door in front of the handler holds every request
+# to it. For now it only says what it would refuse (the log, "routes") and lets the request on, until the table
+# has been proven against the app in use; then what isn't declared is refused before any of the code here runs.
+with open(os.path.join(os.path.dirname(__file__), "routes.json"), encoding="utf-8") as _fh:
+    TABLE = routes.load(_fh.read())
 # routes that send a saved token to an address the request names: refused with the login off, when every request is
 # anyone's on the network (F-1-2026-052)
 SIGNED_ONLY = {"/api/plex2/address"}
@@ -265,6 +271,11 @@ def make_handler(app):
             return data
 
         # ----------------------------------------------------------- routes
+        def routes_refused(self, status: int, message: str):
+            """The door's refusal (routes), answered this server's way: its headers, and never to who it doesn't answer at all."""
+            if self._allowed(self.path.split("?", 1)[0]):
+                self._error(message, status)
+
         def do_HEAD(self):
             self.do_GET()
 
@@ -314,6 +325,8 @@ def make_handler(app):
             key for the rest — never the web UI's sign-in."""
             raw = b""
             if method == "POST":
+                if not self._same_origin():  # (the other Dionysus is no browser: a page of another site never asks for it)
+                    return self._error("requests from other sites aren't accepted", 403)
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
                 except ValueError:
@@ -333,8 +346,8 @@ def make_handler(app):
                 return self._peer("GET") if self._allowed(path) else None
             if not self._allowed(path) or not self._signed_in(path):
                 return
-            if path in PAGES or path.startswith("/api/"):  # not the open paths (/healthz, /login...)
-                app.note_host(self.headers.get("Host"))
+            # (how the browser reached us is noted from a sign-in or a change it sends, never from a read: noting it keeps
+            # web.json and can fill in Plex's and TrueNAS's addresses, and a read changes nothing — safewrites)
             if path in PAGES:
                 return self._file(os.path.join(WEB_DIR, "index.html"))
             if path == "/login":
@@ -571,6 +584,7 @@ def make_handler(app):
                                          "username) in the app’s YAML in TrueNAS — Apps → plex-cache → Edit — then sign "
                                          "in with it."), 403)
                 app.activity.event("settings", M("signed in to the web UI"))
+                app.note_host(self.headers.get("Host"))   # (signed in now: how the browser reached us, noted)
                 https = (self.headers.get("X-Forwarded-Proto") or "").lower() == "https"
                 return self._send(200, b'{"ok": true}', "application/json",
                                   {"Set-Cookie": auth.cookie(auth.new_session(address), SESSION_DAYS * 86400, secure=https)})
@@ -911,7 +925,8 @@ def make_handler(app):
                     return self._error(msg(e), 502)
             return _UNMATCHED
 
-    return safewrites.handler(Handler)   # (each request said, so a read that writes is caught: safewrites)
+    # (each request said, so a read that writes is caught: safewrites; and before that, held to the table: routes)
+    return routes.handler(TABLE, refuse=False)(safewrites.handler(Handler))
 
 
 def serve(app, host: str, port: int):

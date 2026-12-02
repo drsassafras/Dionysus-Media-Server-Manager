@@ -294,6 +294,7 @@ class PeerLinks:
         self.pair_asks: dict[str, list[float]] = {}  # source address -> when it asked to pair lately (PAIR_ASKS_MINUTE)
         self.nonces: dict[str, float] = {}  # (in memory only: what's dated before born is refused instead, F-1-2026-055)
         self.born = time.time()  # when this process started: a signed request dated before it may be one seen before a restart
+        self._born_clock = (self.born, time.monotonic())  # (the wall clock and the steady one then: born_now())
         self._tn_port: tuple[float, int | None] = (0.0, None)
 
     # ------------------------------------------------------------ keys and settings
@@ -555,6 +556,15 @@ class PeerLinks:
         except Exception:  # noqa: BLE001
             return {}
 
+    def born_now(self) -> float:
+        """When this process started (``born``), by this machine's clock as it reads now: moved by however far the clock has
+        been set since (an NTP correction, a VM's clock caught up with its host's). Set back, the start moves back with it,
+        so the other side's requests aren't refused as "sent before this side started" until the clock reaches the old
+        start again; set forward, it moves forward, so what was sent before the real start is still refused."""
+        wall, steady = self._born_clock
+        # (to the millisecond: the two clocks are read a moment apart, and a few microseconds' noise mustn't move the start)
+        return self.born + round((time.time() - wall) - (time.monotonic() - steady), 3)
+
     def verify(self, headers, method: str, path: str, body: bytes) -> PeerLink:
         """A signed request from a paired side checked: its instance (which pairing), its time, its nonce, its signature.
         Raises PeerError when any is wrong. The link it came over."""
@@ -569,7 +579,7 @@ class PeerLinks:
             raise PeerError("bad time") from None
         if age > MAX_AGE:
             raise PeerError("the clocks are too far apart (or the request is old)")
-        if int(at) < int(self.born):  # (the nonces seen before a restart are gone: a request from then could be a replay)
+        if int(at) < int(self.born_now()):  # (the nonces seen before a restart are gone: a request from then could be a replay)
             raise PeerError("sent before this side started: send it again")
         if not hmac.compare_digest(sig, signature(link._key(), method, path, at, nonce, body)):
             raise PeerError("bad signature")

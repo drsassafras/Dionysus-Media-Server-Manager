@@ -654,12 +654,36 @@
    "sample": "b18eed9975260273c241497c36986208e4008310bf7bb1a3fcd8c3761536556d",
    "looks": 1,
    "on": "review page"
+  },
+  {
+   "date": "2026-12-02",
+   "sample": "fe355c20067c181d3cbd52d99eaa26fbbbee85693fdbdce99ee67c7abe94b770",
+   "looks": 1,
+   "on": "review page"
+  },
+  {
+   "date": "2026-12-02",
+   "sample": "d5115e1dd765760da98865af398a9a3af8b5df9540a724fdfc245275bb639e1b",
+   "looks": 1,
+   "on": "review page"
+  },
+  {
+   "date": "2026-12-02",
+   "sample": "5e7b5f543f4ad1423f46fac8dbb7fbea60c3b65ecfbea4d85eb28e2bb3f34fd5",
+   "looks": 1,
+   "on": "review page"
+  },
+  {
+   "date": "2026-12-02",
+   "sample": "468be86694fb6510b2d43f828271aeef2d3281ca5bc7b4fb6e9bb801de50285e",
+   "looks": 1,
+   "on": "review page"
   }
  ],
- "seal": "608025178168eb73d94e030f8a47cba501c178a14bd6fb4bde33db57a579025d",
+ "seal": "9f5e16ba484617dc0ca3e18de8fb2feb37014193383b67a03704fdc98574690c",
  "files": {
   "plexcache/themes.py": "1cf8d0bc108d390a36d954f7649d0ffaf423a3b3",
-  "plexcache/web/app.css": "461d13df9246466a8df7cffa03ce639a425b75fa",
+  "plexcache/web/app.css": "64697762cdd39932c56e9c9bfc00044c50d2be85",
   "plexcache/web/app.js": "01530d181037b7d356a39f95a725e2882527d12f",
   "plexcache/web/apple-touch-icon.png": "5c81853ad26b960043b08ce08002ba01fc43e8c1",
   "plexcache/web/decor.js": "2d8729fac144996038435c741fca2b39a5f2fa30",
@@ -1314,7 +1338,7 @@
   "css .sess>div": "flex:1 1 260px;min-width:0",
   "css .shell": "display:flex;flex-wrap:wrap;min-height:100vh;position:relative",
   "css .shell.collapsed .brand": "padding:0 0 22px;justify-content:center",
-  "css .shell.collapsed .brand>div,.shell.collapsed .lbl": "position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap",
+  "css .shell.collapsed .brand>div,.shell.collapsed .side .lbl": "position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap",
   "css .shell.collapsed .nav,.shell.collapsed .sidetoggle": "justify-content:center;padding:11px 0",
   "css .shell.collapsed .side": "flex:0 0 76px;max-width:76px;padding:28px 12px",
   "css .shell.collapsed .sidetoggle .ico": "transform:rotate(180deg)",
@@ -1499,7 +1523,7 @@
   "css @media (max-width:720px) | .langmenu": "position:fixed;right:12px;top:52px",
   "css @media (max-width:720px) | .main": "padding:20px 16px 48px",
   "css @media (max-width:720px) | .shell.collapsed .brand": "padding:4px 10px 8px;justify-content:flex-start",
-  "css @media (max-width:720px) | .shell.collapsed .brand>div,.shell.collapsed .lbl": "position:static;width:auto;height:auto;overflow:visible;clip-path:none",
+  "css @media (max-width:720px) | .shell.collapsed .brand>div,.shell.collapsed .side .lbl": "position:static;width:auto;height:auto;overflow:visible;clip-path:none",
   "css @media (max-width:720px) | .shell.collapsed .nav": "padding:11px 12px",
   "css @media (max-width:720px) | .shell.collapsed .side": "flex:1 1 220px;max-width:none;padding:12px",
   "css @media (max-width:720px) | .side": "max-width:none;flex-direction:row;flex-wrap:wrap;padding:12px;gap:4px;position:static;height:auto;overflow:visible",

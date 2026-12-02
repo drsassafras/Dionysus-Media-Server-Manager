@@ -1,0 +1,10 @@
+{
+ "routes": {
+  "GET /": {
+   "serves": "what's wrong with the config folder, until it's fixed"
+  },
+  "GET /*": {
+   "serves": "the same page, whatever is asked"
+  }
+ }
+}

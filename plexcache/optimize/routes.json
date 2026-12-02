@@ -1,0 +1,97 @@
+{
+ "routes": {
+  "GET /healthz": {
+   "serves": "that the service is up and its version; while it has no token, what's wrong with the token"
+  },
+  "GET /api/status": {
+   "serves": "the file in hand and the last results (the app's token needed)"
+  },
+  "POST /api/check": {
+   "body": {
+    "path!": "text 4096",
+    "images": "one of compress|remove|plex|keep",
+    "keep_images": "bool",
+    "force": "bool",
+    "tags": "one of keep|excessive|strip",
+    "cover": "text 67108864"
+   },
+   "max": 50331648,
+   "changes": "nothing kept: reads a file and says whether it needs optimizing",
+   "note": "a POST for its path's sake"
+  },
+  "POST /api/optimize": {
+   "body": {
+    "path!": "text 4096",
+    "images": "one of compress|remove|plex|keep",
+    "keep_images": "bool",
+    "force": "bool",
+    "tags": "one of keep|excessive|strip",
+    "cover": "text 67108864"
+   },
+   "max": 50331648,
+   "changes": "rewrites a media file, optimized"
+  },
+  "POST /api/convert": {
+   "body": {
+    "path!": "text 4096",
+    "images": "one of compress|remove|plex|keep",
+    "keep_images": "bool",
+    "force": "bool",
+    "tags": "one of keep|excessive|strip",
+    "cover": "text 67108864",
+    "name": "text 1000"
+   },
+   "max": 50331648,
+   "changes": "converts a media file to MKV"
+  },
+  "POST /api/rewrite": {
+   "body": {
+    "path!": "text 4096",
+    "images": "one of compress|remove|plex|keep",
+    "keep_images": "bool",
+    "force": "bool",
+    "tags": "one of keep|excessive|strip",
+    "cover": "text 67108864"
+   },
+   "max": 50331648,
+   "changes": "rewrites a media file in place"
+  },
+  "POST /api/conflict": {
+   "body": {
+    "path!": "text 4096",
+    "images": "one of compress|remove|plex|keep",
+    "keep_images": "bool",
+    "force": "bool",
+    "tags": "one of keep|excessive|strip",
+    "cover": "text 67108864",
+    "original!": "text 4096"
+   },
+   "max": 50331648,
+   "changes": "resolves a sync conflict copy of a file"
+  },
+  "POST /api/claim": {
+   "body": {
+    "dir!": "text 4096",
+    "key": "text 200",
+    "instance": "text 200",
+    "release": "bool",
+    "at": "number 0..99999999999"
+   },
+   "changes": "writes or releases this system's claim on a folder"
+  },
+  "POST /api/folder": {
+   "body": {
+    "action!": "one of pause|resume|stop|mark|make_real|set_aside|restore|purge|link|unlink|copy_from|probe|copy|compare|rename|delete|delete_original|remove_converted|cleanup",
+    "path": "text 4096",
+    "to": "text 4096",
+    "root": "text 4096",
+    "info": "object",
+    "instance": "text 200",
+    "at": "number 0..99999999999",
+    "mirror": "bool",
+    "name": "text 1000"
+   },
+   "changes": "one step on a library's folders: a marker, a file set aside or linked, a folder copied, renamed or deleted"
+  }
+ }
+}

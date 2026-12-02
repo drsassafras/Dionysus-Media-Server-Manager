@@ -110,6 +110,8 @@ def _needing(said: dict) -> dict:
         template, _, check = ref.rpartition(".")
         if not template or template == NAME:
             return check in said
+        if not os.path.isdir(os.path.join(ROOT, "tests", f"callboard_{template}")):
+            return True   # (a shared test the project has no copy of: nothing of its is checked here)
         of = all_said.get(template)
         return isinstance(of, dict) and (isinstance(of.get("opt_out"), str) or (isinstance(of.get("checks"), dict) and check in of["checks"]))
 
@@ -138,6 +140,25 @@ def _copies(root: str, plan: dict) -> set[str]:
     """The app's own copy's files, as paths: the library itself, which isn't held to itself."""
     said = plan.get("runtime")
     return {os.path.abspath(os.path.join(root, folder, name)) for folder, files in (said.items() if isinstance(said, dict) else ()) for name in files}
+
+
+def _other_copies(root: str) -> set[str]:
+    """The app's copies of the other shared libraries (each tests/<library>.json's "runtime", beside this one's), as
+    paths from the project's folder: each is held to the shared one, file for file, by that library's own tests, and
+    is that library's to check, not this one's."""
+    out = set()
+    for path in sorted(glob.glob(os.path.join(root, "tests", "*.json"))):
+        if os.path.basename(path) == os.path.basename(SETTINGS):
+            continue
+        try:
+            with open(path, encoding="utf-8") as fh:
+                said = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        said = said.get("runtime") if isinstance(said, dict) else None
+        for folder, files in (said.items() if isinstance(said, dict) else ()):
+            out.update(os.path.normpath(os.path.join(folder, str(name))).replace(os.sep, "/") for name in (files if isinstance(files, list) else ()))
+    return out
 
 
 def _code(root: str, plan: dict) -> dict[str, str]:
@@ -277,8 +298,9 @@ def writers_declared(root: str, plan: dict) -> list[str]:
     if not code:
         out.append(f"{where}: \"code\" names none of the app's code (globs from the project's folder)")
     serves = [path for path, text in code.items() if (_ANSWERS.get(os.path.splitext(path)[1]) or re.compile("$^")).search(text)]
+    others = _other_copies(root)   # (another shared library's copy: handed the request by the app's own code, which says it)
     for path in serves:
-        if "safewrites" not in code[path]:
+        if "safewrites" not in code[path] and path not in others:
             out.append(f"{path}: answers requests, and never tells safewrites which (Python: @safewrites.handler on the handler class, or with safewrites.request(method, path); Go: safewrites.Middleware)")
     if any(p.endswith(".py") for p in serves) and not any("safewrites.install(" in text for text in code.values()):
         out.append("no code of the app's calls safewrites.install(): the server calls it once as it starts, so every write Python makes is seen")
@@ -296,8 +318,9 @@ def writers_declared(root: str, plan: dict) -> list[str]:
 def writes_behind_writers(root: str, plan: dict) -> list[str]:
     """Each file of the app's code that writes and isn't a declared writer, with where and what."""
     writers, extra, out = _writers(plan), _extra(plan), []
+    others = _other_copies(root)   # (another shared library's copy: what it writes is its own tests' to hold)
     for path, text in sorted(_code(root, plan).items()):
-        if _declared(path, writers):
+        if _declared(path, writers) or path in others:
             continue
         found = found_writes(path, text, extra)
         if found:
@@ -413,11 +436,11 @@ class LibraryTests(unittest.TestCase):
             with self.subTest(case["name"]), _Env(case["strict"]), self.assertNoLogs("safewrites", "ERROR"):
                 ran = []
 
-                def save():
+                def save(case=case, ran=ran):
                     lib.check("a process started" if case.get("process") else "writer settings", process=bool(case.get("process")))
                     ran.append(1)
 
-                def go():
+                def go(case=case, save=save):
                     if case["allowed"]:
                         with lib.allowed(case["allowed"], "a reason long enough to be one"):
                             save()
@@ -460,8 +483,16 @@ class LibraryTests(unittest.TestCase):
             kept, there = os.path.join(tmp, "kept"), os.path.join(tmp, "there")
             with open(there, "w", encoding="utf-8") as fh:
                 fh.write("as it was")
-            tries = {"a file opened to write": lambda: open(os.path.join(tmp, "new"), "w", encoding="utf-8"),
-                     "a file opened to add to": lambda: open(there, "a", encoding="utf-8"),
+
+            def open_to_write():
+                with open(os.path.join(tmp, "new"), "w", encoding="utf-8"):
+                    pass
+
+            def open_to_add():
+                with open(there, "a", encoding="utf-8"):
+                    pass
+            tries = {"a file opened to write": open_to_write,
+                     "a file opened to add to": open_to_add,
                      "os.open to write": lambda: os.open(os.path.join(tmp, "new"), os.O_WRONLY | os.O_CREAT),
                      "a rename": lambda: os.replace(there, os.path.join(tmp, "moved")),
                      "a removal": lambda: os.remove(there),

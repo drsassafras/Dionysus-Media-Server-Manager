@@ -1,0 +1,523 @@
+{
+ "routes": {
+  "GET /": {
+   "serves": "the app's page; with plexauth=done, the plex.tv sign-in window come back to close itself",
+   "query": {
+    "plexauth": "one of done"
+   }
+  },
+  "GET /health": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /caching": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /ssd": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /library": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /tools": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /optimizer": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /convert": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /dataset": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /merge": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /versions": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /folders": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /unlink": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /filechecks": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /plexchecks": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /mirrorchecks": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /processes": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /sync": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /mirrors": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /activity": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /system": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /features": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /settings": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /mirror": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
+  "GET /login": {
+   "serves": "the sign-in page (the app's own page where no sign-in is set)"
+  },
+  "GET /favicon.ico": {
+   "serves": "the tab's icon, for a browser without SVG icons"
+  },
+  "GET /healthz": {
+   "serves": "that the app is up, and its version: the container's health check"
+  },
+  "GET /theme.css": {
+   "query": {
+    "r": "int 0..99999999999999"
+   },
+   "serves": "every theme's colours"
+  },
+  "GET /theme.js": {
+   "serves": "which theme shows"
+  },
+  "GET /static/*": {
+   "query": {
+    "v": "text 40"
+   },
+   "serves": "the pages' own files, by name (v: the build they belong to)"
+  },
+  "GET /peer/v1/hello": {
+   "serves": "what the other Dionysus may know of this one before pairing: public facts only"
+  },
+  "GET /peer/v1/status": {
+   "serves": "this side's state, for the paired Dionysus (signed with the pairing's key)"
+  },
+  "GET /peer/v1/files": {
+   "query": {
+    "library": "text 200"
+   },
+   "serves": "a library's files, for the paired Dionysus (signed)"
+  },
+  "POST /peer/v1/pair": {
+   "body": "any",
+   "changes": "pairs this Dionysus with the one asking, where its code and address are right",
+   "note": "its bytes are what the pairing's key signed: peerlink.py reads and checks them"
+  },
+  "POST /peer/v1/carry": {
+   "body": "any",
+   "changes": "writes the paired side's marker and claims for a mirrored library",
+   "note": "its bytes are what the pairing's key signed: peerlink.py reads and checks them"
+  },
+  "POST /peer/v1/update": {
+   "body": "any",
+   "changes": "starts this side's update, where the paired side is newer and remote updates are on",
+   "note": "its bytes are what the pairing's key signed: peerlink.py reads and checks them"
+  },
+  "POST /peer/v1/reach": {
+   "body": "any",
+   "changes": "tries Plex's addresses from this site, for the paired side",
+   "note": "its bytes are what the pairing's key signed: peerlink.py reads and checks them"
+  },
+  "POST /peer/v1/unpair": {
+   "body": "any",
+   "changes": "ends the pairing",
+   "note": "its bytes are what the pairing's key signed: peerlink.py reads and checks them"
+  },
+  "GET /api/themes/download": {
+   "query": {
+    "id!": "text 100"
+   },
+   "serves": "a theme as a file"
+  },
+  "GET /api/state": {
+   "query": {
+    "focus": "text 200"
+   },
+   "serves": "everything the page shows (focus: the page open and its library, read first)"
+  },
+  "GET /api/tools/readiness": {
+   "query": {
+    "key!": "text 64",
+    "needed": "text 20",
+    "retained": "int 0..1000000000000000",
+    "tool": "id",
+    "keeps": "one of 0|1"
+   },
+   "serves": "whether a tool may change files: room for it, and a recent snapshot"
+  },
+  "GET /api/optimizer/files": {
+   "query": {
+    "key!": "text 64",
+    "offset": "int 0..1000000000",
+    "limit": "int 1..1000"
+   },
+   "serves": "a page of one library's files to optimize"
+  },
+  "GET /api/library": {
+   "query": {
+    "key!": "text 64",
+    "offset": "int 0..1000000000",
+    "limit": "int 1..1000",
+    "q": "text 200"
+   },
+   "serves": "a library's files with their layouts"
+  },
+  "GET /api/library/blocks": {
+   "query": {
+    "path!": "text 4096",
+    "n": "text 4000"
+   },
+   "serves": "a file's blocks, by number"
+  },
+  "GET /api/library/health": {
+   "query": {
+    "key!": "text 64"
+   },
+   "serves": "one library's items through the content checks"
+  },
+  "GET /api/library/file": {
+   "query": {
+    "path!": "text 4096"
+   },
+   "serves": "one file in full"
+  },
+  "GET /api/match": {
+   "query": {
+    "guid!": "text 300",
+    "image": "text 5"
+   },
+   "serves": "a Plex match looked up: what it is, or its poster"
+  },
+  "GET /api/poster": {
+   "query": {
+    "path!": "text 200",
+    "server": "text 100"
+   },
+   "serves": "a small poster from Plex"
+  },
+  "GET /api/processes": {
+   "serves": "the job running, the queue, and every job in the log"
+  },
+  "GET /api/processes/files": {
+   "query": {
+    "job": "text 100",
+    "offset": "int 0..1000000000",
+    "limit": "int 1..1000",
+    "sort": "text 30"
+   },
+   "serves": "a job's files"
+  },
+  "GET /api/processes/export": {
+   "query": {
+    "format": "one of json|csv"
+   },
+   "serves": "the job log as a file"
+  },
+  "GET /api/coverage": {
+   "serves": "how much of each library was cached, hour by hour"
+  },
+  "GET /api/cachelog/export": {
+   "serves": "the whole cache log as a file"
+  },
+  "GET /api/export": {
+   "serves": "the settings as a file"
+  },
+  "POST /login": {
+   "body": {
+    "username": "text 256",
+    "password": "text 1024"
+   },
+   "changes": "starts a signed-in session where the username and password are right"
+  },
+  "POST /logout": {
+   "body": {},
+   "changes": "ends the session"
+  },
+  "POST /api/settings": {
+   "body": {
+    "plex": "object",
+    "plex2": "object",
+    "library_health": "object",
+    "sync": "object",
+    "truenas": "object",
+    "syncthing": "object",
+    "tls": "object",
+    "peer": "object",
+    "general": "object",
+    "warmup": "object",
+    "nowplaying": "object",
+    "nextepisode": "object",
+    "optimizer": "object",
+    "tools": "object",
+    "themes": "object",
+    "mqtt": "object"
+   },
+   "changes": "saves the settings sent, each checked by config.py; re-runs the checks they affect"
+  },
+  "POST /api/themes/upload": {
+   "body": {
+    "theme!": "json"
+   },
+   "changes": "adds a theme file to the settings"
+  },
+  "POST /api/themes/remove": {
+   "body": {
+    "id!": "text 100"
+   },
+   "changes": "takes an added theme away"
+  },
+  "POST /api/test": {
+   "body": {},
+   "changes": "tests the connections again and re-runs the checks"
+  },
+  "POST /api/tls/trust": {
+   "body": {
+    "service!": "text 80",
+    "fingerprint!": "text 64"
+   },
+   "changes": "pins the certificate a service answers with now"
+  },
+  "POST /api/checks": {
+   "body": {
+    "rescan": "bool"
+   },
+   "changes": "runs the checks again"
+  },
+  "POST /api/mqtt/reconnect": {
+   "body": {},
+   "changes": "connects to the MQTT broker again"
+  },
+  "POST /api/benchmark": {
+   "body": {},
+   "changes": "starts the benchmark"
+  },
+  "POST /api/warmup/run": {
+   "body": {},
+   "changes": "starts a warm-up"
+  },
+  "POST /api/warmup/stop": {
+   "body": {},
+   "changes": "stops the warm-up"
+  },
+  "POST /api/cachelog/reset": {
+   "body": {},
+   "changes": "starts the cache log's counts again"
+  },
+  "POST /api/optimize/library": {
+   "body": {
+    "library!": "text 64",
+    "mode": "one of optimize|covers",
+    "files": "list of text 4096"
+   },
+   "changes": "queues a library's files to optimize, or its covers"
+  },
+  "POST /api/plex/lan": {
+   "body": {},
+   "changes": "adds this NAS's networks to Plex's LAN Networks"
+  },
+  "POST /api/plex/urls": {
+   "body": {},
+   "changes": "adds this NAS's tailnet address to Plex's custom URLs"
+  },
+  "POST /api/plex/interface": {
+   "body": {},
+   "changes": "sets Plex to answer on all networks"
+  },
+  "POST /api/syncthing/address": {
+   "body": {
+    "device!": "text 100"
+   },
+   "changes": "gives the mirror's address to its Syncthing device"
+  },
+  "POST /api/syncthing/test": {
+   "body": {},
+   "changes": "asks Syncthing again"
+  },
+  "POST /api/peer/test": {
+   "body": {
+    "server": "text 200",
+    "code": "text 100"
+   },
+   "changes": "tests every mirror's link again"
+  },
+  "POST /api/peer/pair": {
+   "body": {
+    "server!": "text 200",
+    "code": "text 100"
+   },
+   "changes": "pairs with a mirror's Dionysus"
+  },
+  "POST /api/peer/unpair": {
+   "body": {
+    "server!": "text 200"
+   },
+   "changes": "ends a pairing"
+  },
+  "POST /api/sync/discover": {
+   "body": {},
+   "changes": "looks for the account's servers that may be mirrors"
+  },
+  "POST /api/updates/check": {
+   "body": {},
+   "changes": "asks GitHub for the newest version"
+  },
+  "POST /api/updates/apply": {
+   "body": {},
+   "changes": "pulls the newer image and redeploys the app"
+  },
+  "POST /api/tools/snapshot": {
+   "body": {
+    "library!": "text 64",
+    "action": "one of take|ack|dismiss",
+    "how": "text 30",
+    "tool": "text 64"
+   },
+   "changes": "takes a snapshot of a library's datasets, notes a backup made, or dismisses the last error"
+  },
+  "POST /api/tools/*": {
+   "rest": "id",
+   "body": {
+    "action!": "one of scan|apply",
+    "library": "text 64",
+    "options": "object",
+    "refresh": "bool",
+    "ids": "list of text 1000",
+    "choices": "object"
+   },
+   "changes": "starts a tool's scan, or applies the findings picked (the path names the tool)"
+  },
+  "POST /api/trash": {
+   "body": {
+    "path!": "text 4096",
+    "action!": "one of purge|restore|keep"
+   },
+   "changes": "purges, restores or keeps a file a tool set aside"
+  },
+  "POST /api/conversions": {
+   "body": {
+    "original!": "text 4096",
+    "action!": "one of delete|keep|check"
+   },
+   "changes": "deletes, keeps or checks a converted file's original"
+  },
+  "POST /api/migration": {
+   "body": {
+    "action!": "one of plan|check|scope|sync_paused|sync_resumed|sync_checked|sync_ignore|sync_pause|sync_resume|copy|catchup|pause|resume|stop|pass_then_move|rename_old|undo_rename|delete_old|restart|cancel|dismiss",
+    "library": "text 64",
+    "folder": "text 4096",
+    "scope": "text 30"
+   },
+   "changes": "one step of turning a library folder into a dataset"
+  },
+  "POST /api/library/health/ignore": {
+   "body": {
+    "library!": "text 64",
+    "item!": "text 1000",
+    "action!": "one of ignore|restore",
+    "ids": "list of text 100"
+   },
+   "changes": "ignores an item's Library Health issues, or brings them back"
+  },
+  "POST /api/library/health/scan": {
+   "body": {
+    "library!": "text 64",
+    "category": "text 100"
+   },
+   "changes": "starts a check page's scan again"
+  },
+  "POST /api/library/health/action": {
+   "body": {
+    "library!": "text 64",
+    "item!": "text 1000",
+    "check!": "text 100"
+   },
+   "changes": "runs a finding's action"
+  },
+  "POST /api/library/survey": {
+   "body": {
+    "library!": "text 64",
+    "pause": "bool",
+    "force": "bool"
+   },
+   "changes": "starts or pauses reading a library's file layouts"
+  },
+  "POST /api/optimizer/survey": {
+   "body": {},
+   "changes": "looks at every library's files again"
+  },
+  "POST /api/optimizer/check": {
+   "body": {},
+   "changes": "checks the optimizer's setup steps again"
+  },
+  "POST /api/job": {
+   "body": {
+    "action!": "one of dismiss|retry|remove|plex_revert|revert|rollback|pause|resume|cancel",
+    "job": "text 100",
+    "file": "text 4096",
+    "id": "text 100"
+   },
+   "changes": "pauses, resumes, cancels, retries, removes or reverts a file job"
+  },
+  "POST /api/plex/pin": {
+   "body": {},
+   "changes": "starts a Plex sign-in: a PIN made at plex.tv"
+  },
+  "POST /api/plex/pin/*": {
+   "rest": "int 0..999999999999",
+   "body": {},
+   "changes": "saves the Plex token once the PIN's sign-in is approved (the path names the PIN)"
+  },
+  "POST /api/plex2/pin": {
+   "body": {},
+   "changes": "starts a Plex sign-in: a PIN made at plex.tv"
+  },
+  "POST /api/plex2/pin/*": {
+   "rest": "int 0..999999999999",
+   "body": {},
+   "changes": "saves the Plex token once the PIN's sign-in is approved (the path names the PIN)"
+  },
+  "POST /api/plex2/servers": {
+   "body": {},
+   "changes": "reads the account's servers from plex.tv"
+  },
+  "POST /api/plex2/refresh": {
+   "body": {},
+   "changes": "reads the mirrors again"
+  },
+  "POST /api/plex2/address": {
+   "body": {
+    "server!": "text 200",
+    "url!": "url"
+   },
+   "changes": "saves an address entered by hand for a mirror's server"
+  },
+  "POST /api/plex2/forget": {
+   "body": {
+    "server": "text 200"
+   },
+   "changes": "forgets a mirror's server, or every one"
+  },
+  "POST /api/plex2/choose": {
+   "body": {
+    "key!": "text 64",
+    "state": "text 30",
+    "server": "text 200",
+    "their_key": "text 64"
+   },
+   "changes": "chooses a library's mirror"
+  }
+ }
+}

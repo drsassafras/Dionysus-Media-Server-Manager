@@ -1,0 +1,27 @@
+# A shared library (a MyStandards template): what Callboard needs to copy it into a project and keep the copy in step.
+# Every one of these is in each of my projects; a project leaves one out only in its callboard.toml, with the reason:
+#     [templates.routes]          opt_out = "why the whole of it doesn't apply here (a project that serves nothing)"
+#     [templates.routes.checks]   <check> = "why that check doesn't apply here"
+
+title = "Routes"
+version = 3
+about = "Everything that can be asked of a server is declared: each route, each input it takes with a kind and a limit, and what a route that isn't a read changes. One front door refuses what isn't."
+folder = "tests/callboard_routes"                # (where the copy goes in a project; the app's own copy is checked against it: routes_declared)
+files = ["routes.py", "routes.go", "test_routes.py", "routes_test.go", "cases.json", "template.toml"]
+# (routes.go: the library for Go, routes.py's twin. cases.json: what both libraries' own tests hold them to)
+empty = ["__init__.py"]                          # (made empty in the copy: it's a Python package)
+settings = "tests/routes.json"                   # (the project's own: its code, where the app's copy and its table are; never in the copy)
+settings_start = '{"code": [], "runtime": {}, "table": "", "not_routes": {}}'
+
+# Each check is a test of its own in the project's suite (test_<check>), and can be left out on its own, with a reason.
+# What the door really refuses is checked where the pages are drawn, by the page checks (pagechecks:
+# undeclared_refused, limits_held), on every route of the table.
+[checks]
+routes_declared = "The app runs the library's copy, file for file, its table can be read, every path the code that answers requests names is a route of the table, and every route of the table is one the code names."
+inputs_through_door = "Every file that answers a request puts it through the door, and the door refuses what isn't declared: one that only reports says why (\"reporting\")."
+changes_said = "Every route that isn't a read says what it changes, and no read says it changes anything."
+
+# What a check needs before it has anything to check: the door and what a route changes are the table's, once there is one.
+[needs]
+inputs_through_door = ["routes_declared"]
+changes_said = ["routes_declared"]

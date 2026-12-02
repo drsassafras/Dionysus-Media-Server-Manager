@@ -105,7 +105,7 @@ url = "https://github.com/hadolint/hadolint/releases/download/v{version}/hadolin
 # images carry (Debian's packages, the Python and pip of the base image).
 [trivy]
 name = "Trivy"
-version = "0.76.2"
+version = "0.77.0"
 get = "release"
 upstream = "github:aquasecurity/trivy"
 url = "https://github.com/aquasecurity/trivy/releases/download/v{version}/trivy_{version}_{asset}.tar.gz"
@@ -118,7 +118,7 @@ binary = "trivy"
 "linux-arm64" = "Linux-ARM64"
 
 [trivy.sha256]
-"darwin-arm64" = "ae7ea358326960406b703c77b2ac490190797d80b306b5b50c2a27221da0a5b8"
-"darwin-x86_64" = "e08bb9ea449ecf66c6bfb03cbb8697c503ff33d35fc585c9747e3eaeb7ed4c7b"
-"linux-x86_64" = "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf"
-"linux-arm64" = "ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3"
+"darwin-arm64" = "83a0ed9b360e31c07b9bdfed3dadea01136f83fbe3b7f6f57112b2aa033783c5"
+"darwin-x86_64" = "80418b41b3371b2013a28d438f6051e0d430ba6619a71efb4bcb423b367fdfd7"
+"linux-x86_64" = "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
+"linux-arm64" = "fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595"

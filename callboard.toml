@@ -100,6 +100,7 @@ requires = ["git"]
 title = "Web Security"
 kind = "websecurity"
 cmd = "callboard tool websecurity"
+follows = ["unit"]   # (it reads what the tests' page checks drew: run with them, it starts once they've ended)
 
 [unit.dev]
 failures = "fail"
@@ -271,6 +272,10 @@ waiting = "warn"
 
 [templates.pagechecks.leave_out]
 "[data-secret]" = "The Plex, TrueNAS and Syncthing key fields empty themselves once the key is saved, so browser password managers never store it"
+
+[templates.pagechecks.checks]
+undeclared_refused = "the doors only report for now (tests/routes.json \"reporting\"): nothing is refused until the tables are proven, then this check comes back"
+limits_held = "the doors only report for now (tests/routes.json \"reporting\"): no limit is held until the tables are proven, then this check comes back"
 
 [shared.dev]
 test_missing = "warn"

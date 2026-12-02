@@ -27,6 +27,7 @@ from . import (
     prefetch,
     report,
     safety,
+    safewrites,
     themes,
     tlspin,
     version_label,
@@ -997,8 +998,8 @@ class App:
         """Remember how the browser reached us (for links, e.g. Home Assistant's "Visit"),
         and fill in empty Plex/TrueNAS addresses from it.
 
-        Only called for signed-in requests. The browser usually talks to us via the NAS's
-        own IP, which is also where Plex and TrueNAS live on a typical install.
+        Only called for a sign-in and a signed-in change (a POST), never a read: a GET changes nothing (safewrites).
+        The browser usually talks to us via the NAS's own IP, which is also where Plex and TrueNAS live on a typical install.
         """
         host, port = _split_host(host_header)
         if not host or not _is_local_name(host):
@@ -1229,6 +1230,8 @@ class App:
         self.health_counts[key] = dict(counts, ignored=ignored, items=got["stats"]["items"], flagged=got["stats"]["flagged"], unchecked=unchecked,
                                        unread=int(got.get("unread") or 0), outdated=int(got.get("outdated") or 0), files=int(got.get("files") or 0),
                                        stamp=sig[0], rev=_rev(sig), sig=sig)
+        if safewrites.reading():   # (worked out for a page's read, before the evaluator runs: kept in memory, and saved
+            return                 # with the next counts it works out — a read changes nothing on disk: safewrites)
         try:
             self._save_json(HEALTH_COUNTS, {k: {x: y for x, y in v.items() if x != "sig"} for k, v in list(self.health_counts.items())})
         except Exception:
