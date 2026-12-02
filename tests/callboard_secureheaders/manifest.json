@@ -2,7 +2,7 @@
  "about": "Secure headers: a copy of a shared test from your MyStandards, written by callboard. Never edit this folder by hand: say what's this project's in secureheaders.json, and leave a check out only in callboard.toml, with the reason.",
  "kind": "template",
  "name": "secureheaders",
- "version": 3,
+ "version": 7,
  "format": 2,
  "from": {
   "repo": "MyStandards"
@@ -13,7 +13,7 @@
   "secureheaders.go": "bfa07504021359b4ab11f79f774589f67b1260bd1469c6ebbeb34942c5c48367",
   "secureheaders.py": "88ef122814588114893a3307fd6b465568caf6573827c5da71ed6687dcca1701",
   "secureheaders_test.go": "8782e9971d09bc0c11042d02b295a99642cb0f52f336303f143ffe80fcef6e13",
-  "template.toml": "dbc6c175112e88cbcdb2be27b4adfab709d472fd51c6c2c596700e367ef92f1a",
-  "test_secureheaders.py": "10d085ef94f02c69904753116d12fe3168812560c5dbd36b9b37ccf004ba01b3"
+  "template.toml": "74246a68fc36ecfb18169633a9a355eec4024e8076d2022afb464248beef9866",
+  "test_secureheaders.py": "3d5cd903fd5b0a5382d148f92a28f5418993e0d2efd6287284810b666c72e131"
  }
 }

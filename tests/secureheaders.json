@@ -46,10 +46,14 @@
    }
   },
   "policies": {
-   "dionysus": "the translations and setHtml hand the page HTML (i18n.js, app.js)",
+   "dionysus": {
+    "why": "the translations and setHtml hand the page HTML (i18n.js, app.js)",
+    "takes": "HTML the page's own scripts build, with every value from the server or a person escaped first (esc, in i18n.js and app.js); a translation is the app's own words"
+   },
    "dionysus-decor": {
     "why": "the themes' decorations are drawn as SVG (decor.js)",
-    "used": "the Dionysus theme, with its decorations on: the page checks draw the classic theme"
+    "used": "the Dionysus theme, with its decorations on: the page checks draw the classic theme",
+    "takes": "only the SVG drawings decor.js itself works out from a theme's colours and a seed: no text from the server or a person"
    },
    "dionysus-theme": {
     "why": "the theme loads the decorations' script (theme.js)",

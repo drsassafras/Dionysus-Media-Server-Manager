@@ -49,7 +49,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .. import secureheaders
+from .. import safewrites, secureheaders
 from . import VERSION, claims, migrate, mkv, tools
 from . import images as imgs
 from .optimizer import IMAGE_MODES, Skipped, optimize_file, resolve_conflict, rewrite_file
@@ -347,7 +347,7 @@ def make_handler(svc: Service):
                 return self._send(200, svc.start(path, action="conflict", original=original))
             self._send(404, {"error": "not found"})
 
-    return Handler
+    return safewrites.handler(Handler)   # (each request said, so a read that writes is caught: safewrites)
 
 
 TOKEN_FILE = "/config/optimizer/token"  # noqa: S105 — (a path) made by the app in a folder of its own: all this container needs mounted
@@ -373,5 +373,6 @@ def serve() -> int:
     if not svc.token:
         print(f"waiting for the app's token ({token_file}): mount the app's config folder here, read-only", flush=True)
     print(f"optimizer listening on {port}, media under {', '.join(svc.roots) or 'nothing'}", flush=True)
+    safewrites.install()   # (every write made while a GET is answered is seen from here on)
     ThreadingHTTPServer(("0.0.0.0", port), make_handler(svc)).serve_forever()
     return 0

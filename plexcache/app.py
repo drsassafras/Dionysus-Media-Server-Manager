@@ -300,6 +300,7 @@ class App:
         self.monitor = PlaybackMonitor(self)
         self.jobs = Jobs(self)  # the one file job at a time: optimizing, syncing cover art, copying a folder
         self.optimizing = Optimizing(self)
+        self.optimizing.instance()   # (this system's ID made now, as the app starts: never by the first page that reads it — a read changes nothing: safewrites)
         self.migration = Migration(self)
         self.conversions = Conversions(self)  # converted files waiting for Plex before their originals go
         self.mirrors = Mirrors(self)  # the mirrors: other Plex servers with the same files, chosen per library (plex2.py)

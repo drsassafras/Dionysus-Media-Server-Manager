@@ -12629,7 +12629,11 @@ class OptimizerSetupTests(unittest.TestCase):
             op._poster(f"/library/metadata/{i}/thumb/1")
         self.assertLessEqual(len(op._posters), 9)
         # this system's ID for claims, when the config folder can't keep it: a new one each time
-        os.makedirs(os.path.join(app.config_dir, "instance-id"))
+        kept = os.path.join(app.config_dir, "instance-id")
+        with open(kept, encoding="utf-8") as fh:   # (made as the app started, never by the first page that reads it: safewrites)
+            self.assertEqual(fh.read(), op.instance())
+        os.remove(kept)
+        os.makedirs(kept)
         self.assertEqual(len(op.instance()), 16)
 
     def test_own_container_and_its_app(self):
@@ -13273,6 +13277,25 @@ class LoginTests(unittest.TestCase):
         self.assertEqual(self.req("GET", "/static/app.js")[2]["Cache-Control"], "no-cache")
         self.assertEqual(self.req("GET", "/api/state")[2]["Cache-Control"], "no-store")
         self.assertEqual(self.req("GET", "/static/app.js")[2].get_all("Cache-Control"), ["no-cache"])   # (said once)
+
+    def test_a_request_that_only_reads_changes_nothing(self):
+        """Every request the server answers is said to the shared guard (plexcache/safewrites.py, the app's copy of
+        MyStandards' library: server.py's handler): while a GET or a HEAD is answered anything that writes is a breach,
+        and none of the pages' own reads is one; a POST writes as it must (the sign-in keeps its session)."""
+        import plexcache.server as srv
+        from plexcache import safewrites
+        handler = srv.make_handler(self.app)
+        self.assertTrue(all(getattr(getattr(handler, name), "safewrites_request", False) for name in ("do_GET", "do_HEAD", "do_POST")))
+        safewrites.install()
+        safewrites.forget()
+        _, cookie = self.sign_in()
+        for path in ("/", "/api/state", "/static/app.css", "/theme.js", "/healthz", "/nothing-here", "/login"):
+            self.req("GET", path, None, headers={"Cookie": cookie})
+        self.assertEqual(safewrites.breaches(), [])
+        with safewrites.request("GET", "/api/state"), self.assertLogs("safewrites", "WARNING") as said:
+            self.app.settings.update({"general": {}})   # (what a read must never reach: the settings saved)
+        self.assertIn("GET /api/state wrote while only reading", said.output[0])
+        safewrites.forget()
 
     def test_html_reaches_the_page_only_through_a_trusted_types_policy(self):
         """The pages' policy takes a string as HTML, or as a script's address, only from a Trusted Types policy it names

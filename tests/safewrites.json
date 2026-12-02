@@ -1,0 +1,38 @@
+{
+ "code": [
+  "plexcache/**/*.py"
+ ],
+ "runtime": {
+  "plexcache": [
+   "safewrites.py"
+  ]
+ },
+ "writers": {
+  "plexcache/__main__.py": "tries the config folder at startup: a test file written and removed",
+  "plexcache/activity.py": "the Activity page's history (history.json in the config folder)",
+  "plexcache/app.py": "the app's own state between runs, saved in the config folder",
+  "plexcache/auth.py": "the sign-in sessions and the secret they're signed with",
+  "plexcache/cachelog.py": "the record of what was cached and when (the cache log)",
+  "plexcache/config.py": "the settings file, and the config folder it's in",
+  "plexcache/coverage.py": "how much of each library is cached, kept hour by hour",
+  "plexcache/filehistory.py": "each file's history with the optimizer (file-history.json)",
+  "plexcache/filemap.py": "what was read of each media file's layout, kept between scans",
+  "plexcache/joblog.py": "the job log: a line added for each file job",
+  "plexcache/optimize/claims.py": "a claim file beside a media file, so two systems don't optimize it at once",
+  "plexcache/optimize/convert.py": "media files: a video converted to MKV and swapped in",
+  "plexcache/optimize/files.py": "media files: set aside in the trash, put back, purged, linked",
+  "plexcache/optimize/images.py": "scratch copies of cover art while it's compressed",
+  "plexcache/optimize/migrate.py": "media files: a library folder copied into a dataset of its own",
+  "plexcache/optimize/mkv.py": "media files: an MKV's layout reordered in place",
+  "plexcache/optimize/optimizer.py": "media files: an MKV remuxed, checked and swapped in",
+  "plexcache/optimize/server.py": "the optimizer's own scratch folders, cleared when a job is cancelled",
+  "plexcache/optimize/tools.py": "runs MKVToolNix, ffmpeg and the image tools on media files",
+  "plexcache/optimizing.py": "the record of what the optimizer did, and the jobs sent to it",
+  "plexcache/peerlink.py": "the links to mirror sites: their keys kept, and requests sent to them",
+  "plexcache/plex.py": "asks Plex Media Server to do things (its API, by any method)",
+  "plexcache/syncthing.py": "asks Syncthing to do things (its REST API, by any method)",
+  "plexcache/tools/rewrite_blocks.py": "media files rewritten to the dataset's record size (a command of its own)",
+  "plexcache/updates.py": "the update check's own marker file, and its requests to GitHub"
+ },
+ "extra_writes": []
+}

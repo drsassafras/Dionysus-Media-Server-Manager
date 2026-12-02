@@ -1,0 +1,26 @@
+# A shared library (a MyStandards template): what Callboard needs to copy it into a project and keep the copy in step.
+# Every one of these is in each of my projects; a project leaves one out only in its callboard.toml, with the reason:
+#     [templates.safewrites]          opt_out = "why the whole of it doesn't apply here (a project that serves nothing)"
+#     [templates.safewrites.checks]   <check> = "why that check doesn't apply here"
+
+title = "Safe writes"
+version = 2
+about = "A request that only reads (GET, HEAD, OPTIONS, TRACE) never changes anything: the code that writes is declared, and one library refuses a write made while a read is answered."
+folder = "tests/callboard_safewrites"            # (where the copy goes in a project; the app's own copy is checked against it: writers_declared)
+files = ["safewrites.py", "safewrites.go", "test_safewrites.py", "safewrites_test.go", "cases.json", "template.toml"]
+# (safewrites.go: the library for Go, safewrites.py's twin. cases.json: what both libraries' own tests hold them to)
+empty = ["__init__.py"]                          # (made empty in the copy: it's a Python package)
+settings = "tests/safewrites.json"               # (the project's own: its code, where the app's copy is, which files write; never in the copy)
+settings_start = '{"code": [], "runtime": {}, "writers": {}, "extra_writes": []}'
+
+# Each check is a test of its own in the project's suite (test_<check>), and can be left out on its own, with a reason.
+# What a read does when it's really made is checked where the pages are drawn, by the page checks (pagechecks:
+# get_never_writes, nothing_changed_on_read), on every page and every GET the server answers.
+[checks]
+writers_declared = "The app runs the library's copy, file for file, every file that answers a request tells it which request, and each file that writes is declared, with what it changes."
+writes_behind_writers = "Nothing writes but a declared writer: no file written, renamed or removed, no process started, no database or other server changed, in a file that isn't one."
+exceptions_explained = "Every write a read is let make (a log, a cache, a scratch file, a command that only reads) says its kind and why, where it's allowed."
+
+# What a check needs before it has anything to check: which files may write is only held once they're declared.
+[needs]
+writes_behind_writers = ["writers_declared"]

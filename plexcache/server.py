@@ -13,7 +13,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import filehistory, plexbackup, secureheaders, themes
+from . import filehistory, plexbackup, safewrites, secureheaders, themes
 from .auth import SESSION_DAYS, Auth
 from .config import SettingsError
 from .i18n import M, jsonable, msg
@@ -911,11 +911,12 @@ def make_handler(app):
                     return self._error(msg(e), 502)
             return _UNMATCHED
 
-    return Handler
+    return safewrites.handler(Handler)   # (each request said, so a read that writes is caught: safewrites)
 
 
 def serve(app, host: str, port: int):
     """The web server run for ``app`` at ``host``:``port``."""
+    safewrites.install()   # (every write made while a GET is answered is seen from here on)
     httpd = ThreadingHTTPServer((host, port), make_handler(app))
     httpd.daemon_threads = True
     log.info("Dionysus %s listening on http://%s:%d", app.version, host, port)

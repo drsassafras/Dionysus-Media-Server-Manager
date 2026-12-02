@@ -52,36 +52,36 @@ def _opt_outs() -> tuple[str | None, dict]:
     except (OSError, tomllib.TOMLDecodeError, AttributeError):
         return None, {}
     if not isinstance(got, dict):
-        return None, _above_level({})
+        return None, _needing({})
     reason, said = got.get("opt_out"), got.get("checks")
-    return (reason if isinstance(reason, str) or reason is None else ""), _above_level(said if isinstance(said, dict) else {})
+    return (reason if isinstance(reason, str) or reason is None else ""), _needing(said if isinstance(said, dict) else {})
 
 
-def _above_level(said: dict) -> dict:
-    """``said`` with the checks above the project's level left out too. callboard's Web Security groups the checks
-    about security into settings, each asked up to a level (template.toml's [levels]: the setting a check belongs to
-    and the level it's asked from); a project asks every level unless its callboard.toml sets one lower, with why
-    ([websecurity] <setting> = "<level>", <setting>_why = "<why>"). A check above that level is left out with that
-    reason (none given: "", said as a check left out with no reason)."""
+def _needing(said: dict) -> dict:
+    """``said`` with the checks left out too that have nothing to check: each names what it needs (template.toml's
+    [needs]: checks of this template, or "<template>.<check>" of another), and with every one of those left out in the
+    project's callboard.toml it's left out as well, saying so as its reason."""
     try:
         with open(os.path.join(HERE, "template.toml"), "rb") as fh:
-            levels = tomllib.load(fh).get("levels") or {}
+            needs = tomllib.load(fh).get("needs") or {}
         with open(os.path.join(ROOT, "callboard.toml"), "rb") as fh:
-            asked = tomllib.load(fh).get("websecurity") or {}
+            all_said = tomllib.load(fh).get("templates") or {}
     except (OSError, tomllib.TOMLDecodeError):
         return said
-    if not isinstance(asked, dict) or not isinstance(levels, dict):
+    if not isinstance(needs, dict) or not isinstance(all_said, dict):
         return said
+
+    def gone(ref: str) -> bool:
+        template, _, check = ref.rpartition(".")
+        if not template or template == NAME:
+            return check in said
+        of = all_said.get(template)
+        return isinstance(of, dict) and (isinstance(of.get("opt_out"), str) or (isinstance(of.get("checks"), dict) and check in of["checks"]))
+
     out = dict(said)
-    for check, place in levels.items():
-        try:
-            setting, level = place
-            at = int(asked[setting])
-        except (KeyError, TypeError, ValueError):
-            continue   # (no level set for its setting: every level asked)
-        if level > at and check not in out:
-            why = asked.get(f"{setting}_why")
-            out[check] = why if isinstance(why, str) else ""
+    for check, refs in needs.items():
+        if check not in out and isinstance(refs, list) and refs and all(isinstance(r, str) and gone(r) for r in refs):
+            out[check] = "needs " + " or ".join(r.rpartition(".")[2] for r in refs) + ", left out here"
     return out
 
 
@@ -258,7 +258,7 @@ def _keep(done: dict, end: dict | None) -> None:
                       "server": str(job.get("server") or "") if isinstance(job, dict) else "",
                       "findings": done[i].get("findings") or [], "security": done[i].get("security")} for i, job in enumerate(pages)],
            "together": (done.get(len(pages)) or {}).get("findings") or [],
-           "declared": whole.get("declared"), "used": whole.get("used") or []}
+           "declared": whole.get("declared"), "used": whole.get("used") or [], "routes": whole.get("routes") or []}
     try:
         os.makedirs(os.path.dirname(where) or ".", exist_ok=True)
         with open(where + ".part", "w", encoding="utf-8") as fh:

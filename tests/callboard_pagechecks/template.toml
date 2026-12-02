@@ -4,7 +4,7 @@
 #     [templates.pagechecks.checks]   <check> = "why that check doesn't apply here"
 
 title = "Page checks"
-version = 9
+version = 13
 about = "How each page behaves for the person using it, drawn in Chromium by Playwright."
 folder = "tests/callboard_pagechecks"           # (where the copy goes in a project)
 files = ["pagechecks.js", "test_pagechecks.py", "template.toml"]
@@ -30,35 +30,59 @@ info_popovers = "An info button opens a popover of the browser's own (the popove
 info_paragraphs = "An info button's bubble says each of its parts in a paragraph of its own, led by its label in bold and a colon."
 revert_buttons = "Each setting has a button that puts it back (revert, reset, ↺)."
 no_default_words = "A setting's own words don't say what its default is: its revert button does."
-headers_basic = "Every response of the page's server says nosniff, no-referrer, never framed, same-origin only and never a shared cache (the secure-headers standard)."
-csp_basic = "Every response has one Content-Security-Policy, with no eval and no wildcard in it."
-csp_no_inline = "Every response's Content-Security-Policy names only the server's own files, nonces and hashes: nothing inline, no scheme, no other host."
-csp_strict = "Every response's Content-Security-Policy starts from default-src 'none' (base-uri and frame-ancestors too, form-action 'none' or 'self'), with no directive but those that fetch."
-trusted_types = "Every response's Content-Security-Policy asks for Trusted Types, and names the policies a script may make (or none)."
-isolation = "Every response says Cross-Origin-Opener-Policy same-origin and Cross-Origin-Embedder-Policy require-corp."
+frame_refused = "Every response says X-Frame-Options: DENY, so no other site shows the page in a frame."
+no_sniffing = "Every response says X-Content-Type-Options: nosniff, so the browser never guesses what a file is."
+no_referrer = "Every response says Referrer-Policy: no-referrer, so no other site is told the page's address."
+same_origin_only = "Every response says Cross-Origin-Resource-Policy: same-origin, so no other site's page loads the server's files."
+no_plugin_policies = "Every response says X-Permitted-Cross-Domain-Policies: none, so no plug-in (Flash, a PDF reader) is let across sites."
+no_shared_cache = "Every response's Cache-Control is no-store, no-cache or private, so no shared cache keeps it."
+opener_isolated = "Every response says Cross-Origin-Opener-Policy: same-origin, so a window another site opened keeps no hold of the page."
+embedder_isolated = "Every response says Cross-Origin-Embedder-Policy: require-corp, so the page loads another site's file only where that site lets it."
+own_agent_cluster = "Every response says Origin-Agent-Cluster: ?1, so the browser keeps the page apart from its sibling sites."
 permissions_policy = "Every response turns every browser feature off (Permissions-Policy), but for the page itself."
+csp_one = "Every response has one Content-Security-Policy: not none, not two."
+csp_no_eval = "No response's Content-Security-Policy lets code be made from text (unsafe-eval)."
+csp_no_wildcard = "No response's Content-Security-Policy has a wildcard in it."
+csp_no_inline = "Every response's Content-Security-Policy takes nothing inline: only the server's own files, nonces and hashes."
+csp_no_scheme = "No response's Content-Security-Policy lets a whole scheme in (https:, data: but for images and fonts)."
+csp_no_other_host = "No response's Content-Security-Policy names another host."
+csp_default_none = "Every response's Content-Security-Policy starts from default-src 'none', with no directive but those that fetch."
+csp_base_uri = "Every response's Content-Security-Policy says base-uri 'none'."
+csp_frame_ancestors = "Every response's Content-Security-Policy says frame-ancestors 'none'."
+csp_form_action = "Every response's Content-Security-Policy says form-action 'none' or 'self'."
+trusted_types_required = "Every response's Content-Security-Policy asks for Trusted Types (require-trusted-types-for 'script')."
+trusted_types_named = "Every response's Content-Security-Policy names the policies a script may make (trusted-types), or none."
 nothing_blocked = "Nothing the page does is blocked by its own Content-Security-Policy while the checks use it."
-nothing_undeclared = "Nothing the server's headers let in goes unsaid: each source, Trusted Types policy and browser feature is declared in tests/secureheaders.json, with its reason."
+sources_declared = "Every source the server's headers let in is declared in tests/secureheaders.json."
+policies_declared = "Every Trusted Types policy the server's headers let in is declared in tests/secureheaders.json."
+features_declared = "Every browser feature the server's headers let in is declared in tests/secureheaders.json."
 nothing_spare = "Nothing declared in tests/secureheaders.json goes unused: some page used each while the checks ran, or it says where it's used."
-cookies_guarded = "Every cookie the server sets is HttpOnly and SameSite=Strict or Lax."
+cookies_httponly = "Every cookie the server sets is HttpOnly."
+cookies_samesite = "Every cookie the server sets is SameSite=Strict or Lax."
 foreign_refused = "Each request of a page's that changes something, sent again as another site's page would send it, is refused."
-types_said = "Every answer says what it is (Content-Type), and JSON is never sent as a page."
+type_said = "Every answer says what it is (Content-Type)."
+json_not_page = "JSON is never sent as a page (text/html)."
+foreign_routes_refused = "Every address the server has, sent a POST as another site's page would send it, refuses it or isn't there."
+neighbour_refused = "Each request of a page's that changes something, sent again as a page of another program on the same computer would send it (another port), is refused."
+wrong_host_refused = "The page, and each request of its that changes something, asked by a name that isn't the server's (DNS rebinding), is refused."
+get_never_writes = "No request that only reads (GET, HEAD, OPTIONS) writes anything while it's answered: the server's own guard (safewrites) says, on every page and every GET the server could answer."
+nothing_changed_on_read = "What the server keeps is as it was after a page is only read, and after each GET it could answer: no file added, written or removed."
+text_stays_text = "Text that isn't the page's own code is shown as text, never drawn as HTML: a marker with tags in it, typed in each field, put in the page's address and handed to the server for its sample's data, is nowhere in the page as an element."
 
-# The checks that are about security, as callboard's Web Security groups them: the setting each belongs to, and the
-# level of that setting it's asked from. A project asks every level unless its callboard.toml sets one lower, with why:
-#     [websecurity]   <setting> = "<level>"   <setting>_why = "<why it isn't at the top>"
-# A check above the project's level is left out, with that reason, as one named in [templates.pagechecks.checks] is.
-[levels]
-headers_basic = ["headers", 1]
-types_said = ["headers", 1]
-isolation = ["headers", 2]
-permissions_policy = ["headers", 3]
-csp_basic = ["content_policy", 1]
-nothing_blocked = ["content_policy", 1]
-csp_no_inline = ["content_policy", 2]
-csp_strict = ["content_policy", 3]
-trusted_types = ["content_policy", 3]
-nothing_undeclared = ["let_in", 1]
-nothing_spare = ["let_in", 3]
-cookies_guarded = ["requests", 1]
-foreign_refused = ["requests", 2]
+# What a check needs before it has anything to check: with every check it names left out, it's left out too (said so,
+# as its reason). The checks about the Content-Security-Policy read the one policy csp_one finds; an unused allowance
+# is one that's declared. (A check of another template: "<template>.<check>".)
+[needs]
+csp_no_eval = ["csp_one"]
+csp_no_wildcard = ["csp_one"]
+nothing_blocked = ["csp_one"]
+csp_no_inline = ["csp_one"]
+csp_no_scheme = ["csp_one"]
+csp_no_other_host = ["csp_one"]
+csp_default_none = ["csp_one"]
+csp_base_uri = ["csp_one"]
+csp_frame_ancestors = ["csp_one"]
+csp_form_action = ["csp_one"]
+trusted_types_required = ["csp_one"]
+trusted_types_named = ["csp_one"]
+nothing_spare = ["sources_declared", "policies_declared", "features_declared"]

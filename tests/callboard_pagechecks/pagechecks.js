@@ -9,7 +9,10 @@
 //     node pagechecks.js -h, --help | --version
 //
 // pagechecks.json: {"servers": {name: {"cmd": [...], "env": {...}, "ready": "/path"}} (each given a free port as
-// {port}), "pages": [{"url"} or {"server", "path"}, with "label", "scheme": "light" | "dark", "storage": {key: value}],
+// {port}, and a temp folder of its own as TMPDIR, where what it keeps is looked at before and after a read; "data":
+// other folders it keeps things in, from the project's folder; "routes_from": the files of its code that name the
+// addresses it answers, as globs, and "routes": addresses besides — each is asked with a GET; "routes_skip":
+// {address: why} the ones not to ask), "quiet": ms a page is left to itself while it's only read (1000), "pages": [{"url"} or {"server", "path"}, with "label", "scheme": "light" | "dark", "storage": {key: value}],
 // "wait_for": a selector the page has once it's drawn, "settle": ms after it, "live_wait", "settings", "skip": the
 // checks to leave out (none, not set; "probes": the only ones to run, where a project names them that way), "workers":
 // how many pages are checked at once (PAGECHECKS_WORKERS says it too; not set: one a core, 2 to 6)}. Each page has
@@ -26,23 +29,48 @@
 const fs = require("fs");
 const path = require("path");
 
-async function startServer(name, spec, root) {
+async function startServer(name, spec, root, guard = {}) {
   const net = require("net"), { spawn } = require("child_process");
+  // (a temp folder of the server's own, where the reads are held: what a demo keeps it keeps there (TMPDIR), so it can be
+  // looked at before and after a read, and it's gone with the server; and the guard's own file, where safewrites keeps
+  // what a read wrote — SAFEWRITES_LOG — with a write during a read refused: SAFEWRITES_STRICT)
+  const tmp = guard.tmp ? fs.mkdtempSync(path.join(fs.realpathSync(require("os").tmpdir()), "pagechecks-")) : "";
+  const data = tmp ? path.join(tmp, "data") : "", kept = tmp ? path.join(tmp, "safewrites.log") : "";
+  if (tmp) fs.mkdirSync(data);
+  const held = { ...(tmp ? { TMPDIR: data, TMP: data, TEMP: data, SAFEWRITES_LOG: kept, ...(guard.strict ? { SAFEWRITES_STRICT: "1" } : {}) } : {}),
+    ...(guard.inject ? { PAGECHECKS_INJECT: guard.inject } : {}) };
   const port = await new Promise((ok) => { const srv = net.createServer().listen(0, "127.0.0.1", () => { const p = srv.address().port; srv.close(() => ok(p)); }); });
   const cmd = spec.cmd.map((a) => String(a).replace("{port}", String(port)));
-  const proc = spawn(cmd[0], cmd.slice(1), { cwd: root, env: { ...process.env, ...(spec.env || {}) }, stdio: "ignore" });
-  const url = `http://127.0.0.1:${port}`;
-  const stop = () => { try { proc.kill(); } catch { /* gone */ } };
-  for (let i = 0; i < 120; i++) {
-    if (proc.exitCode !== null) break;
+  // What the server prints is kept (its last few thousand characters), so a server that didn't start says why here:
+  // its own error, not only that it didn't.
+  const proc = spawn(cmd[0], cmd.slice(1), { cwd: root, env: { ...process.env, ...held, ...(spec.env || {}) }, stdio: ["ignore", "pipe", "pipe"] });
+  let printed = "", spawned = "", tried = "";
+  for (const out of [proc.stdout, proc.stderr]) out.on("data", (d) => { printed = (printed + d).slice(-4000); });
+  proc.on("error", (e) => { spawned = e.message; });   // (the command itself couldn't be run: not found, not allowed)
+  const url = `http://127.0.0.1:${port}`, ready = spec.ready || "/";
+  const stop = () => {
+    try { proc.kill(); } catch { /* gone */ }
+    if (tmp) try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 2 }); } catch { /* still in use: the system's to clear */ }
+  };
+  // (the folders its data is in: its temp folder, and the ones the plan names — "data", from the project's folder)
+  const dirs = tmp ? [data, ...(Array.isArray(spec.data) ? spec.data.map((d) => path.resolve(root, String(d))) : [])] : [];
+  let i = 0;
+  for (; i < 120; i++) {
+    if (spawned || proc.exitCode !== null || proc.signalCode) break;
     const up = await new Promise((ok) => {
-      require("http").get(url + (spec.ready || "/"), (res) => { res.resume(); ok(res.statusCode < 500); }).on("error", () => ok(false));
+      const req = require("http").get(url + ready, (res) => { res.resume(); tried = `${ready} answered ${res.statusCode}`; ok(res.statusCode < 500); });
+      req.on("error", (e) => { tried = `nothing answered at ${url}${ready} (${e.code || e.message})`; ok(false); });
+      req.setTimeout(10000, () => req.destroy(Object.assign(new Error("no answer in 10 seconds"), { code: "no answer in 10 seconds" })));
     });
-    if (up) return { url, stop };
+    if (up) return { url, stop, name, spec, tmp: data, kept, dirs };
     await new Promise((ok) => setTimeout(ok, 500));
   }
   stop();
-  throw new Error(`the ${name} server didn't start within a minute (to see why: ${spec.cmd.join(" ")})`);
+  const lines = printed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(-6).join(" | ").slice(-700);
+  const what = spawned ? `couldn't be run: ${spawned}`
+    : i < 120 ? `stopped as it started (${proc.signalCode ? `ended by ${proc.signalCode}` : `exit code ${proc.exitCode}`})`
+      : `didn't start within a minute: ${tried}`;
+  throw new Error(`the ${name} server ${what}${lines ? `; it printed: ${lines}` : "; it printed nothing"} (to see why: ${spec.cmd.join(" ")})`);
 }
 
 // How each page behaves for the person using it, drawn in Chromium by Playwright as axe-core's are (the same "a11y":
@@ -57,6 +85,10 @@ async function startServer(name, spec, root) {
 //   survives_reload     what's open (not a bubble or menu that opens for a moment), the tab picked and the place
 //                       scrolled to come back after a reload
 //   keeps_typing        what's typed in a field is still there after the page updates itself, and after a reload
+//   text_stays_text     text from outside the page's own code is shown as text, never drawn as HTML: a marker with
+//                       tags in it (INJECT) is typed in each field, put in the page's address, and handed to each
+//                       server as PAGECHECKS_INJECT (for its sample's own data: a name, a title, a message), and no
+//                       element of the marker's is in the page then, or after a reload
 //   search_holds        a search box keeps its text, its cursor and the focus while the page updates as it's typed in
 //   focus_holds         the field in use keeps the focus while the page updates itself
 //   no_surprise_scroll  what's on screen doesn't move while the page updates itself and nobody's touching it
@@ -77,16 +109,23 @@ async function startServer(name, spec, root) {
 // library builds them: the same checks, by the same names), on every response from the page's own server while the
 // other checks use the page (the page, each file it loads, each answer it asks for, and an address that isn't there):
 //
-//   headers_basic       nosniff, no-referrer, never framed, same-origin only, never a shared cache
-//   csp_basic           one Content-Security-Policy, with no eval and no wildcard: the least a policy is
-//   csp_no_inline       its sources are only 'self', nonces and hashes (data: for images and fonts): nothing inline, no
-//                       scheme, no other host
-//   csp_strict          it starts from default-src 'none', with base-uri and frame-ancestors 'none', form-action
-//                       'none' or 'self', and no directive but those that fetch: the three together are the standard's
-//                       policy, each a step stricter (callboard's Web Security: the Content policy's levels)
-//   trusted_types       the policy asks for Trusted Types, and names the policies a script may make (or none)
-//   isolation           Cross-Origin-Opener-Policy same-origin, Cross-Origin-Embedder-Policy require-corp
+//   frame_refused, no_sniffing, no_referrer, same_origin_only, no_plugin_policies, no_shared_cache
+//                       each a header of its own: X-Frame-Options DENY, X-Content-Type-Options nosniff,
+//                       Referrer-Policy no-referrer, Cross-Origin-Resource-Policy same-origin,
+//                       X-Permitted-Cross-Domain-Policies none, a Cache-Control no shared cache keeps
+//   opener_isolated, embedder_isolated, own_agent_cluster
+//                       Cross-Origin-Opener-Policy same-origin, Cross-Origin-Embedder-Policy require-corp,
+//                       Origin-Agent-Cluster ?1
 //   permissions_policy  every browser feature off, but for the page itself
+//   csp_one             one Content-Security-Policy: the others about the policy have nothing to read without it
+//   csp_no_eval, csp_no_wildcard, csp_no_inline, csp_no_scheme, csp_no_other_host
+//                       its sources are only 'self', nonces and hashes (data: for images and fonts), each thing else
+//                       a check of its own: eval, a wildcard, a keyword (inline), a scheme, another host
+//   csp_default_none, csp_base_uri, csp_frame_ancestors, csp_form_action
+//                       it starts from default-src 'none' with no directive but those that fetch, base-uri and
+//                       frame-ancestors 'none', form-action 'none' or 'self'
+//   trusted_types_required, trusted_types_named
+//                       the policy asks for Trusted Types, and names the policies a script may make (or none)
 //   nothing_blocked     nothing the page does is blocked by its own policy while it's used (an inline style, a script
 //                       handing it HTML outside a Trusted Types policy): what's blocked is something that stopped working
 //
@@ -94,19 +133,37 @@ async function startServer(name, spec, root) {
 // pagechecks.json: "allow", each source, Trusted Types policy and browser feature the server's headers let in, with
 // why; a project with none: these two aren't run):
 //
-//   nothing_undeclared  nothing the server's headers let in goes unsaid: each is declared there, with its reason
+//   sources_declared, policies_declared, features_declared
+//                       nothing the server's headers let in goes unsaid: each source, each Trusted Types policy and
+//                       each browser feature is declared there
 //   nothing_spare       nothing declared goes unused: each was used by some page while the checks ran (a file loaded
 //                       from that source, a policy made by that name, a feature a script of the page's calls), or says
 //                       where it's used ("used": a place the checks don't reach). Said once, for the pages together
 //
 // And how the server answers what a page of another site could send (the pages' own requests, heard as above):
 //
-//   cookies_guarded     every cookie the server sets is HttpOnly (no script reads it) and SameSite=Strict or Lax (no
-//                       other site's request carries it)
+//   cookies_httponly    every cookie the server sets is HttpOnly (no script reads it)
+//   cookies_samesite    and SameSite=Strict or Lax (no other site's request carries it)
+//   foreign_routes_refused  every address the server has (its "routes_from" and "routes"), sent a POST as another
+//                       site's page would send it, refuses it or isn't there: the ones no check's clicking reaches too
+//   neighbour_refused   each request of the page's that changes something, sent again as a page of another program on
+//                       the same computer would (its Origin another port: the same site to a browser, so SameSite
+//                       cookies go with it), is refused
+//   wrong_host_refused  the page, and each request of its that changes something, asked by a name that isn't the
+//                       server's (Host and Origin a site's that points its name at this computer: DNS rebinding), is
+//                       refused: the server answers only by its own names
+//   get_never_writes    no request that only reads (GET, HEAD, OPTIONS) writes anything while it's answered: the
+//                       server's own guard says (MyStandards' safewrites, run strict: SAFEWRITES_STRICT, with what it
+//                       found kept in SAFEWRITES_LOG) — every request the page makes, and every GET the server could
+//                       answer (its "routes_from" and "routes")
+//   nothing_changed_on_read  what the server keeps (its temp folder, its "data") is as it was after the page is only
+//                       read, and after each of those GETs: no file added, written or removed — but what it writes by
+//                       itself with nobody asking, and what a read is let write (a log, a cache: safewrites says)
 //   foreign_refused     each request of the page's that changes something (not a GET), sent again as another site's
 //                       page would send it (its cookies, that site's Origin, Sec-Fetch-Site: cross-site, a form's
 //                       content type, none of the page's own headers), is refused
-//   types_said          every answer says what it is (Content-Type), and JSON is never sent as a page (text/html)
+//   type_said           every answer says what it is (Content-Type)
+//   json_not_page       and JSON is never sent as a page (text/html)
 const PROBE_SAYS = {
   steady_clicks: "moved on the screen when clicked", stays_open: "closed by itself while the page updated",
   survives_reload: "was lost on a reload", keeps_typing: "lost what was typed", search_holds: "was cut off while typing",
@@ -116,26 +173,48 @@ const PROBE_SAYS = {
   info_popovers: "has an info button that doesn't open a browser popover (the popover attribute)",
   info_paragraphs: "has an info bubble that doesn't say each part in a paragraph of its own, led by its label and a colon",
   revert_buttons: "has no revert button", no_default_words: "says its default in its own words",
-  headers_basic: "was sent, where every response says nosniff, no-referrer, never framed, same-origin only and never a shared cache",
-  csp_basic: "was sent, where every response has one Content-Security-Policy, with no eval and no wildcard",
-  csp_no_inline: "was sent, where every response's policy names only 'self', nonces and hashes: nothing inline, no scheme, no other host",
-  csp_strict: "was sent, where every response's policy starts from default-src 'none' (base-uri and frame-ancestors too) and has no directive but those that fetch",
-  trusted_types: "was sent, where every response's policy asks for Trusted Types and names the policies a script may make",
-  isolation: "was sent, where every response says Cross-Origin-Opener-Policy same-origin and Cross-Origin-Embedder-Policy require-corp",
+  frame_refused: "was sent, where every response says X-Frame-Options: DENY", no_sniffing: "was sent, where every response says X-Content-Type-Options: nosniff",
+  no_referrer: "was sent, where every response says Referrer-Policy: no-referrer", same_origin_only: "was sent, where every response says Cross-Origin-Resource-Policy: same-origin",
+  no_plugin_policies: "was sent, where every response says X-Permitted-Cross-Domain-Policies: none", no_shared_cache: "was sent, where every response's Cache-Control is no-store, no-cache or private",
+  opener_isolated: "was sent, where every response says Cross-Origin-Opener-Policy: same-origin", embedder_isolated: "was sent, where every response says Cross-Origin-Embedder-Policy: require-corp",
+  own_agent_cluster: "was sent, where every response says Origin-Agent-Cluster: ?1",
   permissions_policy: "was sent, where every response turns every browser feature off, but for the page itself",
+  csp_one: "was sent, where every response has one Content-Security-Policy", csp_no_eval: "was sent, where no response's policy lets code be made from text (eval)",
+  csp_no_wildcard: "was sent, where no response's policy has a wildcard", csp_no_inline: "was sent, where every response's policy names only 'self', nonces and hashes: nothing inline",
+  csp_no_scheme: "was sent, where no response's policy lets a whole scheme in (but data: for images and fonts)", csp_no_other_host: "was sent, where no response's policy names another host",
+  csp_default_none: "was sent, where every response's policy starts from default-src 'none' and has no directive but those that fetch",
+  csp_base_uri: "was sent, where every response's policy says base-uri 'none'", csp_frame_ancestors: "was sent, where every response's policy says frame-ancestors 'none'",
+  csp_form_action: "was sent, where every response's policy says form-action 'none' or 'self'",
+  trusted_types_required: "was sent, where every response's policy asks for Trusted Types (require-trusted-types-for 'script')",
+  trusted_types_named: "was sent, where every response's policy names the policies a script may make (trusted-types), or none",
   nothing_blocked: "was blocked by the page's own Content-Security-Policy while it was used",
-  nothing_undeclared: "is let in by the server's headers and isn't declared with its reason (tests/secureheaders.json's \"allow\")",
+  sources_declared: "is a source the server's headers let in that isn't declared (tests/secureheaders.json's \"allow\")",
+  policies_declared: "is a Trusted Types policy the server's headers let in that isn't declared (tests/secureheaders.json's \"allow\")",
+  features_declared: "is a browser feature the server's headers let in that isn't declared (tests/secureheaders.json's \"allow\")",
   nothing_spare: "is declared (tests/secureheaders.json's \"allow\") and nothing used it while the pages were checked: take it out, or say where it's used (its \"used\")",
-  cookies_guarded: "is a cookie set without it, where every cookie is HttpOnly and SameSite=Strict or Lax",
+  cookies_httponly: "is a cookie set without HttpOnly, where every cookie is", cookies_samesite: "is a cookie set without it, where every cookie is SameSite=Strict or Lax",
   foreign_refused: "was answered when sent as another site's page would send it, where a request that changes something is refused",
-  types_said: "was sent, where every answer says what it is (Content-Type) and JSON is never sent as a page",
+  type_said: "was sent, where every answer says what it is (Content-Type)", json_not_page: "was sent, where JSON is never sent as a page",
+  foreign_routes_refused: "was answered when sent as another site's page would send it, where every address the server has refuses that (or isn't there)",
+  neighbour_refused: "was answered when sent as a page of another program on the same computer would send it (another port: the same site to a browser), where a request that changes something is refused",
+  wrong_host_refused: "was answered when asked by a name that isn't the server's (as a site that points its own name at this computer would: DNS rebinding), where the server answers only by its own names",
+  get_never_writes: "wrote while it was answered, where a request that only reads (GET, HEAD, OPTIONS) changes nothing",
+  nothing_changed_on_read: "while it was only read, where reading leaves what the server keeps as it was",
+  text_stays_text: "was drawn as HTML, where text that isn't the page's own code is only ever shown as text",
 };
+// The marker of text_stays_text: text with tags in it that do nothing (no address to fetch, no script), each with an
+// attribute of its own, so one that's in the page as an element was drawn as HTML. ``from``: where it was put.
+const INJECT_ATTR = "data-cbinj";
+const INJECT = (from) => `cb-${from}<b ${INJECT_ATTR}="${from}">b</b><img ${INJECT_ATTR}="${from}" alt="">`;
 // (what the project declares, held to what's sent and used; and how the server answers the pages' own requests)
-const DECLARED_CHECKS = ["nothing_undeclared", "nothing_spare"];
-const REQUEST_CHECKS = ["cookies_guarded", "foreign_refused", "types_said"];
+const DECLARED_CHECKS = ["sources_declared", "policies_declared", "features_declared", "nothing_spare"];
+const REQUEST_CHECKS = ["cookies_httponly", "cookies_samesite", "foreign_refused", "type_said", "json_not_page", "foreign_routes_refused", "neighbour_refused", "wrong_host_refused"];
+const READ_CHECKS = ["get_never_writes", "nothing_changed_on_read"];   // (what a read changes: the server's own data looked at, not the page)
 const TOGETHER = "the pages together";   // (what's found of every page at once is said of this)
 // (what the server sends, heard on every copy of the page the other checks draw: no check of their own to run)
-const SENT_CHECKS = ["headers_basic", "csp_basic", "csp_no_inline", "csp_strict", "trusted_types", "isolation", "permissions_policy"];
+const SENT_CHECKS = ["frame_refused", "no_sniffing", "no_referrer", "same_origin_only", "no_plugin_policies", "no_shared_cache", "opener_isolated", "embedder_isolated",
+  "own_agent_cluster", "permissions_policy", "csp_one", "csp_no_eval", "csp_no_wildcard", "csp_no_inline", "csp_no_scheme", "csp_no_other_host", "csp_default_none", "csp_base_uri",
+  "csp_frame_ancestors", "csp_form_action", "trusted_types_required", "trusted_types_named"];
 
 // The secure-headers standard (MyStandards' templates/secureheaders: secureheaders.py's problems, the same checks by the
 // same names), on one response's headers as sent ([{name, value}]): each thing wrong as [check, what]
@@ -143,9 +222,10 @@ const FEATURES = ["accelerometer", "autoplay", "bluetooth", "camera", "clipboard
   "encrypted-media", "fullscreen", "gamepad", "geolocation", "gyroscope", "hid", "idle-detection", "local-fonts", "magnetometer",
   "microphone", "midi", "payment", "picture-in-picture", "publickey-credentials-create", "publickey-credentials-get",
   "screen-wake-lock", "serial", "usb", "web-share", "window-management", "xr-spatial-tracking"];
-const BASIC = [["X-Content-Type-Options", "nosniff"], ["X-Frame-Options", "DENY"], ["Referrer-Policy", "no-referrer"],
-  ["Cross-Origin-Resource-Policy", "same-origin"], ["X-Permitted-Cross-Domain-Policies", "none"], ["Origin-Agent-Cluster", "?1"]];
-const ISOLATION = [["Cross-Origin-Opener-Policy", "same-origin"], ["Cross-Origin-Embedder-Policy", "require-corp"]];
+// (each header that's sent whole, as [its check, its name, what the standard says])
+const PLAIN = [["no_sniffing", "X-Content-Type-Options", "nosniff"], ["frame_refused", "X-Frame-Options", "DENY"], ["no_referrer", "Referrer-Policy", "no-referrer"],
+  ["same_origin_only", "Cross-Origin-Resource-Policy", "same-origin"], ["no_plugin_policies", "X-Permitted-Cross-Domain-Policies", "none"], ["own_agent_cluster", "Origin-Agent-Cluster", "?1"],
+  ["opener_isolated", "Cross-Origin-Opener-Policy", "same-origin"], ["embedder_isolated", "Cross-Origin-Embedder-Policy", "require-corp"]];
 const FETCH = ["script-src", "style-src", "img-src", "font-src", "connect-src", "media-src", "manifest-src", "worker-src"];
 function headerProblems(sent) {
   const got = new Map();
@@ -153,13 +233,12 @@ function headerProblems(sent) {
   const one = (name) => (got.has(name.toLowerCase()) ? got.get(name.toLowerCase()).join(", ") : null);
   const out = [];
   const plain = (check, name, ok) => { const have = one(name); if (have === null) out.push([check, `no ${name}`]); else if (!ok(have.toLowerCase())) out.push([check, `${name}: ${have}`]); };
-  for (const [name, want] of BASIC) plain("headers_basic", name, (have) => have === want.toLowerCase());
-  plain("headers_basic", "Cache-Control", (have) => have.split(/[,\s]+/).some((w) => ["no-store", "no-cache", "private"].includes(w)));
-  for (const [name, want] of ISOLATION) plain("isolation", name, (have) => have === want);
+  for (const [check, name, want] of PLAIN) plain(check, name, (have) => have === want.toLowerCase());
+  plain("no_shared_cache", "Cache-Control", (have) => have.split(/[,\s]+/).some((w) => ["no-store", "no-cache", "private"].includes(w)));
   const policies = got.get("content-security-policy");
-  if (!policies) out.push(["csp_basic", "no Content-Security-Policy"], ["trusted_types", "no Content-Security-Policy"]);
+  if (!policies) out.push(["csp_one", "no Content-Security-Policy"]);   // (the rest about the policy need one to read: template.toml's [needs])
   else {
-    if (policies.length > 1) out.push(["csp_basic", "a second Content-Security-Policy"]);
+    if (policies.length > 1) out.push(["csp_one", "a second Content-Security-Policy"]);
     const d = new Map();
     for (const part of policies[0].split(";")) { const w = part.trim().split(/\s+/).filter(Boolean); if (w.length && !d.has(w[0].toLowerCase())) d.set(w[0].toLowerCase(), w.slice(1)); }
     const is = (name, want) => d.has(name) && d.get(name).length === 1 && d.get(name)[0] === want;
@@ -167,19 +246,20 @@ function headerProblems(sent) {
     const scripted = (name) => name === "script-src" || name === "style-src";
     const source = (name, t) => t === "'self'" || (scripted(name) && (/^'nonce-[A-Za-z0-9+/_-]{16,}={0,2}'$/.test(t) || /^'sha(256|384|512)-[A-Za-z0-9+/_-]{43,}={0,2}'$/.test(t)))
       || ((name === "img-src" || name === "font-src") && t === "data:");
-    for (const name of ["default-src", "base-uri", "frame-ancestors"]) if (!is(name, "'none'")) out.push(["csp_strict", `a Content-Security-Policy with ${said(name)}`]);
-    if (!is("form-action", "'none'") && !is("form-action", "'self'")) out.push(["csp_strict", `a Content-Security-Policy with ${said("form-action")}`]);
+    for (const [check, name] of [["csp_default_none", "default-src"], ["csp_base_uri", "base-uri"], ["csp_frame_ancestors", "frame-ancestors"]]) if (!is(name, "'none'")) out.push([check, `a Content-Security-Policy with ${said(name)}`]);
+    if (!is("form-action", "'none'") && !is("form-action", "'self'")) out.push(["csp_form_action", `a Content-Security-Policy with ${said("form-action")}`]);
     for (const [name, sources] of d) {
       if (["default-src", "base-uri", "frame-ancestors", "form-action", "require-trusted-types-for", "trusted-types"].includes(name) || is(name, "'none'")) continue;
-      if (!FETCH.includes(name)) { out.push(["csp_strict", `a Content-Security-Policy with ${said(name)}`]); continue; }
-      // (a source that isn't the standard's: eval or a wildcard the least policy has none of — csp_basic; anything else
-      // inline, a scheme, another host — csp_no_inline)
-      for (const t of sources) if (!source(name, t)) out.push([/^'(wasm-)?unsafe-eval'$/.test(t) || t.includes("*") ? "csp_basic" : "csp_no_inline", `a Content-Security-Policy with ${name} ${t}`]);
+      if (!FETCH.includes(name)) { out.push(["csp_default_none", `a Content-Security-Policy with ${said(name)}`]); continue; }
+      // (a source that isn't the standard's, by what it is: eval, a wildcard, a whole scheme, any other keyword — inline,
+      // or a nonce or hash too short to be one — and what's left, another host)
+      for (const t of sources) if (!source(name, t)) out.push([/^'(wasm-)?unsafe-eval'$/.test(t) ? "csp_no_eval" : t.includes("*") ? "csp_no_wildcard" : /^[a-z][a-z0-9+.-]*:$/i.test(t) ? "csp_no_scheme"
+        : t.startsWith("'") ? "csp_no_inline" : "csp_no_other_host", `a Content-Security-Policy with ${name} ${t}`]);
     }
-    if (!is("require-trusted-types-for", "'script'")) out.push(["trusted_types", "a Content-Security-Policy with no require-trusted-types-for 'script'"]);
+    if (!is("require-trusted-types-for", "'script'")) out.push(["trusted_types_required", "a Content-Security-Policy with no require-trusted-types-for 'script'"]);
     const names = d.get("trusted-types") || [];
-    if (!names.length) out.push(["trusted_types", "a Content-Security-Policy with no trusted-types"]);
-    else if (!is("trusted-types", "'none'")) for (const t of names) if (!/^[A-Za-z0-9#=_/@.%-]+$/.test(t) || t === "default" || t === "allow-duplicates") out.push(["trusted_types", `a Content-Security-Policy with trusted-types ${t}`]);
+    if (!names.length) out.push(["trusted_types_named", "a Content-Security-Policy with no trusted-types"]);
+    else if (!is("trusted-types", "'none'")) for (const t of names) if (!/^[A-Za-z0-9#=_/@.%-]+$/.test(t) || t === "default" || t === "allow-duplicates") out.push(["trusted_types_named", `a Content-Security-Policy with trusted-types ${t}`]);
   }
   const features = one("Permissions-Policy");
   if (features === null) out.push(["permissions_policy", "no Permissions-Policy"]);
@@ -266,6 +346,66 @@ function inPage(leave) {
   };
 }
 
+// A server's data as it stands: each file under its folders, {path: "size:when it was last written"} (the guard's own
+// file aside). Not what's in a file: a file written again with the same words was still written.
+function snapshot(dirs) {
+  const out = new Map();
+  const walk = (dir, depth) => {
+    let names = [];
+    try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const d of names) {
+      if (out.size >= 20000) return;
+      const full = path.join(dir, d.name);
+      if (d.isDirectory()) { out.set(full + path.sep, "folder"); if (depth < 12) walk(full, depth + 1); continue; }
+      try { const st = fs.lstatSync(full, { bigint: true }); out.set(full, `${st.size}:${st.mtimeNs}`); } catch { /* gone as it was looked at */ }
+    }
+  };
+  for (const dir of dirs) walk(dir, 0);
+  return out;
+}
+// What changed between two of them: [[path, "added" | "changed" | "removed"]]
+function changed(before, after) {
+  const out = [];
+  for (const [file, was] of before) if (!after.has(file)) out.push([file, "removed"]); else if (after.get(file) !== was) out.push([file, "changed"]);
+  for (const file of after.keys()) if (!before.has(file)) out.push([file, "added"]);
+  return out.sort();
+}
+// What safewrites kept of a server's reads (its SAFEWRITES_LOG, a line of JSON each), from a line on: [{method, path,
+// write, detail} a write a read made, or {allowed, why, path} one it was let make]
+function keptBy(server, from = 0) {
+  let text = "";
+  try { text = fs.readFileSync(server.kept, "utf8"); } catch { return []; }
+  return text.split("\n").slice(from).filter(Boolean).map((line) => { try { return JSON.parse(line); } catch { return null; } }).filter((e) => e && typeof e === "object");
+}
+// A path as a finding says it: under the server's temp folder as {tmp}, a folder made there with a name of chance
+// (mkdtemp) without it, under the project's folder from there — the same words on every page and every run
+function tidy(file, server, root) {
+  let said = String(file);
+  if (server.tmp && said.startsWith(server.tmp)) {
+    const rest = said.slice(server.tmp.length).replace(/^[\\/]+/, "").split(/[\\/]/);
+    rest[0] = rest[0].replace(/([-._])(?:[A-Za-z0-9_]{8}|\d{6,12})$/, "$1…");
+    said = ["{tmp}", ...rest].join("/");
+  } else if (said.startsWith(root + path.sep)) said = said.slice(root.length + 1);
+  return said;
+}
+// The addresses a server's own code names (the plan's "routes_from": its files, as globs from the project's folder;
+// each quoted "/path" in them) and the ones the plan names itself ("routes"): every GET it could answer, to ask
+function routesOf(spec, root) {
+  const out = new Set((Array.isArray(spec.routes) ? spec.routes : []).map(String).filter((r) => r.startsWith("/")));
+  for (const pattern of Array.isArray(spec.routes_from) ? spec.routes_from : []) {
+    let files = [];
+    try { files = fs.globSync ? fs.globSync(String(pattern), { cwd: root }) : [String(pattern)]; } catch { files = [String(pattern)]; }
+    for (const file of files) {
+      let text = "";
+      try { text = fs.readFileSync(path.resolve(root, file), "utf8"); } catch { continue; }
+      for (const m of text.matchAll(/["'`](\/[A-Za-z0-9_\-./]{0,80})["'`]/g)) if (!m[1].includes("//") && !m[1].includes("..")) out.add(m[1]);
+    }
+  }
+  const not = new Set(Object.keys(spec.routes_skip && typeof spec.routes_skip === "object" ? spec.routes_skip : {}));
+  return [...out].filter((r) => !not.has(r)).sort().slice(0, 400);
+}
+const SAFE = ["GET", "HEAD", "OPTIONS", "TRACE"];   // (HTTP's own word: the methods that only read)
+
 async function run(plan, opts = {}) {
   const skip = new Set([...(opts.skip || []), ...(plan.skip || [])]);
   const want = new Set((opts.probes || plan.probes || Object.keys(PROBE_SAYS)).filter((name) => !skip.has(name)));
@@ -286,6 +426,7 @@ async function run(plan, opts = {}) {
   const task = new (require("async_hooks").AsyncLocalStorage)();
   const heard = [];
   const say = (probe, what, page) => { const [n, k] = task.getStore() || [0, 0]; heard.push([n, k, heard.length, probe, what, page]); };
+  const injected = new Map();   // (text_stays_text: the fields the marker was typed in, by page)
   let pages = 0;
   // What the page's server sends and what its policy blocks, heard on every copy of a page the checks draw: kept by
   // page (its job), said once the page's checks are done. Only the page's own server's responses: the origin the page
@@ -293,10 +434,11 @@ async function run(plan, opts = {}) {
   const declared = opts.declared ? declaredAllow(opts.declared) : null;   // (none: a project that declares nothing, and the two checks of it aren't run)
   if (!declared) for (const k of DECLARED_CHECKS) want.delete(k);
   const asks = REQUEST_CHECKS.some((k) => want.has(k)), told = DECLARED_CHECKS.some((k) => want.has(k));
+  const reads = READ_CHECKS.some((k) => want.has(k));
   const sent = SENT_CHECKS.some((k) => want.has(k)) || asks || told, blocked = want.has("nothing_blocked");
   const usedByAny = new Set(), security = {};   // (what any page used, for nothing_spare; and what was heard of each page, by its label)
   const heardOf = new Map();   // job -> what was heard of the page: its responses, what its policy blocked, what it used, what it asked
-  const ears = (job) => { if (!heardOf.has(job)) heardOf.set(job, { responses: [], origins: new Set(), blocked: new Map(), asked: new Set(), used: new Set(), changes: new Map(), foreign: new Map(), scans: [] }); return heardOf.get(job); };
+  const ears = (job) => { if (!heardOf.has(job)) heardOf.set(job, { responses: [], origins: new Set(), blocked: new Map(), asked: new Set(), used: new Set(), changes: new Map(), foreign: new Map(), neighbour: new Map(), wrong_host: new Map(), path: "", scans: [] }); return heardOf.get(job); };
   const short = (url) => { try { const u = new URL(url); return u.pathname.split("/").pop() || u.pathname; } catch { return String(url); } };
   const fresh = async (job, servers) => {
     const ctx = await browser.newContext({ colorScheme: job.scheme === "dark" ? "dark" : "light", viewport: { width: 1280, height: 900 } });
@@ -329,14 +471,14 @@ async function run(plan, opts = {}) {
       p.on("response", (res) => {
         const req = res.request(), type = req.resourceType();
         // (a script's or a page's own text, kept where a feature's use is looked for in it; JSON sent as a page, by its text)
-        const body = (told && (type === "script" || type === "document")) || (want.has("types_said") && (type === "fetch" || type === "xhr") && /text\/html/i.test(res.headers()["content-type"] || ""))
+        const body = (told && (type === "script" || type === "document")) || (want.has("json_not_page") && (type === "fetch" || type === "xhr") && /text\/html/i.test(res.headers()["content-type"] || ""))
           ? res.text().catch(() => "") : Promise.resolve("");
         ear.responses.push(Promise.all([res.headersArray(), body]).then(([h, text]) => [res.url(), req.method(), h, type, res.status(), text], () => null));
       });
       p.on("request", (req) => {
         const type = req.resourceType(), url = req.url();
         if (url.startsWith("data:")) { if (SOURCE_KIND[type]) ear.used.add(`${SOURCE_KIND[type]} data:`); return; }
-        if (!want.has("foreign_refused") || ["GET", "HEAD", "OPTIONS"].includes(req.method())) return;
+        if (!WAYS.length || ["GET", "HEAD", "OPTIONS"].includes(req.method())) return;
         try { const u = new URL(url); if (!ear.changes.has(`${req.method()} ${u.pathname}`)) ear.changes.set(`${req.method()} ${u.pathname}`, { method: req.method(), url, data: req.postDataBuffer() }); } catch { /* not an address */ }
       });
     }
@@ -344,6 +486,7 @@ async function run(plan, opts = {}) {
     if (sent && /^https?:$/.test(new URL(p.url()).protocol)) {   // (a page that's a file has no server to send anything)
       const origin = new URL(p.url()).origin;
       ear.origins.add(origin);
+      ear.path = new URL(p.url()).pathname;
       if (!ear.asked.has(origin)) {   // (and an address that isn't there, once: what's refused or not found sends them too)
         ear.asked.add(origin);
         ear.responses.push(await ctx.request.get(origin + "/pagechecks-nothing-here", { maxRedirects: 0, failOnStatusCode: false }).then((res) => [res.url(), "GET", res.headersArray()], () => null));
@@ -384,13 +527,35 @@ async function run(plan, opts = {}) {
   // Each request of the page's that changes something, sent again as another site's page would send it: with the
   // browser's cookies for the server, that site's Origin, and nothing only a page of the server's own could add (its
   // own headers; a content type a form can't send). Answered (2xx, 3xx), it's one another site could make for the person
+  // And two more ways it could come that aren't another site's: from a neighbour — another program's page on the same
+  // computer, at a port of its own, which a browser calls the same site (so SameSite cookies go with it): its Origin,
+  // Sec-Fetch-Site: same-site; and by a name that isn't the server's — a site that points its own name at this
+  // computer's address (DNS rebinding), so the browser takes its page for the server's own: that name as the Host and
+  // the Origin, which only the server knowing its own names refuses (the page itself asked that way too: reading it)
+  const REBOUND = "rebound.another-site.example";
+  const AS = {
+    foreign: () => ({ Origin: "https://another-site.example", Referer: "https://another-site.example/", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "empty", "Content-Type": "text/plain;charset=UTF-8" }),
+    neighbour: (u) => { const o = `${u.protocol}//${u.hostname}:${Number(u.port || 80) === 65535 ? 65534 : Number(u.port || 80) + 1}`; return { Origin: o, Referer: o + "/", "Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "empty", "Content-Type": "text/plain;charset=UTF-8" }; },
+    wrong_host: (u) => { const h = REBOUND + (u.port ? ":" + u.port : ""); return { Host: h, Origin: `${u.protocol}//${h}`, Referer: `${u.protocol}//${h}/`, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty", "Content-Type": "application/json" }; },
+  };
+  const WAYS = [["foreign", "foreign_refused"], ["neighbour", "neighbour_refused"], ["wrong_host", "wrong_host_refused"]].filter(([, check]) => want.has(check));
+  const sendAs = (ctx, way, method, url, data) => ctx.request.fetch(url, { method, data: data || undefined, maxRedirects: 0, failOnStatusCode: false, timeout: 15000, headers: AS[way](new URL(url)) }).then((res) => res.status(), () => null);
   const foreign = async (ctx, ear) => {
     for (const [key, ask] of ear.changes) {
-      if (ear.foreign.has(key) || !ear.origins.has(new URL(ask.url).origin)) continue;
-      ear.foreign.set(key, null);
-      const res = await ctx.request.fetch(ask.url, { method: ask.method, data: ask.data || undefined, maxRedirects: 0, failOnStatusCode: false,
-        headers: { Origin: "https://another-site.example", Referer: "https://another-site.example/", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "empty", "Content-Type": "text/plain;charset=UTF-8" } }).catch(() => null);
-      if (res) ear.foreign.set(key, res.status());
+      if (!ear.origins.has(new URL(ask.url).origin)) continue;
+      for (const [way] of WAYS) {
+        if (ear[way].has(key)) continue;
+        ear[way].set(key, null);
+        const status = await sendAs(ctx, way, ask.method, ask.url, ask.data);
+        if (status !== null) ear[way].set(key, status);
+      }
+    }
+    if (want.has("wrong_host_refused")) for (const origin of ear.origins) {   // (the page itself, read by that name)
+      const key = `GET ${ear.path || "/"}`;
+      if (ear.wrong_host.has(key)) continue;
+      ear.wrong_host.set(key, null);
+      const status = await sendAs(ctx, "wrong_host", "GET", origin + (ear.path || "/"));
+      if (status !== null) ear.wrong_host.set(key, status);
     }
   };
   // What was heard of a page, said: each response of its own server's held to the standard, and what its policy blocked
@@ -415,7 +580,7 @@ async function run(plan, opts = {}) {
       for (const [check, what] of headerProblems(headers)) note(check, what, who);
       for (const what of allowances(headers)) {
         let_in.add(what);
-        if (declared && !declared.has(what)) note("nothing_undeclared", what, who);
+        if (declared && !declared.has(what)) note(what.startsWith("policies ") ? "policies_declared" : what.startsWith("features ") ? "features_declared" : "sources_declared", what, who);
       }
       for (const h of headers) {
         const name = h.name.toLowerCase();
@@ -423,15 +588,18 @@ async function run(plan, opts = {}) {
         if (name !== "set-cookie") continue;
         const parts = String(h.value).split(";").map((x) => x.trim()), cookie = parts[0].split("=")[0];
         const http = parts.slice(1).some((x) => /^httponly$/i.test(x)), same = (parts.slice(1).find((x) => /^samesite=/i.test(x)) || "").split("=")[1] || "";
-        cookies.set(cookie, { name: cookie, http_only: http, same_site: same });
-        const lacks = [...(http ? [] : ["HttpOnly"]), ...(/^(strict|lax)$/i.test(same) ? [] : [same ? `SameSite=Strict or Lax (it says ${same})` : "SameSite"])];
-        if (lacks.length) note("cookies_guarded", `"${cookie}" (no ${lacks.join(", no ")})`, who);
+        // (and which requests set it: one set by a request that only reads is a change a read made in the browser — a
+        // sign-in by a link is one — shown, never found against)
+        const had = cookies.get(cookie) || { set_by: [] };
+        cookies.set(cookie, { name: cookie, http_only: http, same_site: same, set_by: [...new Set([...had.set_by, who])].sort() });
+        if (!http) note("cookies_httponly", `"${cookie}"`, who);
+        if (!/^(strict|lax)$/i.test(same)) note("cookies_samesite", `"${cookie}" (${same ? `it says SameSite=${same}` : "no SameSite"})`, who);
       }
       if (SOURCE_KIND[type] && status < 400) ear.used.add(`${SOURCE_KIND[type]} 'self'`);
-      if (type !== undefined && want.has("types_said") && ![204, 205, 304].includes(status) && !(status >= 300 && status < 400)) {
+      if (type !== undefined && (want.has("type_said") || want.has("json_not_page")) && ![204, 205, 304].includes(status) && !(status >= 300 && status < 400)) {
         const ctype = (headers.find((h) => h.name.toLowerCase() === "content-type") || {}).value || "";
-        if (!ctype.trim()) note("types_said", "no Content-Type", who);
-        else if (/text\/html/i.test(ctype) && /^\s*[[{]/.test(text || "") && (() => { try { JSON.parse(text); return true; } catch { return false; } })()) note("types_said", "JSON as text/html", who);
+        if (!ctype.trim()) note("type_said", "no Content-Type", who);
+        else if (/text\/html/i.test(ctype) && /^\s*[[{]/.test(text || "") && (() => { try { JSON.parse(text); return true; } catch { return false; } })()) note("json_not_page", "JSON as text/html", who);
       }
       if (type === "script" || type === "document") texts += "\n" + (text || "");
     }
@@ -440,14 +608,17 @@ async function run(plan, opts = {}) {
       if (m && FEATURE_USE[m[1]] && FEATURE_USE[m[1]].test(texts)) ear.used.add(what);
       if (m && !FEATURE_USE[m[1]]) ear.used.add(what);   // (one that can't be seen: never called spare)
     }
-    for (const [key, status] of ear.foreign) if (status !== null && status < 400) note("foreign_refused", `${key} (answered ${status})`, key);
+    for (const [way, check] of WAYS) for (const [key, status] of ear[way]) if (status !== null && status < 400) note(check, `${key} (answered ${status})`, key);
     for (const what of ear.used) usedByAny.add(what);
     security[label] = { responses: all.size, policies: [...policies].sort(), lets_in: [...let_in].sort(), used: [...ear.used].filter((x) => let_in.has(x)).sort(),
-      blocked: [...ear.blocked.keys()].sort(), cookies: [...cookies.values()], foreign: [...ear.foreign].filter(([, st]) => st !== null).map(([ask, st]) => ({ ask, status: st })) };
+      blocked: [...ear.blocked.keys()].sort(), cookies: [...cookies.values()], foreign: [...ear.foreign].filter(([, st]) => st !== null).map(([ask, st]) => ({ ask, status: st })),
+      neighbour: [...ear.neighbour].filter(([, st]) => st !== null).map(([ask, st]) => ({ ask, status: st })),
+      wrong_host: [...ear.wrong_host].filter(([, st]) => st !== null).map(([ask, st]) => ({ ask, status: st })),
+      ...(injected.has(label) ? { injected: injected.get(label) } : {}) };
     for (const [key, by] of wrong) {
       const [check, what] = key.split("\t"), who = [...by].sort();
       const said = by.size === all.size && all.size > 1 ? "every response" : who.slice(0, 3).join(", ") + (who.length > 3 ? ` and ${who.length - 3} more` : "");
-      found.set(key, [check, check === "foreign_refused" ? what : `${what} (${said})`]);
+      found.set(key, [check, /_refused$/.test(check) ? what : `${what} (${said})`]);
     }
     for (const what of ear.blocked.keys()) found.set(`nothing_blocked\t${what}`, ["nothing_blocked", what]);
     for (const key of [...found.keys()].sort()) say(found.get(key)[0], found.get(key)[1], label);
@@ -561,6 +732,43 @@ async function run(plan, opts = {}) {
       await p.reload();
       await drawn(p);
       for (const [f, text] of typed) if (!(await kept(f, text))) say("keeps_typing", `${name(f)}, on a reload`, label);
+    },
+    async text_stays_text(p, label) {
+      // (each element of the marker's in the page, by where the marker was put: said once each, with what it's in)
+      const said = new Set();
+      const FROM = { server: "what the server was handed (PAGECHECKS_INJECT)", url: "what was put in the page's address" };
+      const look = async (when, names) => {
+        const got = await p.evaluate((attr) => [...document.querySelectorAll(`[${attr}]`)].map((e) => {
+          const box = e.parentElement, cls = box && typeof box.className === "string" ? box.className.trim().split(/\s+/).filter(Boolean).slice(0, 2).join(".") : "";
+          return [e.getAttribute(attr), box ? box.tagName.toLowerCase() + (box.id ? "#" + box.id : cls ? "." + cls : "") : "the page"];
+        }), INJECT_ATTR);
+        for (const [from, box] of got) {
+          const what = `${FROM[from] || `what was typed in ${names.get(from) || "a field"}`} (in <${box}>${when})`;
+          if (!said.has(from + " " + box)) { said.add(from + " " + box); say("text_stays_text", what, label); }   // (once for each place it's drawn)
+        }
+      };
+      const names = new Map();
+      await look("", names);   // (as the page is drawn: what its server shows of what it was handed)
+      const at = new URL(p.url());
+      at.searchParams.set("cbinj", INJECT("url"));
+      at.searchParams.set("q", INJECT("url"));
+      await p.goto(at.href).catch(() => {});
+      await drawn(p);
+      await look(", with it in the address", names);
+      // (and typed in, on the page as it is now, its address and all — a page drawn once more is a page's worth of work: each field that takes words — a number, an address or a date takes none of it)
+      const fields = (await p.evaluate(() => window.__cb.list("type").filter((x) => { const e = window.__cb.find("type", x); return e && (e.tagName === "TEXTAREA" || /^(text|search|)$/.test(e.getAttribute("type") || "")); }))).slice(0, 5);
+      for (const [i, f] of fields.entries()) {
+        const el = await p.evaluateHandle(([x]) => window.__cb.find("type", x), [f]);
+        names.set(`f${i}`, name(f));
+        await el.asElement()?.fill(INJECT(`f${i}`)).catch(() => {});
+        await el.asElement()?.dispatchEvent("change").catch(() => {});
+      }
+      injected.set(label, fields.length);   // (how many fields took it: said with what was heard of the page)
+      await p.waitForTimeout(live);
+      await look(", while the page updated", names);
+      await p.reload().catch(() => {});
+      await drawn(p);
+      await look(", on a reload", names);
     },
     async search_holds(p, label) {
       for (const f of (await p.evaluate(() => window.__cb.list("type").filter((x) => window.__cb.isSearch(window.__cb.find("type", x))))).slice(0, 2)) {
@@ -700,7 +908,7 @@ async function run(plan, opts = {}) {
   // tool's tab can be kept by the server, and every copy of the page then draws it anew) and what's typed in a field
   // (saved, as a setting is); and the settings, found as those left them. The rest only look, open and shut, scroll,
   // select or search, each on a copy of the page of its own, so side by side)
-  const ALONE = new Set(["survives_reload", "keeps_typing", "settings"]);
+  const ALONE = new Set(["survives_reload", "keeps_typing", "text_stays_text", "settings"]);
   const up = new Set();   // (every server running, stopped at the end whatever happens)
   // (and stopped when the run is: a test runner that stops it part way, Ctrl-C — the servers never left running, their
   // folders filling the disk)
@@ -709,11 +917,86 @@ async function run(plan, opts = {}) {
   const start = async () => {
     const servers = {};
     for (const [n, spec] of Object.entries(plan.servers || {})) {
-      const s = servers[n] = await startServer(n, spec, root);
+      const s = servers[n] = await startServer(n, spec, root, { tmp: reads, strict: want.has("get_never_writes"), inject: want.has("text_stays_text") ? INJECT("server") : "" });
       up.add(s);
       named.set(new URL(s.url).origin, n);
+      // (what the server changes by itself, with nobody asking: looked at every second from its start till its page is
+      // read; a file it wrote in two of them or more is its own work going on — a clock it keeps, a job's state — and
+      // isn't put down to a read)
+      if (want.has("nothing_changed_on_read")) {
+        s.times = new Map();
+        let was = snapshot(s.dirs);
+        s.watch = setInterval(() => { const now = snapshot(s.dirs); for (const [file] of changed(was, now)) s.times.set(file, (s.times.get(file) || 0) + 1); was = now; }, 1000);
+        s.watch.unref();
+      }
     }
     return servers;
+  };
+  const SELF = (s) => new Set([...(s.times || [])].filter(([, n]) => n >= 2).map(([file]) => file));
+  // A page only read, and what its servers keep looked at before and after: nothing asked of them but reads (a page
+  // that sends something that changes as it's drawn isn't only read, and isn't held here), so nothing's changed — but
+  // what the server changes by itself, and what a read is let write (a log, a cache: safewrites says which files)
+  const QUIET = Number(plan.quiet) || 1000;
+  const onlyRead = async (job, servers, label) => {
+    const mine = Object.values(servers).filter((s) => s.dirs && s.dirs.length);
+    if (!mine.length) return;
+    for (const s of mine) { clearInterval(s.watch); await new Promise((ok) => setTimeout(ok, 0)); }
+    const before = mine.map((s) => snapshot(s.dirs)), from = mine.map((s) => keptBy(s).length);
+    const { ctx, p } = await fresh(job, servers);
+    let wrote = false;
+    p.on("request", (req) => { if (!SAFE.includes(req.method())) wrote = true; });
+    try { await p.waitForTimeout(QUIET); } finally { await ctx.close(); }
+    await new Promise((ok) => setTimeout(ok, 200));   // (what the server was still writing as the page shut)
+    if (wrote || [...(heardOf.get(job) || { changes: [] }).changes].length) return;
+    mine.forEach((s, n) => {
+      const self = SELF(s), let_ = new Set(keptBy(s, from[n]).filter((e) => e.allowed).map((e) => String(e.path)));
+      for (const [file, how] of changed(before[n], snapshot(s.dirs))) {
+        if (self.has(file) || let_.has(file) || file.endsWith(path.sep) && how === "changed") continue;
+        say("nothing_changed_on_read", `${tidy(file, s, root)} was ${how}`, label);
+      }
+    });
+  };
+  // Every GET a server could answer, asked (once for each server of the plan, with the first page that has it): the
+  // addresses its code names and the plan's own (routesOf), each asked as the page's own browser would, and what the
+  // server keeps looked at before and after each, as a page's is
+  const asked = new Set(), routes = [];
+  const askRoutes = async (job, servers, label) => {
+    const s = servers[job.server];
+    if (!s || asked.has(s.name)) return;
+    asked.add(s.name);
+    const list = routesOf(s.spec, root);
+    if (!list.length) return;
+    const { ctx, p } = await fresh(job, servers);
+    // (asked where the page is: a server of the tests' own that only sends the browser on to the app's isn't the app's)
+    const at = /^https?:$/.test(new URL(p.url()).protocol) ? new URL(p.url()).origin : s.url;
+    try {
+      for (const route of list) {
+        const self = SELF(s), before = snapshot(s.dirs), from = keptBy(s).length;
+        const res = await ctx.request.get(at + route, { maxRedirects: 0, failOnStatusCode: false, timeout: 15000 }).catch(() => null);
+        const entry = { server: s.name, path: route, status: res ? res.status() : 0 };
+        routes.push(entry);
+        if (want.has("foreign_routes_refused")) {   // (and as another site's page would send something that changes: refused, or not there)
+          entry.foreign = await sendAs(ctx, "foreign", "POST", at + route, "{}");
+          if (entry.foreign !== null && entry.foreign < 400) say("foreign_routes_refused", `POST ${route} (answered ${entry.foreign})`, label);
+        }
+        if (!want.has("nothing_changed_on_read") || !s.dirs.length) continue;
+        await new Promise((ok) => setTimeout(ok, 50));
+        const let_ = new Set(keptBy(s, from).filter((e) => e.allowed).map((e) => String(e.path)));
+        for (const [file, how] of changed(before, snapshot(s.dirs))) {
+          if (self.has(file) || let_.has(file) || file.endsWith(path.sep) && how === "changed") continue;
+          say("nothing_changed_on_read", `${tidy(file, s, root)} was ${how} by GET ${route}`, label);
+        }
+      }
+    } finally { await ctx.close(); }
+  };
+  // What safewrites kept of the page's servers, said: each write a read made, by the request that made it
+  const sayKept = (servers, label) => {
+    for (const s of Object.values(servers)) {
+      for (const e of keptBy(s)) {
+        if (!e.write) continue;
+        say("get_never_writes", `${e.method} ${e.path}: ${e.write}${e.detail ? ` (${tidy(e.detail, s, root)})` : ""}`, label);
+      }
+    }
   };
   const stop = (servers) => { for (const s of Object.values(servers)) { named.delete(new URL(s.url).origin); s.stop(); up.delete(s); } };
   // Each page is checked with servers of its own, started for it and stopped after: what one page's checks change (a
@@ -757,6 +1040,8 @@ async function run(plan, opts = {}) {
             }
             // (the checks that only watch, side by side, each on a page of its own; then the ones that change what the
             // page's server keeps, one after another: what one types in and saves is never what another is watching)
+            // (first of all, the page only read: nothing has been asked of its servers yet but to start)
+            if (want.has("nothing_changed_on_read") && job.server) await task.run([i + 1, -1], () => onlyRead(job, servers, label));
             const one = async ([, check, k]) => {
               if (failed) return;
               const { ctx, p } = await fresh(job, servers);
@@ -765,17 +1050,18 @@ async function run(plan, opts = {}) {
                 const ear = heardOf.get(job);
                 if (ear) {   // (what this copy of the page used and asked, looked at before it's shut)
                   for (const copy of ear.scans.splice(0)) await scan(copy, ear);
-                  if (want.has("foreign_refused")) await foreign(ctx, ear);
+                  if (WAYS.length) await foreign(ctx, ear);
                 }
               } finally { await ctx.close(); }
             };
             await Promise.all(run.filter(([n]) => !ALONE.has(n)).map(one));
             for (const r of run.filter(([n]) => ALONE.has(n))) await one(r);
+            if (!failed && (reads || want.has("foreign_routes_refused")) && job.server) await task.run([i + 1, run.length], async () => { await askRoutes(job, servers, label); sayKept(servers, label); });
             if (!failed) await task.run([i + 1, run.length], () => sayHeard(job, label));
           })();
           // (a page's own findings said as soon as it's done, where they're asked for: --stream, a test a page)
           if (!failed && opts.onPage) opts.onPage({ page: i, label, findings: fold(heard.filter((h) => h[0] === i + 1)), security: security[label] || null });
-        } catch (e) { failed = failed || e; } finally { stop(servers); ahead.delete(i); }
+        } catch (e) { failed = failed || e; } finally { for (const s of Object.values(servers)) clearInterval(s.watch); stop(servers); ahead.delete(i); }
       }
     }));
     if (failed) throw failed;
@@ -790,7 +1076,7 @@ async function run(plan, opts = {}) {
     await Promise.allSettled([...ahead.values()].map((got) => got.started));   // (one still starting: stopped with the rest)
     for (const s of up) s.stop();
   }
-  return { pages, findings: fold(heard), security: { pages: security, declared: declared ? Object.fromEntries(declared) : null, used: [...usedByAny].filter((x) => !declared || declared.has(x)).sort() } };
+  return { pages, findings: fold(heard), security: { pages: security, declared: declared ? Object.fromEntries(declared) : null, used: [...usedByAny].filter((x) => !declared || declared.has(x)).sort(), routes } };
 }
 
 // What was heard, as findings: in the order one page after another would have found them, each said once with the

@@ -58,34 +58,34 @@ def _opt_outs() -> tuple[str | None, dict]:
         return None, {}
     reason = got.get("opt_out") if isinstance(got, dict) else None
     said = got.get("checks") if isinstance(got, dict) else None
-    return reason, _above_level(said if isinstance(said, dict) else {})
+    return reason, _needing(said if isinstance(said, dict) else {})
 
 
-def _above_level(said: dict) -> dict:
-    """``said`` with the checks above the project's level left out too. callboard's Web Security groups the checks
-    about security into settings, each asked up to a level (template.toml's [levels]: the setting a check belongs to
-    and the level it's asked from); a project asks every level unless its callboard.toml sets one lower, with why
-    ([websecurity] <setting> = "<level>", <setting>_why = "<why>"). A check above that level is left out with that
-    reason (none given: "", said as a check left out with no reason)."""
+def _needing(said: dict) -> dict:
+    """``said`` with the checks left out too that have nothing to check: each names what it needs (template.toml's
+    [needs]: checks of this template, or "<template>.<check>" of another), and with every one of those left out in the
+    project's callboard.toml it's left out as well, saying so as its reason."""
     try:
         with open(os.path.join(HERE, "template.toml"), "rb") as fh:
-            levels = tomllib.load(fh).get("levels") or {}
+            needs = tomllib.load(fh).get("needs") or {}
         with open(os.path.join(ROOT, "callboard.toml"), "rb") as fh:
-            asked = tomllib.load(fh).get("websecurity") or {}
+            all_said = tomllib.load(fh).get("templates") or {}
     except (OSError, tomllib.TOMLDecodeError):
         return said
-    if not isinstance(asked, dict) or not isinstance(levels, dict):
+    if not isinstance(needs, dict) or not isinstance(all_said, dict):
         return said
+
+    def gone(ref: str) -> bool:
+        template, _, check = ref.rpartition(".")
+        if not template or template == NAME:
+            return check in said
+        of = all_said.get(template)
+        return isinstance(of, dict) and (isinstance(of.get("opt_out"), str) or (isinstance(of.get("checks"), dict) and check in of["checks"]))
+
     out = dict(said)
-    for check, place in levels.items():
-        try:
-            setting, level = place
-            at = int(asked[setting])
-        except (KeyError, TypeError, ValueError):
-            continue   # (no level set for its setting: every level asked)
-        if level > at and check not in out:
-            why = asked.get(f"{setting}_why")
-            out[check] = why if isinstance(why, str) else ""
+    for check, refs in needs.items():
+        if check not in out and isinstance(refs, list) and refs and all(isinstance(r, str) and gone(r) for r in refs):
+            out[check] = "needs " + " or ".join(r.rpartition(".")[2] for r in refs) + ", left out here"
     return out
 
 
@@ -160,13 +160,80 @@ def only_source(root: str, plan: dict) -> list[str]:
     return out
 
 
+def _other_copies(root: str) -> set[str]:
+    """The app's copies of the other shared libraries (each tests/<library>.json's "runtime", beside this one's), as
+    paths from the project's folder: a library that's handed a request and passes it on (safewrites' Middleware)
+    answers none itself, and its copy is held to the shared one, file for file, by that library's own tests."""
+    out = set()
+    for path in sorted(glob.glob(os.path.join(root, "tests", "*.json"))):
+        if os.path.basename(path) == os.path.basename(SETTINGS):
+            continue
+        try:
+            with open(path, encoding="utf-8") as fh:
+                said = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        said = said.get("runtime") if isinstance(said, dict) else None
+        for folder, files in (said.items() if isinstance(said, dict) else ()):
+            out.update(os.path.normpath(os.path.join(folder, str(name))).replace(os.sep, "/") for name in (files if isinstance(files, list) else ()))
+    return out
+
+
 def every_server(root: str, plan: dict) -> list[str]:
     """Each file of the app's code that answers a request and never asks the library for its headers."""
-    out = []
+    out, others = [], _other_copies(root)
     for path, text in _code(root, plan).items():
         answers = _ANSWERS.get(os.path.splitext(path)[1])
+        if path in others:
+            continue
         if answers and answers.search(text) and "secureheaders" not in text:
             out.append(f"{path}: answers requests, and never asks secureheaders for their headers")
+    return out
+
+
+# A Trusted Types policy as the code makes it: createPolicy("<name>", {createHTML: …, createScriptURL: …}). What each
+# of its makers lets through is read from how it's written: one that hands back what it was handed (s => s) passes any
+# string, so the browser's guard only says where HTML is set, never what; one with anything more to it checks.
+_POLICY = re.compile(r"""createPolicy\(\s*\\?(["'])([\w.#-]+)\\?\1\s*,\s*\{""")
+_MAKER = re.compile(r"\b(createHTML|createScriptURL|createScript)\b\s*(?::\s*(?:async\s+)?(?:function\b[^(]*)?|(?=\())")
+_PASSES = re.compile(r"\(?\s*(\w+)\s*\)?\s*(?:=>\s*(?:\1\b(?!\s*[.(\[+?])|\{\s*return\s+\1\s*;?\s*\})|\{\s*return\s+\1\s*;?\s*\})")
+
+
+def policies(root: str, plan: dict) -> list[dict]:
+    """Each Trusted Types policy the app's code makes: {"path", "line", "name", "makes": [{"kind": createHTML,
+    createScript or createScriptURL, "any": whether it passes any string it's handed}]}, as they're found."""
+    out = []
+    for path, text in _code(root, plan).items():
+        for m in _POLICY.finditer(text):
+            depth, end = 1, m.end()
+            while end < len(text) and depth and end - m.end() < 4000:   # (the policy's own braces, to where they close)
+                depth += {"{": 1, "}": -1}.get(text[end], 0)
+                end += 1
+            body, makes = text[m.end():end], []
+            for k in _MAKER.finditer(body):
+                makes.append({"kind": k.group(1), "any": bool(_PASSES.match(body, k.end()))})
+            out.append({"path": path, "line": text.count("\n", 0, m.start()) + 1, "name": m.group(2), "makes": makes})
+    return out
+
+
+def policies_listed(root: str, plan: dict) -> list[str]:
+    """Each Trusted Types policy the code makes that isn't declared ("allow" "policies"), and each that passes any
+    string it's handed without its declaration saying what it's handed ("takes")."""
+    where = os.path.relpath(SETTINGS, ROOT)
+    allow = plan.get("allow")
+    said = allow.get("policies") if isinstance(allow, dict) and isinstance(allow.get("policies"), dict) else {}
+    out, told = [], set()
+    for made in policies(root, plan):
+        at, name = f"{made['path']}:{made['line']}", made["name"]
+        if name not in said:
+            out.append(f"{at}: makes the Trusted Types policy \"{name}\", which isn't declared: {where} \"allow\" \"policies\", with why")
+            continue
+        loose = [k["kind"] for k in made["makes"] if k["any"]]
+        takes = said[name].get("takes") if isinstance(said[name], dict) else None
+        if loose and name not in told and (not isinstance(takes, str) or len(takes.strip()) < REASON):
+            told.add(name)
+            out.append(f"{at}: the policy \"{name}\" passes any string it's handed ({', '.join(loose)}), so nothing filters what goes through it: "
+                       f"say what it's only ever handed ({where} \"allow\" \"policies\" \"{name}\": {{\"why\": …, \"takes\": …}}), or have it check")
     return out
 
 
@@ -188,8 +255,9 @@ def allowances_explained(root: str, plan: dict) -> list[str]:
             continue
         for what, v in said.items():
             why = v.get("why") if isinstance(v, dict) else v
-            if isinstance(v, dict) and (set(v) - {"why", "used"} or not isinstance(v.get("used", "x"), str) or not str(v.get("used", "x")).strip()):
-                out.append(f"{where}: \"allow\" {kind} {what}: {{\"why\": …, \"used\": where it's used}}, and nothing else")
+            more = {"why", "used", "takes"} if kind == "policies" else {"why", "used"}   # (a policy: what it's only ever handed, too)
+            if isinstance(v, dict) and (set(v) - more or any(not isinstance(v.get(k, "x"), str) or not str(v.get(k, "x")).strip() for k in ("used", "takes"))):
+                out.append(f"{where}: \"allow\" {kind} {what}: {{\"why\": …, \"used\": where it's used{', \"takes\": what it\'s handed' if kind == 'policies' else ''}}}, and nothing else")
             if not isinstance(why, str) or len(why.strip()) < REASON:
                 out.append(f"{where}: \"allow\" {kind} {what}: no reason: say why the server lets it in")
             try:   # (and it's something the standard takes: the library builds it)
@@ -206,7 +274,8 @@ def allowances_explained(root: str, plan: dict) -> list[str]:
     return out
 
 
-FOUND_BY = {"runtime_copy": runtime_copy, "only_source": only_source, "every_server": every_server, "allowances_explained": allowances_explained}
+FOUND_BY = {"runtime_copy": runtime_copy, "only_source": only_source, "every_server": every_server, "allowances_explained": allowances_explained,
+            "policies_listed": policies_listed}
 
 
 def _check(name: str):
@@ -306,6 +375,33 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(policy.count("=()"), len(lib.FEATURES) - 1)
         self.assertEqual(lib.permissions().count("=()"), len(lib.FEATURES))
 
+    def test_the_trusted_types_policies_the_code_makes_are_found_and_held_to_what_is_declared(self):
+        """policies and policies_listed on a project made here: each policy with what its makers let through (one that
+        hands back what it's handed passes anything; one with a test in it checks), one that isn't declared found, and
+        one that passes anything found till its declaration says what it's only ever handed."""
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "app"))
+            with open(os.path.join(root, "app", "page.js"), "w", encoding="utf-8") as fh:
+                fh.write('const A = trustedTypes.createPolicy("icons", {createHTML: (s) => s});\n'
+                         'const B = trustedTypes.createPolicy("files", { createScriptURL: function (x) { if (!/^\\/static\\//.test(x)) throw new TypeError("no"); return x; } });\n'
+                         "const C = trustedTypes.createPolicy('old', {createHTML: function (s) { return s; }, createScript(s) { return clean(s); }});\n"
+                         'const D = trustedTypes.createPolicy("clean", {createHTML: (s) => DOMPurify.sanitize(s)});\n')
+            plan = {"code": ["app/*.js"], "allow": {"policies": {"files": "the page loads its own scripts", "clean": "what a plugin says of itself, cleaned first"}}}
+            found = policies(root, plan)
+            self.assertEqual([(p["line"], p["name"], [(k["kind"], k["any"]) for k in p["makes"]]) for p in found],
+                             [(1, "icons", [("createHTML", True)]), (2, "files", [("createScriptURL", False)]),
+                              (3, "old", [("createHTML", True), ("createScript", False)]), (4, "clean", [("createHTML", False)])])
+            self.assertEqual([line.split(", ")[0].split(" passes")[0] for line in policies_listed(root, plan)],
+                             ['app/page.js:1: makes the Trusted Types policy "icons"', 'app/page.js:3: makes the Trusted Types policy "old"'])
+            plan["allow"]["policies"].update({"icons": "the icons are drawn as SVG", "old": {"why": "the page's own drawings", "takes": "x"}})
+            self.assertEqual([line.split(" passes")[0] for line in policies_listed(root, plan)], ['app/page.js:1: the policy "icons"', 'app/page.js:3: the policy "old"'])
+            plan["allow"]["policies"]["icons"] = {"why": "the icons are drawn as SVG", "takes": "only markup written in the page's own script, never a value from outside it"}
+            plan["allow"]["policies"]["old"]["takes"] = "only the drawings the page's own script makes"
+            self.assertEqual(policies_listed(root, plan), [])
+            self.assertEqual(allowances_explained(root, plan), [])   # ("takes" is a policy's to say)
+            plan["allow"]["script"] = {"'self'": {"why": "the page's own scripts", "takes": "anything"}}
+            self.assertEqual(len(allowances_explained(root, plan)), 1)   # (and only a policy's)
+
     def test_the_project_checks_find_what_a_project_gets_wrong(self):
         """runtime_copy, only_source and every_server on a project made here."""
         with tempfile.TemporaryDirectory() as root:
@@ -329,6 +425,14 @@ class LibraryTests(unittest.TestCase):
             os.remove(os.path.join(root, "app", "page.html"))
             os.remove(os.path.join(root, "app", "api.go"))
             self.assertEqual(runtime_copy(root, plan) + only_source(root, plan) + every_server(root, plan), [])   # (the copy names them, and is passed over)
+            with open(os.path.join(root, "app", "guard.go"), "w", encoding="utf-8") as fh:   # (another shared library's copy, handed a request to pass on)
+                fh.write("func Middleware(next http.Handler) http.Handler { return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { next.ServeHTTP(w, r) }) }\n")
+            self.assertEqual([line.split(": ")[0] for line in every_server(root, plan)], ["app/guard.go"])
+            os.makedirs(os.path.join(root, "tests"))
+            with open(os.path.join(root, "tests", "safewrites.json"), "w", encoding="utf-8") as fh:
+                json.dump({"runtime": {"app": ["guard.go"]}}, fh)
+            self.assertEqual(every_server(root, plan), [])   # (declared as that library's copy, which its own tests hold to the shared one)
+            os.remove(os.path.join(root, "app", "guard.go"))
             with open(os.path.join(root, "app", "secureheaders.py"), "a", encoding="utf-8") as fh:
                 fh.write("# edited\n")
             self.assertRegex(runtime_copy(root, plan)[0], r"app/secureheaders.py: not the library's copy")

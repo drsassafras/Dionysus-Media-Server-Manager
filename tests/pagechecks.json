@@ -10,7 +10,10 @@
     "DEMO_SHOWCASE": "1"
    },
    "ready": "/api/state",
-   "warm": 30000
+   "warm": 30000,
+   "routes_from": [
+    "plexcache/server.py"
+   ]
   }
  },
  "pages": [

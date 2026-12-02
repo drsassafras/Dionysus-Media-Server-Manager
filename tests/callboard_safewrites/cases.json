@@ -1,0 +1,28 @@
+{
+ "about": "What both libraries (safewrites.py, safewrites.go) are held to, read by each one's own tests. Each case: a request by that method (null: nothing is being answered), a writer asked for under it (allowed: the kind a read is let write as, with a reason; null: not allowed; \"process\": true where what's asked for is a process started, not a write), with strict on or off. breach: whether it's a breach; refused: whether the write is refused. allow_errors: what can't be allowed at all.",
+ "cases": [
+  {"name": "a POST writes", "method": "POST", "allowed": null, "strict": true, "breach": false, "refused": false},
+  {"name": "a PUT writes", "method": "PUT", "allowed": null, "strict": true, "breach": false, "refused": false},
+  {"name": "a DELETE writes", "method": "delete", "allowed": null, "strict": true, "breach": false, "refused": false},
+  {"name": "nothing answered: the server's own work", "method": null, "allowed": null, "strict": true, "breach": false, "refused": false},
+  {"name": "a GET that writes, strict", "method": "GET", "allowed": null, "strict": true, "breach": true, "refused": true},
+  {"name": "a GET that writes, in use", "method": "GET", "allowed": null, "strict": false, "breach": true, "refused": false},
+  {"name": "a get, however it's spelled", "method": "get", "allowed": null, "strict": true, "breach": true, "refused": true},
+  {"name": "a HEAD that writes", "method": "HEAD", "allowed": null, "strict": true, "breach": true, "refused": true},
+  {"name": "an OPTIONS that writes", "method": "OPTIONS", "allowed": null, "strict": true, "breach": true, "refused": true},
+  {"name": "a TRACE that writes", "method": "TRACE", "allowed": null, "strict": true, "breach": true, "refused": true},
+  {"name": "a GET that logs", "method": "GET", "allowed": "log", "strict": true, "breach": false, "refused": false},
+  {"name": "a GET that fills a cache", "method": "GET", "allowed": "cache", "strict": true, "breach": false, "refused": false},
+  {"name": "a GET that works in a scratch file", "method": "GET", "allowed": "scratch", "strict": true, "breach": false, "refused": false},
+  {"name": "a GET that runs a command that only reads", "method": "GET", "allowed": "read", "process": true, "strict": true, "breach": false, "refused": false},
+  {"name": "a GET that runs a command, not let", "method": "GET", "allowed": null, "process": true, "strict": true, "breach": true, "refused": true},
+  {"name": "a GET let run a command writes instead", "method": "GET", "allowed": "read", "strict": true, "breach": true, "refused": true},
+  {"name": "a GET let log runs a command instead", "method": "GET", "allowed": "log", "process": true, "strict": true, "breach": true, "refused": true},
+  {"name": "a POST runs a command", "method": "POST", "allowed": null, "process": true, "strict": true, "breach": false, "refused": false}
+ ],
+ "allow_errors": [
+  {"name": "not a kind", "kind": "anything", "why": "because it is needed here"},
+  {"name": "no reason", "kind": "log", "why": ""},
+  {"name": "too short to be a reason", "kind": "cache", "why": "speed"}
+ ]
+}
