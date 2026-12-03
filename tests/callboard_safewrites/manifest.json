@@ -2,7 +2,7 @@
  "about": "Safe writes: a copy of a shared test from your MyStandards, written by callboard. Never edit this folder by hand: say what's this project's in safewrites.json, and leave a check out only in callboard.toml, with the reason.",
  "kind": "template",
  "name": "safewrites",
- "version": 3,
+ "version": 4,
  "format": 2,
  "from": {
   "repo": "MyStandards"
@@ -13,7 +13,7 @@
   "safewrites.go": "7c92abae4e78c61f936e335f72d68298f2ae8054d330891a391c2718ca9d08fe",
   "safewrites.py": "c4ad6db2393b79922b996e2e24e191a6d24db636f8bcb2726e20eca364ea06d0",
   "safewrites_test.go": "598953b9b51f57add452ffd1036ac5465b948d04721d864b58d0077e6d68a4ef",
-  "template.toml": "796f7239f83440cb045a4352cf5b53d4eb1258f297b08f5a502bdfe8957d5936",
-  "test_safewrites.py": "53253c67703c296c3556d7b5b14647627a5f1576363d2d175ba6a7a7d26c5c68"
+  "template.toml": "7258c3bf91e1495f7329f10582f33c54a391b2c4855a2a53fbce0e4ad14e37d8",
+  "test_safewrites.py": "2b014bf6258eec20c517eeedfb1b4b24b98677f53ab8e4bb92831ba31ac433fc"
  }
 }

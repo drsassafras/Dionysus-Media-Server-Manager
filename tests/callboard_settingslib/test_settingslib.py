@@ -26,7 +26,28 @@ SETTINGS = os.path.join(os.path.dirname(HERE), "settingslib.json")
 ROOT = os.path.dirname(os.path.dirname(HERE))
 NAME = "settingslib"
 
-_spec = importlib.util.spec_from_file_location("callboard_settingslib_engine", os.path.join(HERE, "settingslib.py"))
+def _engine(name: str) -> str:
+    """The library file these tests load: the app's own copy, where ../settingslib.json's "runtime" names one that's this
+    copy byte for byte (the code the app runs: what the tests reach of it is counted where it runs, by a coverage tool
+    that goes by file), else this copy."""
+    mine = os.path.join(HERE, name)
+    try:
+        with open(SETTINGS, encoding="utf-8") as fh:
+            said = json.load(fh).get("runtime")
+        with open(mine, "rb") as fh:
+            want = fh.read()
+        for folder, files in (said.items() if isinstance(said, dict) else ()):
+            theirs = os.path.join(ROOT, str(folder), name)
+            if isinstance(files, list) and name in files and os.path.isfile(theirs) and os.path.realpath(theirs) != os.path.realpath(mine):
+                with open(theirs, "rb") as fh:
+                    if fh.read() == want:
+                        return theirs
+    except (OSError, ValueError, AttributeError):
+        pass
+    return mine
+
+
+_spec = importlib.util.spec_from_file_location("callboard_settingslib_engine", _engine("settingslib.py"))   # (the app's own copy, where it's this one)
 assert _spec is not None and _spec.loader is not None, "settingslib.py, beside this test, can't be loaded"
 lib = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(lib)

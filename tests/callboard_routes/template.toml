@@ -4,7 +4,7 @@
 #     [templates.routes.checks]   <check> = "why that check doesn't apply here"
 
 title = "Routes"
-version = 3
+version = 4
 about = "Everything that can be asked of a server is declared: each route, each input it takes with a kind and a limit, and what a route that isn't a read changes. One front door refuses what isn't."
 folder = "tests/callboard_routes"                # (where the copy goes in a project; the app's own copy is checked against it: routes_declared)
 files = ["routes.py", "routes.go", "test_routes.py", "routes_test.go", "cases.json", "template.toml"]

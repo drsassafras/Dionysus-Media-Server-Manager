@@ -418,7 +418,10 @@ def handler(table: Table, refuse: bool = True):
                     self.asked = Asked()
                     if taken:   # (only reported: the body the door read is there for the code still, as it was sent)
                         self.rfile = io.BytesIO(b"".join(taken))
-                return _fn(self, *args, **kwargs)
+                try:
+                    return _fn(self, *args, **kwargs)
+                finally:
+                    self.rfile = sent   # (the connection's own stream back, for finish() to close: left open, it warns when it's dropped)
             functools.update_wrapper(run, fn)
             run.routes_door = True   # type: ignore[attr-defined]
             setattr(cls, name, run)

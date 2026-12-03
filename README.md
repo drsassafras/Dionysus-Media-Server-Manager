@@ -364,7 +364,7 @@ The tests draw every page the way the browser does — `tests/render.js` runs `a
 To try changes on your own TrueNAS before pushing, see [`dev/README.md`](dev/README.md): a test copy of the app plus `callboard`, which runs the tests, copies your code to the NAS and restarts the test app in one command.
 
 ```sh
-python3 tests/run.py      # progress bar, two workers per core (-j 1: one at a time); tests use fake Plex, TrueNAS and MQTT servers
+callboard tool unittests  # progress bar, two workers per core (--workers 1: one at a time); tests use fake Plex, TrueNAS and MQTT servers
 callboard tool coverage   # the same, with test coverage per file (Python 3.12+)
 python3 tests/demo.py     # UI demo at http://127.0.0.1:8642 with sample data
 node dev/screenshots.js   # README screenshots (see the file for how to run it)

@@ -1,6 +1,6 @@
 {
- "file": "",
- "code": [],
- "runtime": {},
+ "file": "plexcache/settings.toml",
+ "code": ["plexcache/*.py", "plexcache/optimize/*.py", "plexcache/tools/*.py", "plexcache/web/*.js"],
+ "runtime": {"plexcache/settingslib": ["settingslib.py", "settings.js"]},
  "saved": {}
 }

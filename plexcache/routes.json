@@ -142,6 +142,9 @@
    },
    "serves": "a theme as a file"
   },
+  "GET /api/settings/catalog": {
+   "serves": "every setting the pages offer (settings.toml): its definition and info, and its value now (never a secret's)"
+  },
   "GET /api/state": {
    "query": {
     "focus": "text 200"

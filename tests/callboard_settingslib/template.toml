@@ -4,7 +4,7 @@
 #     [templates.settingslib.checks]   <check> = "why that check doesn't apply here"
 
 title = "Settings"
-version = 1
+version = 2
 about = "Every setting the project offers, said in one file in one format (MyStandards' SETTINGS.md), read by one reader and drawn by one drawer, so none reaches a page without its info."
 folder = "tests/callboard_settingslib"           # (where the copy goes in a project; the app's own copy is checked against it: runtime_copy)
 files = ["settingslib.py", "settingslib.go", "settings.js", "test_settingslib.py", "settingslib_test.go", "sample.toml", "template.toml"]

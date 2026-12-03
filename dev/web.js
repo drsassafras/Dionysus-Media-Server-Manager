@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The web app's CSS, scripts and pages, built as browsers get them. The settings are dev/package.json's: "browserslist"
-// (the browsers they're built for: one list, "last 5 years"; dev/future.py's run, PLEXCACHE_WEB_TARGETS=future, takes
+// (the browsers they're built for: one list, "last 5 years"; callboard's Previews, PLEXCACHE_WEB_TARGETS=future, take
 // "futureBrowserslist" in its place: "last 4 years", the window a year on).
 //
 //     npm ci --prefix dev                                  # once, and again when dev/package-lock.json changes
@@ -26,7 +26,7 @@ const path = require("path");
 
 const ROOT = path.dirname(__dirname);
 const settings = require("./package.json");
-// The targets: "browserslist", or "futureBrowserslist" for dev/future.py's run (the software it tries is about a year
+// The targets: "browserslist", or "futureBrowserslist" for callboard's Previews (the software they try is about a year
 // ahead of the image's, so the window is a year shorter: the browsers that will have dropped out by then don't count).
 const TARGETS = process.env.PLEXCACHE_WEB_TARGETS === "future" ? settings.futureBrowserslist : settings.browserslist;
 // The tools that read the targets themselves (cssnano: it won't merge rules into one a target would drop whole) read the

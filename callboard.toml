@@ -31,12 +31,12 @@ github = ["tag"]
 [integrations.unit]
 title = "Unit Tests"
 kind = "tests"
-cmd = "python3 tests/run.py --coverage --exclude WebCheckTests --exclude StyleGuideTests --exclude LiveSyncthingTests"
+cmd = "callboard tool unittests --coverage --exclude WebCheckTests --exclude StyleGuideTests --exclude LiveSyncthingTests"
 
 [integrations.future]
 title = "Previews"
 kind = "previews"
-cmd = "callboard tool previews -- python3 dev/future.py --exclude StyleGuideTests"
+cmd = "callboard tool previews --exclude StyleGuideTests"
 stop_with = ["unit"]
 
 [integrations.dhtml]
@@ -102,6 +102,9 @@ kind = "websecurity"
 cmd = "callboard tool websecurity"
 follows = ["unit"]   # (it reads what the tests' page checks drew: run with them, it starts once they've ended)
 
+[unit]
+workers = "auto"
+
 [unit.dev]
 failures = "fail"
 warnings = "info"
@@ -109,6 +112,17 @@ skipped = "info"
 
 [unit.stable]
 warnings = "fail"
+
+[future]
+image = "Dockerfile"
+node_arg = "NODE_TAG"
+web_packages = "dev"
+image_tests = ["CoverArtTests", "FixtureTests", "OptimizerTests"]
+host_tests = ["LiveSyncthingTests"]
+image_imports = ["compression.zstd"]
+image_packages = ["rsync", "git"]
+image_env = ["PLEXCACHE_WEB_TARGETS=future", "SYNCTHING_LIVE=prerelease"]
+snapshots = ["ffmpeg: ARG FFMPEG_SOURCE from https://ffmpeg.org/releases/ffmpeg-snapshot-git.tar.bz2; stamp=FFMPEG_STAMP"]
 
 [future.dev]
 failures = "fail"
@@ -281,11 +295,13 @@ limits_held = "the doors only report for now (tests/routes.json \"reporting\"): 
 test_missing = "warn"
 test_edited = "fail"
 test_behind = "warn"
+test_uncommitted = "info"
 no_reason = "fail"
 
 [shared.release]
 test_missing = "fail"
 test_behind = "fail"
+test_uncommitted = "warn"
 
 [websecurity.dev]
 not_held = "fail"

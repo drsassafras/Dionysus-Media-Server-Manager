@@ -45,7 +45,28 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 NAME = "routes"
 REASON = 12   # (letters: fewer isn't a reason)
 
-_spec = importlib.util.spec_from_file_location("callboard_routes_engine", os.path.join(HERE, "routes.py"))
+def _engine(name: str) -> str:
+    """The library file these tests load: the app's own copy, where ../routes.json's "runtime" names one that's this
+    copy byte for byte (the code the app runs: what the tests reach of it is counted where it runs, by a coverage tool
+    that goes by file), else this copy."""
+    mine = os.path.join(HERE, name)
+    try:
+        with open(SETTINGS, encoding="utf-8") as fh:
+            said = json.load(fh).get("runtime")
+        with open(mine, "rb") as fh:
+            want = fh.read()
+        for folder, files in (said.items() if isinstance(said, dict) else ()):
+            theirs = os.path.join(ROOT, str(folder), name)
+            if isinstance(files, list) and name in files and os.path.isfile(theirs) and os.path.realpath(theirs) != os.path.realpath(mine):
+                with open(theirs, "rb") as fh:
+                    if fh.read() == want:
+                        return theirs
+    except (OSError, ValueError, AttributeError):
+        pass
+    return mine
+
+
+_spec = importlib.util.spec_from_file_location("callboard_routes_engine", _engine("routes.py"))   # (the app's own copy, where it's this one)
 assert _spec is not None and _spec.loader is not None, "routes.py, beside this test, can't be loaded"
 lib = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(lib)
@@ -486,7 +507,8 @@ class LibraryTests(unittest.TestCase):
                     with urllib.request.urlopen(req, timeout=10) as r:
                         return r.status, dict(r.headers), r.read()
                 except urllib.error.HTTPError as e:
-                    return e.code, dict(e.headers), e.read()
+                    with e:   # (its response closed: an error left open warns when it's dropped)
+                        return e.code, dict(e.headers), e.read()
             finally:
                 srv.shutdown()
                 srv.server_close()
@@ -581,6 +603,27 @@ class LibraryTests(unittest.TestCase):
         with self.assertLogs("routes", "WARNING"):
             out = door(dict(env, PATH_INFO="/nope", **{"wsgi.input": io.BytesIO(body)}), lambda status, headers: said.append(status))
         self.assertEqual((json.loads(out[0]), said[-1], len(seen)), ({"error": "no such route"}, "404 Refused", 1))
+
+    def test_a_body_thats_not_json_is_refused_and_a_door_that_only_reports_lets_it_on(self):
+        """A body with NaN in it isn't JSON (refused at the door); behind a door that only reports, the request goes
+        on to the app with nothing checked, its body still there to read as it was sent."""
+        got = lib.load(CASES["table"])
+        seen, said = [], []
+
+        def app(environ, start_response):
+            seen.append((environ["routes.asked"].body, environ["wsgi.input"].read()))
+            start_response("204 No Content", [])
+            return []
+        body = b'{"mode": "a", "share": NaN}'
+        env = {"REQUEST_METHOD": "POST", "PATH_INFO": "/api/settings", "QUERY_STRING": "", "CONTENT_LENGTH": str(len(body)), "CONTENT_TYPE": "application/json"}
+        with _Env(), self.assertLogs("routes", "WARNING") as told:
+            out = lib.wsgi(app, got)(dict(env, **{"wsgi.input": io.BytesIO(body)}), lambda status, headers: said.append(status))
+            self.assertEqual((json.loads(out[0]), said, seen), ({"error": "the body isn't JSON"}, ["400 Refused"], []))
+            self.assertEqual(lib.wsgi(app, got, refuse=False)(dict(env, **{"wsgi.input": io.BytesIO(body)}), lambda status, headers: said.append(status)), [])
+        self.assertEqual((seen, said[-1]), ([(None, body)], "204 No Content"))
+        self.assertIn("let on: only reporting", told.output[-1])
+        with self.assertRaises(ValueError):
+            lib._no_constant("Infinity")
 
     def test_the_table_is_listed_for_a_person(self):
         """listing(): each route with its inputs as the table says them, by path."""

@@ -31,7 +31,28 @@ SETTINGS = os.path.join(os.path.dirname(HERE), "safewrites.json")
 ROOT = os.path.dirname(os.path.dirname(HERE))
 NAME = "safewrites"
 
-_spec = importlib.util.spec_from_file_location("callboard_safewrites_engine", os.path.join(HERE, "safewrites.py"))
+def _engine(name: str) -> str:
+    """The library file these tests load: the app's own copy, where ../safewrites.json's "runtime" names one that's this
+    copy byte for byte (the code the app runs: what the tests reach of it is counted where it runs, by a coverage tool
+    that goes by file), else this copy."""
+    mine = os.path.join(HERE, name)
+    try:
+        with open(SETTINGS, encoding="utf-8") as fh:
+            said = json.load(fh).get("runtime")
+        with open(mine, "rb") as fh:
+            want = fh.read()
+        for folder, files in (said.items() if isinstance(said, dict) else ()):
+            theirs = os.path.join(ROOT, str(folder), name)
+            if isinstance(files, list) and name in files and os.path.isfile(theirs) and os.path.realpath(theirs) != os.path.realpath(mine):
+                with open(theirs, "rb") as fh:
+                    if fh.read() == want:
+                        return theirs
+    except (OSError, ValueError, AttributeError):
+        pass
+    return mine
+
+
+_spec = importlib.util.spec_from_file_location("callboard_safewrites_engine", _engine("safewrites.py"))   # (the app's own copy, where it's this one)
 assert _spec is not None and _spec.loader is not None, "safewrites.py, beside this test, can't be loaded"
 lib = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(lib)
@@ -609,6 +630,66 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(db.execute("select x from t order by x").fetchall(), [(1,), (3,)])
             self.assertEqual([e["write"] for e in lib.breaches()], ["the database written"])
         db.close()
+
+    def test_each_write_is_decided_as_the_hook_decides_it(self):
+        """What the hook decides, asked of it directly (Python counts no line run inside an audit hook, so a coverage
+        tool never sees it run there): each event a read makes, what only reads or is Python's own cache let by, a
+        declared writer as a block and an allowance as a function, a declared writer a write reaches, a database
+        written while only reported, and a breach still said where its log can't be written."""
+        import pathlib
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp, _Env(True):
+            target = os.path.join(tmp, "f")
+            lib._hook("open", (target, "w", 0))   # (nothing answered: the server's own work)
+            with lib.request("GET", "/page?x=1"):
+                lib._hook("compile", (b"", "x"))   # (not an event it looks at)
+                for args in [(target, "r", 0), (3, "w", 0), (None, "w", 0), (os.devnull, "w", 0), (target, None, os.O_RDONLY), (os.fsencode(target), "rb", 0),
+                             (os.path.join(tmp, "__pycache__", "m.cpython-315.pyc.123"), "w", 0)]:
+                    lib._hook("open", args)   # (only read, no file, the null device, Python's own cache: let by)
+                lib._hook("os.mkdir", (os.path.join(tmp, "__pycache__"),))
+                self.assertEqual(lib.breaches(), [])
+                self.assertEqual((lib._bytecode(None), lib._bytecode(4), lib._bytecode(pathlib.Path(tmp, "__pycache__", "notes.txt")), lib._opened((target,))),
+                                 (False, False, False, ""))
+                tries = [("open", (target, "a", 0)), ("open", (pathlib.Path(target), None, os.O_WRONLY | os.O_CREAT)), ("os.remove", (os.fsencode(target),)),
+                         ("os.rename", (target, target + "2")), ("subprocess.Popen", ("git", ["git", "status"], None, None)), ("os.system", (b"ls",))]
+                for event, args in tries:
+                    with self.subTest(event), self.assertRaises(lib.WriteDuringRead):
+                        lib._hook(event, args)
+                with lib.allowed("read", "a command that only reads, for the page"):
+                    lib._hook("subprocess.Popen", ("git", ["git", "log"], None, None))
+                with self.assertRaises(lib.WriteDuringRead), lib.writing("settings"):
+                    self.fail("never reached")
+
+                @lib.allowed("cache", "what it read, kept to answer faster")
+                def keep(n):
+                    lib.check("a file opened to write", os.path.join(tmp, "kept"))
+                    return n
+                self.assertEqual(keep(3), 3)
+                with self.assertRaises(lib.WriteDuringRead):
+                    lib.check("a file opened to write", target)   # (the allowance is the function's alone)
+
+            @lib.writes("settings")
+            def save(n):
+                return n
+            with lib.request("POST", "/save"), lib.writing("settings"):
+                lib._hook("open", (target, "w", 0))
+                self.assertEqual(save(4), 4)   # (a declared writer, under a request that writes: let)
+            self.assertEqual([(b["method"], b["path"], b["write"]) for b in lib.breaches()],
+                             [("GET", "/page", w) for w in ("a file opened to write", "a file opened to write", "os.remove", "os.rename", "a process started",
+                                                            "a process started", "writer settings", "a file opened to write")])
+            self.assertEqual(lib.breaches()[4]["detail"], "git status")
+        with tempfile.TemporaryDirectory() as tmp, _Env(False, os.path.join(tmp, "no such folder", "log")):   # (its log can't be written: still said)
+            db = sqlite3.connect(":memory:")
+            self.addCleanup(db.close)
+            db.execute("create table t (x)")
+            lib.guard_sqlite(db)
+            with self.assertLogs("safewrites", "WARNING") as said, lib.request("GET", "/rows"):
+                db.execute("insert into t values (1)")   # (not strict: said, and let go on)
+                with lib.allowed("cache", "what it read, kept to answer faster"):
+                    db.execute("insert into t values (2)")   # (a write the read may make: let, and not said)
+            self.assertEqual(db.execute("select count(*) from t").fetchone()[0], 2)
+            self.assertEqual(({b["write"] for b in lib.breaches()}, len(lib.breaches())), ({"the database written"}, len(said.output)))
+            self.assertIn("GET /rows wrote while only reading: the database written", said.output[0])
 
     def test_the_writes_of_each_language_are_found(self):
         """What counts as a write in Python and in Go, found in code that does it; and what only reads isn't."""

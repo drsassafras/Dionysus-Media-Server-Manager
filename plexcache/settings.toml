@@ -1,0 +1,1203 @@
+# Dionysus's settings, in the settings format (MyStandards' SETTINGS.md), read with the shared settings library
+# (plexcache/settingslib, its copy of MyStandards' settingslib) by plexcache/config.py: what each setting is, its field,
+# its default, its limits or choices, where it's saved (settings.json in the config folder, "settings" here) and its info:
+# what it does, when to use it and its configuration. A setting's id is its section and key in settings.json.
+[format]
+version = 1
+app = "dionysus"
+
+[groups.plex]
+title = "Plex"
+page = "system"
+
+[groups.truenas]
+title = "TrueNAS"
+page = "system"
+
+[groups.security]
+title = "Who can use it"
+page = "system"
+
+[groups.peer]
+title = "Mirror Dionysus"
+page = "system"
+
+[groups.syncthing]
+title = "Syncthing"
+page = "system"
+
+[groups.prefs]
+title = "Preferences"
+page = "system"
+
+[groups.themes]
+title = "Themes"
+page = "system"
+
+[groups.updates]
+title = "Updates"
+page = "system"
+
+[groups.diskspeed]
+title = "Disk Speed"
+page = "system"
+
+[groups.mqtt]
+title = "MQTT"
+page = "system"
+
+[groups.mirror]
+title = "Mirror"
+page = "mirrors"
+
+[groups.libraryhealth]
+title = "Library Health"
+page = "health"
+
+[groups.arc]
+title = "Cache Settings"
+page = "caching"
+
+[groups.nowplaying]
+title = "Now Playing Cache"
+page = "caching"
+
+[groups.ramonly]
+title = "RAM Only Settings"
+page = "caching"
+
+[groups.l2arc]
+title = "L2ARC Cache Settings"
+page = "ssd"
+
+[groups.sizing]
+title = "L2ARC sizing"
+page = "ssd"
+
+[groups.warmup]
+title = "Warm-up"
+page = "ssd"
+
+[settings.plex_url]
+label = "Server address"
+summary = "Where this app reaches your Plex server"
+kind = "text"
+type = "url"
+group = "plex"
+saved = { file = "settings", key = "plex.url" }
+default_from = "unset"
+default_says = "None: every Plex feature stays off until it's given"
+revert = false
+revert_why = "An address is yours to give: there is no address to go back to."
+
+[settings.plex_url.info]
+does = "Tells the app which Plex server to read your libraries and what is playing from. Every Plex request the app makes, from the Library views to Now Playing Cache, goes to this address."
+when = "Give it when you first set up the app, and change it only when Plex moves to another machine, port or reverse proxy. Leaving it empty keeps every Plex feature off."
+config = "Usually your NAS's IP address, such as 192.168.1.10. https:// and port 32400 are added when you leave them off; an https:// address you type is kept as it is, for a reverse proxy on port 443."
+
+[settings.plex_token]
+label = "Token"
+summary = "Filled in when you sign in with Plex"
+kind = "secret"
+group = "plex"
+saved = { file = "settings", key = "plex.token" }
+default_from = "unset"
+default_says = "None until you sign in with Plex"
+revert = false
+revert_why = "A token has nothing to go back to: sign in again for a new one."
+
+[settings.plex_token.info]
+does = "Proves to Plex that this app may read your libraries and what is playing, the way an app you sign in to on plex.tv does. It is kept only in this app's config folder and never shown again."
+when = "Sign In with Plex fills it in the first time; sign in again when Plex says the token was revoked, or after you change your Plex password and sign out of every device."
+config = "Press Sign In with Plex and approve Dionysus on plex.tv. If you already have a token for your account, you can paste it here instead."
+
+[settings.plex_verify_tls]
+label = "Verify the certificate against a CA"
+summary = "For an https:// address with a real certificate"
+kind = "switch"
+group = "plex"
+saved = { file = "settings", key = "plex.verify_tls" }
+default = false
+shown_when = { feature = "plex_https" }
+
+[settings.plex_verify_tls.info]
+does = "Checks Plex's certificate against the certificate authorities your system trusts, instead of pinning the certificate Plex answered with the first time it was reached."
+when = "Turn it on behind a reverse proxy with a real certificate, such as one from Let's Encrypt. Leave it off for Plex's own self-signed one; a plex.direct address is always fully verified."
+
+[settings.general_poll_seconds]
+label = "Check what's playing every"
+summary = "Drives Now Playing Cache and Prefetch"
+kind = "choice"
+choices = [[3, "3 seconds"], [5, "5 seconds"], [10, "10 seconds"], [30, "30 seconds"]]
+unit = "s"
+group = "plex"
+saved = { file = "settings", key = "general.poll_seconds" }
+default = 5
+
+[settings.general_poll_seconds.info]
+does = "Sets how often the app asks Plex what is playing, and so how quickly it notices a stream starting, someone skipping, or a player buffering. Each check is one small request on your own network."
+when = "Shorter reacts sooner for music or viewers who skip around; longer suits films and TV watched straight through. Faster than 3 seconds gains little, since Now Playing Cache waits for Plex's own buffer anyway."
+config = "5 seconds fits most people. At 30 seconds a stream or a skip can be noticed up to half a minute late, short songs may be half over, and brief buffering can be missed."
+
+[settings.truenas_url]
+label = "TrueNAS address"
+summary = "Where this app reaches the TrueNAS API"
+kind = "text"
+type = "url"
+group = "truenas"
+saved = { file = "settings", key = "truenas.url" }
+default_from = "unset"
+default_says = "None: the TrueNAS features stay off until it's given"
+revert = false
+revert_why = "An address is yours to give: there is no address to go back to."
+
+[settings.truenas_url.info]
+does = "Tells the app where to reach TrueNAS's API, which it reads to check cache devices and dataset settings, size the L2ARC, pause for scrubs and take snapshots before files change."
+when = "Give it when the app runs on TrueNAS, which is how most of the caching features learn about the pool. Change it only when TrueNAS gets another address; leave it empty on another Linux host."
+config = "The address you open TrueNAS's web page at, such as 192.168.1.10. https:// is always used, because TrueNAS revokes an API key that is sent over plain http."
+
+[settings.truenas_api_key]
+label = "API key"
+summary = "The key the app signs in to TrueNAS with"
+kind = "secret"
+group = "truenas"
+saved = { file = "settings", key = "truenas.api_key" }
+default_from = "unset"
+default_says = "None until you add one"
+revert = false
+revert_why = "A key has nothing to go back to: make a new one in TrueNAS."
+
+[settings.truenas_api_key.info]
+does = "Lets the app sign in to TrueNAS's API. It only reads, apart from the snapshots it takes before files change, and is kept only in this app's config folder."
+when = "Add one when you first connect TrueNAS, and replace it when TrueNAS revokes it, for example after it was once sent over plain http, or when you delete it in TrueNAS."
+config = "In TrueNAS, open your user menu at the top right, then API Keys, choose Add, name it plex-cache and save. Copy the key it shows once, and paste it here."
+
+[settings.truenas_verify_tls]
+label = "Verify the certificate against a CA"
+summary = "For TrueNAS behind a real certificate"
+kind = "switch"
+group = "truenas"
+saved = { file = "settings", key = "truenas.verify_tls" }
+default = false
+
+[settings.truenas_verify_tls.info]
+does = "Checks TrueNAS's certificate against the certificate authorities your system trusts, instead of pinning the self-signed certificate TrueNAS answered with the first time."
+when = "Turn it on when TrueNAS has a real certificate, such as one from Let's Encrypt. Leave it off for TrueNAS's own self-signed one, which is pinned on first use instead."
+
+[settings.general_lan_only]
+label = "Local network only"
+summary = "Devices outside your network are refused"
+kind = "switch"
+group = "security"
+saved = { file = "settings", key = "general.lan_only" }
+default = true
+
+[settings.general_lan_only.info]
+does = "Refuses every request from outside your network, from the internet, whether or not it is signed in. Private addresses, this NAS and VPNs into your network such as Tailscale count as your network."
+when = "Keep it on unless you reach the app from the internet through a reverse proxy you trust. Behind a proxy, the proxy's address is what counts, and it can only be turned off from inside your network."
+
+[settings.peer_enabled]
+label = "Look for a Dionysus at each mirror's site"
+summary = "Mirror Checks compare the disks there too"
+kind = "switch"
+group = "peer"
+saved = { file = "settings", key = "peer.enabled" }
+default = true
+
+[settings.peer_enabled.info]
+does = "Looks for another Dionysus at each mirrored Plex server's site, from that server's addresses, so Mirror Checks can compare the files on both sides' disks and not only what both Plexes list."
+when = "Turn it off when there is no Dionysus at the other site: Mirror Checks then compare the two Plex servers only, and nothing is looked for there."
+
+[settings.peer_auto_pair]
+label = "Pair by itself"
+summary = "When the other answers with the key the synced folder carried"
+kind = "switch"
+group = "peer"
+saved = { file = "settings", key = "peer.auto_pair" }
+default = true
+shown_when = { setting = "peer_enabled", is = true }
+
+[settings.peer_auto_pair.info]
+does = "Pairs the two automatically once the other answers from the mirror's address with the public key the synced .plexcache folder carried, so nothing has to be done on either side."
+when = "Turn it off to pair only by pressing Pair Now on both within ten minutes of each other, and then comparing the fingerprints each shows for the other."
+
+[settings.peer_remote_update]
+label = "The other Dionysus may start updates here"
+summary = "A newer paired one asks this one to update"
+kind = "switch"
+group = "peer"
+saved = { file = "settings", key = "peer.remote_update" }
+default = false
+shown_when = { setting = "peer_enabled", is = true }
+
+[settings.peer_remote_update.info]
+does = "Lets a paired Dionysus that runs a newer build ask this one to update, once per build. Only the update this side's own check finds on GitHub for its channel is installed, through the TrueNAS API."
+when = "Turn it on to keep both sites on the same build without visiting the other's page, since every command of the link has a version and both must speak the same one. It stays off until you choose it."
+
+[settings.peer_port]
+label = "The port this one answers on"
+summary = "0 works it out"
+kind = "number"
+min = 0
+max = 65535
+group = "peer"
+saved = { file = "settings", key = "peer.port" }
+default = 0
+shown_when = { setting = "peer_enabled", is = true }
+
+[settings.peer_port.info]
+does = "Tells the other Dionysus which port to reach this one on, through the synced folder. With 0 the app works it out from TrueNAS's settings for this app, or from the port this page is open on."
+when = "Leave it at 0 unless a port mapping or a reverse proxy puts the app on another port than the one it listens on, and the other side then can't reach it."
+config = "A port number from 1 to 65535, or 0 to work it out. Keep it on your network, a VPN or Tailscale, and never open it to the internet."
+
+[settings.syncthing_url]
+label = "Syncthing address"
+summary = "Its web UI's address on this server"
+kind = "text"
+type = "url"
+group = "syncthing"
+saved = { file = "settings", key = "syncthing.url" }
+default_from = "unset"
+default_says = "None until Syncthing is found or given"
+revert = false
+revert_why = "An address is yours to give, or found by itself: there is none to go back to."
+
+[settings.syncthing_url.info]
+does = "Tells the app where Syncthing's API is, so it can see which folders carry your mirrored libraries and hold Syncthing back while people watch."
+when = "It is filled in by itself when Syncthing is found among TrueNAS's apps or on port 8384; give it by hand when Syncthing runs elsewhere or behind a proxy."
+config = "Its web UI's address on this server, such as http://192.168.1.10:8384. Port 8384 is added when you leave the port off."
+
+[settings.syncthing_api_key]
+label = "API key"
+summary = "The key Syncthing's API is reached with"
+kind = "secret"
+group = "syncthing"
+saved = { file = "settings", key = "syncthing.api_key" }
+default_from = "unset"
+default_says = "None until you add one"
+revert = false
+revert_why = "A key has nothing to go back to: copy it from Syncthing again."
+
+[settings.syncthing_api_key.info]
+does = "Lets the app read Syncthing's folders and devices and set their rate limits through Syncthing's own API. It is kept only in this app's config folder."
+when = "Add it when you first connect Syncthing, and again if you generate a new key in Syncthing's settings, which stops the old one from working."
+config = "In Syncthing's web UI open Actions, then Settings, and on the General tab copy the API Key. Paste it here."
+
+[settings.syncthing_verify_tls]
+label = "Verify the certificate against a CA"
+summary = "For an https:// address with a real certificate"
+kind = "switch"
+group = "syncthing"
+saved = { file = "settings", key = "syncthing.verify_tls" }
+default = false
+shown_when = { feature = "syncthing_https" }
+
+[settings.syncthing_verify_tls.info]
+does = "Checks Syncthing's certificate against the certificate authorities your system trusts, instead of pinning the certificate it answered with the first time it was reached."
+when = "Turn it on behind a reverse proxy with a real certificate. Leave it off for Syncthing's own certificate, which is self-signed by design and is pinned on first use instead."
+
+[settings.syncthing_throttle]
+label = "Hold Syncthing back while people watch and the disks are busy"
+summary = "The mirrored folders' devices are held to a rate"
+kind = "switch"
+group = "syncthing"
+saved = { file = "settings", key = "syncthing.throttle" }
+default = true
+
+[settings.syncthing_throttle.info]
+does = "Holds the devices the mirrored folders are shared with to a rate while something plays and the media pool's disks are busy, through Syncthing's own per-device limits, and puts their limits back afterwards."
+when = "Keep it on so a season arriving while someone watches doesn't leave the disks serving three things at once. Turn it off if the mirror must keep up during viewing whatever it costs playback."
+
+[settings.syncthing_throttle_kbps]
+label = "Held to (KB/s)"
+summary = "What the devices may send and receive while held"
+kind = "number"
+min = 100
+max = 1000000
+unit = "KB/s"
+under = "syncthing_throttle"
+saved = { file = "settings", key = "syncthing.throttle_kbps" }
+default = 2000
+
+[settings.syncthing_throttle_kbps.info]
+does = "Sets the rate each of the mirrored folders' devices may send and receive at while Syncthing is held back, so the small .plexcache files still travel."
+config = "Kilobytes a second, from 100 to 1000000. 2000 leaves a trickle, and a mirror a season behind catches up once the film ends."
+
+[settings.syncthing_throttle_busy]
+label = "Hold when the disks pass (%)"
+summary = "The media pool's disks' busy share"
+kind = "number"
+min = 10
+max = 100
+unit = "%"
+under = "syncthing_throttle"
+saved = { file = "settings", key = "syncthing.throttle_busy" }
+default = 70
+
+[settings.syncthing_throttle_busy.info]
+does = "Sets how busy the media pool's disks must be, for half a minute while something plays, before Syncthing is held back."
+config = "A share from 10 to 100 percent, as Metrics' Disks While People Watched measures it. Lower holds it back sooner."
+
+[settings.syncthing_throttle_calm]
+label = "Let go when they're under (%)"
+summary = "Lower than the hold mark, so it doesn't flap"
+kind = "number"
+min = 0
+max = 100
+unit = "%"
+under = "syncthing_throttle"
+saved = { file = "settings", key = "syncthing.throttle_calm" }
+default = 40
+
+[settings.syncthing_throttle_calm.info]
+does = "Sets how calm the disks must be, for a minute, before Syncthing is let go again; it is let go at once when the last stream ends."
+config = "A share from 0 to 100 percent, kept below the hold mark so Syncthing isn't held and let go over and over."
+
+[settings.syncthing_giveway]
+label = "Give way to remote streams on your internet connection"
+summary = "Devices reached over the internet are held to what's left of your upload"
+kind = "switch"
+group = "syncthing"
+saved = { file = "settings", key = "syncthing.giveway" }
+default = true
+
+[settings.syncthing_giveway.info]
+does = "While a stream plays to a player away from home, holds the devices Syncthing reaches over the internet to what is left of your upload, and lets them go a minute after the last remote stream ends."
+when = "Keep it on when remote viewers and the mirror share one upload, often right at its limit. Devices on your own networks keep full speed throughout, so it only matters for the internet."
+
+[settings.syncthing_giveway_up_mbps]
+label = "Your upload speed (Mbit/s)"
+summary = "0: not known"
+kind = "number"
+min = 0
+max = 100000
+unit = "Mbit/s"
+under = "syncthing_giveway"
+saved = { file = "settings", key = "syncthing.giveway_up_mbps" }
+default = 0
+
+[settings.syncthing_giveway_up_mbps.info]
+does = "Tells the app how fast your connection uploads, so the rate left to Syncthing is your upload less the streams' bandwidth and a fifth of headroom."
+config = "Megabits a second, from 0 to 100000, as your provider or a speed test says. With 0 the floor below is used as the rate."
+
+[settings.syncthing_giveway_floor_kbps]
+label = "Never under (KB/s)"
+summary = "What Syncthing keeps whatever plays"
+kind = "number"
+min = 50
+max = 1000000
+unit = "KB/s"
+under = "syncthing_giveway"
+saved = { file = "settings", key = "syncthing.giveway_floor_kbps" }
+default = 500
+
+[settings.syncthing_giveway_floor_kbps.info]
+does = "Sets the least Syncthing keeps while it gives way to remote streams, however many play, so the mirror never stops altogether."
+config = "Kilobytes a second, from 50 to 1000000. Without your upload speed, this is the rate Syncthing is held to."
+
+[settings.syncthing_giveway_both]
+label = "Hold receiving too (my ISP pools upload and download)"
+summary = "For a connection whose two directions share one limit"
+kind = "switch"
+under = "syncthing_giveway"
+saved = { file = "settings", key = "syncthing.giveway_both" }
+default = false
+
+[settings.syncthing_giveway_both.info]
+does = "Holds what Syncthing receives as well as what it sends while it gives way, for an internet connection whose upload and download share one limit."
+
+[settings.general_page_size]
+label = "Entries per Library page"
+summary = "How long lists are split into pages"
+kind = "number"
+min = 25
+max = 1000
+group = "prefs"
+saved = { file = "settings", key = "general.page_size" }
+default = 200
+
+[settings.general_page_size.info]
+does = "Shows a long list a page at a time: the Library views, a tool's rows and a job's files each hold this many entries before the next page starts."
+when = "Raise it to scroll through more of a library without turning pages; lower it when a phone or an older computer is slow to draw a long list."
+config = "A whole number of entries, from 25 to 1000. The pages are named by what's on them, so a bigger page means fewer of them."
+
+[settings.general_tool_page_size]
+label = "Entries per Tools page"
+summary = "How many cards a tool shows at once"
+kind = "number"
+min = 5
+max = 200
+group = "prefs"
+saved = { file = "settings", key = "general.tool_page_size" }
+default = 40
+
+[settings.general_tool_page_size.info]
+does = "Splits the duplicates, findings and files of every tool's page, the Optimizer's libraries and the check pages into pages of this many cards each."
+when = "Raise it to review more duplicates or findings without paging; lower it when the cards with their posters make a page slow to open."
+config = "A whole number of cards, from 5 to 200. Ticking All still ticks the cards on every page, not only the one shown."
+
+[settings.general_backup]
+label = "Backup before changes"
+summary = "What stands in for a snapshot"
+kind = "choice"
+choices = [["snapshot", "A snapshot, taken through TrueNAS"], ["manual", "A backup I make myself"], ["copies", "The copies the action keeps"]]
+group = "prefs"
+saved = { file = "settings", key = "general.backup" }
+default = "snapshot"
+
+[settings.general_backup.info]
+does = "Decides what must be in reach before an action rewrites, moves or deletes files, or changes Plex's records: without a recent snapshot of the library's dataset, this stands in for one."
+when = "Keep snapshots while TrueNAS is connected with a key allowed to make them; pick another way when it isn't, or when your own backups already cover the media."
+config = "A snapshot is the whole dataset taken through TrueNAS when you ask for it on the action's page. A backup you make yourself counts for half an hour once you say so. The copies an action keeps are the files it sets aside instead of deleting."
+
+[settings.general_backup_days]
+label = "Keep backups for (days)"
+summary = "How long a backup is kept"
+kind = "number"
+min = 1
+max = 365
+unit = "days"
+group = "prefs"
+saved = { file = "settings", key = "general.backup_days" }
+default = 30
+
+[settings.general_backup_days.info]
+does = "Deletes a backup made before files or Plex's records change once it is this old: a snapshot the app took, files set aside or copied, and saved records."
+when = "Keep it long enough to notice a change you regret, since a change can be reverted from its backup until then; shorten it when the space is needed back."
+config = "A whole number of days, from 1 to 365. TrueNAS keeps a snapshot for ever otherwise, so the app deletes its own when the time is up."
+
+[settings.themes_theme]
+label = "Theme"
+summary = "How Dionysus looks, on every page"
+kind = "choice"
+choices_from = "themes"
+group = "themes"
+saved = { file = "settings", key = "themes.theme" }
+default = "dionysus"
+
+[settings.themes_theme.info]
+does = "Picks the look every browser that opens Dionysus shows, on every page, unless a device picks its own theme under Themes on this device."
+when = "Change it when you prefer another look, or after uploading a theme of your own; each theme has a light and a dark look, picked by the mode below."
+config = "Dionysus or Classic, which come with the app, or any theme you uploaded on this card."
+
+[settings.themes_mode]
+label = "Mode"
+summary = "Light, dark, or the device's own"
+kind = "choice"
+choices = [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]]
+group = "themes"
+saved = { file = "settings", key = "themes.mode" }
+default = "light"
+
+[settings.themes_mode.info]
+does = "Shows the theme's light or dark look. With Auto, each device's own light or dark setting picks it, and the page changes along with that setting."
+when = "Pick Auto to follow devices that turn dark at night; pick Light or Dark to show the same look everywhere, whatever each device is set to."
+config = "Auto follows each phone, tablet or computer's own preference. Light and Dark show that one everywhere, day or night."
+
+[settings.general_update_check]
+label = "Check GitHub for new versions"
+summary = "Every 6 hours, for the branch's newest build"
+kind = "switch"
+group = "updates"
+saved = { file = "settings", key = "general.update_check" }
+default = true
+
+[settings.general_update_check.info]
+does = "Asks GitHub every six hours for the branch's newest finished build, a small download that sends nothing about your setup, and says when there is a newer one, here and in Home Assistant."
+when = "Keep it on to hear about fixes as they ship. Turn it off on a NAS that must make no requests to the internet; Check Now still asks when you press it."
+
+[settings.general_hdd_mb_per_sec]
+label = "Speed assumed for datasets not measured yet (MB/s)"
+summary = "Until a dataset's own speed is measured"
+kind = "number"
+min = 10
+max = 5000
+unit = "MB/s"
+group = "diskspeed"
+saved = { file = "settings", key = "general.hdd_mb_per_sec" }
+default = 150
+
+[settings.general_hdd_mb_per_sec.info]
+does = "Stands in for a dataset's read speed until it has been measured, for the waits and estimates that depend on how fast the disks read, such as Now Playing Cache's automatic start."
+when = "Set it close to your pool's real speed if you don't measure each dataset; measuring replaces it for that dataset anyway."
+config = "Megabytes a second, from 10 to 5000. A typical hard drive pool reads 150 to 250 MB/s."
+
+[settings.mqtt_enabled]
+label = "Publish over MQTT"
+summary = "Status and metrics, and commands if allowed"
+kind = "switch"
+group = "mqtt"
+saved = { file = "settings", key = "mqtt.enabled" }
+default = false
+
+[settings.mqtt_enabled.info]
+does = "Connects to your MQTT broker and publishes the app's status and metrics there, for Home Assistant, Node-RED, openHAB and other home automation tools to read."
+when = "Turn it on once you have a broker, such as Home Assistant's Mosquitto add-on, and want Dionysus's state on a dashboard or in automations. It stays off until you choose it."
+
+[settings.mqtt_host]
+label = "Broker address"
+summary = "The MQTT broker everything connects to"
+kind = "text"
+type = "host"
+group = "mqtt"
+saved = { file = "settings", key = "mqtt.host" }
+default_from = "unset"
+default_says = "None: nothing is published until it's given"
+revert = false
+revert_why = "An address is yours to give: there is no address to go back to."
+
+[settings.mqtt_host.info]
+does = "Tells the app which MQTT broker to connect to and publish through; every message goes to it, and commands come back from it when control is allowed."
+when = "Give it when you turn MQTT on, and change it when the broker moves to another machine or gets a new address on your network."
+config = "The broker machine's IP address or name, without mqtt://. For Home Assistant's Mosquitto add-on, Home Assistant's own IP address."
+
+[settings.mqtt_port]
+label = "Port"
+summary = "1883, or 8883 with TLS"
+kind = "number"
+min = 1
+max = 65535
+group = "mqtt"
+saved = { file = "settings", key = "mqtt.port" }
+default = 1883
+
+[settings.mqtt_port.info]
+does = "Sets the port the broker listens on, which the app connects to; a broker usually answers plain connections on one port and encrypted ones on another."
+when = "Change it after switching the encrypted connection on, or when whoever set up your broker gave it a different number of its own."
+config = "A port from 1 to 65535: 1883 is the usual one without TLS, and 8883 with it."
+
+[settings.mqtt_username]
+label = "Username"
+summary = "The broker's login, if it asks for one"
+kind = "text"
+group = "mqtt"
+saved = { file = "settings", key = "mqtt.username" }
+default_from = "unset"
+default_says = "None: no login is sent"
+revert = false
+revert_why = "A login is yours to give: there is no name to go back to."
+
+[settings.mqtt_username.info]
+does = "Signs the app in to a broker that asks for a login, together with the password below; a broker that lets anyone publish needs neither."
+when = "Give it when your broker has users, as Home Assistant's Mosquitto add-on does, and change it when that user is renamed or replaced."
+config = "A user you made for the broker, such as plexcache, set up in Mosquitto's add-on options or in Home Assistant's People settings."
+
+[settings.mqtt_password]
+label = "Password"
+summary = "The broker's login password"
+kind = "secret"
+group = "mqtt"
+saved = { file = "settings", key = "mqtt.password" }
+default_from = "unset"
+default_says = "None: no login is sent"
+revert = false
+revert_why = "A password has nothing to go back to: type it again."
+
+[settings.mqtt_password.info]
+does = "Signs the app in to the broker together with the username above. It is kept only in this app's config folder and never shown again."
+when = "Give it together with the username, and type it again here whenever that broker account gets a new one."
+config = "The password of the broker's user. Without TLS it is refused, unless Send the login unencrypted is ticked."
+
+[settings.mqtt_tls]
+label = "Use TLS"
+summary = "Encrypt the connection to the broker"
+kind = "switch"
+group = "mqtt"
+saved = { file = "settings", key = "mqtt.tls" }
+default = false
+
+[settings.mqtt_tls.info]
+does = "Encrypts the connection to the broker, so the login and everything published can't be read on the network in between."
+when = "Turn it on whenever the broker offers TLS, usually on port 8883; without it the login is refused unless you allow it to be sent unencrypted."
+
+[settings.mqtt_verify_tls]
+label = "Verify the broker's certificate"
+summary = "Against a certificate authority"
+kind = "switch"
+group = "mqtt"
+saved = { file = "settings", key = "mqtt.verify_tls" }
+default = false
+shown_when = { setting = "mqtt_tls", is = true }
+
+[settings.mqtt_verify_tls.info]
+does = "Checks the broker's certificate against the certificate authorities your system trusts, instead of pinning the certificate it answered with the first time."
+when = "Turn it on for a broker with a real certificate that names the address you typed. Leave it off for a self-signed one, or when you connect by IP to a broker whose certificate names a domain."
+
+[settings.mqtt_allow_plain]
+label = "Send the login unencrypted"
+summary = "Only for a broker that can't use TLS"
+kind = "switch"
+group = "mqtt"
+saved = { file = "settings", key = "mqtt.allow_plain" }
+default = false
+shown_when = { setting = "mqtt_tls", is = false }
+
+[settings.mqtt_allow_plain.info]
+does = "Sends the broker's username and password without TLS, which is refused otherwise; anyone on the network between here and the broker can then read them and use them."
+when = "Tick it only for a broker that can't use TLS at all, on a network you trust, and turn TLS on instead as soon as the broker supports it."
+
+[settings.mqtt_discovery]
+label = "Home Assistant discovery"
+summary = "The Dionysus device appears on its own"
+kind = "switch"
+group = "mqtt"
+saved = { file = "settings", key = "mqtt.discovery" }
+default = true
+
+[settings.mqtt_discovery.info]
+does = "Publishes Home Assistant's discovery messages, so the Dionysus device and its entities appear on their own; openHAB and Domoticz can read them too."
+when = "Keep it on for Home Assistant. Turn it off when you set up the topics by hand in another tool; turning it off removes the entities from Home Assistant."
+
+[settings.mqtt_discovery_prefix]
+label = "Discovery prefix"
+summary = "Where Home Assistant listens for discovery"
+kind = "text"
+type = "name"
+group = "mqtt"
+saved = { file = "settings", key = "mqtt.discovery_prefix" }
+default = "homeassistant"
+shown_when = { setting = "mqtt_discovery", is = true }
+
+[settings.mqtt_discovery_prefix.info]
+does = "Sets the topic the discovery messages are published under, which must be the one Home Assistant listens on for new devices."
+when = "Leave it as it is unless you changed the discovery prefix in Home Assistant's MQTT integration; the two must match for the device to appear."
+config = "Whatever Home Assistant's MQTT integration options list, which is homeassistant unless someone edited it there."
+
+[settings.mqtt_base_topic]
+label = "Topic"
+summary = "Where status goes and commands come in"
+kind = "text"
+type = "name"
+group = "mqtt"
+saved = { file = "settings", key = "mqtt.base_topic" }
+default = "plexcache"
+
+[settings.mqtt_base_topic.info]
+does = "Names the root every message the app publishes sits under: the status goes to its /state, and commands arrive on its /set/ subtopics."
+when = "Change it when two apps would otherwise share the same topic on one broker, or when you keep a naming scheme of your own for topics."
+config = "A short name in letters, digits, dashes and underscores, such as plexcache. Home Assistant's discovery follows it by itself."
+
+[settings.mqtt_interval]
+label = "Send an update every (seconds)"
+summary = "Changes are sent straight away too"
+kind = "number"
+min = 5
+max = 600
+unit = "s"
+group = "mqtt"
+saved = { file = "settings", key = "mqtt.interval" }
+default = 30
+
+[settings.mqtt_interval.info]
+does = "Sets how often the full status is published even when nothing changed, so a tool that connects late still gets it soon; changes are sent the moment they happen."
+when = "Lower it for figures such as read speeds that you want to move smoothly on a chart; raise it to keep the broker quieter."
+config = "A number of seconds from 5 to 600; 30 suits most dashboards and charts."
+
+[settings.mqtt_report_period]
+label = "Metrics figures cover"
+summary = "The skips, Prefetch and Now Playing Cache figures"
+kind = "choice"
+choices = [["today", "Today"], ["week", "Last 7 days"], ["month", "Last 30 days"]]
+group = "mqtt"
+saved = { file = "settings", key = "mqtt.report_period" }
+default = "week"
+
+[settings.mqtt_report_period.info]
+does = "Sets the span the published metrics figures add up over: the skips, Prefetch's hits and Now Playing Cache's reads."
+when = "Pick a short span to see the effect of a change you just made, and a long one for a steadier picture on a dashboard."
+config = "Today counts since midnight, Last 7 days the past week and Last 30 days the past month."
+
+[settings.mqtt_allow_control]
+label = "Allow control"
+summary = "Accept commands on the set topics"
+kind = "switch"
+group = "mqtt"
+saved = { file = "settings", key = "mqtt.allow_control" }
+default = false
+
+[settings.mqtt_allow_control.info]
+does = "Accepts commands from the broker: switching the three features on or off, running or stopping warm-up, re-running health checks and changing the settings Home Assistant offers."
+when = "Turn it on to control Dionysus from automations or dashboards. It stays off until you choose it, since anyone who can publish to the broker could send the commands."
+
+[settings.mqtt_language]
+label = "Language in Home Assistant"
+summary = "Names, descriptions and status text"
+kind = "choice"
+choices_from = "languages"
+group = "mqtt"
+saved = { file = "settings", key = "mqtt.language" }
+default = "en"
+
+[settings.mqtt_language.info]
+does = "Picks the language of the names, descriptions and status text sent to Home Assistant, which doesn't tell MQTT devices which language it uses."
+when = "Pick the language your Home Assistant shows, so the Dionysus device's entities read the same as the rest; change it when you change Home Assistant's."
+config = "Any language the app is translated into. English is the original, and the others are its translations."
+
+[settings.sync_discover]
+label = "Look for mirrors among my Plex account's servers"
+summary = "Weekly, while a library's mirror isn't chosen"
+kind = "switch"
+group = "mirror"
+saved = { file = "settings", key = "sync.discover" }
+default = true
+
+[settings.sync_discover.info]
+does = "Searches the other Plex servers your account can reach for copies of your libraries, by finding a sample of each library's files there, until each library has its mirror picked."
+when = "Keep it on while you are still choosing mirrors. Turn it off once every library's mirror is chosen or none has one; Look for Mirrors still looks when you press it."
+
+[settings.sync_watched]
+label = "Watched state and ratings"
+summary = "Who carries them between your servers"
+kind = "choice"
+choices = [["plex", "Plex's own sync carries them"], ["off", "Not synced"], ["both", "Both"]]
+group = "mirror"
+saved = { file = "settings", key = "sync.watched" }
+default = "plex"
+
+[settings.sync_watched.info]
+does = "Decides how what each person has watched, and their ratings, are kept in step between your servers; everything else about a library is brought in line by Sync Libraries."
+when = "Leave it to Plex, which syncs them between your own servers when Sync my watch state and ratings is on in your Plex account, rather than doing it twice."
+config = "Plex's own sync carries them when that option is on in your account; Not synced leaves each server's own."
+
+[settings.sync_users]
+label = "Whose"
+summary = "Every Plex Home user, or only you"
+kind = "choice"
+choices = [["home", "Everyone in my Plex Home"], ["me", "Just me"]]
+group = "mirror"
+saved = { file = "settings", key = "sync.users" }
+default = "home"
+
+[settings.sync_users.info]
+does = "Decides whose watched state and ratings are kept in step, for what is synced per user: every user of your Plex Home, or only your own account."
+when = "Pick Just me when the other people in your Plex Home keep separate servers or don't use the mirror; otherwise everyone's is kept together."
+config = "Everyone in my Plex Home covers each managed and invited Home user; Just me covers only the account signed in here."
+
+[settings.library_health_subtitle_language]
+label = "Subtitle language"
+summary = "The language subtitles are looked for in"
+kind = "text"
+pattern = "[a-z]{2,3}"
+pattern_says = "A two- or three-letter language code, such as en or fra."
+group = "libraryhealth"
+saved = { file = "settings", key = "library_health.subtitle_language" }
+default = "en"
+
+[settings.library_health_subtitle_language.info]
+does = "Sets the language Library Health's subtitle check looks for, so it finds the items with no subtitles in that language."
+when = "Change it to whichever language you or your viewers read when watching foreign films; the check is only as useful as this is right."
+config = "A two- or three-letter language code, such as en, de or fra, picked from the check's Language list."
+
+[settings.library_health_audio_quality]
+label = "Quality level"
+summary = "How good audio must be not to count as low"
+kind = "choice"
+choices = [["poor", "Poor"], ["fair", "Fair"], ["good", "Good"], ["best", "Best"]]
+group = "libraryhealth"
+saved = { file = "settings", key = "library_health.audio_quality" }
+default = "poor"
+
+[settings.library_health_audio_quality.info]
+does = "Sets the bitrate below which Library Health's low audio bitrate check counts a file's audio as low, scaled to the number of channels the audio has."
+when = "Keep Poor to find only clearly poor files; raise it when you are replacing whole libraries and want to find everything that falls short of a higher bar."
+config = "Poor finds only clearly poor audio; Fair, Good and Best each set the bar a third higher than the one before."
+
+[settings.general_ram_reserve_gb]
+label = "Reserve ZFS cache"
+summary = "Left for TrueNAS, shares and other apps"
+kind = "slider"
+min = 0
+max = 4096
+step = 1
+unit = "GB"
+group = "arc"
+saved = { file = "settings", key = "general.ram_reserve_gb" }
+default = 4
+
+[settings.general_ram_reserve_gb.info]
+does = "Keeps this much of the ZFS cache out of reach of Now Playing Cache and Prefetch, so TrueNAS, shares and other apps keep their cached data; their limits below are shares of what is left."
+when = "Raise it when other apps or shares on the NAS slow down while people watch; lower it on a NAS that does little else, to give the media more room."
+config = "Gigabytes, from 0 up to the size of the ZFS cache. The lines under the slider show the memory available and what is left once this is reserved."
+
+[settings.nowplaying_ram_percent]
+label = "Now Playing Cache RAM limit"
+summary = "Its share of what's left, shared by all streams"
+kind = "slider"
+min = 5
+max = 90
+step = 5
+unit = "%"
+group = "arc"
+saved = { file = "settings", key = "nowplaying.ram_percent" }
+default = 60
+
+[settings.nowplaying_ram_percent.info]
+does = "Caps how much of the RAM left after the reserve Now Playing Cache may fill: it reads a whole file if it fits, otherwise as much as fits ahead of the viewer."
+when = "Raise it so long or high-bitrate films fit whole; lower it when Prefetch needs the room, since the two together can't pass 100 percent."
+config = "A share from 5 to 90 percent; the line under it shows what that is now, shared by all streams."
+
+[settings.nextepisode_ram_percent]
+label = "Prefetch RAM limit"
+summary = "Its share of what's left"
+kind = "slider"
+min = 5
+max = 90
+step = 5
+unit = "%"
+group = "arc"
+saved = { file = "settings", key = "nextepisode.ram_percent" }
+default = 20
+
+[settings.nextepisode_ram_percent.info]
+does = "Caps how much of the RAM left after the reserve Prefetch may fill with the Whole File Cache, and without an L2ARC with the Lead-in Cache too."
+when = "Raise it when Prefetch's next episodes are pushed out before they are watched; lower it to leave more for Now Playing Cache, since the two can't pass 100 percent together."
+config = "A share from 5 to 90 percent. With an L2ARC, lead-ins only pass through RAM on their way to the SSD, so they don't count against it."
+
+[settings.nowplaying_enabled]
+label = "Now Playing Cache"
+summary = "Reads what's playing into RAM ahead of the viewer"
+kind = "switch"
+group = "nowplaying"
+saved = { file = "settings", key = "nowplaying.enabled" }
+default = false
+
+[settings.nowplaying_enabled.info]
+does = "Reads the file someone is watching into the RAM cache, the whole file when it fits and otherwise as much as fits ahead of them, so the disks can rest and skips land in cached data."
+when = "Turn it on once Plex is connected and the RAM limits above suit your NAS. It stays off until you choose it, and switches itself back on after a problem it waited out is fixed."
+
+[settings.nowplaying_delay_sec]
+label = "When to start"
+summary = "After Plex's own buffer, or a set time"
+kind = "choice"
+choices = [[0, "Automatic (after Plex's buffer)"], [15, "15 s after playback starts"], [30, "30 s after playback starts"], [60, "60 s after playback starts"]]
+group = "nowplaying"
+saved = { file = "settings", key = "nowplaying.delay_sec" }
+default = 0
+
+[settings.nowplaying_delay_sec.info]
+does = "Sets when Now Playing Cache starts reading after Plex reports a stream as playing, so it doesn't compete with Plex filling its own buffer."
+when = "Keep Automatic, which waits for the time the disks take to read Plex's buffer; pick a fixed wait when the automatic one starts too soon on your disks."
+config = "Automatic works the wait out from the buffer settings below and the dataset's measured speed. A fixed wait is counted from when Plex reports playing."
+
+[settings.nowplaying_max_streams]
+label = "Files to read at the same time"
+summary = "The others wait their turn"
+kind = "number"
+min = 1
+max = 20
+group = "nowplaying"
+saved = { file = "settings", key = "nowplaying.max_streams" }
+default = 2
+
+[settings.nowplaying_max_streams.info]
+does = "Caps how many files Now Playing Cache reads at once; when more people are watching, the others wait their turn, and every stream is still cached."
+when = "Match it to your disks: hard drives slow right down with several reads at once, SATA SSDs share one link, and NVMe SSDs are built for many reads."
+config = "Suggested: 2 for hard drives, 4 for SATA SSDs and 8 for NVMe SSDs, from 1 to 20."
+
+[settings.nowplaying_buffer_direct_sec]
+label = "Direct Play: seconds of playback buffer"
+summary = "Plex's buffer for direct play"
+kind = "number"
+min = 0
+max = 600
+unit = "s"
+group = "nowplaying"
+saved = { file = "settings", key = "nowplaying.buffer_direct_sec" }
+default = 10
+shown_when = { setting = "nowplaying_delay_sec", is = 0 }
+
+[settings.nowplaying_buffer_direct_sec.info]
+does = "Tells the automatic start how many seconds of playback Plex buffers for a stream it plays directly, so the wait is that buffer read at the disks' speed."
+when = "Change it only if Plex's buffering for direct play was changed, or the automatic start is clearly too early or late for direct play."
+config = "Seconds of playback, from 0 to 600. 10 matches Plex's usual buffer for direct play."
+
+[settings.nowplaying_buffer_transcode_sec]
+label = "Transcoding: seconds of playback buffer"
+summary = "Plex's buffer while transcoding"
+kind = "number"
+min = 0
+max = 600
+unit = "s"
+group = "nowplaying"
+saved = { file = "settings", key = "nowplaying.buffer_transcode_sec" }
+default = 60
+shown_when = { setting = "nowplaying_delay_sec", is = 0 }
+
+[settings.nowplaying_buffer_transcode_sec.info]
+does = "Tells the automatic start how many seconds of playback Plex buffers while it transcodes, so the wait covers that buffer read at the disks' speed."
+when = "Change it to match Plex's Transcoder default throttle buffer if you changed that in Plex's settings."
+config = "Seconds of playback, from 0 to 600. 60 matches Plex's usual transcoder buffer."
+
+[settings.nowplaying_min_delay_sec]
+label = "Never start sooner than (seconds)"
+summary = "Gives the player time to open the file"
+kind = "number"
+min = 0
+max = 600
+unit = "s"
+group = "nowplaying"
+saved = { file = "settings", key = "nowplaying.min_delay_sec" }
+default = 5
+shown_when = { setting = "nowplaying_delay_sec", is = 0 }
+
+[settings.nowplaying_min_delay_sec.info]
+does = "Sets the shortest automatic wait before Now Playing Cache starts reading, however fast the disks are, so the player has time to open the file first."
+when = "Raise it when players stutter at the start of a stream on a fast pool; lower it on a slow pool where every second of caching counts."
+config = "A number of seconds from 0 to 600; 5 is enough for most players to open a file."
+
+[settings.nowplaying_pacing_percent]
+label = "Now Playing Cache pacing"
+summary = "Its share of disk time"
+kind = "number"
+min = 5
+max = 100
+unit = "%"
+group = "nowplaying"
+saved = { file = "settings", key = "nowplaying.pacing_percent" }
+default = 50
+
+[settings.nowplaying_pacing_percent.info]
+does = "Holds Now Playing Cache's reads to this share of the disks' time, so other work on the pool keeps going while it reads ahead of a viewer."
+when = "Lower it when other apps or shares slow down while someone watches; raise it to cache a file sooner on a pool that does little else."
+config = "A share of the disks' time from 5 to 100 percent; 50 leaves half for everything else."
+
+[settings.nextepisode_pacing_percent]
+label = "Prefetch pacing"
+summary = "Its share of disk time"
+kind = "number"
+min = 5
+max = 100
+unit = "%"
+group = "arc"
+saved = { file = "settings", key = "nextepisode.pacing_percent" }
+default = 50
+
+[settings.nextepisode_pacing_percent.info]
+does = "Holds Prefetch's reads of the next episodes and lead-ins to this share of the disks' time, so other work on the pool keeps going while it reads."
+when = "Lower it when the pool is busy with other work while Prefetch reads; raise it to have the next episode ready sooner."
+config = "A share of the disks' time from 5 to 100 percent; 50 leaves half for everything else."
+
+[settings.general_ram_cooldown_lead_in_minutes]
+label = "Lead-in cooldown"
+summary = "Warm-up, and Prefetch's lead-ins"
+kind = "choice"
+choices = [[-1, "Automatic"], [0, "None"], [10, "10 minutes"], [30, "30 minutes"], [60, "1 hour"], [120, "2 hours"], [180, "3 hours"], [240, "4 hours"], [360, "6 hours"], [720, "12 hours"]]
+group = "ramonly"
+saved = { file = "settings", key = "general.ram_cooldown_lead_in_minutes" }
+default = 120
+
+[settings.general_ram_cooldown_lead_in_minutes.info]
+does = "Sets how long, without an L2ARC, a lead-in that was cached isn't read again, whichever feature asks, since it is taken to still be in the RAM cache until then."
+when = "Too long, and a lead-in pushed out of the cache isn't read again in time; too short, and it is read again needlessly, which is cheap. When unsure, shorter is safer."
+config = "Automatic uses what the app measured of how long cached data really lasts on this NAS, per library. None reads it every time."
+
+[settings.general_ram_cooldown_whole_minutes]
+label = "Whole file cooldown"
+summary = "Prefetch near the end, and whole files"
+kind = "choice"
+choices = [[-1, "Automatic"], [0, "None"], [10, "10 minutes"], [30, "30 minutes"], [60, "1 hour"], [120, "2 hours"], [180, "3 hours"], [240, "4 hours"], [360, "6 hours"], [720, "12 hours"]]
+group = "ramonly"
+saved = { file = "settings", key = "general.ram_cooldown_whole_minutes" }
+default = 180
+
+[settings.general_ram_cooldown_whole_minutes.info]
+does = "Sets how long, without an L2ARC, a whole file that was cached isn't read again, for Prefetch near the end and Now Playing Cache when the whole file fit."
+when = "Too long, and a file pushed out of the cache isn't read again in time; too short, and it is read again needlessly, which is cheap. When unsure, shorter is safer."
+config = "Automatic uses what the app measured of how long cached data really lasts on this NAS, per library. None reads it every time."
+
+[settings.general_no_l2arc]
+label = "I won't use an L2ARC"
+summary = "Runs on RAM only, without a warning in Health"
+kind = "switch"
+group = "l2arc"
+saved = { file = "settings", key = "general.no_l2arc" }
+default = false
+
+[settings.general_no_l2arc.info]
+does = "Runs on RAM only: settings always use their RAM-only defaults, choices that need an SSD fall back, warm-up stays off, and Health stops warning that there is no L2ARC."
+when = "Tick it when this NAS will never have an SSD cache; untick it if you add an L2ARC later, so the SSD features come back."
+
+[settings.warmup_pacing_auto]
+label = "L2ARC pacing: match how fast ZFS fills the L2ARC (automatic)"
+summary = "Reads just under how fast ZFS copies to the SSD"
+kind = "switch"
+group = "l2arc"
+saved = { file = "settings", key = "warmup.pacing_auto" }
+default = true
+
+[settings.warmup_pacing_auto.info]
+does = "Reads from the disks just under how fast ZFS copies to the SSD (l2arc_write_max), so nothing is read only to leave RAM before it reaches the L2ARC. Reads that come from the SSD or RAM aren't held back."
+when = "Keep it on; turn it off to use a share of disk time instead, for example when other work on the pool must come first. Raise l2arc_write_max to warm up faster, and automatic pacing follows."
+
+[settings.warmup_pacing_percent]
+label = "L2ARC pacing"
+summary = "A share of disk time instead"
+kind = "slider"
+min = 5
+max = 100
+step = 5
+unit = "% of disk time"
+group = "l2arc"
+saved = { file = "settings", key = "warmup.pacing_percent" }
+default = 10
+shown_when = { feature = "pacing_by_share" }
+
+[settings.warmup_pacing_percent.info]
+does = "Holds all caching that needs an L2ARC to this share of the disks' time when automatic pacing is off, or can't read how fast ZFS fills the L2ARC."
+when = "Lower is gentler on other workloads; too high, and reads outrun what ZFS can copy to the SSD, which Health warns about. Warm-up's Run Now runs at full speed anyway."
+config = "A share of disk time, from 5 to 100 percent, in steps of 5."
+
+[settings.warmup_pause_buffering]
+label = "A player is buffering"
+summary = "And for 3 minutes after it clears"
+kind = "switch"
+group = "l2arc"
+saved = { file = "settings", key = "warmup.pause_buffering" }
+default = true
+
+[settings.warmup_pause_buffering.info]
+does = "Pauses L2ARC-only caching while Plex reports a stream waiting for data, and for three minutes after it clears, then carries on where it left off."
+when = "Keep it on so a struggling stream gets the disks to itself; turn it off only if a player buffers for reasons the disks don't cause, such as a slow network."
+
+[settings.warmup_pause_preload]
+label = "Now Playing Cache or Prefetch is reading for someone"
+summary = "Someone watching now comes first"
+kind = "switch"
+group = "l2arc"
+saved = { file = "settings", key = "warmup.pause_preload" }
+default = true
+
+[settings.warmup_pause_preload.info]
+does = "Pauses L2ARC-only caching while Now Playing Cache or Prefetch reads for someone watching, usually a minute or two while a title loads. Other L2ARC-only reads don't count."
+when = "Keep it on so a viewer's own caching is never held up; turn it off on a pool fast enough to serve both at once."
+
+[settings.warmup_pause_scrub]
+label = "A scrub or resilver is running"
+summary = "Needs the TrueNAS API"
+kind = "switch"
+group = "l2arc"
+saved = { file = "settings", key = "warmup.pause_scrub" }
+default = true
+
+[settings.warmup_pause_scrub.info]
+does = "Pauses L2ARC-only caching while a scrub or resilver runs on a media pool, since they already keep every disk in the pool busy and caching would only slow them down."
+when = "Keep it on, so a resilver after a disk swap finishes as soon as it can; it needs the TrueNAS API connected to know about scrubs."
+
+[settings.warmup_pause_disk_busy]
+label = "The pool's disks are busy with other work"
+summary = "File copies, backups or other apps"
+kind = "choice"
+choices = [[40, "40% busy or more"], [50, "50% busy or more"], [60, "60% busy or more"], [0, "Don't pause for this"]]
+group = "l2arc"
+saved = { file = "settings", key = "warmup.pause_disk_busy" }
+default = 50
+
+[settings.warmup_pause_disk_busy.info]
+does = "Pauses L2ARC-only caching while the pool's disks are this busy with other work, measured while it is idle so its own reads don't count. Warm-up's Run Now ignores it."
+when = "Lower it on a pool shared with backups or busy apps; raise it, or turn it off, on a pool that does little but serve media."
+config = "A busy share of 40, 50 or 60 percent, or don't pause for this at all."
+
+[settings.general_l2arc_cooldown_lead_in_minutes]
+label = "Lead-in cooldown"
+summary = "Warm-up, and Prefetch's lead-ins"
+kind = "choice"
+choices = [[-1, "Automatic"], [0, "None"], [10, "10 minutes"], [60, "1 hour"], [180, "3 hours"], [360, "6 hours"], [720, "12 hours"], [1440, "24 hours"], [2880, "2 days"], [4320, "3 days"], [10080, "7 days"]]
+group = "l2arc"
+saved = { file = "settings", key = "general.l2arc_cooldown_lead_in_minutes" }
+default = 1440
+
+[settings.general_l2arc_cooldown_lead_in_minutes.info]
+does = "Sets how long, with an L2ARC, a lead-in that was cached isn't read again, whichever feature asks, since everything read is taken to be on the SSD until then."
+when = "Long enough that the whole library's lead-ins aren't read again every time something plays; too long, and what the L2ARC overwrote isn't read again in time."
+config = "Automatic uses what the app measured of how long cached data lasts on the SSD here, per library. None reads it every time."
+
+[settings.general_l2arc_cooldown_whole_minutes]
+label = "Whole file cooldown"
+summary = "Prefetch near the end, and whole files"
+kind = "choice"
+choices = [[-1, "Automatic"], [0, "None"], [10, "10 minutes"], [60, "1 hour"], [180, "3 hours"], [360, "6 hours"], [720, "12 hours"], [1440, "24 hours"], [2880, "2 days"], [4320, "3 days"], [10080, "7 days"]]
+group = "l2arc"
+saved = { file = "settings", key = "general.l2arc_cooldown_whole_minutes" }
+default = 360
+
+[settings.general_l2arc_cooldown_whole_minutes.info]
+does = "Sets how long, with an L2ARC, a whole file that was cached isn't read again, for Prefetch near the end and Now Playing Cache when the whole file fit."
+when = "Too long, and a file the L2ARC overwrote isn't read again in time; too short, and it is read again needlessly, which is cheap since it comes from the SSD."
+config = "Automatic uses what the app measured of how long cached data lasts on the SSD here, per library. None reads it every time."
+
+[settings.warmup_reserve_gb]
+label = "System buffer"
+summary = "Room on the SSD for everything else"
+kind = "slider"
+min = 0
+max = 500
+step = 10
+unit = "GB"
+group = "sizing"
+saved = { file = "settings", key = "warmup.reserve_gb" }
+default = 100
+
+[settings.warmup_reserve_gb.info]
+does = "Leaves this much of the L2ARC for everything else ZFS caches, outside what warm-up plans for the libraries' lead-ins."
+when = "Raise it so cached files stay cached longer when the NAS also serves other data; lower it to fit more lead-ins on a small SSD."
+config = "Gigabytes, from 0 to 500, in steps of 10. The estimate above shows what the libraries need with it."
+
+[settings.warmup_padding_video]
+label = "Video safety margin (%)"
+summary = "For scenes that run higher than average"
+kind = "number"
+min = 0
+max = 100
+unit = "%"
+group = "sizing"
+saved = { file = "settings", key = "warmup.padding_video" }
+default = 5
+
+[settings.warmup_padding_video.info]
+does = "Adds this much on top of a video's average bitrate when working out how much of each file's lead-in to cache, for scenes that run higher than the average."
+when = "Raise it when lead-ins run out before the disks catch up on files with uneven bitrates; lower it to fit more of the library on a small SSD."
+config = "A number from 0 to 100; 5 covers most films, and a remux with wild action scenes may want more."
+
+[settings.warmup_padding_audio]
+label = "Audio safety margin (%)"
+summary = "For tracks that run higher than average"
+kind = "number"
+min = 0
+max = 100
+unit = "%"
+group = "sizing"
+saved = { file = "settings", key = "warmup.padding_audio" }
+default = 15
+
+[settings.warmup_padding_audio.info]
+does = "Adds this much on top of an audio file's average bitrate when working out how much of each track's lead-in to cache."
+when = "Raise it when music lead-ins run out before the disks catch up; lower it to fit more of a large music library on a small SSD."
+config = "A number from 0 to 100; 15 covers most music, since variable bitrate tracks swing widely."
+
+[settings.warmup_time]
+label = "Timed warm-ups start at"
+summary = "The time of day each timed warm-up starts"
+kind = "text"
+pattern = "([01][0-9]|2[0-3]):[0-5][0-9]"
+pattern_says = "A time of day, such as 03:00."
+group = "warmup"
+saved = { file = "settings", key = "warmup.time" }
+default = "03:00"
+
+[settings.warmup_time.info]
+does = "Sets the time of day the timed warm-ups start, for each library whose schedule is daily, weekly, twice weekly or twice monthly; every schedule also runs at boot."
+when = "Pick a time when nobody watches and the NAS is otherwise quiet, so the warm-up reads don't compete with viewers or backups."
+config = "A time of day on the 24-hour clock, such as 03:00."
+
+[settings.warmup_weekday]
+label = "Day"
+summary = "For weekly and twice weekly warm-ups"
+kind = "choice"
+choices = [[0, "Monday"], [1, "Tuesday"], [2, "Wednesday"], [3, "Thursday"], [4, "Friday"], [5, "Saturday"], [6, "Sunday"]]
+under = "warmup_time"
+saved = { file = "settings", key = "warmup.weekday" }
+default = 6
+
+[settings.warmup_weekday.info]
+does = "Picks which day of the week the weekly warm-ups run on; a twice weekly one runs on this day and again three days later."
+config = "A day of the week. Twice monthly warm-ups run on the 1st and the 15th instead, whatever this says."

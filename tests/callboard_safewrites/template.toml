@@ -4,7 +4,7 @@
 #     [templates.safewrites.checks]   <check> = "why that check doesn't apply here"
 
 title = "Safe writes"
-version = 3
+version = 4
 about = "A request that only reads (GET, HEAD, OPTIONS, TRACE) never changes anything: the code that writes is declared, and one library refuses a write made while a read is answered."
 folder = "tests/callboard_safewrites"            # (where the copy goes in a project; the app's own copy is checked against it: writers_declared)
 files = ["safewrites.py", "safewrites.go", "test_safewrites.py", "safewrites_test.go", "cases.json", "template.toml"]

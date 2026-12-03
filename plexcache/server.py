@@ -21,6 +21,7 @@ from .plex import PlexError, check_pin, create_pin
 
 log = logging.getLogger("plexcache")
 WEB_DIR = os.path.join(os.path.dirname(__file__), "web")
+SETTINGSLIB_DIR = os.path.join(os.path.dirname(__file__), "settingslib")   # (the settings library's drawer, settings.js, is served from here)
 PAGES = {"/", "/health", "/caching", "/ssd", "/library", "/tools", "/optimizer", "/convert", "/dataset", "/merge", "/versions", "/folders", "/unlink", "/filechecks", "/plexchecks", "/mirrorchecks", "/processes", "/sync", "/mirrors", "/activity", "/system", "/features", "/settings", "/mirror"}  # the last three: links from before (0.15; Mirror Checks, once Mirror Health)
 MAX_BODY = 1024 * 1024
 # Everything that can be asked of this server, declared (routes: MyStandards' library, the app's copy; routes.json: each
@@ -358,6 +359,8 @@ def make_handler(app):
                 name = path[len("/static/"):]
                 if not re.fullmatch(r"(i18n/|fonts/)?[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", name):
                     return self._error("not found", 404)
+                if name == "settings.js":   # (the settings' drawer: the app's copy of the shared library, beside its reader)
+                    return self._file(os.path.join(SETTINGSLIB_DIR, name))
                 return self._file(os.path.join(WEB_DIR, name))
             if path == "/healthz":
                 return self._json({"ok": True, "version": app.version})
@@ -375,6 +378,9 @@ def make_handler(app):
                 name = theme["id"] + ("-copy" if theme.get("builtin") else "")
                 return self._send(200, themes.download(theme).encode("utf-8"), "application/json",
                                   {"Content-Disposition": f'attachment; filename="dionysus-theme-{name}.json"', "Cache-Control": "no-store"})
+            if path == "/api/settings/catalog":
+                # every setting settings.toml says, for the drawer: each one's definition and info, and each as it stands
+                return self._json(app.settings.page())
             if path == "/api/state":
                 # the page open and its library ("focus=<page>:<library>"): evaluated first, its data read first (evaluate.py)
                 focus = (urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("focus") or [""])[0]

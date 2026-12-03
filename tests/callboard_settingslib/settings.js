@@ -59,6 +59,14 @@
   let chain = Promise.resolve();   // (saves one after another, in the order made, whichever row made them)
   const pending = new Map();       // (each row's changes not saved yet, by its setting and member)
   const touched = new Set();       // (the rows changed, or tried saving: only they say a value is missing — a new one doesn't start red)
+  // (what's been typed and not saved yet, by field: shown and saved from here, not from what the app holds, which a save of
+  // another row or the page loading again brings back to what's saved; kept through a reload of the page, so what's typed —
+  // a value that can't be saved as it stands too — is still there to finish; a secret's only while the page is open)
+  const DRAFTS = "settingslib-drafts";
+  const drafts = new Map((() => { try { return JSON.parse(sessionStorage.getItem(DRAFTS) || "[]"); } catch { return []; } })());
+  const keepDrafts = () => { try { sessionStorage.setItem(DRAFTS, JSON.stringify([...drafts].filter(([, d]) => !d.secret))); } catch { /* (no storage: kept while the page is open) */ } };
+  const saving = new Set();        // (the fields whose drafts are being saved now)
+  const sameValue = (a, b) => JSON.stringify(a === undefined ? null : a) === JSON.stringify(b === undefined ? null : b);
 
   function make(opts) {
     opts = opts || {};
@@ -68,7 +76,7 @@
     const def = (id) => { const s = catalog.settings[id]; if (!s) throw new Error("no setting \"" + id + "\" in the settings file"); return s; };
     const keyOf = (id, m) => [id, ...members(m)].join("|");
     const stateOf = (id, m) => Object.assign({}, (catalog.states || {})[keyOf(id, m)] || {}, opts.state ? opts.state(id, m) || {} : {});
-    const valueOf = (id, m) => { const v = opts.value ? opts.value(id, m) : undefined; return v !== undefined ? v : stateOf(id, m).value; };
+    const valueOf = (id, m) => { const k = keyOf(id, m); if (drafts.has(k)) return drafts.get(k).v; const v = opts.value ? opts.value(id, m) : undefined; return v !== undefined ? v : stateOf(id, m).value; };
     const has = (v) => !(v === undefined || v === null || v === "" || (Array.isArray(v) && !v.length) || (isPairs(v) && !Object.keys(v).length));
     const ro = (id, m) => typeof opts.readOnly === "function" ? !!opts.readOnly(id, m) : !!opts.readOnly;
     const choicesOf = (s, m) => stateOf(s.id, m).choices || s.choices || [];
@@ -138,9 +146,10 @@
       for (const x of document.querySelectorAll("[data-set-info]")) x.setAttribute("aria-expanded", String(x.getAttribute("data-set-info") === key));
       place(b);
     };
-    const infoButton = (s, m) => el("button", {type: "button", class: C.info, "aria-label": t("About {what}").replace("{what}", t(s.label)), "aria-expanded": String(popFor === keyOf(s.id, m)),
+    // (the bubble is in the page from the first info button on: what the button controls is there to see, a tooltip)
+    const infoButton = (s, m) => (bubble(), el("button", {type: "button", class: C.info, "aria-label": t("About {what}").replace("{what}", t(s.label)), "aria-expanded": String(popFor === keyOf(s.id, m)),
       "aria-controls": "set-pop", "data-set-info": keyOf(s.id, m),
-      onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); const b = ev.currentTarget; if (popFor === b.getAttribute("data-set-info") && popPinned) hide(); else show(b, true); }}, "i");
+      onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); const b = ev.currentTarget; if (popFor === b.getAttribute("data-set-info") && popPinned) hide(); else show(b, true); }}, "i"));
     if (typeof document !== "undefined" && !make.listening) {
       make.listening = true;
       const btn = (ev) => ev.target && ev.target.closest && ev.target.closest("[data-set-info], [data-set-opens]");
@@ -176,9 +185,11 @@
         f.addEventListener("change", () => changed(read(), true));
       } else if (s.kind === "number" || s.kind === "slider") {
         f = el("input", Object.assign({type: s.kind === "slider" ? "range" : "number", min: s.min, max: s.max, step: s.step === undefined ? "any" : s.step, placeholder: ph}, common));
-        write = (x) => { f.value = has(x) ? String(x) : s.kind === "slider" && has(dv()) ? String(dv()) : ""; };
+        // (a slider says its value beside it, in its unit's place: a bar alone doesn't say where it is)
+        f.__out = () => { if (f.__unit) f.__unit.textContent = s.kind === "slider" ? [f.value, s.unit].filter(Boolean).join(" ") : s.unit || ""; };
+        write = (x) => { f.value = has(x) ? String(x) : s.kind === "slider" && has(dv()) ? String(dv()) : ""; f.__out(); };
         read = () => f.value === "" ? undefined : Number(f.value);
-        f.addEventListener("input", () => changed(read()));
+        f.addEventListener("input", () => { f.__out(); changed(read()); });
       } else if (s.kind === "lines") {
         f = el("textarea", Object.assign({rows: "4", placeholder: ph}, common));
         write = (x) => { f.value = Array.isArray(x) ? x.join("\n") : ""; };
@@ -247,10 +258,12 @@
         clearTimeout(timer); timer = null;
         touched.add(key);
         if (!opts.save || !waiting.size || problem()) { tidy(); return; }
-        const ids = [...waiting]; waiting.clear();
-        chain = chain.then(() => Promise.all(ids.map(id => opts.save(id, mem, valueOf(id, m)))))
-          .then(() => { failed = ""; }, (err) => { failed = String((err && err.message) || err || t("Couldn't save")); for (const id of ids) waiting.add(id); })
-          .then(tidy);
+        const ids = [...waiting], vals = ids.map(id => valueOf(id, m)); waiting.clear();   // (the values as typed now: by the time it's their turn, a save before them may have brought the app's back)
+        const done = () => { for (const [i, id] of ids.entries()) { const k = keyOf(id, m); if (drafts.has(k) && sameValue(drafts.get(k).v, vals[i])) drafts.delete(k); } keepDrafts(); };
+        for (const id of ids) saving.add(keyOf(id, m));
+        chain = chain.then(() => Promise.all(ids.map((id, i) => opts.save(id, mem, vals[i]))))
+          .then(() => { failed = ""; done(); }, (err) => { failed = String((err && err.message) || err || t("Couldn't save")); for (const id of ids) waiting.add(id); })
+          .then(() => { for (const id of ids) saving.delete(keyOf(id, m)); tidy(); });
       };
       const soon = (now) => { if (!opts.save) return; clearTimeout(timer); timer = now ? null : setTimeout(flush, 800); if (now) flush(); };
       const tidy = () => {
@@ -267,6 +280,7 @@
       };
       let row = null;
       const made = all.map(x => field(x, m, (v, now) => {
+        drafts.set(keyOf(x.id, m), x.kind === "secret" ? {v, secret: true} : {v}); keepDrafts();
         if (opts.change) opts.change(x.id, mem, v);
         waiting.add(x.id); touched.add(key);
         sync(x.id, m, document.activeElement);
@@ -277,10 +291,18 @@
         f.input.addEventListener("blur", () => { if (timer) flush(); });
         f.input.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && f.input.tagName !== "TEXTAREA" && timer) flush(); });
       }
-      const fields = el("div", {class: C.fields}, made[0].node, s.unit && s.kind !== "switch" ? el("span", {class: C.unit}, s.unit) : null,
-        ...made.slice(1).map((f, i) => el("label", {class: C.sub}, el("span", {class: C.sublabel}, t(all[i + 1].label)), f.node, all[i + 1].unit ? el("span", {class: C.unit}, all[i + 1].unit) : null)));
+      const unitOf = (x, f) => {
+        if (!(x.unit && x.kind !== "switch") && x.kind !== "slider") return null;
+        const u = el("span", {class: C.unit}, x.unit);
+        if (f.input.__out) { f.input.__unit = u; f.input.__out(); }
+        return u;
+      };
+      const fields = el("div", {class: C.fields}, made[0].node, unitOf(s, made[0]),
+        // (a sub-setting's name labels its field; a switch's own label already holds its box, and a label can't hold a label)
+        ...made.slice(1).map((f, i) => el(f.node.tagName === "LABEL" ? "div" : "label", {class: C.sub}, el("span", {class: C.sublabel}, t(all[i + 1].label)), f.node, unitOf(all[i + 1], f))));
       if (revert) revert.addEventListener("click", () => {
-        for (const x of all) { if (opts.change) opts.change(x.id, mem, undefined); waiting.add(x.id); }
+        for (const x of all) { drafts.set(keyOf(x.id, m), {v: undefined}); if (opts.change) opts.change(x.id, mem, undefined); waiting.add(x.id); }
+        keepDrafts();
         for (const x of all) sync(x.id, m, null);
         for (const r of document.querySelectorAll("[data-setting]")) if (r.__setTidy) r.__setTidy();
         soon(true);
@@ -302,6 +324,13 @@
         o.setAttribute("aria-describedby", "set-pop");
         o.__setShow = (pinned) => { if (!popPinned || pinned) show(o, pinned); };
         o.__setHide = (pinned) => { if (pinned || !popPinned) hide(); };
+      }
+      // (typed before the page was loaded again, and not saved: the app's told, as if typed now, and it's saved as it would
+      // have been — or the row says why it can't be; a draft that's what's saved by now is done with)
+      const back = all.filter(x => { const k = keyOf(x.id, m); if (!drafts.has(k) || waiting.has(x.id) || saving.has(k)) return false; const app = opts.value ? opts.value(x.id, m) : undefined; if (app !== undefined && sameValue(app, drafts.get(k).v)) { drafts.delete(k); keepDrafts(); return false; } return true; });
+      if (back.length) {
+        for (const x of back) { waiting.add(x.id); touched.add(key); }
+        Promise.resolve().then(() => { if (opts.change) for (const x of back) opts.change(x.id, mem, valueOf(x.id, m)); soon(); });
       }
       tidy();
       if (popFor === key) Promise.resolve().then(() => { if (info.isConnected && popFor === key) show(info, popPinned); });   // (drawn again while its bubble is open: the bubble stays, on the new button)

@@ -5,6 +5,16 @@
 declare const PCI18N: any;
 declare const PCDECOR: any;
 interface Window { PCI18N: any; PCDECOR: any; PCTHEME: any; PCINFO: any; PCBLOCKS: any; }
+// The settings' drawer (/static/settings.js: MyStandards' settingslib, served from plexcache/settingslib): make() gives the
+// page its rows, each drawn by a setting's id (and its member, for one in a set)
+type SettingDef = { id: string; label: string; kind: string; group?: string; under?: string; saved_says?: { file?: string; key: string } } & Record<string, any>;
+type SettingsCatalog = { groups: Record<string, any>; sets: Record<string, any>; settings: Record<string, SettingDef>; states?: Record<string, any> };
+interface SettingsDrawer { draw(id: string, member?: string): HTMLElement | null; group(gid: string, member?: string): HTMLElement[]; refresh(next?: SettingsCatalog): void; hide(): void; readonly catalog: SettingsCatalog; }
+interface Window { SettingsLib: { make(opts: {
+  catalog: SettingsCatalog; t?(text: string): string; save?(id: string, member: any, value: any): Promise<any>; change?(id: string, member: any, value: any): void;
+  value?(id: string, member?: any): any; state?(id: string, member?: any): any; classes?: Record<string, string | ((s: SettingDef) => string)>; readOnly?: any;
+  tag?(setting: SettingDef, member?: any): Node | null; extra?(setting: SettingDef, member?: any): any[][]; savedSays?(setting: SettingDef, member?: any): Node | string | null;
+}): SettingsDrawer; CLASSES: Record<string, string>; SHARED: string }; }
 // Trusted Types, where the browser has them (the scripts ask first): a policy's own name, and what it hands the page
 interface Window { trustedTypes?: { createPolicy(name: string, rules: { createHTML?(s: string): string; createScriptURL?(s: string): string }): { createHTML(s: string): any; createScriptURL(s: string): any } }; }
 

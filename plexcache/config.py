@@ -16,14 +16,25 @@ import urllib.parse
 import uuid
 
 from .i18n import CODES, M
+from .settingslib import settingslib
 
 TOOL_NAMES = ("merge", "versions", "folders", "unlink", "convert", "sync")  # the tools (tools/), as the "tools" section keys them
 
 SECRET_MASK = "__unchanged__"  # noqa: S105 — (what the page shows for a secret, not one)
 SECRET_PATHS = (("plex", "token"), ("truenas", "api_key"), ("syncthing", "api_key"), ("mqtt", "password"))
 
+# Every setting the pages offer is said in settings.toml, beside this (the shared settings format, MyStandards'
+# SETTINGS.md, read with the library's copy in plexcache/settingslib): its field, its default, its limits or choices,
+# where it's saved and its info. DEFAULTS, LIMITS and CHOICES below take each one's from there (CATALOGUED in DEFAULTS:
+# settings.toml's default), and Settings.value_of reads a value by the setting's id. What's here alone is what the app
+# keeps that isn't a setting (pins, ids, what it measured) and the per-library tables.
+SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.toml")
+CATALOG = settingslib.load(SETTINGS_FILE)
+CATALOGUED: object = object()   # (a default settings.toml says: filled in from there, below)
+
+
 DEFAULTS: dict = {
-    "plex": {"url": "", "token": "", "verify_tls": False, "pin_tls": True},
+    "plex": {"url": "", "token": "", "verify_tls": CATALOGUED, "pin_tls": True},
     # The mirrors (plex2.py): the other Plex servers with the same files (another site's, kept in step by syncing the
     # folders), one or several, chosen per library. "account_token": from signing in (lists the account's servers; "" uses
     # this server's own sign-in); "servers": the account's servers as reached — its machine id -> {"name", "url": the
@@ -36,16 +47,16 @@ DEFAULTS: dict = {
     # carries between the two. What Sync Libraries brings in line, and whose edits win, are that tool's options (the
     # "tools" section).
     # Library Health (libhealth.py): which checks run, by id ({id: true/false}; the ids are libhealth.CHECKS)
-    "library_health": {"checks": {}, "subtitle_language": "en", "audio_quality": "poor"},  # (checks: each check's switch, where it differs from how it ships)
+    "library_health": {"checks": {}, "subtitle_language": CATALOGUED, "audio_quality": CATALOGUED},  # (checks: each check's switch, where it differs from how it ships)
     "sync": {
-        "discover": True,        # look for mirrors among the account's servers, weekly
-        "watched": "plex",       # watched state and ratings: "plex" (Plex's own sync carries them) | "off" | "both"
-        "users": "home",         # whose: "me" | "home" (every user of the Plex Home)
+        "discover": CATALOGUED,        # look for mirrors among the account's servers, weekly
+        "watched": CATALOGUED,       # watched state and ratings: "plex" (Plex's own sync carries them) | "off" | "both"
+        "users": CATALOGUED,         # whose: "me" | "home" (every user of the Plex Home)
     },
     # verify_tls: full certificate verification (a real certificate); pin_tls: the certificate pinned on first use
     # (tlspin.py) — the default for every keyed service, and only off while verify_tls is on (a key is never sent
     # unverified; the pins themselves are in the "tls" section below, written by the app, never by the page)
-    "truenas": {"url": "", "api_key": "", "verify_tls": False, "pin_tls": True},
+    "truenas": {"url": "", "api_key": "", "verify_tls": CATALOGUED, "pin_tls": True},
     # The folder sync on this server, read through its API (syncthing.py: System → Syncthing). "throttle": while people watch and
     # the media pool's disks are busier than "throttle_busy" %, the devices the mirrored folders are shared with are held to
     # "throttle_kbps" (Syncthing's per-device rate limits), until the disks are calmer than "throttle_calm" % or nobody plays.
@@ -55,8 +66,8 @@ DEFAULTS: dict = {
     # devices Syncthing reaches over the internet are held to what's left of your upload ("giveway_up_mbps", 0: not known, a
     # fixed "giveway_floor_kbps" then) less the streams' bandwidth, never under the floor; "giveway_both": receiving held too
     # (an ISP that pools up and down).
-    "syncthing": {"url": "", "api_key": "", "verify_tls": False, "pin_tls": True, "throttle": True, "throttle_kbps": 2000, "throttle_busy": 70, "throttle_calm": 40, "folders": {},
-                  "giveway": True, "giveway_up_mbps": 0, "giveway_floor_kbps": 500, "giveway_both": False},
+    "syncthing": {"url": "", "api_key": "", "verify_tls": CATALOGUED, "pin_tls": True, "throttle": CATALOGUED, "throttle_kbps": CATALOGUED, "throttle_busy": CATALOGUED, "throttle_calm": CATALOGUED, "folders": {},
+                  "giveway": CATALOGUED, "giveway_up_mbps": CATALOGUED, "giveway_floor_kbps": CATALOGUED, "giveway_both": CATALOGUED},
     # The certificates pinned on first use (tlspin.py), by service — "truenas", "syncthing", "plex", or a mirrored Plex's
     # "plex2:<machine id>" — each the SHA-256 of the certificate the service answered with. Written by the app (the first
     # successful connection, or Trust New Certificate on the System page), never from the settings form.
@@ -65,18 +76,18 @@ DEFAULTS: dict = {
     # none there); "auto_pair": paired by itself when it's safe; "port": the port the other side reaches this one on (0: worked
     # out); "remote_update": a paired Dionysus that's newer may start this one's update (the one its own check finds);
     # "servers": per mirrored server (its machine id) -> {"url": the Dionysus's address at its site ("": found by itself)}.
-    "peer": {"enabled": True, "auto_pair": True, "remote_update": False, "port": 0, "servers": {}},  # (remote_update off unless turned on: F-1-2026-021)
+    "peer": {"enabled": CATALOGUED, "auto_pair": CATALOGUED, "remote_update": CATALOGUED, "port": CATALOGUED, "servers": {}},  # (remote_update off unless turned on: F-1-2026-021)
     "general": {
-        "poll_seconds": 5,
-        "update_check": True,  # ask GitHub every few hours whether there's a newer version
-        "page_size": 200,      # entries on a page of a long list (the Library views, a job's files)
-        "tool_page_size": 40,  # cards on a page of a tool's page (the Tools pages, the Optimizer's, the check pages)
+        "poll_seconds": CATALOGUED,
+        "update_check": CATALOGUED,  # ask GitHub every few hours whether there's a newer version
+        "page_size": CATALOGUED,      # entries on a page of a long list (the Library views, a job's files)
+        "tool_page_size": CATALOGUED,  # cards on a page of a tool's page (the Tools pages, the Optimizer's, the check pages)
         # Before anything changes files (safety.py): what stands in for a backup when there's no recent snapshot —
         # "snapshot": one taken through TrueNAS before the action (kept backup_days, then deleted by the app);
         # "manual": a backup you make yourself and say so; "copies": the copies the action keeps of its own, where it does.
-        "backup": "snapshot",
-        "backup_days": 30,  # how long a backup — a snapshot, files set aside or copied — is kept, then deleted by the app
-        "hdd_mb_per_sec": 150,
+        "backup": CATALOGUED,
+        "backup_days": CATALOGUED,  # how long a backup — a snapshot, files set aside or copied — is kept, then deleted by the app
+        "hdd_mb_per_sec": CATALOGUED,
         "hdd_measured_at": None,
         # Measured uncached read speed per dataset (or mount, when it isn't ZFS):
         # {"tank/media": {"mb_s": 210, "measured_at": "2026-10-13T12:47:29"}}.
@@ -84,19 +95,19 @@ DEFAULTS: dict = {
         "disk_speeds": {},
         # RAM kept out of reach of Now Playing Cache and Prefetch, for TrueNAS,
         # other apps and ZFS itself. Their limits are shares of what's left.
-        "ram_reserve_gb": 4,
+        "ram_reserve_gb": CATALOGUED,
         # Cache log (cachelog.py): hours before a lead-in or a whole file is cached again. RAM-only
         # mode uses the RAM pair (Caching page); with an L2ARC, everything read is taken to be on
         # the SSD and the L2ARC pair applies (SSD Cache page).
-        "ram_cooldown_lead_in_minutes": 120,
-        "ram_cooldown_whole_minutes": 180,
-        "l2arc_cooldown_lead_in_minutes": 1440,
-        "l2arc_cooldown_whole_minutes": 360,
+        "ram_cooldown_lead_in_minutes": CATALOGUED,
+        "ram_cooldown_whole_minutes": CATALOGUED,
+        "l2arc_cooldown_lead_in_minutes": CATALOGUED,
+        "l2arc_cooldown_whole_minutes": CATALOGUED,
         # "I won't use an L2ARC" (SSD Cache page): RAM-only mode, and no Health warning about a missing L2ARC.
-        "no_l2arc": False,
+        "no_l2arc": CATALOGUED,
         # Only answer devices on the local network (and VPNs into it): nothing from the internet, signed
         # in or not (server.py, local_address()). Behind a reverse proxy, the proxy's address is what counts.
-        "lan_only": True,
+        "lan_only": CATALOGUED,
         "excluded_libraries": [],
         # Optional rewrites when Plex sees media at a different path than
         # this app does: [{"plex": "/data", "local": "/media"}]
@@ -104,45 +115,45 @@ DEFAULTS: dict = {
         "client_id": "",
     },
     "warmup": {
-        "time": "03:00",   # when timed warm-ups start
-        "weekday": 6,      # weekly: 0 = Monday (twice weekly adds 3 days later); twice monthly is the 1st and 15th
+        "time": CATALOGUED,   # when timed warm-ups start
+        "weekday": CATALOGUED,      # weekly: 0 = Monday (twice weekly adds 3 days later); twice monthly is the 1st and 15th
         # L2ARC pacing: automatic reads from the disks just under how fast ZFS copies to the SSD
         # (l2arc_write_max), so nothing is read only to leave RAM before reaching it; otherwise
         # pacing_percent, a share of disk time.
-        "pacing_auto": True,
-        "pacing_percent": 10,
+        "pacing_auto": CATALOGUED,
+        "pacing_percent": CATALOGUED,
         # Per library (Plex library key -> choices; anything not set is its default):
         # {"schedule": "default" | "none" | "boot" | "twice_monthly" | "weekly" | "twice_weekly" | "daily",
         #  "seconds": n} — every schedule but "none" also runs at boot
         # "seconds" is each lead-in's length (warm-up, and Prefetch's lead-ins); without it the
         # library's kind decides (warmup.KIND_SECONDS: 60 s for movies, 30 for TV, 10 for audio).
         "libraries": {},
-        "reserve_gb": 100,
-        "padding_video": 5,
-        "padding_audio": 15,
+        "reserve_gb": CATALOGUED,
+        "padding_video": CATALOGUED,
+        "padding_audio": CATALOGUED,
         # "pacing_percent" above and these are the L2ARC Cache Settings (SSD Cache page): they
         # apply to all caching that needs an L2ARC — warm-up, and Prefetch's L2ARC-only steps.
         # When to pause (it carries on from where it was afterwards).
-        "pause_buffering": True,   # a player reports buffering (and for a few minutes after)
-        "pause_preload": True,     # Now Playing Cache or Prefetch's other steps are reading
-        "pause_scrub": True,       # a scrub or resilver is running on a media pool
-        "pause_disk_busy": 50,     # pool disks this % busy with other work (0 = off)
+        "pause_buffering": CATALOGUED,   # a player reports buffering (and for a few minutes after)
+        "pause_preload": CATALOGUED,     # Now Playing Cache or Prefetch's other steps are reading
+        "pause_scrub": CATALOGUED,       # a scrub or resilver is running on a media pool
+        "pause_disk_busy": CATALOGUED,     # pool disks this % busy with other work (0 = off)
     },
     "nowplaying": {
-        "enabled": False,
+        "enabled": CATALOGUED,
         # Reads the whole file if it fits in the limit, otherwise as much as fits,
         # from the play position forward.
-        "ram_percent": 60,  # share of the usable RAM cache (all streams together)
-        "delay_sec": 0,  # 0 = automatic: after Plex's start-up buffer
-        "buffer_direct_sec": 10,  # playback Plex buffers before we start (direct play)
-        "buffer_transcode_sec": 60,  # ... and when transcoding
-        "min_delay_sec": 5,
-        "max_streams": 2,
-        "pacing_percent": 50,
+        "ram_percent": CATALOGUED,  # share of the usable RAM cache (all streams together)
+        "delay_sec": CATALOGUED,  # 0 = automatic: after Plex's start-up buffer
+        "buffer_direct_sec": CATALOGUED,  # playback Plex buffers before we start (direct play)
+        "buffer_transcode_sec": CATALOGUED,  # ... and when transcoding
+        "min_delay_sec": CATALOGUED,
+        "max_streams": CATALOGUED,
+        "pacing_percent": CATALOGUED,
     },
     "nextepisode": {  # Prefetch (see prefetch.py); no switch: each library's choices say what it does
-        "ram_percent": 20,  # share of the usable RAM cache
-        "pacing_percent": 50,
+        "ram_percent": CATALOGUED,  # share of the usable RAM cache
+        "pacing_percent": CATALOGUED,
         # Per library (Plex library key -> choices); anything not set is "default" (see prefetch.py):
         # {"start": after Now Playing Cache, the start of files; "end": near the end, whole files;
         #  "end_at": "80" | "90"}
@@ -166,23 +177,23 @@ DEFAULTS: dict = {
     # How the web UI looks (themes.py): "theme", the theme's id (Classic, Dionysus or one uploaded); "mode", "auto" (light
     # or dark by the device's own setting), "light" or "dark"; "custom": the themes people uploaded, by id (each checked by
     # themes.validate). A browser can keep its own theme and mode instead (System → Themes → This device).
-    "themes": {"theme": "dionysus", "mode": "light", "custom": {}},
+    "themes": {"theme": CATALOGUED, "mode": CATALOGUED, "custom": {}},
     "mqtt": {
-        "enabled": False,
+        "enabled": CATALOGUED,
         "host": "",
-        "port": 1883,
+        "port": CATALOGUED,
         "username": "",
         "password": "",
-        "tls": False,
-        "verify_tls": False,  # off: the broker's certificate pinned on first use instead (tlspin.py)
-        "allow_plain": False,  # the login sent without TLS all the same, by the user's own choice (F-1-2026-033: off, it's refused)
-        "discovery": True,  # Home Assistant MQTT discovery messages
-        "discovery_prefix": "homeassistant",
-        "base_topic": "plexcache",
-        "interval": 30,  # seconds between status updates
-        "report_period": "week",  # what the "last N days" sensors cover: today | week | month
-        "allow_control": False,  # accept commands (switches, buttons, numbers and selects in Home Assistant): off until turned on, since anyone who can publish to the broker could send them (F-1-2026-044)
-        "language": "en",  # names and text sent to Home Assistant (it doesn't say which language it uses)
+        "tls": CATALOGUED,
+        "verify_tls": CATALOGUED,  # off: the broker's certificate pinned on first use instead (tlspin.py)
+        "allow_plain": CATALOGUED,  # the login sent without TLS all the same, by the user's own choice (F-1-2026-033: off, it's refused)
+        "discovery": CATALOGUED,  # Home Assistant MQTT discovery messages
+        "discovery_prefix": CATALOGUED,
+        "base_topic": CATALOGUED,
+        "interval": CATALOGUED,  # seconds between status updates
+        "report_period": CATALOGUED,  # what the "last N days" sensors cover: today | week | month
+        "allow_control": CATALOGUED,  # accept commands (switches, buttons, numbers and selects in Home Assistant): off until turned on, since anyone who can publish to the broker could send them (F-1-2026-044)
+        "language": CATALOGUED,  # names and text sent to Home Assistant (it doesn't say which language it uses)
     },
 }
 
@@ -195,52 +206,32 @@ PREFETCH_FIELDS = {"start": ("default", "off", "next", "rest", "whole", "next_gr
 # What each setting accepts. Every change — from the web UI, the API or MQTT — goes
 # through _coerce(), so these are the only rules. Numbers are whole numbers in the same
 # ranges the web UI offers; dropdowns accept only their own choices.
-LIMITS = {
-    ("peer", "port"): (0, 65535),
-    ("syncthing", "throttle_kbps"): (100, 1000000),
-    ("syncthing", "throttle_busy"): (10, 100),
-    ("syncthing", "throttle_calm"): (0, 100),
-    ("syncthing", "giveway_up_mbps"): (0, 100000),
-    ("syncthing", "giveway_floor_kbps"): (50, 1000000),
-    ("general", "hdd_mb_per_sec"): (10, 5000),
-    ("general", "ram_reserve_gb"): (0, 4096),
-    ("warmup", "weekday"): (0, 6),
-    ("warmup", "pacing_percent"): (5, 100),
-    ("warmup", "reserve_gb"): (0, 500),
-    ("warmup", "padding_video"): (0, 100),
-    ("warmup", "padding_audio"): (0, 100),
-    ("nowplaying", "ram_percent"): (5, 90),
-    ("nowplaying", "buffer_direct_sec"): (0, 600),
-    ("nowplaying", "buffer_transcode_sec"): (0, 600),
-    ("nowplaying", "min_delay_sec"): (0, 600),
-    ("nowplaying", "max_streams"): (1, 20),
-    ("nowplaying", "pacing_percent"): (5, 100),
-    ("nextepisode", "ram_percent"): (5, 90),
-    ("nextepisode", "pacing_percent"): (5, 100),
-    ("mqtt", "port"): (1, 65535),
-    ("mqtt", "interval"): (5, 600),
-    ("general", "page_size"): (25, 1000),
-    ("general", "tool_page_size"): (5, 200),  # (the Optimizer's files come from the server 200 at most at a time)
-    ("general", "backup_days"): (1, 365),
-}
+LIMITS: dict[tuple[str, str], tuple] = {}   # (a number setting's min and max: settings.toml's, filled in below)
 AUTO = -1  # a cooldown worked out from what's been measured (cachelog.CacheLog.auto_cooldown)
 COOLDOWN_RAM = (AUTO, 0, 10, 30, 60, 120, 180, 240, 360, 720)                    # minutes
 COOLDOWN_L2ARC = (AUTO, 0, 10, 60, 180, 360, 720, 1440, 2880, 4320, 10080)
-CHOICES = {
-    ("general", "poll_seconds"): (3, 5, 10, 30),
-    ("general", "backup"): ("snapshot", "manual", "copies"),
-    # 0 and 10 minutes: next to no cooldown, to collect re-reads for "How Long Cached Data Lasts"
-    ("general", "ram_cooldown_lead_in_minutes"): COOLDOWN_RAM,
-    ("general", "ram_cooldown_whole_minutes"): COOLDOWN_RAM,
-    ("general", "l2arc_cooldown_lead_in_minutes"): COOLDOWN_L2ARC,
-    ("general", "l2arc_cooldown_whole_minutes"): COOLDOWN_L2ARC,
-    ("warmup", "pause_disk_busy"): (0, 40, 50, 60),
-    ("nowplaying", "delay_sec"): (0, 15, 30, 60),
-    ("mqtt", "report_period"): ("today", "week", "month"),
-    ("mqtt", "language"): tuple(CODES),
-    ("sync", "watched"): ("plex", "off", "both"),
-    ("sync", "users"): ("me", "home"),
+CHOICES: dict[tuple[str, str], tuple] = {   # (a choice setting's values: settings.toml's, filled in below, and these)
+    ("mqtt", "language"): tuple(CODES),   # (choices_from "languages": the languages the app is translated into)
 }
+# Each setting settings.toml says, by its section and key in settings.json: its id there, and its default, limits and
+# choices put where the rest of this module looks for them. settings.toml names only keys the app keeps.
+SETTING_IDS: dict[tuple[str, str], str] = {}
+for _id, _setting in CATALOG.settings.items():
+    _section, _key = CATALOG.where_saved(_id)[1]
+    if _key not in DEFAULTS.get(_section, {}):
+        raise settingslib.SettingsError(f"settings.toml: [settings.{_id}] is saved at {_section}.{_key}, which isn't a setting in DEFAULTS")
+    SETTING_IDS[(_section, _key)] = _id
+    if "default" in _setting:
+        DEFAULTS[_section][_key] = _setting["default"]
+    if "min" in _setting:
+        LIMITS[(_section, _key)] = (_setting["min"], _setting["max"])
+    if "choices" in _setting:
+        CHOICES[(_section, _key)] = tuple(c[0] for c in _setting["choices"])
+_left = [f"{sec}.{k}" for sec, values in DEFAULTS.items() if isinstance(values, dict) for k, v in values.items() if v is CATALOGUED]
+if _left:
+    raise settingslib.SettingsError(f"settings.toml says no default for {', '.join(_left)}, which DEFAULTS takes from it")
+
+
 def public_defaults() -> dict:
     """Every setting's default that's a plain value (no lists or maps), but secrets: for the
     page's ↺ "back to default" buttons."""
@@ -412,10 +403,6 @@ def _coerce(section: str, key: str, value, current):
                                                                  "token": _text(section, "token", token, 255, spaces=False), "relay": bool(v.get("relay")),
                                                                  "direct": direct}
         return out
-    if (section, key) == ("library_health", "audio_quality"):
-        if value not in ("poor", "fair", "good", "best"):
-            raise SettingsError(M("library_health.audio_quality must be poor, fair, good or best"))
-        return value
     if (section, key) == ("library_health", "subtitle_language"):
         if not isinstance(value, str) or not re.fullmatch(r"[a-z]{2,3}", value.strip().lower()):
             raise SettingsError(M("library_health.subtitle_language must be a two- or three-letter language code"))
@@ -602,6 +589,24 @@ def _keep_secrets_home(old: dict, new: dict, patch: dict) -> list[str]:
     return moved
 
 
+class _Saved:
+    """settings.json's values, as the settings library reads them: the Settings' own, as they stand. Read only: a change
+    is made through Settings.update(), which holds it to the rules."""
+
+    name = "settings.json"
+
+    def __init__(self, settings: Settings):
+        self._settings = settings
+
+    def read(self) -> dict:
+        """The values as they're kept."""
+        return self._settings._data
+
+    def write(self, parts: list[str], value) -> None:
+        """Refused: a setting is changed with Settings.update()."""
+        raise settingslib.SettingsError(f"{'.'.join(parts)}: changed with Settings.update(), never written here")
+
+
 class Settings:
     """Thread-safe settings store backed by ``<config_dir>/settings.json``."""
 
@@ -614,6 +619,11 @@ class Settings:
         # estimates, kept a little while) is worked out again, never kept past a change
         self.rev = 0
         self.moved: list[str] = []  # (the last update's: the services whose secret it cleared, moved to another host)
+        # settings.toml's settings, each read by its id from what's saved here (value_of): its "settings" file is this
+        # one's values as they stand, which only update() changes
+        self._catalog = settingslib.load(SETTINGS_FILE)
+        self._catalog.store("settings", _Saved(self))
+        self._answer()
         os.makedirs(config_dir, exist_ok=True)
         self._data = self._load()
         changed = False
@@ -670,6 +680,36 @@ class Settings:
         """A copy of every setting."""
         with self._lock:
             return copy.deepcopy(self._data)
+
+    def _answer(self) -> None:
+        """What settings.toml asks the app for, answered from these settings as they stand: a value that's none until
+        it's given (unset), the themes there are and the languages the app speaks (choices_from), and whether Plex's and
+        Syncthing's addresses are https:// (shown_when: only then is verifying their certificate offered), and whether L2ARC
+        pacing is a share of disk time (pacing_by_share: automatic pacing off)."""
+        from .i18n import LANGUAGES
+        from .themes import everything
+
+        def https(section: str):
+            return lambda member: str(self._data[section].get("url") or "").lower().startswith("https://")
+        self._catalog.answer("unset", lambda member: None)
+        self._catalog.answer("themes", lambda member: [[t["id"], t.get("name") or t["id"]] for t in everything(self._data["themes"].get("custom"))])
+        self._catalog.answer("languages", lambda member: [[code, name] for code, name in LANGUAGES])
+        self._catalog.answer("plex_https", https("plex"))
+        self._catalog.answer("syncthing_https", https("syncthing"))
+        # (automatic pacing off; the page also falls back to it while it can't read how fast ZFS fills the L2ARC)
+        self._catalog.answer("pacing_by_share", lambda member: not self._data["warmup"].get("pacing_auto"))
+
+    def page(self) -> dict:
+        """Every setting settings.toml says, as the page's drawer draws it (the library's page()): each definition with
+        its info and where it's saved, and each setting as it stands now (of a secret, only whether one is set)."""
+        with self._lock:
+            return copy.deepcopy(self._catalog.page())
+
+    def value_of(self, id_: str):
+        """A setting's value by its id in settings.toml, read by the library from what's saved (its default where
+        nothing is). settingslib.SettingsError for an id the file doesn't define."""
+        with self._lock:
+            return copy.deepcopy(self._catalog.value_of(id_))
 
     def section(self, name: str) -> dict:
         """A copy of one section's settings."""

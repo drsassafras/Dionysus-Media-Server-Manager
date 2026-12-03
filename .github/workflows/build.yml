@@ -18,7 +18,7 @@ permissions:
 jobs:
   test:
     # The Python the image runs — 3.15, its newest patch release — with every deprecation an error, so what a later Python
-    # removes shows up here first. The next Python is tried locally, not here: dev/future.py (dev/README.md).
+    # removes shows up here first. The next Python is tried locally, not here: callboard's Previews (dev/README.md).
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -40,8 +40,9 @@ jobs:
       # the browser the accessibility check draws the pages in (dev/web.js a11y: axe-core, through Playwright at
       # dev/package.json's version), with the libraries it needs
       - run: npx --prefix dev playwright install --with-deps chromium
-      # the suite (tests/run.py: its classes shared out among workers), but for the style guide, a step of its own, and the
-      # live Syncthing tests (callboard's Previews runs them against a live Syncthing: dev/future.py)
+      # the suite (callboard's own runner, as the Unit Tests block runs it: callboard tool unittests, started here by its
+      # file so every worker's Python has the warnings as errors too), but for the style guide, a step of its own, and the
+      # live Syncthing tests (callboard's Previews runs them against a live Syncthing: tests/live_syncthing.py)
       # and the optimizer's and cover art's tests, which need MKVToolNix and ffmpeg: the image job runs them inside the image,
       # with its own tools (here they'd only be skipped)
       # (its exit code callboard's: 0 passed, 1 a failure, 2 it couldn't run, 3 only notes, 4 warnings held as such; as a
@@ -49,7 +50,7 @@ jobs:
       - name: Tests
         run: |
           rc=0
-          python -W error::DeprecationWarning -W error::PendingDeprecationWarning tests/run.py --exclude StyleGuideTests --exclude LiveSyncthingTests --exclude FixtureTests --exclude OptimizerTests --exclude CoverArtTests || rc=$?
+          python -W error::DeprecationWarning -W error::PendingDeprecationWarning "$CALLBOARD_HOME/callboard/unittests.py" --exclude StyleGuideTests --exclude LiveSyncthingTests --exclude FixtureTests --exclude OptimizerTests --exclude CoverArtTests || rc=$?
           case "$rc" in 0|3|4) ;; *) exit "$rc" ;; esac
       # every look the app wears approved by the maintainer (dev/style.py, dev/style-guide.json): a failure here is a look
       # waiting for their OK (python3 dev/style.py sample, then they approve), not a broken test

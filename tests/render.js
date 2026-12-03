@@ -16,13 +16,14 @@ const state = JSON.parse(fs.readFileSync(0, "utf-8"));
 const pageName = process.argv[2] || "health";
 const web = process.env.PC_WEB || path.join(__dirname, "..", "plexcache", "web");  // (PC_WEB: the scripts as built, WebBuildTests)
 
-// one answer: the state given; every other request stays pending (nothing else is read for a first draw)
+// one answer: the state given (and settings.toml's catalog, the state's _catalog); every other request stays pending (nothing else is read for a first draw)
 const never = new Promise(() => {});
 const answer = (got) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(got) });
 function fetch(url) {
   const u = new URL(url).pathname;
   if (process.env.RENDER_DEBUG) console.error("render.js: fetch " + url);
   if (u.startsWith("/api/state")) return answer(state);
+  if (u.startsWith("/api/settings/catalog") && state._catalog) return answer(state._catalog);
   if (u.startsWith("/api/processes") && state._proc) return answer(state._proc);
   if (u.startsWith("/api/library/health") && state._health) return answer(state._health);
   if (u.startsWith("/api/optimizer/files") && state._optfiles) return answer(state._optfiles);
@@ -37,6 +38,7 @@ const p = page(body, {
     navigator: { language: "en-CA", languages: ["en-CA"], clipboard: { writeText: () => Promise.resolve() } } },
 });
 p.run(fs.readFileSync(path.join(web, "i18n.js"), "utf-8"));
+p.run(fs.readFileSync(path.join(__dirname, "..", "plexcache", "settingslib", "settings.js"), "utf-8"));   // (the settings' drawer: served from there, /static/settings.js)
 p.run(fs.readFileSync(path.join(web, "app.js"), "utf-8"));
 if (p.errors.length) { console.error("render.js: " + (p.errors[0] && p.errors[0].stack || p.errors[0])); process.exit(1); }
 // the first draw comes after PCI18N.ready and the state's promise: a few turns of the event loop

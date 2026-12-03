@@ -52,7 +52,8 @@ tempfile.tempdir = TMP
 os.environ["TMPDIR"] = TMP
 # The tests run as they would by hand, wherever they're run from: the board's way of talking to a block (its records,
 # where a block's page detail goes) taken out, so a tool a test runs prints as it would with no board, and nothing a test
-# does reaches the board's Issues or a block's line. (tests/run.py takes these and its context first, for its own.)
+# does reaches the board's Issues or a block's line. (callboard's runner, callboard tool unittests, gives the tests none
+# of them either: by hand with python -m unittest, they're taken here.)
 for _k in ("CALLBOARD_PROGRESS", "CALLBOARD_DETAIL"):
     os.environ.pop(_k, None)
 # Never the person's own standard (callboard/standard.py: ~/Code/MyStandards' standard.toml, laid over every project's
@@ -904,33 +905,31 @@ class PrefetchPlanTests(unittest.TestCase):
 
     def test_every_setting_has_a_back_to_default_button(self):
         # Every setting the pages offer has a ↺ that puts it back to its default, unless it has no
-        # meaningful default (where your servers are, secrets, which libraries, mappings, speeds,
-        # and the big feature switches). Checked in the page's code, so a new field can't miss it.
+        # meaningful default (where your servers are, secrets, which libraries, mappings, speeds).
+        # The settings are settings.toml's, each drawn by the shared drawer (setRow), which gives every
+        # row its ↺ but where the file says revert = false (and why). No page builds a setting's field
+        # by hand, so a new field can't miss it. Checked in the page's code and the file.
         import re
         js = _read(os.path.join(ROOT, "plexcache", "web", "app.js"), encoding="utf-8")
-        no_default = {"plex.url", "truenas.url", "mqtt.host", "mqtt.username", "mqtt.enabled"}
-
-        def body(name):  # a field builder's source
-            m = re.search(r"\n  function " + name + r"\(.*?\n  }\n", js, re.S)
-            self.assertIsNotNone(m, name)
-            return m.group(0)
-        for builder in ("range", "ramSlider", "select", "number", "checkbox", "textInput"):
-            self.assertIn("revertBtn(sec, key", body(builder), builder)
-        self.assertIn("NO_REVERT[sec + \".\" + key]", body("textInput"))
-        self.assertIn("data-pick-revert", body("pickRevert"))                        # choice lists: back to Default...
+        no_default = {"plex.url", "truenas.url", "syncthing.url", "mqtt.host", "mqtt.username"}
+        self.assertIsNone(re.search(r'data-(?:set|secret)="|data-check="[a-z_]+\.|el\.dataset\.(?:set|secret)\b', js),
+                          "a setting's field built by hand, not drawn by the drawer (setRow)")   # (a Library Health check's data-check is its id)
+        drawn = set(re.findall(r'\b(?:setRow|ramRow)\("([a-z0-9_]+)"', js))
+        self.assertGreater(len(drawn), 50)                                           # (the search finds them)
+        for id_, st in config.CATALOG.settings.items():
+            key = st["saved"]["key"]
+            with self.subTest(id_):
+                if key in no_default or st["kind"] == "secret":
+                    self.assertIs(st.get("revert"), False, f"{key} has no default to go back to: no ↺")
+                    self.assertTrue(st.get("revert_why"))
+                else:
+                    self.assertNotIn("revert", st, f"{key} has no ↺ back-to-default button")
+        pick = re.search(r"\n  function pickRevert\(.*?\n  }\n", js, re.S)
+        self.assertIsNotNone(pick)
+        self.assertIn("data-pick-revert", some(pick).group(0))                       # choice lists: back to Default...
         # ...beside their name, for every choice list on the pages
         for m in re.finditer(r'pickHtml\(("[a-z]+:" \+ [^,]+), ', js):
             self.assertIn("pickRevert(" + m.group(1) + ",", js, f"the choice list {m.group(1)} has no ↺")
-        builders = {n: body(n) for n in ("range", "ramSlider", "select", "number", "checkbox", "textInput")}
-        # Hand-built fields (outside the builders) carry their own ↺
-        for m in re.finditer(r'data-(?:set|check)="([a-z_]+\.[a-z_]+)"', js):
-            key = m.group(1)
-            if key in no_default or any(m.group(0) in b for b in builders.values()):
-                continue
-            line = js[js.rfind("\n", 0, m.start()) + 1: js.find("\n", m.end())]
-            nxt = "\n".join(js[m.end():].split("\n")[:5])                           # (the field, as built over a few lines)
-            sec, k = key.split(".")
-            self.assertTrue(f'revertBtn("{sec}", "{k}"' in line + nxt, f"{key} has no ↺ back-to-default button")
         # Controls with their own save handler (a library's optimizer choices, the kinds converted, a
         # library's warm-up seconds, the second server's pairs…) carry their own ↺ too: every handler
         # keyed on el.dataset.<name> has a data-<name>-revert button. Not: a what-if slider (est), where
@@ -940,12 +939,12 @@ class PrefetchPlanTests(unittest.TestCase):
         self.assertIn('data-act="tool-switch-revert"', js)                                  # (the tools' per-library options: their ↺, toolOptions)
         for name in sorted(handled - {"est", "map", "speed"}):
             self.assertIn(f"data-{name}-revert", js, f"the {name} controls have no ↺ back-to-default button")
-        # ...and everything the builders are called with has a default the page is sent
+        # ...and every setting drawn that has a ↺ has a default the page is sent (what saveSetting puts back)
         defaults = config.public_defaults()
-        calls = re.findall(r'\b(?:range|ramSlider|select|number|checkbox|textInput)\("([a-z]+)", "([a-z_]+)"', js)
-        self.assertGreater(len(calls), 20)                                            # (the search finds them)
-        for sec, k in calls:
-            if f"{sec}.{k}" in no_default:
+        for id_ in sorted(drawn):
+            st = config.CATALOG.settings[id_]
+            sec, k = st["saved"]["key"].split(".")
+            if st.get("revert") is False:
                 continue
             self.assertIn(k, defaults.get(sec, {}), f"{sec}.{k} has no default for its ↺ button")
         self.assertNotIn("password", str(defaults))                                    # (secrets never are)
@@ -3811,8 +3810,8 @@ class ThemeTests(unittest.TestCase):
         html = PageStructureTests._render(cast(PageStructureTests, self), st, "system")["html"]
         card = html[html.index('id="themes"'):]
         card = card[:card.index("</section>")]
-        self.assertIn('data-set="themes.theme"', card)
-        self.assertEqual(re.findall(r'data-set="themes.mode">(.*?)</select>', card)[0].count("<option"), 3)
+        self.assertIn('data-set-field="themes_theme"', card)                  # (settings.toml's rows, drawn by the drawer)
+        self.assertEqual(re.findall(r'data-set-field="themes_mode">(.*?)</select>', card)[0].count("<option"), 3)
         self.assertIn('data-own="theme"', card)
         self.assertIn('data-own="mode"', card)
         for tid in ("classic", "dionysus", "mine"):
@@ -4670,172 +4669,8 @@ class AppEdgeTests(unittest.TestCase):
 
 
 class TestRunnerTests(unittest.TestCase):
-    def test_a_stop_ends_the_run_at_once_and_the_unfinished_test_is_not_a_failure(self):
-        """callboard's Enter sends tests/run.py a SIGTERM. The run ends then, mid-test, even when an earlier
-        test left a SIGTERM handler of its own behind; the test it was in isn't reported as failed."""
-        import signal
-        import subprocess
-        import textwrap
-        folder = tempfile.mkdtemp(dir=TMP)
-        with open(os.path.join(folder, "stop_probe_tests.py"), "w", encoding="utf-8") as fh:
-            fh.write(textwrap.dedent("""
-                import signal, sys, time, unittest
-                class Probe(unittest.TestCase):
-                    def test_1_leaves_a_handler(self):
-                        signal.signal(signal.SIGTERM, lambda *a: None)    # as the app's main() would
-                    def test_2_is_running_when_the_stop_comes(self):
-                        print("running", flush=True)
-                        time.sleep(60)
-                        self.fail("not stopped")
-                    def test_3_never_runs(self):
-                        pass
-            """))
-        runner = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run.py")
-        # (its output to a file, not a pipe: with the suite shared out, another test's process in the same worker can
-        # hold a pipe's end open, and the end of the output wouldn't be seen)
-        log = os.path.join(folder, "out.txt")
-        with open(log, "w", encoding="utf-8") as fh:
-            proc = subprocess.Popen([sys.executable, runner, "-j", "1", "stop_probe_tests"], stdout=fh, stderr=subprocess.STDOUT,
-                                    env=dict(os.environ, PYTHONPATH=folder))
-        try:
-            self.assertTrue(wait_for(lambda: "running" in _read(log, encoding="utf-8"), timeout=30), _read(log, encoding="utf-8"))
-            self.assertEqual(_read(log, encoding="utf-8").splitlines(), ["    1 passed · 0 failed · 0 warnings · 3 total", "running"])
-            proc.send_signal(signal.SIGTERM)
-            proc.wait(timeout=30)
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
-        out = _read(log, encoding="utf-8")
-        self.assertEqual(proc.returncode, 130)
-        self.assertIn("Stopped · 1 passed · 0 failed · 0 warnings · 3 total · 2 not run", out)
-        self.assertNotRegex(out, r"[1-9]\d* failed|FAIL|ERROR")   # (the test it was in: not a failure)
-
-    def test_classes_are_shared_out_among_workers(self):
-        """tests/run.py -j N shares the tests out among N worker processes: a class with setUpClass stays in one worker, in order;
-        a failure is listed in full at the end as unittest would; a worker that dies mid-class makes its unfinished tests
-        errors and the run goes on; the warnings options (-W) are the workers' too. Every test is counted once."""
-        import subprocess
-        import textwrap
-        folder = tempfile.mkdtemp(dir=TMP)
-        with open(os.path.join(folder, "share_probe_tests.py"), "w", encoding="utf-8") as fh:
-            fh.write(textwrap.dedent("""
-                import os, sys, unittest
-                class Kept(unittest.TestCase):
-                    @classmethod
-                    def setUpClass(cls):
-                        cls.pid = os.getpid()
-                    def test_1_here(self):
-                        self.assertEqual(os.getpid(), self.pid)
-                    def test_2_same_worker(self):
-                        self.assertEqual(os.getpid(), self.pid)
-                        if os.environ.get("PROBE_PARENT") != "x":  # (shared out: a worker, with the run's -W)
-                            self.assertIn("error::DeprecationWarning", sys.warnoptions)
-                            self.assertNotEqual(os.environ.get("PROBE_PARENT"), str(os.getpid()))
-                class Fails(unittest.TestCase):
-                    def test_wrong(self):
-                        \"\"\"Wrong on purpose.\"\"\"
-                        self.assertEqual(1, 2)
-                    def test_skipped(self):
-                        self.skipTest("on purpose")
-                class Dies(unittest.TestCase):
-                    def test_a_fine(self):
-                        import warnings
-                        warnings.warn("said on purpose")   # (printed by its worker: counted in the run's warnings)
-                    def test_b_ends_the_process(self):
-                        os._exit(3)
-            """))
-        runner = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run.py")
-        got = subprocess.run([sys.executable, "-W", "error::DeprecationWarning", runner, "-j", "3", "share_probe_tests"], capture_output=True,
-                             text=True, timeout=60, env=dict(os.environ, PYTHONPATH=folder, XDG_CACHE_HOME=folder, PROBE_PARENT=str(os.getpid())))
-        self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
-        self.assertIn("FAIL: test_wrong (share_probe_tests.Fails.test_wrong)\nWrong on purpose.", got.stdout)
-        self.assertIn("ERROR: share_probe_tests.Dies", got.stdout)
-        self.assertIn("share_probe_tests.Dies.test_b_ends_the_process", got.stdout)
-        self.assertNotIn("Kept", got.stdout)
-        self.assertIn("said on purpose", got.stderr)
-        self.assertEqual(got.stdout.count("1 skipped · 3 passed · 2 failed · 1 warning · 6 total"), 2, got.stdout)   # (its line at 100%, then its result line)
-        # the next run takes the slowest class first: how long each took is kept
-        with open(os.path.join(folder, "plex-cache", "test-times.json"), encoding="utf-8") as fh:
-            self.assertLessEqual({"share_probe_tests.Kept", "share_probe_tests.Fails.test_wrong"}, set(json.load(fh)))
-        # -j 1: in this process, as before
-        got = subprocess.run([sys.executable, runner, "-j", "1", "share_probe_tests.Kept"], capture_output=True, text=True, timeout=60,
-                             env=dict(os.environ, PYTHONPATH=folder, XDG_CACHE_HOME=folder, PROBE_PARENT="x"))
-        self.assertIn("2 passed · 0 failed · 0 warnings · 2 total", got.stdout, got.stdout + got.stderr)
-        self.assertNotIn("workers", got.stdout)
-
-    def test_run_py_sends_its_bar_to_the_board_and_can_leave_a_class_out(self):
-        """tests/run.py on the board (CALLBOARD_PROGRESS=feed): its bar as records (bar "tests"), its summary as text;
-        --exclude <Class> leaves that class out (callboard runs WebCheckTests' checks in a section of its own: DHTML), in this process or
-        shared out among workers."""
-        import subprocess
-        import textwrap
-
-        from callboard.progress import record
-        folder = tempfile.mkdtemp(dir=TMP)
-        with open(os.path.join(folder, "feed_probe_tests.py"), "w", encoding="utf-8") as fh:
-            fh.write(textwrap.dedent("""
-                import unittest
-                class Kept(unittest.TestCase):
-                    def test_1(self):
-                        pass
-                    def test_2(self):
-                        pass
-                class Left(unittest.TestCase):
-                    def test_never(self):
-                        self.fail("excluded")
-            """))
-        runner = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run.py")
-        for jobs in ("1", "2"):
-            got = subprocess.run([sys.executable, runner, "-j", jobs, "--exclude", "Left", "feed_probe_tests"], capture_output=True, text=True, timeout=60,
-                                 env=dict(os.environ, PYTHONPATH=folder, XDG_CACHE_HOME=folder, CALLBOARD_PROGRESS="feed"))
-            self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
-            recs = [r for r in map(record, got.stdout.split("\n")) if r is not None and "bar" in r]   # (its bar's records: not its lights)
-            self.assertEqual(sorted({(r["bar"], r["done"], r["total"]) for r in recs if r["done"] and not r["ticking"]}), [("tests", 1, 2), ("tests", 2, 2)], jobs)
-            self.assertTrue({"Kept.test_1", "Kept.test_2"} & {r["label"] for r in recs if r["ticking"]}, jobs)   # (the test under way named)
-            self.assertNotIn("2 tests passed", got.stdout)   # (the bar's count, 2/2: not said again under it)
-            self.assertIn(f"\n    Python {__import__('platform').python_version()}", got.stdout)   # (its result line: what it ran on)
-            self.assertTrue(all(r.get("workers") in (1, 2) for r in recs), jobs)   # (its workers, beside the bar: never none)
-            self.assertNotIn("\r", got.stdout)  # (nothing drawn: the board draws it)
-
-    def test_the_future_run_names_only_what_is_ahead_of_the_apps_pins(self):
-        """tests/run.py's line on the board, in dev/future.py's image (PLEXCACHE_PINS: the app image's pins): only what's
-        ahead of them — the next Python, a Node nightly, an ffmpeg snapshot — not one the app ships too (MKVToolNix at its
-        pin), and one with no pin only when it's a pre-release. On a run of its own (Current Tests) everything it ran on."""
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("run_tool", os.path.join(ROOT, "tests", "run.py"))
-        assert spec and spec.loader
-        run = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(run)
-        pins = {"Python": "3.15", "Node": "26", "MKVToolNix": "103.0", "ffmpeg": "9.0.2"}
-        got = {name: run.ahead(v, pins.get(name), True) for name, v in (("Python", "3.16.0a1"), ("Node", "28.0.0-nightly202611022758c59105"),
-               ("MKVToolNix", "103.0"), ("ffmpeg", "N-121234-g1a2b3c4d"), ("OpenSSL", "4.1.0"))}
-        self.assertEqual(got, {"Python": True, "Node": True, "MKVToolNix": False, "ffmpeg": True, "OpenSSL": False})
-        self.assertFalse(run.ahead("3.15.2", "3.15", True))       # (the pin's line: the app's Python)
-        self.assertTrue(run.ahead("104.0", "103.0", True))        # (a newer release than the pin)
-        self.assertTrue(run.ahead("4.2.0-beta1", None, True))     # (no pin: a pre-release only)
-        self.assertTrue(run.ahead("103.0", "103.0", False))       # (no pins at all, Current Tests: everything)
-
-    def test_a_failure_is_told_as_it_comes_and_named_in_the_issues(self):
-        """On callboard's board tests/run.py says each failure as it comes (a "tell" record, put above the board) and names
-        it in the board's Issues (an "issue" record: the test, and the command that runs it alone) — not the run's result
-        line — and doesn't print it again at its end."""
-        import subprocess
-        d = tempfile.mkdtemp(dir=TMP)
-        with open(os.path.join(d, "tmod.py"), "w", encoding="utf-8") as fh:
-            fh.write("import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertEqual(1, 2)\n"
-                     "    def test_b(self):\n        pass\n")
-        env = dict(os.environ, PYTHONPATH=d, CALLBOARD_PROGRESS="feed")
-        got = subprocess.run([sys.executable, os.path.join(ROOT, "tests", "run.py"), "tmod", "-j2"], env=env, capture_output=True,
-                             text=True, timeout=120)
-        recs = [json.loads(x[1:]) for x in got.stdout.split("\n") if x.startswith("\036")]
-        (told,) = [r["tell"] for r in recs if "tell" in r]
-        self.assertIn("AssertionError: 1 != 2", told)
-        self.assertEqual([r["issue"] for r in recs if "issue" in r], [{"level": "error", "text": "FAIL: tmod.T.test_a", "fix": ""}])
-        self.assertEqual(got.stdout.count("AssertionError: 1 != 2"), 1)      # (said once: not again at the end)
-
     def test_a_failure_goes_above_the_board_as_it_comes(self):
-        """tests/run.py on the board says each failure as it comes (a "tell" record): the board puts it above itself at its
+        """A run of tests on the board says each failure as it comes (a "tell" record): the board puts it above itself at its
         next frame, once, on a terminal and without one (callboard's board says everything found at once), and the
         failed section doesn't print it again at its end."""
         from callboard import board
@@ -4907,6 +4742,7 @@ class TestRunnerTests(unittest.TestCase):
         assert spec and spec.loader
         s = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(s)
+        self.enterContext(mock.patch.object(s.human, "refusal", lambda *a, **k: None))   # (the maintainer at their own terminal: callboard/human.py let it through)
         with tempfile.TemporaryDirectory() as tmp:
             with open(os.path.join(tmp, "index.html"), "w", encoding="utf-8") as f:
                 f.write("<script>var R=window.REVIEW;</script>")
@@ -4914,7 +4750,7 @@ class TestRunnerTests(unittest.TestCase):
                 json.dump({"items": []}, f)
             for goodbye in (True, False):
                 urls, got, log = [], [], os.path.join(tmp, "review.log")
-                t = threading.Thread(target=lambda got=got, log=log, urls=urls: got.append(s.review(tmp, terminal=True, open_browser=False, log=log, gone=(0.3, 1.0),
+                t = threading.Thread(target=lambda got=got, log=log, urls=urls: got.append(s.review(tmp, open_browser=False, log=log, gone=(0.3, 1.0),
                                                                          ready=lambda server, url, token: urls.append(url))))
                 t.start()
                 for _ in range(100):
@@ -5298,12 +5134,8 @@ class DevToolsUITests(unittest.TestCase):
 
     def test_the_tools_write_their_detail_for_their_pages(self):
         """dev/progress.py's detail: a tool's own account of what it found, as JSON in the file the board names
-        (CALLBOARD_DETAIL), nothing without one. dev/checks.py's run writes each tool's findings; tests/run.py the counts,
-        the failures as unittest printed them, what it ran on and the slowest classes — in a run shared out among workers
-        and in one in its own process alike."""
-        import subprocess
-        import textwrap
-
+        (CALLBOARD_DETAIL), nothing without one. dev/checks.py's run writes each tool's findings (a run of tests its
+        counts, failures and slowest classes: callboard's own tests hold its runner to that)."""
         from callboard import checks, progress
         folder = tempfile.mkdtemp(dir=TMP)
         with mock.patch.dict(os.environ, {"CALLBOARD_DETAIL": ""}):
@@ -5325,45 +5157,18 @@ class DevToolsUITests(unittest.TestCase):
                                            "findings": [{"tool": "Ruff", "path": "a.py", "line": 3, "col": 1, "severity": "warning", "message": "unused", "code": "F401", "fixable": True,
                                                          "level": "warn", "where": "a.py"}]})   # (each finding's level: what the rules hold it as — a warning, with no callboard.toml)
         self.assertEqual((got["tools"][1]["ran"], got["tools"][1]["why"], got["tools"][1]["findings"]), (False, "pyright didn't start", []))
-        with open(os.path.join(folder, "detail_probe_tests.py"), "w", encoding="utf-8") as fh:
-            fh.write(textwrap.dedent("""
-                import unittest
-                class Kept(unittest.TestCase):
-                    def test_1(self):
-                        pass
-                    def test_2(self):
-                        self.fail("on purpose")
-            """))
-        runner = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run.py")
-        for jobs in ("1", "2"):
-            os.unlink(path)
-            got = subprocess.run([sys.executable, runner, "-j", jobs, "detail_probe_tests"], capture_output=True, text=True, timeout=60,
-                                 env=dict(os.environ, PYTHONPATH=folder, XDG_CACHE_HOME=folder, CALLBOARD_PROGRESS="feed", CALLBOARD_DETAIL=path))
-            self.assertEqual(got.returncode, 1, got.stdout + got.stderr)
-            with open(path, encoding="utf-8") as fh:
-                d = json.load(fh)
-            self.assertEqual((d["kind"], d["passed"], d["failed"], d["total"], d["not_run"], d["workers"], d["stopped"]), ("tests", 1, 1, 2, 0, int(jobs), False), jobs)
-            self.assertEqual((d["failures"][0]["kind"], d["failures"][0]["test"]), ("FAIL", "detail_probe_tests.Kept.test_2"), jobs)
-            self.assertIn("AssertionError: on purpose", d["failures"][0]["text"])
-            self.assertIn(f"Python {__import__('platform').python_version()}", d["ran_on"])
-            self.assertIsInstance(d["took"], float)
-            if jobs == "2":
-                self.assertEqual(sorted(k for k, _ in d["times"]), ["detail_probe_tests.Kept.test_1", "detail_probe_tests.Kept.test_2"])
 
-    def test_the_coverage_and_future_pages_have_their_detail(self):
+    def test_the_coverage_page_has_its_detail(self):
         """dev/coverage.py's page: each file's lines, what ran, its fresh lines and functions, the rules' thresholds and the
-        totals, with the rules' findings (dev/checks.py's detail, ``more``); dev/future.py's: the channels' choices, the
-        build, and from each container the suite's own account (tests/run.py's detail, written to a folder mounted in)."""
-        from dev import future
-
+        totals, with the rules' findings (dev/checks.py's detail, ``more``)."""
         from callboard import checks, coverage
         folder = tempfile.mkdtemp(dir=TMP)
         path = os.path.join(folder, "detail.json")
         a = coverage.File("plexcache/a.py", {1, 2, 3, 4}, {1, 2, 3}, fresh={4}, units=[coverage.Unit("function", "f", 4, {4})])
         b = coverage.File("plexcache/b.py", {1, 2}, {1, 2}, fresh=set(), units=[])
         shown = {"fresh_days": 14, "settled": 98, "fresh": "warn", "gate": "dev"}   # (the rules as the tool read them from callboard.toml)
-        got = coverage.page([b, a], "no git history here", shown, "python3 tests/run.py --coverage")
-        self.assertEqual((got["kind"], got["note"], got["rules"], got["tests"]), ("coverage", "no git history here", shown, "python3 tests/run.py --coverage"))
+        got = coverage.page([b, a], "no git history here", shown, "callboard tool unittests --coverage")
+        self.assertEqual((got["kind"], got["note"], got["rules"], got["tests"]), ("coverage", "no git history here", shown, "callboard tool unittests --coverage"))
         self.assertEqual(got["totals"], {"lines": 6, "ran": 5, "pct": 83.3, "settled": 5, "settled_ran": 5, "settled_pct": 100.0, "fresh": 1, "fresh_units": 1, "fresh_reached": 0})
         self.assertEqual([f["path"] for f in got["files"]], ["plexcache/a.py", "plexcache/b.py"])
         self.assertEqual(got["files"][0], {"path": "plexcache/a.py", "lines": 4, "ran": 3, "pct": 75.0, "fresh": 1, "fresh_ran": 0, "missing": "4",
@@ -5374,45 +5179,6 @@ class DevToolsUITests(unittest.TestCase):
         with open(path, encoding="utf-8") as fh:
             written = json.load(fh)
         self.assertEqual((written["kind"], written["totals"]["pct"], written["tools"][0]["tool"], len(written["tools"][0]["findings"])), ("coverage", 83.3, "Fresh code", 1))
-        # the future run: the suite's own detail from inside each container, with the choices and the build around it
-        runs = []
-
-        class Proc:
-            def __init__(self, cmd, **kw):
-                image = cmd[cmd.index("--entrypoint") + 2]
-                runs.append(cmd)
-                where = cmd[cmd.index("CALLBOARD_DETAIL=/detail/plain.json" if image.startswith("python:") else "CALLBOARD_DETAIL=/detail/image.json") - 2]
-                host = where.split(":")[0]   # (the folder mounted at /detail: the container's tests/run.py writes there)
-                name = "plain" if image.startswith("python:") else "image"
-                with open(os.path.join(host, f"{name}.json"), "w", encoding="utf-8") as fh:
-                    json.dump({"kind": "tests", "passed": 5 if name == "plain" else 1, "failed": 0 if name == "plain" else 1, "failures": []}, fh)
-                self.stdout = [f"ran on {image}\n"]
-                self.returncode = 0 if name == "plain" else 1
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-        picks = [future.Pick("Python", "3.16.0a1", "alpha", "newest", "python:3.16.0a1-slim-trixie")]
-        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed", "CALLBOARD_DETAIL": path}), mock.patch.object(sys, "stdout", io.StringIO()), \
-                mock.patch.object(future, "TESTS", [6]), mock.patch.object(future, "build_image", return_value=True), \
-                mock.patch.object(future, "docker_cpus", return_value=2), mock.patch.object(future, "fetch_node", return_value=None), \
-                mock.patch.object(future, "install_web", return_value=[]), mock.patch.object(future, "test_classes", return_value=["AppTests", "OptimizerTests"]), \
-                mock.patch.object(future.subprocess, "Popen", Proc), mock.patch.object(future.subprocess, "run", return_value=mock.Mock(returncode=0)):
-            rc = future.parallel_route("3.16.0a1-slim-trixie", [], picks, None, [])
-        self.assertEqual(rc, 1)
-        self.assertEqual(len(runs), 2)
-        with open(path, encoding="utf-8") as fh:
-            d = json.load(fh)
-        self.assertEqual((d["kind"], d["python"], d["build"]["ok"], d["picks"][0]["name"], d["picks"][0]["channel"]), ("future", "3.16.0a1-slim-trixie", True, "Python", "alpha"))
-        self.assertEqual((d["parts"]["plain"]["passed"], d["parts"]["image"]["failed"]), (5, 1))
-        self.assertEqual(d["results"], {"plain": {"rc": 0, "last": "ran on python:3.16.0a1-slim-trixie"}, "image": {"rc": 1, "last": f"ran on {future.IMAGE}"}})
-        mounted = runs[0][runs[0].index("CALLBOARD_DETAIL=/detail/plain.json") - 2].split(":")[0]
-        self.assertFalse(os.path.exists(mounted))   # (the folder mounted in: gone once the page is written)
-        with mock.patch.dict(os.environ, {"CALLBOARD_DETAIL": ""}):   # (no board: no folder, nothing mounted)
-            page = future.Detail()
-        self.assertEqual((page.folder, page.mount("plain")), ("", []))
 
     def record(self, runs: str, name: str, plan: dict, state: dict | None, detail: dict | None = None) -> str:
         folder = os.path.join(runs, name)
@@ -6747,12 +6513,17 @@ const shows = () => ({ open: p.text(main()).includes("Pairing is open"), unprove
 
     def test_info_buttons_line_up(self):
         """Every ⓘ in a row of checks is the row's first thing, and no style indents such a row: a
-        sub-option indents its box and name (the label), so the ⓘ of every row sit in one column."""
+        sub-option indents its box and name (the label), so the ⓘ of every row sit in one column. A setting's row
+        (settings.toml's, drawn by the shared drawer) is made with its ⓘ first; a switch's, a row of checks, keeps it
+        there, in the first column of its grid (a field's sits after its name, as a field's always has)."""
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         js = _read(os.path.join(root, "plexcache", "web", "app.js"), encoding="utf-8")
         css = _read(os.path.join(root, "plexcache", "web", "app.css"), encoding="utf-8")
+        drawer = _read(os.path.join(root, "plexcache", "settingslib", "settings.js"), encoding="utf-8")
+        self.assertRegex(drawer, r'row = el\("div", \{class: C\.row[^}]*\},\s*info,')
+        self.assertIn(".set-row:has(>.set-fields>.set-onoff:first-child)>.info{grid-column:1;", css)
         rows = list(re.finditer(r"<div class=\"(chk|convtype)(?: [^\"]*)?\"[^>]*>", js))
-        self.assertGreater(len(rows), 5)
+        self.assertGreater(len(rows), 2)
         for m in rows:
             seg = js[m.end():m.end() + 400]
             label, inf = seg.find("<label"), re.search(r"\b(info|infoOrGap)\(", seg)
@@ -6766,6 +6537,8 @@ const shows = () => ({ open: p.text(main()).includes("Pairing is open"), unprove
 
     # Every page as the browser draws it from one /api/state answer (tests/render.js, node with a stand-in DOM).
     # web: the folder app.js and i18n.js are read from (the built copies: WebBuildTests); plexcache/web when not given.
+    # The settings' rows are drawn from settings.toml's catalog (GET /api/settings/catalog): the server's, for the
+    # settings in the state (_catalog), unless the state brings its own.
     def _render(self, state, page, web=None):
         import subprocess
         node = shutil.which("node")
@@ -6773,9 +6546,24 @@ const shows = () => ({ open: p.text(main()).includes("Pairing is open"), unprove
             self.skipTest("node isn't installed")
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         env = dict(os.environ, PC_WEB=web) if web else None
-        got = subprocess.run([node, os.path.join(root, "tests", "render.js"), page], input=json.dumps(jsonable(state)), capture_output=True, text=True, timeout=60, env=env)
+        state = jsonable(state)
+        if "_catalog" not in state:
+            state = dict(state, _catalog=PageStructureTests._catalog(state.get("settings")))
+        got = subprocess.run([node, os.path.join(root, "tests", "render.js"), page], input=json.dumps(state), capture_output=True, text=True, timeout=60, env=env)
         self.assertEqual(got.returncode, 0, got.stderr)
         return json.loads(got.stdout)
+
+    # settings.toml's catalog as the server gives the page for these settings (Settings.page(): each answer the file asks
+    # for, the themes there are and whether an address is https, is theirs). A secret there is only masked, so only
+    # whether one is set is said, as the server says it.
+    @staticmethod
+    def _catalog(settings):
+        with tempfile.TemporaryDirectory(dir=_TMP_BASE) as d:
+            st = config.Settings(d)
+            for sec, values in (settings or {}).items():
+                if isinstance(values, dict) and isinstance(st._data.get(sec), dict):
+                    st._data[sec].update({k: v for k, v in values.items() if k in st._data[sec]})
+            return jsonable(st.page())
 
     # The check pages (CHECK_PAGES in app.js), every one: [(category, page, title)] — the tests of the check pages hold each
     # of them, a new check tool's included
@@ -14521,10 +14309,11 @@ class MQTTTests(unittest.TestCase):
         from plexcache import homeassistant as ha
         js = _read(os.path.join(ROOT, "plexcache", "web", "app.js"), encoding="utf-8")
 
-        def offered(sec, key):  # the page has a field (or switch) for it
-            return (re.search(r'\b(?:range|ramSlider|select|number|checkbox|textInput)\("%s", "%s"' % (sec, key), js) is not None
-                    or f'data-set="{sec}.{key}"' in js or f'data-check="{sec}.{key}"' in js
-                    or (key == "enabled" and f'toggle("{sec}"' in js))
+        def offered(sec, key):  # the page draws its row (settings.toml's, by its id; a sub-setting in its parent's), or its switch
+            id_ = config.SETTING_IDS.get((sec, key))
+            ids = [id_, config.CATALOG.settings[id_].get("under")] if id_ else []
+            return (any(i and re.search(r'\b(?:setRow|ramRow)\("%s"' % i, js) for i in ids)
+                    or (key == "enabled" and f'toggle("{sec}"' in js and f'{sec}: "{id_}"' in js))
         state = {"libraries": {"2": {"name": "TV Shows", "kind": "tv"}}}
         controls = [(c, oid) for c, oid, _ in ha.entities(state, allow_control=True) if c in ("switch", "number", "select")]
         self.assertGreater(len(controls), 5)
@@ -15251,10 +15040,10 @@ class SyncthingTests(unittest.TestCase):
         html = got["html"][got["html"].index('id="syncthing"'):]
         html = html[:html.index("</section>")]
         self.assertIn('<svg class="brandmark"', html)
-        for t in ("Syncthing’s address set by hand", "Syncthing answers", "Syncthing API key accepted", "API compatibility: all 12 calls known", "Watching: nobody is playing", "Hold Syncthing back while people watch", 'data-set="syncthing.throttle_kbps"', "1 mirrored library without a Syncthing folder", "Connected to Cottage NAS", "Test Again", "How to find the API key"):
+        for t in ("Syncthing’s address set by hand", "Syncthing answers", "Syncthing API key accepted", "API compatibility: all 12 calls known", "Watching: nobody is playing", "Hold Syncthing back while people watch", 'data-set-field="syncthing_throttle_kbps"', "1 mirrored library without a Syncthing folder", "Connected to Cottage NAS", "Test Again", "How to find the API key"):
             self.assertIn(t, html)
-        self.assertIn('data-set="syncthing.url"', html)
-        self.assertIn('data-secret="syncthing.api_key"', html)
+        self.assertIn('data-set-field="syncthing_url"', html)
+        self.assertIn('data-set-field="syncthing_api_key"', html)
         self.assertIn('data-act="syncthing-test"', html)
         mark = re.search(r'<div class="fpmark own"><div class="fpstack"><svg class="identicon"[^>]*><g fill="currentColor">(.*?)</g></svg><span class="fpcode" title="[^"]+">AAAAAAA</span><span class="fpname">Starlit NAS</span>', html)
         self.assertIsNotNone(mark)
@@ -16117,15 +15906,28 @@ class IntegrationStandardTests(unittest.TestCase):
         self.assertEqual(sorted(missing), ["changing a device’s settings".replace("’", "'"), "changing a folder's settings"])
 
 class LiveSyncthingTests(unittest.TestCase):
-    """The client against a real Syncthing, when one is given (SYNCTHING_LIVE_URL and SYNCTHING_LIVE_KEY: dev/future.py
-    --syncthing downloads the newest pre-release ahead of its release, else that release, and starts it): every call of
-    CALLS answers, a folder added for the run is read, changed and scanned as the app does it. The suite stays offline: its runs leave this class out (callboard.toml, the
-    GitHub build), and callboard's Previews (dev/future.py) runs it after the suite, against that same Syncthing."""
+    """The client against a real Syncthing: one given (SYNCTHING_LIVE_URL and SYNCTHING_LIVE_KEY), or, told to
+    (SYNCTHING_LIVE=prerelease), Syncthing's newest pre-release ahead of its release, else that release, downloaded and
+    started for the class (tests/live_syncthing.py): every call of CALLS answers, a folder added for the run is read,
+    changed and scanned as the app does it. The suite stays offline: its runs leave this class out (callboard.toml, the
+    GitHub build), and callboard's Previews run it after the suite, on this machine ([future] host_tests), against the
+    Syncthing that's coming."""
+    url = key = None
+    sync_port = 0
+
+    @classmethod
+    def setUpClass(cls):
+        cls.url, cls.key = os.environ.get("SYNCTHING_LIVE_URL"), os.environ.get("SYNCTHING_LIVE_KEY")
+        cls.sync_port = int(os.environ.get("SYNCTHING_LIVE_SYNC_PORT") or 0)
+        if not (cls.url and cls.key) and os.environ.get("SYNCTHING_LIVE") == "prerelease":
+            import live_syncthing  # (tests/live_syncthing.py: downloaded and started; a skip where it can't be had)
+            live = live_syncthing.start()
+            cls.addClassCleanup(live.stop)
+            cls.url, cls.key, cls.sync_port = live.url, live.key, live.sync_port
 
     def setUp(self):
-        self.url, self.key = os.environ.get("SYNCTHING_LIVE_URL"), os.environ.get("SYNCTHING_LIVE_KEY")
         if not self.url or not self.key:
-            self.skipTest("no live Syncthing (SYNCTHING_LIVE_URL, SYNCTHING_LIVE_KEY)")
+            self.skipTest("no live Syncthing (SYNCTHING_LIVE_URL and SYNCTHING_LIVE_KEY, or SYNCTHING_LIVE=prerelease)")
 
     def test_every_call_answers(self):
         from plexcache.syncthing import CALLS, SyncthingClient, cert_device_id, covering
@@ -16157,7 +15959,7 @@ class LiveSyncthingTests(unittest.TestCase):
         c.patch_device(my, {})
         # the sync port's certificate names the same device the API does
         host = urllib.parse.urlsplit(self.url).hostname or "127.0.0.1"
-        port = int(os.environ.get("SYNCTHING_LIVE_SYNC_PORT") or 0)
+        port = self.sync_port
         if port:
             self.assertEqual(cert_device_id(str(host), port), my)
         self.assertEqual(len(CALLS), 12)
@@ -16222,7 +16024,6 @@ class TranslationTests(unittest.TestCase):
         "<strong>L2ARC</strong> — the media pool has an SSD cache": "caching mode",
         "<strong>RAM only</strong> — no L2ARC was found": "caching mode",
         "Needs an L2ARC. Using “{value}” (the RAM default)": "caching mode",
-        "Settings then always use their RAM-only defaults": "caching mode",
         "How much cache it takes to keep every library’s lead-ins": "caching mode",
         "What’s needed soon is read straight away, into RAM": "caching mode",
         "Some choices only work with an SSD cache (L2ARC)": "caching mode",
@@ -16511,199 +16312,74 @@ def _dependencies():
 
 
 class FutureTests(unittest.TestCase):
-    """The future run's channels (dev/future.py): each dependency's newest pre-release when it's ahead of the stable release,
-    else that release — chosen from what upstream lists, with no network here."""
+    """What callboard's Previews are told of this project (callboard.toml's [future]: its image built on the next Python
+    and each tool's newest pre-release, the suite run inside it — callboard/previewsimage.py, which has the tests of how),
+    and the live Syncthing its last tests are run against (tests/live_syncthing.py)."""
 
     def test_the_tools_are_built_on_the_pythons_debian_without_python(self):
         """jpegtran and ffmpeg are built on plain Debian (DEBIAN_TAG), so a new Python doesn't build ffmpeg again; that
-        Debian is PYTHON_TAG's, in the Dockerfile and in dev/future.py's build on another Python."""
-        from dev import future
+        Debian is PYTHON_TAG's, in the Dockerfile and in the Previews' build on another Python (which gives both)."""
+        from callboard import previewsimage
         df = _read(os.path.join(ROOT, "Dockerfile"), encoding="utf-8")
         self.assertIn("FROM debian:${DEBIAN_TAG} AS jpegtran", df)
         self.assertIn("FROM debian:${DEBIAN_TAG} AS ffmpeg", df)
-        self.assertEqual(some(re.search(r"^ARG DEBIAN_TAG=([^@\s]+)", df, re.M)).group(1), f"{future.debian_of_tag()}-slim")
-        ran = []
-        with mock.patch.object(future, "has_buildkit", return_value=True), mock.patch.object(future, "LOG", os.path.join(TMP, "future-build.log")), \
-                mock.patch.object(future.subprocess, "run", side_effect=lambda cmd, **kw: ran.append(cmd) or mock.Mock(returncode=0)):
-            future.build_image("3.16.0a1-slim-trixie", [], verbose=True)
-        self.assertIn("DEBIAN_TAG=trixie-slim", ran[0])
+        tag = some(re.search(r"^ARG PYTHON_TAG=([^@\s]+)", df, re.M)).group(1)
+        self.assertIn(tag.rsplit("-", 1)[1], previewsimage.DEBIAN)
+        self.assertEqual(some(re.search(r"^ARG DEBIAN_TAG=([^@\s]+)", df, re.M)).group(1), f"{tag.rsplit('-', 1)[1]}-slim")
         # their compiles through ccache, its cache BuildKit's (never in the image): the same code again compiles nothing
         for stage, compiler in (("jpegtran", "-DCMAKE_C_COMPILER_LAUNCHER=ccache"), ("ffmpeg", '--cc="ccache gcc"')):
             part = df[df.index(f"AS {stage}"):]
             part = part[:part.index("\nFROM ")]
             self.assertIn(f"--mount=type=cache,id={stage}-ccache,target=/root/.ccache", part)
             self.assertIn(compiler, part)
-        # Docker's cores: half the machine's asked for when it has fewer (how, said), nothing when it has them
-        self.assertIn("colima start --cpu 8", future.cores_hint(2, 16))
-        self.assertEqual((future.cores_hint(8, 16), future.cores_hint(0, 16), future.cores_hint(2, 0)), ("", "", ""))
 
-    def test_a_docker_engine_that_isnt_running_is_started(self):
-        """Docker's engine not answering (docker info): Docker Desktop (or OrbStack, or colima) is started and waited for,
-        said on the way; one that answers is left alone; one nothing here can start, or that doesn't come up, means the
-        run is not run (NOTRUN), never a failure of the next Python."""
-        from dev import future
-
-        from callboard import policy
-        ran: list[list[str]] = []
-        answers = iter([False, False, True])
-        with mock.patch.object(future, "reachable", side_effect=lambda *a, **kw: next(answers)), \
-                mock.patch.object(future, "starters", return_value=[("Docker", ["open", "-g", "-a", "/Applications/Docker.app"])]), \
-                mock.patch.object(future, "started", side_effect=lambda cmd, wait, say=None: ran.append(cmd) or (0, "")), \
-                mock.patch.object(future.time, "sleep"), contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(future.docker_up(wait=30), "")
-        self.assertEqual(ran, [["open", "-g", "-a", "/Applications/Docker.app"]])
-        self.assertIn("Docker's engine isn't running: starting Docker (up to 30 seconds", out.getvalue())
-        self.assertIn("Docker is up.", out.getvalue())
-        # a starter's output passed on as it comes (colima's steps), its colours left out; one that takes too long, stopped
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(future.started(["sh", "-c", "printf '\\033[32mINFO\\033[0m creating VM\\n\\nready\\n'"], 10), (0, "ready"))
-        self.assertEqual(out.getvalue(), "      INFO creating VM\n      ready\n")
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(future.started(["sh", "-c", "echo booting; exec sleep 30"], 0.5), (None, "booting"))
-            self.assertEqual(future.started(["sh", "-c", "echo no VM; exit 3"], 10), (3, "no VM"))
-            self.assertEqual(future.started(["/nonexistent/colima"], 10)[0], 1)
-        with mock.patch.object(future, "reachable", return_value=True), mock.patch.object(future.subprocess, "run") as run:
-            self.assertEqual(future.docker_up(), "")
-            run.assert_not_called()
-        with mock.patch.object(future, "reachable", return_value=False), mock.patch.object(future, "starters", return_value=[]):
-            self.assertIn("nothing here starts it", future.docker_up())
-        with mock.patch.object(future, "reachable", return_value=False), \
-                mock.patch.object(future, "starters", return_value=[("colima", ["colima", "start"])]), \
-                mock.patch.object(future, "started", return_value=(1, "no VM")), \
-                contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertIn("didn't start", future.docker_up(wait=1))
-        self.assertIn("colima didn't start: no VM", out.getvalue())
-        with mock.patch.object(future.shutil, "which", return_value="/usr/bin/docker"), \
-                mock.patch.object(future, "docker_up", return_value="Docker's engine isn't running and didn't start"), \
-                contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(future.image_route("3.16", None, ["tests.test_plexcache"], False, False, False), policy.NOTRUN)
-        self.assertIn("Not run: Docker's engine isn't running", out.getvalue())
-        # a Docker without BuildKit can't build the Dockerfile (its RUN --mount caches): not run, how to get it said
-        with mock.patch.object(future.shutil, "which", return_value="/usr/bin/docker"), mock.patch.object(future, "docker_up", return_value=""), \
-                mock.patch.object(future, "has_buildkit", return_value=False), mock.patch.object(future, "build_image") as build, \
-                contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(future.image_route("3.16", None, ["tests.test_plexcache"], False, False, False), policy.NOTRUN)
-        build.assert_not_called()
-        self.assertIn("Not run: this Docker has no BuildKit (docker buildx)", out.getvalue())
-        self.assertIn("brew install docker-buildx", out.getvalue())
-        # what answers and what starts: docker info's exit code (no docker, or one that hangs: no); on a Mac the app found
-        # first (in /Applications or ~/Applications), opened in the background, then colima
-        with mock.patch.object(future.subprocess, "run", return_value=mock.Mock(returncode=0)):
-            self.assertTrue(future.engine_answers())
-        with mock.patch.object(future.subprocess, "run", side_effect=future.subprocess.TimeoutExpired("docker", 1)):
-            self.assertFalse(future.engine_answers())
-        home = tempfile.mkdtemp(dir=TMP)
-        # an engine that answers only at its own socket (colima running, docker's context the default): found, and used
-        # for the run (DOCKER_HOST), said with how to make it the default; colima's default profile first
-        for sock in (".colima/default/docker.sock", ".colima/work/docker.sock", ".docker/run/docker.sock"):
-            os.makedirs(os.path.dirname(os.path.join(home, sock)), exist_ok=True)
-            open(os.path.join(home, sock), "w").close()
-        os.makedirs(os.path.join(home, ".colima", "_lima"))   # (colima's own folder: no socket, not listed)
-        with mock.patch.dict(os.environ, {"COLIMA_HOME": ""}):
-            self.assertEqual(future.sockets(home), [os.path.join(home, s) for s in (".colima/default/docker.sock", ".colima/work/docker.sock", ".docker/run/docker.sock")])
-        asked: list[str] = []
-        with mock.patch.dict(os.environ, {}), mock.patch.object(future, "sockets", return_value=[os.path.join(home, ".colima/default/docker.sock")]), \
-                mock.patch.object(future, "engine_answers", side_effect=lambda timeout=15, host="": asked.append(host) or bool(host)), \
-                contextlib.redirect_stdout(io.StringIO()) as out:
-            os.environ.pop("DOCKER_HOST", None)
-            self.assertTrue(future.reachable())
-            self.assertEqual(os.environ["DOCKER_HOST"], f"unix://{home}/.colima/default/docker.sock")
-        self.assertEqual(asked, ["", f"unix://{home}/.colima/default/docker.sock"])
-        self.assertIn("not where docker looks: using it for this run (docker context use colima makes it docker's default).", out.getvalue())
-        with mock.patch.object(future, "sockets", return_value=[]), mock.patch.object(future, "engine_answers", return_value=False):
-            self.assertFalse(future.reachable())
-        with mock.patch.object(future.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
-            self.assertTrue(future.engine_answers(host="unix:///x.sock"))
-        self.assertEqual(run.call_args[0][0], ["docker", "-H", "unix:///x.sock", "info"])
-        os.makedirs(os.path.join(home, "Applications", "OrbStack.app"))
-        with mock.patch.object(future.sys, "platform", "darwin"), mock.patch.object(future, "APPS", ("/nonexistent/Docker.app", "/Applications/OrbStack.app")), \
-                mock.patch.object(future.shutil, "which", side_effect=lambda n: f"/usr/bin/{n}"):
-            self.assertEqual(future.starters(home), [("OrbStack", ["open", "-g", "-a", os.path.join(home, "Applications", "OrbStack.app")]),
-                                                     ("colima", ["colima", "start"])])
-        with mock.patch.object(future.sys, "platform", "linux"), mock.patch.object(future.shutil, "which", return_value=None):
-            self.assertEqual(future.starters(home), [])
-
-    def test_the_tests_that_need_no_tools_run_while_the_image_builds(self):
-        """On callboard's board the suite runs in two parts: every test but the ones that need the image's tools
-        (IMAGE_CLASSES) on the plain Python image while the image builds, then those in the image. One bar for the build
-        and both (their counts added up, its total the build's steps and every test from the start), each failure passed on
-        as it comes, the result line the image's run's."""
-        import io
-
-        from dev import future
-        runs, out = [], io.StringIO()
-
-        class Proc:
-            def __init__(self, cmd, **kw):
-                image = cmd[cmd.index("--entrypoint") + 2]
-                runs.append((image, cmd[-1]))
-                n = 500 if image.startswith("python:") else 20
-                recs = [{"bar": "tests", "done": n, "total": n, "bad": 1 if n == 20 else 0, "tests": True, "label": "x", "workers": 4}]
-                self.stdout = [f"\036{json.dumps(r)}\n" for r in recs] + [f"\036{json.dumps({'tell': 'FAIL: y'})}\n", f"ran on {image}\n"]
-                self.stdout.insert(-1, f"\036{json.dumps({'issue': {'level': 'error', 'text': 'FAIL: tests.t.A.test_y', 'fix': 'python3 -m unittest tests.t.A.test_y'}})}\n")
-                self.returncode = 1 if n == 20 else 0
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-        def build(tag, args, verbose):
-            line = future.Line("Building")
-            line.show("#3 RUN x", 3, None)
-            line.end("image built")
-            return True
-        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), mock.patch.object(sys, "stdout", out), \
-                mock.patch.object(future, "TESTS", [520]), mock.patch.object(future, "build_image", side_effect=build), \
-                mock.patch.object(future, "docker_cpus", return_value=4), mock.patch.object(future, "fetch_node", return_value=None), \
-                mock.patch.object(future, "install_web", return_value=[]), mock.patch.object(future, "test_classes", return_value=["AppTests", "OptimizerTests", "StyleGuideTests"]), \
-                mock.patch.object(future.subprocess, "Popen", Proc), mock.patch.object(future.subprocess, "run", return_value=mock.Mock(returncode=0)):
-            rc = future.parallel_route("3.16.0a1-slim-trixie", [], [], None, ["StyleGuideTests"])
-        self.assertEqual(rc, 1)
-        # (both parts run at once, so which one's docker run starts first is a race: each found by its image)
-        self.assertEqual(sorted(image for image, _ in runs), sorted(["python:3.16.0a1-slim-trixie", future.IMAGE]))
-        cmds = dict(runs)
-        plain_cmd, image_cmd = cmds["python:3.16.0a1-slim-trixie"], cmds[future.IMAGE]
-        self.assertIn("--exclude StyleGuideTests --exclude OptimizerTests -j8", plain_cmd)   # (the tools' tests left for the image)
-        self.assertIn("--exclude StyleGuideTests --exclude AppTests -j8", image_cmd)          # (only those in it, and nothing the run leaves out)
-        self.assertNotIn("OptimizerTests", image_cmd)
-        self.assertTrue(all("playwright install-deps chromium" in c for c in (plain_cmd, image_cmd)))   # (Chromium's libraries in each)
-        recs = [json.loads(x[1:]) for x in out.getvalue().split("\n") if x.startswith("\036")]
-        bars = [(r["done"], r["total"]) for r in recs if r.get("bar") == "tests"]
-        self.assertTrue(all(total >= 520 for _, total in bars), bars)     # (every test in its total from the start, never "-")
-        self.assertEqual(bars[-1], (523, 523))                            # (3 steps, 500 there, 20 in the image: one bar)
-        self.assertEqual([r for r in recs if r.get("bar") == "tests"][-1]["bad"], 1)
-        self.assertEqual(sum(1 for r in recs if "tell" in r), 2)          # (each part's failures, passed on)
-        # each said with what it ran on (callboard puts it in the failure's heading and its issue), and its fix the command
-        # that runs it again in the image, not on this machine
-        self.assertEqual(sorted(r["where"] for r in recs if "tell" in r),
-                         sorted(["Python 3.16.0a1 image (python:3.16.0a1-slim-trixie)", f"Python 3.16.0a1 image ({future.IMAGE})"]))
-        self.assertEqual({(r["issue"]["where"], r["issue"]["fix"]) for r in recs if "issue" in r},
-                         {(w, "python3 dev/future.py --tag 3.16.0a1-slim-trixie tests.t.A.test_y")
-                          for w in ("Python 3.16.0a1 image (python:3.16.0a1-slim-trixie)", f"Python 3.16.0a1 image ({future.IMAGE})")})
-        self.assertEqual([r["said"] for r in recs if "said" in r][-1], f"Ran on {future.IMAGE}")
-
-    def test_a_failure_in_the_image_is_run_again_there(self):
-        """A failure of the suite in a container: its fix (tests/run.py's, for this machine) made the command that runs that
-        test in the image again — with --stable when the run was — and the page's failures say it too; a fix of another
-        kind as it was."""
-        from dev import future
-        self.assertEqual(future.rerun_there("3.16.0a1-slim-trixie")("python3 -m unittest tests.test_plexcache.A.test_b"),
-                         "python3 dev/future.py --tag 3.16.0a1-slim-trixie tests.test_plexcache.A.test_b")
-        self.assertEqual(future.rerun_there("3.16-rc-slim-trixie", stable=True)("python3 -m unittest tests.test_plexcache.A"),
-                         "python3 dev/future.py --tag 3.16-rc-slim-trixie --stable tests.test_plexcache.A")
-        self.assertEqual(future.rerun_there("3.16.0a1-slim-trixie")("npm ci --prefix dev"), "npm ci --prefix dev")
-        self.assertEqual(future.where_run("3.16.0a1-slim-trixie", future.IMAGE), f"Python 3.16.0a1 image ({future.IMAGE})")
-        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"CALLBOARD_DETAIL": os.path.join(d, "page.json")}):
-            page = future.Detail()
-            with open(os.path.join(page.folder, "image.json"), "w", encoding="utf-8") as fh:
-                json.dump({"kind": "tests", "failures": [{"kind": "FAIL", "test": "tests.test_plexcache.A.test_b", "text": "x"},
-                                                         {"kind": "ERROR", "test": "", "text": "y"}]}, fh)
-            page.write("3.16.0a1-slim-trixie", [], True, {"image": (1, "")}, rerun=future.rerun_there("3.16.0a1-slim-trixie"))
-            with open(os.path.join(d, "page.json"), encoding="utf-8") as fh:
-                failures = json.load(fh)["parts"]["image"]["failures"]
-        self.assertEqual([f.get("rerun") for f in failures], ["python3 dev/future.py --tag 3.16.0a1-slim-trixie tests.test_plexcache.A.test_b", None])
+    def test_the_previews_are_callboards_told_this_projects_image(self):
+        """The Previews are callboard's own tool (callboard tool previews: no script of this project's), told in
+        callboard.toml what this project's image is: its Dockerfile, the ARGs its Python and Node are pinned in, the web
+        folder, the test classes that need the image's tools, the live tests run on this machine after, and ffmpeg's
+        snapshot. Its tools are the ones the Dependencies list in a Dockerfile ARG."""
+        from callboard import policy, previewsimage
+        self.assertFalse(os.path.exists(os.path.join(ROOT, "dev", "future.py")))
+        cfg = policy.Config(os.path.join(ROOT, "callboard.toml"))
+        self.assertEqual(cfg.integration("future")["cmd"], "callboard tool previews --exclude StyleGuideTests")
+        plan = some(previewsimage.planned(policy.rules("future", cfg=cfg)))
+        self.assertEqual((plan.id, plan.dockerfile, plan.python_arg, plan.node_arg, plan.web), ("future", "Dockerfile", "PYTHON_TAG", "NODE_TAG", "dev"))
+        self.assertEqual(previewsimage.problems(plan), [])
+        for name in (*plan.image_tests, *plan.host_tests):   # (each a class of this suite)
+            self.assertTrue(isinstance(globals().get(name), type) and issubclass(globals()[name], unittest.TestCase), name)
+        self.assertEqual(plan.image_tests, ("CoverArtTests", "FixtureTests", "OptimizerTests"))
+        self.assertEqual(plan.host_tests, ("LiveSyncthingTests",))
+        self.assertEqual(plan.imports, ("compression.zstd",))   # (the block estimates use the stdlib's)
+        self.assertEqual(plan.packages, ("rsync", "git"))       # (callboard's tests copy with one; the build check's test lists the checkout with the other)
+        # the web a year ahead (dev/web.js's build, told PLEXCACHE_WEB_TARGETS=future; callboard's web check takes
+        # "futureBrowserslist" by itself), and the live tests' Syncthing the one that's coming
+        self.assertEqual(plan.env, ("PLEXCACHE_WEB_TARGETS=future", "SYNCTHING_LIVE=prerelease"))
+        pkg = json.loads(_read(os.path.join(ROOT, "dev", "package.json"), encoding="utf-8"))
+        self.assertEqual(pkg["futureBrowserslist"], ["last 4 years", "not and_qq >= 1"])
+        tool = _read(os.path.join(ROOT, "dev", "web.js"), encoding="utf-8")
+        self.assertIn('process.env.PLEXCACHE_WEB_TARGETS === "future" ? settings.futureBrowserslist : settings.browserslist', tool)
+        self.assertEqual(tool.count("settings.browserslist"), 1)                                   # (every use through TARGETS)
+        with mock.patch.object(previewsimage, "PLAN", [plan]), mock.patch.object(previewsimage, "ROOT", ROOT):
+            # every package dev/package.json pins, both sections: tried there, and kept current by the Dependencies
+            self.assertEqual(set(previewsimage.web_packages()), set(pkg["devDependencies"]) | set(pkg["dependencies"]))
+            self.assertLessEqual(set(previewsimage.web_packages()), {d.name for d in _dependencies().DEPS})
+            pins = previewsimage.pins()
+            tools = {t.name: t.arg for t in previewsimage.tools()}
+        self.assertEqual(tools, {"MKVToolNix": "MKVTOOLNIX", "ffmpeg": "FFMPEG", "oxipng": "OXIPNG", "libjpeg-turbo": "LIBJPEG_TURBO"})
+        self.assertEqual(set(pins), {"Python", "Node", *tools})
+        # ffmpeg's git snapshot in place of its release: the Dockerfile takes it — FFMPEG_SOURCE in place of the release's
+        # URL, FFMPEG_STAMP (the week) in the layer
+        (snap,) = map(previewsimage.snapshot, plan.snapshots)
+        self.assertEqual((snap.name, snap.arg, snap.stamp, snap.url), ("ffmpeg", "FFMPEG_SOURCE", "FFMPEG_STAMP", "https://ffmpeg.org/releases/ffmpeg-snapshot-git.tar.bz2"))
+        df = _read(os.path.join(ROOT, "Dockerfile"), encoding="utf-8")
+        for word in ('ARG FFMPEG_SOURCE=""', 'ARG FFMPEG_STAMP=""', "${FFMPEG_SOURCE:-https://ffmpeg.org/releases/ffmpeg-${FFMPEG}.tar.xz}", "${FFMPEG_STAMP}", "bzip2"):
+            self.assertIn(word, df, word)
+        stage = df[df.index("AS ffmpeg"):df.index("FROM python:${PYTHON_TAG}\n")]
+        self.assertTrue("ARG FFMPEG_SOURCE" in stage and "ARG FFMPEG_STAMP" in stage)              # (declared in the stage that uses them)
+        # the release fetched again when ffmpeg.org doesn't answer, then from FFmpeg's mirror on GitHub (the release's tag)
+        self.assertIn("--retry 3 --retry-delay 10 --retry-all-errors", stage)
+        self.assertIn("https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n${FFMPEG}.tar.gz", stage)
+        self.assertLess(stage.index("https://ffmpeg.org/releases/"), stage.index("https://github.com/FFmpeg/FFmpeg/"))
 
     @staticmethod
     def _fake_syncthing(folder: str, help_text: str, generate: str) -> str:
@@ -16715,32 +16391,30 @@ class FutureTests(unittest.TestCase):
         return path
 
     def test_syncthing_is_set_up_with_the_flags_its_version_takes(self):
-        """The live run passes Syncthing only the flags its --help lists, by the name this version has: v2.1's
-        --no-port-probing and no --no-default-folder (it has none, and makes no default folder), --no-upgrade where it
-        has it (a candidate release upgrades itself and exits); an older one's
-        --skip-port-probing and --no-default-folder; none from a binary that won't say."""
-        from dev import future
+        """The live Syncthing is set up with the flags its own version takes: v2.1 renamed --skip-port-probing and
+        dropped --no-default-folder (it makes none), so each is passed by the name --help lists, or not at all."""
+        import live_syncthing
         with tempfile.TemporaryDirectory() as d:
             os.makedirs(os.path.join(d, "new"))
             os.makedirs(os.path.join(d, "old"))
-            new = self._fake_syncthing(os.path.join(d, "new"), "  --no-port-probing  Don't try to find free ports ($STNOPORTPROBING)\\n  --no-upgrade  Disable automatic upgrades", "exit 0")
+            new = self._fake_syncthing(os.path.join(d, "new"), "  --no-port-probing  Don't probe\\n  --no-upgrade  Disable automatic upgrades", "exit 0")
             old = self._fake_syncthing(os.path.join(d, "old"), "  --no-default-folder  Don't create the default folder\\n  --skip-port-probing  Don't probe", "exit 0")
-            self.assertEqual(future.syncthing_flags(new, "generate"), ["--no-port-probing"])
-            self.assertEqual(future.syncthing_flags(new, "serve"), ["--no-port-probing", "--no-upgrade"])   # (a candidate release would upgrade itself away)
-            self.assertEqual(future.syncthing_flags(old, "generate"), ["--skip-port-probing", "--no-default-folder"])
-            self.assertEqual(future.syncthing_flags(old, "serve"), ["--skip-port-probing"])
-            self.assertEqual(future.syncthing_flags(os.path.join(d, "none"), "generate"), [])
+            self.assertEqual(live_syncthing.syncthing_flags(new, "generate"), ["--no-port-probing"])
+            self.assertEqual(live_syncthing.syncthing_flags(new, "serve"), ["--no-port-probing", "--no-upgrade"])   # (a candidate release would upgrade itself away)
+            self.assertEqual(live_syncthing.syncthing_flags(old, "generate"), ["--skip-port-probing", "--no-default-folder"])
+            self.assertEqual(live_syncthing.syncthing_flags(old, "serve"), ["--skip-port-probing"])
+            self.assertEqual(live_syncthing.syncthing_flags(os.path.join(d, "none"), "generate"), [])
 
-    def _syncthing_route_on(self, work: str, releases: list[tuple[str, bool, bool]], generate: str, download: bool = True,
-                            tests: Any = None) -> tuple[int, str, list[str], bool]:
-        """syncthing_route against GitHub's ``releases`` ((tag, pre-release, has a linux-amd64 build), newest first), each
-        build a fake syncthing that runs ``generate`` (and, after it, any other branch of its case), downloaded unless
-        ``download`` is False, its health answered, and ``tests`` in place of the live tests' run: its exit code, what it
-        printed, the URLs it fetched, and whether it took ports to serve on. Its temporary folder is work/tmp, left
-        empty (checked)."""
+    def _live_on(self, work: str, releases: list[tuple[str, bool, bool]], generate: str, download: bool = True,
+                 while_up: Any = None) -> tuple[str, str, list[str], bool]:
+        """live_syncthing.start against GitHub's ``releases`` ((tag, pre-release, has a linux-amd64 build), newest
+        first), each build a fake syncthing that runs ``generate`` (and, after it, any other branch of its case),
+        downloaded unless ``download`` is False, its health answered; once up, ``while_up`` is called and it's stopped.
+        How it ended ("up", "skip: <why>" or "fail: <why>"), what it printed, the URLs it fetched, and whether it took
+        ports to serve on. Its temporary folder is work/tmp, left empty (checked)."""
         import tarfile
 
-        from dev import future
+        import live_syncthing
         self._fake_syncthing(work, "", generate)
         archive = os.path.join(work, "st.tar.gz")
         with tarfile.open(archive, "w:gz") as t:
@@ -16753,7 +16427,7 @@ class FutureTests(unittest.TestCase):
         def answer(url, *a, **k):
             if not isinstance(url, str):   # (another test's thread still at work, asking for something of its own: no network for it, as ever)
                 raise urllib.error.URLError("not this test's to answer")
-            if url == future.SYNCTHING_RELEASES:
+            if url == live_syncthing.SYNCTHING_RELEASES:
                 return io.BytesIO(json.dumps(rels).encode())
             if url.endswith("/rest/noauth/health"):
                 return io.BytesIO(b'{"status": "OK"}')
@@ -16762,53 +16436,61 @@ class FutureTests(unittest.TestCase):
                 raise urllib.error.URLError("no network")
             with open(archive, "rb") as fh:
                 return io.BytesIO(fh.read())
-        real_run = subprocess.run
-
-        def run(cmd, *a, **k):   # (the live tests' run: ``tests``)
-            return tests(cmd) if tests and "unittest" in cmd else real_run(cmd, *a, **k)
         out, tmp = io.StringIO(), os.path.join(work, "tmp")
         os.makedirs(tmp)
         with mock.patch.object(urllib.request, "urlopen", side_effect=answer), mock.patch.object(sys, "platform", "linux"), \
-                mock.patch("platform.machine", return_value="x86_64"), mock.patch.object(future, "free_port", return_value=1) as ports, \
-                mock.patch.object(sys, "stdout", out), mock.patch.object(future.subprocess, "run", side_effect=run), mock.patch.object(tempfile, "tempdir", tmp):
+                mock.patch("platform.machine", return_value="x86_64"), mock.patch.object(live_syncthing, "free_port", return_value=1) as ports, \
+                mock.patch.object(sys, "stdout", out), mock.patch.object(tempfile, "tempdir", tmp):
             try:
-                rc = future.syncthing_route(False)
+                try:
+                    live = live_syncthing.start()
+                except unittest.SkipTest as e:
+                    how = f"skip: {e}"
+                except AssertionError as e:
+                    how = f"fail: {e}"
+                else:
+                    how = "up"
+                    try:
+                        if while_up:
+                            while_up(live)
+                    finally:
+                        live.stop()
             finally:
                 self.assertEqual(os.listdir(tmp), [], "the download or Syncthing's home left behind")
-        return rc, out.getvalue(), fetched, ports.called
+        return how, out.getvalue(), fetched, ports.called
 
     def test_syncthing_is_its_pre_release_only_when_ahead_of_its_release(self):
-        """The live run's Syncthing is chosen as every GitHub project the run takes is (pick_github): its newest pre-release
-        when that's ahead of its newest release and has a build for this machine, else that release — never an rc of a
-        version already released."""
+        """The live tests' Syncthing is chosen as every GitHub project callboard's Previews take is (pick_github): its
+        newest pre-release when that's ahead of its newest release and has a build for this machine, else that release —
+        never an rc of a version already released."""
         with tempfile.TemporaryDirectory() as d:
             for name, releases, taken, said in (
                     ("rc behind the release", [("v2.1.7", False, True), ("v2.1.7-rc.4", True, True)], "v2.1.7", "stable: 2.1.7-rc.4 (pre-release) is behind"),
                     ("rc ahead", [("v2.1.8-rc.1", True, True), ("v2.1.7", False, True)], "v2.1.8-rc.1", "pre-release: ahead of 2.1.7"),
                     ("rc ahead, no build here", [("v2.1.8-rc.1", True, False), ("v2.1.7", False, True)], "v2.1.7", "stable: 2.1.8-rc.1 has no build for the image")):
                 with self.subTest(name):
-                    rc, out, fetched, _ = self._syncthing_route_on(tempfile.mkdtemp(dir=d), releases, "exit 1")
+                    _how, out, fetched, _ = self._live_on(tempfile.mkdtemp(dir=d), releases, "exit 1")
                     self.assertEqual(fetched, [f"https://example.invalid/{taken}"], out)
                     self.assertIn(f"Syncthing {taken} ({said}): syncthing-linux-amd64-{taken}.tar.gz", out)
 
     def test_a_syncthing_that_wont_set_up_is_said_as_a_failure(self):
         """A Syncthing whose generate fails (a flag it no longer takes) or makes no usable config: a failure said with what
-        Syncthing said and where the live run needs changing — never a traceback, and nothing started."""
-        from dev import future
+        Syncthing said and where the live run needs changing — never a traceback of its own, and nothing started."""
         with tempfile.TemporaryDirectory() as d:
             for name, generate, said in (("refuses", "echo 'syncthing: error: unknown flag --x' >&2; exit 80", "syncthing: error: unknown flag --x"),
                                          ("no config", "exit 0", "exit 0, nothing said")):
                 with self.subTest(name):
-                    rc, out, _, served = self._syncthing_route_on(tempfile.mkdtemp(dir=d), [("v9.9.9-rc.1", True, True)], generate)
-                    self.assertEqual(rc, future.policy.FAIL, out)
-                    self.assertIn(f"Syncthing v9.9.9-rc.1 wouldn't set up for the live tests (syncthing generate: {said})", out)
-                    self.assertIn("syncthing_route", out)
+                    how, out, _, served = self._live_on(tempfile.mkdtemp(dir=d), [("v9.9.9-rc.1", True, True)], generate)
+                    self.assertTrue(how.startswith("fail: "), how)
+                    self.assertIn(f"Syncthing v9.9.9-rc.1 wouldn't set up for the live tests (syncthing generate: {said})", how)
+                    self.assertIn("tests/live_syncthing.py", how)
                     self.assertFalse(served)   # (no Syncthing served: its ports are taken just before)
 
-    def test_the_live_run_leaves_nothing_behind(self):
-        """The live run's download and Syncthing's home are removed however it ends — the tests run, Syncthing that won't
-        set up, a download that failed, something unforeseen — and Syncthing is stopped before its home goes."""
-        from dev import future
+    def test_the_live_syncthing_leaves_nothing_behind(self):
+        """The live Syncthing's download and home are removed however it ends — the tests run, Syncthing that won't
+        set up, a download that failed (a skip: nothing is known of it), something unforeseen — and Syncthing is stopped
+        before its home goes."""
+        import live_syncthing
         with tempfile.TemporaryDirectory() as d:
             work = tempfile.mkdtemp(dir=d)
             pidfile = os.path.join(work, "pid")
@@ -16816,427 +16498,61 @@ class FutureTests(unittest.TestCase):
             serving = f"printf '%s' '{config}' > \"$3/config.xml\";; serve*) echo $$ > '{pidfile}'; exec sleep 60"
             seen = {}
 
-            def tests(cmd):   # (while they run: Syncthing up, its home there)
+            def while_up(live):   # (while the tests would run: Syncthing up, its home there)
                 self.assertTrue(wait_for(lambda: os.path.exists(pidfile) and os.path.getsize(pidfile)))
                 with open(pidfile, encoding="utf-8") as fh:
                     seen["pid"] = int(fh.read())
                 seen["home"] = [x for x in os.listdir(os.path.join(work, "tmp")) if x.startswith("syncthing-future-")]
-                return subprocess.CompletedProcess(cmd, 0)
-            rc, out, _, _ = self._syncthing_route_on(work, [("v2.1.7", False, True)], serving, tests=tests)
-            self.assertEqual(rc, 0, out)
+                seen["live"] = (live.url, live.key, live.sync_port, live.version)
+            how, out, _, _ = self._live_on(work, [("v2.1.7", False, True)], serving, while_up=while_up)
+            self.assertEqual(how, "up", out)
             self.assertEqual(len(seen["home"]), 1)
+            self.assertEqual(seen["live"], ("http://127.0.0.1:1", "k", 1, "v2.1.7"))
             with self.assertRaises(ProcessLookupError):   # (stopped, and waited for)
                 os.kill(seen["pid"], 0)
-            rc, out, _, _ = self._syncthing_route_on(tempfile.mkdtemp(dir=d), [("v2.1.7", False, True)], "exit 1")
-            self.assertEqual(rc, future.policy.FAIL, out)
-            rc, out, _, _ = self._syncthing_route_on(tempfile.mkdtemp(dir=d), [("v2.1.7", False, True)], "exit 0", download=False)
-            self.assertEqual(rc, future.policy.NOTRUN, out)
-            with mock.patch.object(future, "syncthing_flags", side_effect=RuntimeError("unforeseen")), self.assertRaises(RuntimeError):
-                self._syncthing_route_on(tempfile.mkdtemp(dir=d), [("v2.1.7", False, True)], "exit 0")
+            how, out, _, _ = self._live_on(tempfile.mkdtemp(dir=d), [("v2.1.7", False, True)], "exit 1")
+            self.assertTrue(how.startswith("fail: "), how)
+            how, out, _, _ = self._live_on(tempfile.mkdtemp(dir=d), [("v2.1.7", False, True)], "exit 0", download=False)
+            self.assertTrue(how.startswith("skip: Syncthing couldn't be downloaded"), how)
+            with mock.patch.object(live_syncthing, "syncthing_flags", side_effect=RuntimeError("unforeseen")), self.assertRaises(RuntimeError):
+                self._live_on(tempfile.mkdtemp(dir=d), [("v2.1.7", False, True)], "exit 0")
 
-    def test_the_live_syncthing_tests_run_after_the_suite(self):
-        """A run of the whole suite (callboard's Previews) leaves LiveSyncthingTests out of it — it has no Syncthing to reach —
-        and runs them after it, on this machine, against Syncthing's newest pre-release ahead of its release, else that
-        release: the run's result is both (a
-        failure in either fails it; Syncthing not downloaded is said, not a failure). A suite that couldn't run runs no live
-        tests; named tests, or --syncthing alone, run as asked."""
-        import io
-
-        from dev import future
-
-        from callboard import policy
-
-        def main(*argv, suite=policy.PASS, live=policy.PASS):
-            image, local, st = mock.Mock(return_value=suite), mock.Mock(return_value=suite), mock.Mock(return_value=live)
-            with mock.patch.object(sys, "argv", ["future.py", *argv]), mock.patch.object(sys, "stdout", io.StringIO()), \
-                    mock.patch.object(future, "image_python", return_value=(3, 15)), mock.patch.object(future, "image_route", image), \
-                    mock.patch.object(future, "local_route", local), mock.patch.object(future, "syncthing_route", st):
-                rc = future.main()
-            return rc, image, local, st
-        rc, image, _local, st = main("--exclude", "StyleGuideTests")
-        self.assertEqual(rc, policy.PASS)
-        self.assertEqual(image.call_args.args[-1], ["StyleGuideTests", "LiveSyncthingTests"])   # (left out of the suite)
-        st.assert_called_once()                                                                  # (and run after it)
-        self.assertEqual(main(live=policy.FAIL)[0], policy.FAIL)                                 # (its failure, the run's)
-        self.assertEqual(main(suite=policy.FAIL)[0], policy.FAIL)
-        self.assertEqual(main(suite=policy.INFO, live=policy.NOTRUN)[0], policy.INFO)            # (not downloaded: said, the suite's result stands)
-        rc, _image, local, st = main("--local")
-        self.assertEqual(local.call_args.args[-1], ["LiveSyncthingTests"])
-        st.assert_called_once()
-        for gone in (policy.NOTRUN, policy.BROKEN):   # (no suite run: nothing after it)
-            rc, _image, _local, st = main(suite=gone)
-            self.assertEqual(rc, gone)
-            st.assert_not_called()
-        rc, image, _local, st = main("tests.test_plexcache.AppTests")   # (tests named: those alone)
-        self.assertEqual(image.call_args.args[-1], None)
-        st.assert_not_called()
-        rc, image, _local, st = main("--syncthing")
-        image.assert_not_called()
-        st.assert_called_once()
-
-    def test_the_suite_in_the_container_is_held_to_this_blocks_rules(self):
-        """The suite inside the container is told callboard's context (the block's integration, the file as /src has it,
-        the gate whose rules hold…), so its exit code is what Future Tests' rules hold its failures, warnings and skipped tests as; the
-        parts' codes are combined through dev/policy.py: a failure in either fails the run, else its worst warning or note
-        stands — a skipped test held as a note is never a failure."""
-        from dev import future
-
-        from callboard import policy
-        with mock.patch.dict(os.environ, {"CALLBOARD_CONTEXT": "1", "CALLBOARD_RULES": "release", "CALLBOARD_BRANCH": "main", "CALLBOARD_INTEGRATION": ""}):
-            args = future.suite_context()
-        env = dict(a.split("=", 1) for a in args[1::2])
-        self.assertEqual(args[0::2], ["-e"] * len(env))
-        self.assertEqual((env["CALLBOARD_INTEGRATION"], env["CALLBOARD_CONFIG"], env["CALLBOARD_REPO"], env["CALLBOARD_RULES"], env["CALLBOARD_BRANCH"]),
-                         ("future", "/src/callboard.toml", "/src", "release", "main"))
-        self.assertTrue(set(future.CONTEXT_KEYS) <= set(__import__("tests.run", fromlist=["CONTEXT_KEYS"]).CONTEXT_KEYS))   # (what the suite reads)
-        self.assertEqual([future.combined(c) for c in ([0, 0], [0, 3], [4, 3], [1, 3], [2, 0], [5, 5], [5, 0], [])],
-                         [policy.PASS, policy.INFO, policy.WARN, policy.FAIL, policy.FAIL, policy.NOTRUN, policy.PASS, policy.PASS])
-        self.assertIn("passes, with notes", future.verdict_line("3.16", policy.INFO))
-        self.assertIn("the suite fails", future.verdict_line("3.16", policy.FAIL))
-
-    def test_docker_failing_itself_is_not_a_build_that_fails(self):
-        """Docker's own storage failing (its database not written: input/output error, its disk full) or its engine gone
-        mid-run is not the next Python's build failing nor a tag not published: the block is yellow (WARN, "Docker
-        failing" beside its title), a short line under its bar, and what to do in full above the board, as a failure is
-        (restart Docker; Clean / Purge data) — printed off the board — in both routes; the CVE look's build of the copy
-        shares the words (docker_broken)."""
-        from dev import future
-
-        from callboard import policy
-        io_error = "write /var/lib/containerd/io.containerd.metadata.v1.bolt/meta.db: input/output error"
-        for said in (f"docker: Error response from daemon: {io_error}", f"ERROR: failed to build: failed to solve: {io_error}",
-                     "exec /bin/sh: input/output error", "write /var/lib/docker/tmp/x: no space left on device",
-                     "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"):
-            self.assertTrue(future.docker_broken(["#5 [base 1/9] FROM python", said]), said)
-        for said in ("ERROR: python:3.16.0a9-slim-trixie: not found: manifest unknown", "gcc: error: x.c: No such file or directory",
-                     "curl: (6) Could not resolve host: ffmpeg.org", "make: *** [all] Error 2"):
-            self.assertEqual(future.docker_broken([said]), "", said)
-        self.assertEqual(future.docker_broken(["x" * 300 + io_error]), io_error.removeprefix("write "))   # (a long line: the words that matter)
-        why = future.docker_broken_why(io_error)
-        self.assertIn(io_error, why)
-        self.assertIn("restart Docker (in Docker Desktop, Quit, then open it again)", why)
-        self.assertIn("Clean / Purge data", why)
-        # the build: Docker's failure raised (not a failed build, not a failed download), the log's tail shown all the same
-        out = ["Unable to find image 'python:3.16.0a2-slim-trixie' locally", f"ERROR: failed to build: failed to solve: {io_error}"]
-
-        class Build:
-            def __init__(self, cmd, **kw):
-                self.stdout = iter(x + "\n" for x in out)
-
-            def wait(self, timeout=None):
-                return 1
-        with mock.patch.object(future, "has_buildkit", return_value=True), mock.patch.object(future, "docker_cpus", return_value=0), \
-                mock.patch.object(future, "LOG", os.path.join(TMP, "future-broken.log")), mock.patch.object(future.subprocess, "Popen", Build), \
-                mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": ""}), contextlib.redirect_stdout(io.StringIO()) as shown, \
-                self.assertRaises(future.DockerBroken) as raised:
-            future.build_image("3.16.0a2-slim-trixie", [], False)
-        self.assertEqual(str(raised.exception), f"ERROR: failed to build: failed to solve: {io_error}")
-        self.assertIn("Docker failed while building on python:3.16.0a2-slim-trixie", shown.getvalue())
-        self.assertNotIn("the image didn't build", shown.getvalue())
-        self.assertIn(io_error, shown.getvalue())
-        # the route by hand: not run, Docker's failure and its fix said, never "no such tag yet, or the build fails there"
-        with mock.patch.object(future.shutil, "which", return_value="/usr/bin/docker"), mock.patch.object(future, "docker_up", return_value=""), \
-                mock.patch.object(future, "has_buildkit", return_value=True), mock.patch.object(future, "TESTS", [6]), \
-                mock.patch.object(future, "build_image", side_effect=future.DockerBroken(io_error)), \
-                contextlib.redirect_stdout(io.StringIO()) as shown:
-            self.assertEqual(future.image_route("3.16", "3.16.0a2-slim-trixie", ["tests.test_plexcache"], False, True, False), policy.WARN)
-        self.assertIn("Docker itself is failing, so the future tests didn't run on python:3.16.0a2-slim-trixie", shown.getvalue())
-        self.assertIn(f"  Docker said: {io_error}\n", shown.getvalue())
-        self.assertIn("1. Restart Docker (in Docker Desktop, Quit, then open it again).", shown.getvalue())
-        self.assertIn("Clean / Purge data", shown.getvalue())
-        self.assertNotIn("no such tag yet", shown.getvalue())
-        # on the board (the parts at once): not run, the plain part's container killed, its result not the run's
-        ran: list[list[str]] = []
-
-        class Plain:
-            def __init__(self, cmd, **kw):
-                self.returncode, self.stdout = 125, iter([f"docker: Error response from daemon: {io_error}\n"])
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), contextlib.redirect_stdout(io.StringIO()) as shown, \
-                mock.patch.object(future, "TESTS", [520]), mock.patch.object(future, "build_image", side_effect=future.DockerBroken(io_error)), \
-                mock.patch.object(future, "docker_cpus", return_value=1), mock.patch.object(future, "fetch_node", return_value=None), \
-                mock.patch.object(future, "install_web", return_value=[]), mock.patch.object(future, "test_classes", return_value=["AppTests", "OptimizerTests"]), \
-                mock.patch.object(future.subprocess, "Popen", Plain), mock.patch.object(future.subprocess, "run", side_effect=lambda cmd, **kw: ran.append(cmd) or mock.Mock(returncode=0)):
-            self.assertEqual(future.parallel_route("3.16.0a2-slim-trixie", [], [], None, []), policy.WARN)
-        self.assertIn(["docker", "kill", f"plex-cache-future-{os.getpid()}-plain"], ran)
-        recs = [r for r in map(future.record, shown.getvalue().split("\n")) if r]   # (not splitlines: the records' mark ends a line there)
-        self.assertIn({"status": "Docker failing"}, recs)   # (yellow, with its word beside the title)
-        self.assertIn({"said": "Docker is failing (input/output error) · restart Docker Desktop: see above"}, recs)
-        (told,) = [r["tell"] for r in recs if "tell" in r]   # (what to do in full: above the board, as a failure is — not printed again)
-        self.assertNotIn("\nDocker itself is failing", shown.getvalue())
-        self.assertIn(f"  Docker said: {io_error}\n", told)
-        self.assertIn("1. Restart Docker (in Docker Desktop, Quit, then open it again).", told)
-        self.assertIn("Clean / Purge data", told)
-        self.assertNotIn("no such tag yet", shown.getvalue())
-        self.assertIsNone(future.ONE[0])
-
-
-    def test_an_image_that_doesnt_build_ends_the_run_at_once(self):
-        """The image not built: the run fails then, said with the build's log above it — the plain part's container (the
-        tests that need no tools, which can take an hour on a small VM) killed by its name, never waited for to the end,
-        and nothing run in the image."""
-        from dev import future
-        killed = threading.Event()
-        runs, ran = [], []
-
-        class Proc:
-            def __init__(self, cmd, **kw):
-                runs.append(cmd)
-                self.returncode = None
-
-                def lines():
-                    yield "test_one ok\n"
-                    killed.wait(20)   # (a long suite: until its container is killed)
-                    self.returncode = 137
-                self.stdout = lines()
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-        def run(cmd, **kw):
-            ran.append(cmd)
-            if cmd[:2] == ["docker", "kill"]:
-                killed.set()
-            return mock.Mock(returncode=0)
-        started = time.time()
-        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), mock.patch.object(sys, "stdout", io.StringIO()) as out, \
-                mock.patch.object(future, "TESTS", [520]), mock.patch.object(future, "build_image", side_effect=lambda *a: time.sleep(0.3) or False), \
-                mock.patch.object(future, "docker_cpus", return_value=1), mock.patch.object(future, "fetch_node", return_value=None), \
-                mock.patch.object(future, "install_web", return_value=[]), mock.patch.object(future, "test_classes", return_value=["AppTests", "OptimizerTests"]), \
-                mock.patch.object(future.subprocess, "Popen", Proc), mock.patch.object(future.subprocess, "run", side_effect=run):
-            rc = future.parallel_route("3.16.0a1-slim-trixie", [], [], None, [])
-        self.assertEqual(rc, 1)
-        self.assertLess(time.time() - started, 10)
-        (plain,) = runs   # (nothing in the image)
-        name = plain[plain.index("--name") + 1]
-        self.assertEqual(name, f"plex-cache-future-{os.getpid()}-plain")
-        self.assertIn(["docker", "kill", name], ran)
-        self.assertIn("The image doesn't build on python:3.16.0a1-slim-trixie", out.getvalue())
-        self.assertIn("The tests that need no tools were stopped", out.getvalue())
-
-    def test_the_container_gets_a_node_that_starts(self):
-        """The suite's containers get the channel's node — and on the plain Python image (the tests that need no tools,
-        while the image builds) the libatomic it needs, which only the project's image has: a node that doesn't start is
-        given it, tried again, and said when it still doesn't (the page tests would all fail)."""
-        import subprocess
-
-        from dev import future
-        setup = future.NODE_SETUP
-        self.assertLess(setup.index("export PATH"), setup.index("libatomic1"))   # (the fetched node on the path first)
-        self.assertIn("! node -v", setup)
-        with tempfile.TemporaryDirectory() as d:   # (run as it is, with a node that won't start and an apt-get that fixes it)
-            node, apt = os.path.join(d, "node"), os.path.join(d, "apt-get")
-            with open(node, "w", encoding="utf-8") as fh:
-                fh.write(f"#!/bin/sh\n[ -f {d}/fixed ]\n")
-            with open(apt, "w", encoding="utf-8") as fh:
-                fh.write(f"#!/bin/sh\necho \"$@\" >> {d}/apt; case \"$*\" in *libatomic1*) touch {d}/fixed;; esac\n")
-            for f in (node, apt):
-                os.chmod(f, 0o755)
-            for tool in ("rsync", "git"):
-                os.symlink("/bin/true", os.path.join(d, tool))
-            got = subprocess.run(["sh", "-c", setup], env=dict(os.environ, PATH=f"{d}:/usr/bin:/bin"), capture_output=True, text=True, timeout=30)
-            self.assertNotIn("does not start", got.stdout)
-            self.assertIn("libatomic1", _read(os.path.join(d, "apt"), encoding="utf-8"))
-            self.assertTrue(os.path.exists(os.path.join(d, "fixed")))
-
-    def test_the_container_gets_rsync_and_git_though_apt_fails_once(self):
-        """rsync and git (callboard's tests copy with one, the build check's test lists the checkout with the other) are
-        installed from Debian's packages, tried three times: a mirror or the network failing once leaves no test without
-        them; failing every time, it's said, with what it means."""
-        import subprocess
-
-        from dev import future
-        true = shutil.which("true") or "/usr/bin/true"   # (a Mac has it in /usr/bin only, Linux in /bin too)
-        for fails, added in ((2, True), (3, False)):
-            with tempfile.TemporaryDirectory() as d:   # (an apt-get that fails ``fails`` times, then installs both)
-                apt = os.path.join(d, "apt-get")
-                with open(apt, "w", encoding="utf-8") as fh:
-                    fh.write(f'#!/bin/sh\n[ "$1" = install ] || exit 0\necho x >> {d}/tries\n[ "$(($(wc -l < {d}/tries)))" -gt {fails} ] || exit 1\n'
-                             f'for t in rsync git; do ln -sf {true} {d}/$t; done\n')
-                os.chmod(apt, 0o755)
-                for tool in ("node", "sleep"):   # (a node that starts; no waiting between tries here)
-                    os.symlink(true, os.path.join(d, tool))
-                for tool in ("wc", "ln"):   # (only these from the system: its own rsync and git, where it has them, aren't found)
-                    os.symlink(shutil.which(tool) or f"/bin/{tool}", os.path.join(d, tool))
-                got = subprocess.run(["/bin/sh", "-c", future.NODE_SETUP], env=dict(os.environ, PATH=d), capture_output=True, text=True, timeout=30)
-                self.assertEqual(os.path.exists(os.path.join(d, "git")), added)
-                self.assertEqual("rsync and git not added, after three tries" in got.stdout, not added)
-                self.assertEqual(len(_read(os.path.join(d, "tries"), encoding="utf-8").split()), 3)
-
-    def test_the_web_packages_are_installed_for_linux_in_a_container(self):
-        """The suite's containers don't get the checkout's node_modules (the host's: a Mac's binaries, TypeScript's and the
-        rest, which Linux can't load) nor go without Playwright's Chromium: dev/package.json's packages, at the channels'
-        choices, are installed in a container of the run's image into a Docker volume, with Chromium into another, once for
-        what they're installed from; the suite mounts both."""
-        import subprocess
-
-        from dev import future
-        picks = [future.Pick("typescript", "7.1.0-dev.1", "next", "", "7.1.0-dev.1", "npm"), future.Pick("eslint", "10.0.0", "pin", "", "10.0.0", "npm")]
-        runs = []
-
-        def run(cmd, **kw):
-            runs.append(cmd)
-            return mock.Mock(returncode=0, stdout="    Installing the web’s packages\n")
-        with mock.patch.object(future.subprocess, "run", side_effect=run), mock.patch.object(future.os.path, "isdir", return_value=True), \
-                mock.patch.object(future.shutil, "which", side_effect=AssertionError("the host's npm")), mock.patch.object(sys, "stdout", io.StringIO()):
-            mounts = future.install_web(picks, "python:3.16.0a1-slim-trixie", ["-v", "/n.tar.xz:/node.tar.xz:ro"])
-        (cmd,) = runs
-        self.assertEqual(cmd[:2], ["docker", "run"])
-        self.assertIn("python:3.16.0a1-slim-trixie", cmd)
-        self.assertIn(f"{future.WEB_VOLUME}:/web/node_modules", cmd)
-        self.assertIn(f"{future.BROWSERS_VOLUME}:/browsers", cmd)
-        script = cmd[-1]
-        self.assertLess(script.index("node.tar.xz"), script.index("npm install"))                 # (its node first)
-        self.assertIn("npm install --prefix /web --no-audit --no-fund --save-exact typescript@7.1.0-dev.1", script)
-        self.assertNotIn("eslint@", script)                                                       # (a pin: the lock's)
-        self.assertIn("playwright install chromium", script)
-        self.assertEqual(subprocess.run(["sh", "-n", "-c", script]).returncode, 0)                 # (it parses)
-        self.assertEqual(subprocess.run(["sh", "-n", "-c", future.BROWSER_SETUP]).returncode, 0)
-        self.assertIn(f"{future.WEB_VOLUME}:/src/dev/node_modules:ro", mounts)
-        self.assertIn("PLAYWRIGHT_BROWSERS_PATH=/browsers", mounts)
-        self.assertIn(future.web_stamp({"typescript": "7.1.0-dev.1"}), script)                     # (installed again only when it changes)
-        self.assertNotEqual(future.web_stamp({"typescript": "7.1.0-dev.1"}), future.web_stamp({}))
-        with mock.patch.object(future.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="    npm couldn’t install them\n")), \
-                mock.patch.object(future.os.path, "isdir", return_value=True), mock.patch.object(sys, "stdout", io.StringIO()):
-            self.assertEqual(future.install_web(picks, "img", []), [])                           # (failed: said, nothing mounted)
-
-    def test_the_bar_counts_the_tests_before_the_build(self):
-        """The one bar's total from its start (the build's steps and the tests): the tests counted in the checkout, as the
-        suite will load them (the classes another section runs left out), with no run before it needed."""
-        from dev import future
-        loaded = unittest.defaultTestLoader.loadTestsFromName("tests.test_plexcache")
-        style = unittest.defaultTestLoader.loadTestsFromTestCase(StyleGuideTests).countTestCases()
-        self.assertEqual(future.count_tests(["tests.test_plexcache"]), loaded.countTestCases())
-        self.assertEqual(future.count_tests(["tests.test_plexcache"], ["StyleGuideTests"]), loaded.countTestCases() - style)
-        self.assertEqual(future.count_tests(["tests.test_plexcache.FutureTests"]),
-                         unittest.defaultTestLoader.loadTestsFromTestCase(FutureTests).countTestCases())
-        self.assertEqual(future.count_tests(["tests.test_plexcache.FutureTests.test_the_bar_counts_the_tests_before_the_build",
-                                             "tests.test_plexcache.FutureTests.no_such_test"]), 1)
+    def test_the_live_tests_start_their_syncthing_when_told(self):
+        """LiveSyncthingTests against a Syncthing given (SYNCTHING_LIVE_URL, SYNCTHING_LIVE_KEY), or, told
+        SYNCTHING_LIVE=prerelease (callboard's Previews: [future] image_env, which runs them on this machine), one
+        started for the class and stopped after it; told neither, they skip — the suite stays offline."""
+        import live_syncthing
+        stopped = []
+        live = mock.Mock(url="http://127.0.0.1:9", key="k", sync_port=7, stop=lambda: stopped.append(True))
+        run = lambda: unittest.TextTestRunner(stream=io.StringIO()).run(unittest.TestSuite([LiveSyncthingTests("test_told")]))
+        seen = {}
+        with mock.patch.object(LiveSyncthingTests, "test_told", lambda self: seen.update(url=self.url, key=self.key, port=self.sync_port), create=True):
+            with mock.patch.dict(os.environ, {"SYNCTHING_LIVE": "prerelease", "SYNCTHING_LIVE_URL": "", "SYNCTHING_LIVE_KEY": ""}), \
+                    mock.patch.object(live_syncthing, "start", return_value=live) as start:
+                got = run()
+            self.assertEqual((got.testsRun, len(got.skipped), seen, stopped), (1, 0, {"url": "http://127.0.0.1:9", "key": "k", "port": 7}, [True]))
+            start.assert_called_once()
+            with mock.patch.dict(os.environ, {"SYNCTHING_LIVE": "", "SYNCTHING_LIVE_URL": "", "SYNCTHING_LIVE_KEY": ""}), \
+                    mock.patch.object(live_syncthing, "start", side_effect=AssertionError("not asked for")):
+                got = run()
+            self.assertEqual(len(got.skipped), 1)
+            with mock.patch.dict(os.environ, {"SYNCTHING_LIVE": "prerelease", "SYNCTHING_LIVE_URL": "http://x", "SYNCTHING_LIVE_KEY": "y", "SYNCTHING_LIVE_SYNC_PORT": "5"}), \
+                    mock.patch.object(live_syncthing, "start", side_effect=AssertionError("one was given")):
+                got = run()
+            self.assertEqual((len(got.skipped), seen), (0, {"url": "http://x", "key": "y", "port": 5}))
+            with mock.patch.dict(os.environ, {"SYNCTHING_LIVE": "prerelease", "SYNCTHING_LIVE_URL": "", "SYNCTHING_LIVE_KEY": ""}), \
+                    mock.patch.object(live_syncthing, "start", side_effect=unittest.SkipTest("Syncthing couldn't be downloaded")):
+                got = run()
+            self.assertEqual(len(got.skipped), 1)   # (not downloaded: said, nothing known of it)
 
     def test_the_shared_tests_loaded_are_this_projects_own(self):
         """``tests.<a shared test>`` is this checkout's copy, wherever callboard's folder is on the path (it has a ``tests``
-        folder with shared tests of the same names: its page checks loaded for ours, the suite ran callboard's pages and
-        the bar's count was 10 off the loader's)."""
+        folder with shared tests of the same names: its page checks loaded for ours, the suite ran callboard's pages)."""
         import subprocess
-        code = ("import os, sys; sys.path.insert(0, os.getcwd()); import dev; "   # (as tests/run.py starts: callboard's folder put first)
+        code = ("import os, sys; sys.path.insert(0, os.getcwd()); import dev; "   # (as a dev tool starts: callboard's folder put first)
                 "from tests.callboard_pagechecks import test_pagechecks as t; print(os.path.realpath(t.__file__))")
         got = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60)
         self.assertEqual(got.stdout.strip(), os.path.realpath(os.path.join(ROOT, "tests", "callboard_pagechecks", "test_pagechecks.py")), got.stderr)
-
-    def test_the_build_and_the_tests_are_one_bar_with_a_total_from_the_start(self):
-        """On callboard's board the build's steps and the tests are one bar: its total the steps and the tests counted in
-        the checkout from the first step, even from BuildKit, which never says how many steps (never "-"), and the suite
-        in the image goes on from the steps done."""
-        import io
-
-        from dev import future
-        out = io.StringIO()
-        with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": "feed"}), mock.patch.object(sys, "stdout", out), \
-                mock.patch.object(future, "TESTS", [574]), mock.patch.object(future, "BUILD_STEPS", [0]):
-            line = future.Line("Building the image")
-            line.show("starting")
-            line.show("#5 RUN apt-get", 5, None)        # (BuildKit: a step's number, no total)
-            line.show("#23 exporting", 23, None)
-            line.end("image built")
-            steps = future.BUILD_STEPS[0]
-        got = [(r["done"], r["total"]) for r in (json.loads(x[1:]) for x in out.getvalue().split("\n") if x.startswith("\036"))]   # (split on \n: splitlines takes \036 for a break)
-        self.assertEqual(got[:3], [(0, 574), (5, 579), (23, 597)])
-        self.assertEqual(got[-1], (23, 597))
-        self.assertEqual(steps, 23)
-
-    def test_channels_pick_a_prerelease_only_when_ahead(self):
-        from dev import future
-        # Python: Docker Hub's tags on the image's Debian — the newest prerelease stage and number; the release once it's out
-        tags = ["3.16.0a1-slim-trixie", "3.16.0a1-slim", "3.16.0a2-slim-trixie", "3.16.0a2-alpine", "3.16.0b1-slim-bookworm", "3.16.0a1-slim-trixie"]
-        p = future.pick_python(tags, "3.16", "trixie")
-        self.assertEqual((p.version, p.channel, p.why, p.value), ("3.16.0a2", "alpha", "alpha 2", "python:3.16.0a2-slim-trixie"))
-        p = future.pick_python(tags + ["3.16.0rc1-slim-trixie", "3.16.0b3-slim-trixie"], "3.16", "trixie")
-        self.assertEqual((p.version, p.channel), ("3.16.0rc1", "rc"))
-        p = future.pick_python(tags + ["3.16.0-slim-trixie", "3.16.1-slim-trixie"], "3.16", "trixie")
-        self.assertEqual((p.version, p.channel, p.value), ("3.16.1", "stable", "python:3.16.1-slim-trixie"))
-        p = future.pick_python(tags + ["3.16.0-slim-trixie", "3.16.1a1-slim-trixie"], "3.16", "trixie")
-        self.assertEqual((p.version, p.channel), ("3.16.1a1", "alpha"))                         # (a prerelease past the release: ahead)
-        with self.assertRaisesRegex(ValueError, "no python:3.17"):
-            future.pick_python(tags, "3.17", "trixie")
-        # Node: a nightly or rc ahead of the newest release, with a build for the architecture; else the release
-        nightly = [{"version": "v27.0.0-nightly20261029abc", "files": ["linux-x64", "linux-arm64"]}]
-        rc = [{"version": "v26.4.0-rc.0", "files": ["linux-x64"]}]
-        dist = [{"version": "v27.0.0-alpha.0", "files": ["headers"]}, {"version": "v26.13.0", "files": ["linux-x64", "linux-arm64"]}]
-        p = future.pick_node(nightly, rc, dist, "arm64")
-        self.assertEqual((p.version, p.channel, p.why), ("27.0.0-nightly20261029abc", "nightly", "ahead of 26.13.0"))
-        self.assertEqual(p.value, "https://nodejs.org/download/nightly/v27.0.0-nightly20261029abc/node-v27.0.0-nightly20261029abc-linux-arm64.tar.xz")
-        p = future.pick_node([], rc, dist, "x64")
-        self.assertEqual((p.version, p.channel, p.value), ("26.13.0", "stable", "https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-x64.tar.xz"))
-        p = future.pick_node([], [{"version": "v27.0.0-rc.1", "files": ["linux-x64"]}], dist, "x64")
-        self.assertEqual((p.version, p.channel), ("27.0.0-rc.1", "rc"))
-        with self.assertRaisesRegex(ValueError, "no Node build"):
-            future.pick_node([], [], [{"version": "v26.13.0", "files": ["win-x64"]}], "x64")
-        # GitHub: a pre-release ahead of the newest release, with the asset the image fetches; else the release
-        rel = [{"tag_name": "3.2.1", "prerelease": False}, {"tag_name": "3.1.90", "prerelease": True}, {"tag_name": "3.2.0", "prerelease": False}]
-        p = future.pick_github("libjpeg-turbo", rel, lambda v: f"u/{v}", lambda u: True)
-        self.assertEqual((p.version, p.channel, p.why), ("3.2.1", "stable", "3.1.90 (pre-release) is behind"))
-        rel2 = [{"tag_name": "3.2.90", "prerelease": True}] + rel
-        p = future.pick_github("libjpeg-turbo", rel2, lambda v: f"u/{v}", lambda u: True)
-        self.assertEqual((p.version, p.channel, p.why, p.value), ("3.2.90", "pre-release", "ahead of 3.2.1", "3.2.90"))
-        p = future.pick_github("libjpeg-turbo", rel2, lambda v: f"u/{v}", lambda u: u != "u/3.2.90")
-        self.assertEqual((p.version, p.channel, p.why), ("3.2.1", "stable", "3.2.90 has no build for the image"))
-        p = future.pick_github("oxipng", [{"tag_name": "v10.2.1", "prerelease": False, "draft": False}, {"tag_name": "v11.0.0", "prerelease": False, "draft": True}], lambda v: v, lambda u: True)
-        self.assertEqual((p.version, p.channel, p.why), ("10.2.1", "stable", "no pre-release upstream"))
-        # ffmpeg: the git snapshot, stamped by the week; the release when it isn't there
-        p = future.pick_ffmpeg("9.0.2", True)
-        self.assertEqual((p.channel, p.value, p.version.startswith("git snapshot (")), ("snapshot", future.FFMPEG_SNAPSHOT, True))
-        self.assertEqual((future.pick_ffmpeg("9.0.2", False).version, future.pick_ffmpeg("9.0.2", False).channel), ("9.0.2", "stable"))
-        # the web's packages: the newest dist-tag ahead of latest (its tag the channel), else latest — in semver's order
-        self.assertLess(future.semver("11.0.0-alpha.2"), future.semver("11.0.0-beta.1"))
-        self.assertLess(future.semver("11.0.0-beta.1"), future.semver("11.0.0"))
-        self.assertLess(future.semver("11.0.0-rc.2"), future.semver("11.0.0-rc.10"))
-        p = future.pick_npm("eslint", {"latest": "10.14.0", "next": "11.0.0-alpha.1", "beta": "11.0.0-beta.2", "v9": "9.39.1", "odd": "nope"})
-        self.assertEqual((p.version, p.channel, p.why, p.value, p.kind), ("11.0.0-beta.2", "beta", "ahead of 10.14.0", "11.0.0-beta.2", "npm"))
-        p = future.pick_npm("terser", {"latest": "5.51.2", "next": "5.50.0-beta.1"})
-        self.assertEqual((p.version, p.channel, p.kind), ("5.51.2", "stable", "npm"))
-        # every package dev/package.json pins, both sections: tried here, kept current by upkeep, and checked a year ahead
-        # (dev/web.js's build and callboard's web check on "futureBrowserslist", four years of browsers, when the run sets
-        # PLEXCACHE_WEB_TARGETS=future and CALLBOARD_WEB_TARGETS=futureBrowserslist)
-        pkg = json.loads(_read(os.path.join(ROOT, "dev", "package.json"), encoding="utf-8"))
-        self.assertEqual(set(future.web_packages()), set(pkg["devDependencies"]) | set(pkg["dependencies"]))
-        self.assertLessEqual(set(future.web_packages()), {d.name for d in _dependencies().DEPS})
-        self.assertEqual(pkg["futureBrowserslist"], ["last 4 years", "not and_qq >= 1"])
-        self.assertEqual(future.WEB_TARGETS, ["-e", "PLEXCACHE_WEB_TARGETS=future", "-e", "CALLBOARD_WEB_TARGETS=futureBrowserslist"])
-        tool = _read(os.path.join(ROOT, "dev", "web.js"), encoding="utf-8")
-        self.assertIn('process.env.PLEXCACHE_WEB_TARGETS === "future" ? settings.futureBrowserslist : settings.browserslist', tool)
-        self.assertEqual(tool.count("settings.browserslist"), 1)                                   # (every use through TARGETS)
-        # what the choices become: the build's arguments (the Python's tag goes apart), and the table
-        picks = [future.Pick("Python", "3.16.0a2", "alpha", "", "python:3.16.0a2-slim-trixie"), future.pick_ffmpeg("9.0.2", True),
-                 future.Pick("MKVToolNix", "103.0", "stable", "", "103.0"), future.Pick("oxipng", "10.2.1", "stable", "", "10.2.1"),
-                 future.Pick("libjpeg-turbo", "3.2.90", "pre-release", "", "3.2.90"), future.Pick("Node", "27.0.0", "nightly", "", "https://x/node.tar.xz")]
-        args = future.build_args(picks)
-        self.assertEqual(args[:2], ["--build-arg", "PYTHON_TAG=3.16.0a2-slim-trixie"])
-        self.assertIn(f"FFMPEG_SOURCE={future.FFMPEG_SNAPSHOT}", args)
-        self.assertTrue(any(a.startswith("FFMPEG_STAMP=git snapshot (") for a in args))
-        self.assertEqual([a for a in args if a.startswith(("MKVTOOLNIX=", "OXIPNG=", "LIBJPEG_TURBO="))], ["MKVTOOLNIX=103.0", "OXIPNG=10.2.1", "LIBJPEG_TURBO=3.2.90"])
-        self.assertNotIn("FFMPEG=9.0.2", args)                                                     # (the snapshot in its place)
-        self.assertFalse(any("node" in a for a in args))                                            # (node isn't the image's: mounted into the run)
-        self.assertIn("libjpeg-turbo  3.2.90", future.table(picks))
-        wide = future.table(picks + [future.Pick("stylelint-no-unsupported-browser-features", "8.1.2", "stable", "", "8.1.2", "npm")])
-        self.assertIn("libjpeg-turbo" + " " * 29 + "3.2.90", wide)                                  # (the names' column as wide as the longest)
-        # the Dockerfile takes the snapshot: FFMPEG_SOURCE in place of the release's URL, FFMPEG_STAMP in the layer
-        df = _read(os.path.join(ROOT, "Dockerfile"), encoding="utf-8")
-        for word in ('ARG FFMPEG_SOURCE=""', 'ARG FFMPEG_STAMP=""', "${FFMPEG_SOURCE:-https://ffmpeg.org/releases/ffmpeg-${FFMPEG}.tar.xz}", "${FFMPEG_STAMP}", "bzip2"):
-            self.assertIn(word, df, word)
-        stage = df[df.index("AS ffmpeg"):df.index("FROM python:${PYTHON_TAG}\n")]
-        self.assertTrue("ARG FFMPEG_SOURCE" in stage and "ARG FFMPEG_STAMP" in stage)              # (declared in the stage that uses them)
-        # the release fetched again when ffmpeg.org doesn't answer, then from FFmpeg's mirror on GitHub (the release's tag)
-        self.assertIn("--retry 3 --retry-delay 10 --retry-all-errors", stage)
-        self.assertIn("https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n${FFMPEG}.tar.gz", stage)
-        self.assertLess(stage.index("https://ffmpeg.org/releases/"), stage.index("https://github.com/FFmpeg/FFmpeg/"))
 
 
 class WebBuildTests(unittest.TestCase):
@@ -17601,6 +16917,7 @@ class StyleGuideTests(unittest.TestCase):
 
     def test_approve_takes_a_terminal_a_sample_of_these_looks_and_a_yes(self):
         s = self.style
+        self.enterContext(mock.patch.object(s.human, "refusal", lambda *a, **k: None))   # (the maintainer at their own terminal: callboard/human.py let it through)
         with tempfile.TemporaryDirectory() as tmp:
             path, out = os.path.join(tmp, "guide.json"), os.path.join(tmp, "sample")
             os.makedirs(out)
@@ -17610,8 +16927,9 @@ class StyleGuideTests(unittest.TestCase):
             asked = []
 
             def run(answer="approve", terminal=True):
-                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                    return s.approve(out, ask=lambda q: asked.append(q) or answer, terminal=terminal, guide_path=path, now=now)
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                        mock.patch.object(s.human, "refusal", lambda *a, **k: None if terminal else "no terminal"):
+                    return s.approve(out, ask=lambda q: asked.append(q) or answer, guide_path=path, now=now)
 
             self.assertEqual(run(terminal=False), 2)                     # not at a terminal: never
             self.assertEqual(run(), 1)                                   # no sample
@@ -18092,6 +17410,7 @@ class StyleGuideTests(unittest.TestCase):
         """callboard/style.py review: the sample's page with Approve buttons, served to this computer while it runs. A look
         goes into the guide only as the sample showed it, and only from a terminal."""
         s = self.style
+        self.enterContext(mock.patch.object(s.human, "refusal", lambda *a, **k: None))   # (the maintainer at their own terminal: callboard/human.py let it through)
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "guide.json")
             s.write_guide({"css .a": "color:red", "css .gone": "gap:0"}, {"date": "2026-01-01", "sample": "x", "looks": 2}, path, {})
@@ -18117,15 +17436,16 @@ class StyleGuideTests(unittest.TestCase):
             self.assertEqual(s.load_guide(path)["looks"], now)
             self.assertEqual(kept, [1])                       # all approved: the app as it is now is the next Before
             with contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(s.review(tmp, terminal=False), 2)        # not at a terminal: never
-                self.assertEqual(s.review(tmp, terminal=True), 1)         # no sample
+                with mock.patch.object(s.human, "refusal", lambda *a, **k: "no terminal"):
+                    self.assertEqual(s.review(tmp), 2)                    # not at a terminal, or an agent's: never
+                self.assertEqual(s.review(tmp), 1)                        # no sample
             # opened from callboard's board (r): what it says goes to a file, and unused it closes by itself
             with open(os.path.join(tmp, "index.html"), "w", encoding="utf-8") as f:
                 f.write("<script>var R=window.REVIEW;</script>")
             with open(os.path.join(tmp, "sample.json"), "w", encoding="utf-8") as f:
                 json.dump({"items": items}, f)
             log, out = os.path.join(tmp, "review.log"), sys.stdout
-            self.assertEqual(s.review(tmp, terminal=True, open_browser=False, guide_path=path, log=log, idle=0.2), 0)
+            self.assertEqual(s.review(tmp, open_browser=False, guide_path=path, log=log, idle=0.2), 0)
             self.assertIs(sys.stdout, out)
             said = _read(log, encoding="utf-8")
             self.assertRegex(said, r"The review page: http://review-[0-9a-f]{16}\.localhost:\d+/ ")
@@ -18152,6 +17472,7 @@ class StyleGuideTests(unittest.TestCase):
         import http.client
         import threading
         s = self.style
+        self.enterContext(mock.patch.object(s.human, "refusal", lambda *a, **k: None))   # (the maintainer at their own terminal: callboard/human.py let it through)
         items, shots = self._live_items()
         now = {"css .a": "color:blue", "css .b": "gap:1px"}
         with tempfile.TemporaryDirectory() as tmp:
@@ -18184,7 +17505,7 @@ class StyleGuideTests(unittest.TestCase):
                 up.set()
             got = {}
             run = threading.Thread(target=lambda: got.update(rc=s.review(
-                tmp, terminal=True, open_browser=False, guide_path=path, log=os.path.join(tmp, "review.log"), make=make, ready=ready)), daemon=True)
+                tmp, open_browser=False, guide_path=path, log=os.path.join(tmp, "review.log"), make=make, ready=ready)), daemon=True)
             with mock.patch.object(s, "looks", return_value=now):
                 run.start()
                 self.assertTrue(up.wait(10))
@@ -18244,7 +17565,7 @@ class StyleGuideTests(unittest.TestCase):
                 return 1
             up.clear()
             with mock.patch.object(s, "looks", return_value={"css .a": "color:red", "css .b": "gap:2px"}):
-                run = threading.Thread(target=lambda: s.review(tmp, terminal=True, open_browser=False, guide_path=path,
+                run = threading.Thread(target=lambda: s.review(tmp, open_browser=False, guide_path=path,
                                                                log=os.path.join(tmp, "review.log"), make=slow, ready=ready), daemon=True)
                 run.start()
                 self.assertTrue(up.wait(10))
@@ -18404,35 +17725,6 @@ class TypeCheckTests(unittest.TestCase):
         self.assertEqual(ruff["target-version"], "py" + pyright["pythonVersion"].replace(".", ""))
 
 
-class CoverageTests(unittest.TestCase):
-    """dev/coverage.py, callboard's Coverage block: what counts as code, what's fresh (git blame) and settled, the rules for
-    each, and the release bar; tests/run.py --coverage gathering it from every worker."""
-
-    def test_the_suite_saves_what_every_worker_ran(self):
-        import subprocess
-        import textwrap
-        folder = tempfile.mkdtemp(dir=TMP)
-        with open(os.path.join(folder, "cover_probe_tests.py"), "w", encoding="utf-8") as fh:
-            fh.write(textwrap.dedent("""
-                import unittest
-                class A(unittest.TestCase):
-                    def test_a(self):
-                        from plexcache import paging
-                        import importlib; importlib.reload(paging)
-                class B(unittest.TestCase):
-                    def test_b(self):
-                        from plexcache import pauses
-                        import importlib; importlib.reload(pauses)
-            """))
-        runner = os.path.join(ROOT, "tests", "run.py")
-        got = subprocess.run([sys.executable, runner, "-j", "2", "--coverage", "cover_probe_tests"], capture_output=True, text=True,
-                             timeout=120, env=dict(os.environ, PYTHONPATH=folder, XDG_CACHE_HOME=folder))
-        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
-        with open(os.path.join(folder, "plex-cache", "coverage.json"), encoding="utf-8") as fh:
-            saved = json.load(fh)
-        self.assertLessEqual({os.path.join("plexcache", "paging.py"), os.path.join("plexcache", "pauses.py")}, set(saved["hit"]))
-        self.assertEqual(saved["tests"], "passed")
-
 class PolicyTests(unittest.TestCase):
     """callboard.toml, read through dev/policy.py: the one place every rule lives — each kind of integration's schema, the
     gates (dev, stable, release: what belongs to each, their rules cascading in that order) and a tag's cap, full and diff mode, the exit codes
@@ -18454,7 +17746,7 @@ class PolicyTests(unittest.TestCase):
         """The old switches and constants are gone from every tool: the rules are callboard.toml's, read through
         dev/policy.py (the context callboard sets, CALLBOARD_RULES and the rest, is all a tool is told)."""
         tools = [os.path.join(ROOT, "dev", f) for f in os.listdir(os.path.join(ROOT, "dev")) if f.endswith(".py")] + \
-            [os.path.join(ROOT, "tests", "run.py"), os.path.join(CALLBOARD, "bin", "callboard")]
+            [os.path.join(CALLBOARD, "bin", "callboard")]
         gone = ("CALLBOARD_MODE", "CALLBOARD_RELEASE", "PLEXCACHE_I18N_RELEASE", "MOVES_ON", "MINORS_ON", "FRESH_DAYS", "SETTLED =",
                 "RELEASE_FILE", "GRACE_DAYS", "GRACE_SHARE", "STALE_DAYS", "DORMANT_DAYS", "REVIEW_DAYS", "DEBIAN_GRACE")
         for path in tools:
@@ -18465,8 +17757,8 @@ class PolicyTests(unittest.TestCase):
     def test_a_tool_run_inside_another_block_reads_its_own_rules(self):
         """dev/checks.py's levels: CALLBOARD_INTEGRATION names the block a command runs as (unit, say), but a tool a test
         runs from inside it (the release checks, the CVE look) is another kind: it reads the first integration of its
-        own kind, never the block's schema. And tests/run.py takes callboard's context out of the tests' environment
-        altogether, so the suite and every tool it runs see the same world wherever the suite is run."""
+        own kind, never the block's schema. And callboard's runner (callboard tool unittests) takes callboard's context out
+        of the tests' environment altogether, so the suite and every tool it runs see the same world wherever the suite is run."""
         from callboard import checks, policy
         with mock.patch.dict(os.environ, {"CALLBOARD_INTEGRATION": "unit", "CALLBOARD_CONFIG": os.path.join(ROOT, "callboard.toml"), **_policy_env("preview")}):
             r = some(checks.levels("release"))
@@ -18478,16 +17770,9 @@ class PolicyTests(unittest.TestCase):
             folder = tempfile.mkdtemp(dir=TMP)
             self.assertEqual(policy.find_file(folder), "")
             self.assertEqual(policy.find_file(), os.path.join(ROOT, "callboard.toml"))
-        import tests.run as run
-        # tests/run.py as a block of the checks' kind (one that runs tests, as DHTML did before callboard's web check): held to that block's rules, its
-        # failures as errors, never a KeyError for a setting the tests schema has and the checks' hasn't
-        for block, rc in (("dhtml", 1), ("unit", 1), ("release", 1)):
-            with mock.patch.object(run, "CONTEXT", {"CALLBOARD_INTEGRATION": block, **_policy_env("development")}), \
-                    mock.patch.object(run, "CONFIG", os.path.join(ROOT, "callboard.toml")), contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(run.verdict(2, 0, 0), rc, block)
-                self.assertEqual(run.verdict(0, 0, 0), 0, block)
-        self.assertTrue(set(run.CONTEXT_KEYS) >= {"CALLBOARD_INTEGRATION", "CALLBOARD_CONFIG", "CALLBOARD_RULES", "CALLBOARD_PHASE", "CALLBOARD_DIFF", "CALLBOARD_GATE"})
-        self.assertFalse(set(run.CONTEXT_KEYS) & set(os.environ), "callboard's context reached the tests")   # (this very run: taken out)
+        context = {"CALLBOARD_INTEGRATION", "CALLBOARD_CONFIG", "CALLBOARD_CONTEXT", "CALLBOARD_RULES", "CALLBOARD_CAP", "CALLBOARD_INTO", "CALLBOARD_GITHUB",
+                   "CALLBOARD_PHASE", "CALLBOARD_TAG", "CALLBOARD_BRANCH", "CALLBOARD_DIFF", "CALLBOARD_GATE", "CALLBOARD_BASE", "CALLBOARD_CODE"}
+        self.assertFalse(context & set(os.environ), "callboard's context reached the tests")   # (this very run: taken out)
 
 class GateTests(unittest.TestCase):
     """dev/gate.py: the checks run at the gate the code is at (dev, stable, release), by hand, from the
@@ -18657,9 +17942,7 @@ class CheckToolTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"CALLBOARD_PROGRESS": ""}):
             self.assertEqual(checks.run([fast], stream=out), 1)
         self.assertEqual(out.getvalue().splitlines(), ["  dev/x.py:3:1 - error: unused noqa (Ruff RUF100)", "1 Ruff finding"])
-        # and the tests' failures by the same call (tests/run.py), so no tool says a failure another way
-        self.assertIn("tell(text, feed=True)", _read(os.path.join(ROOT, "tests", "run.py"), encoding="utf-8"))
-        self.assertNotIn('json.dumps({"tell"', _read(os.path.join(ROOT, "tests", "run.py"), encoding="utf-8"))
+
 
 
 class ReleaseTests(unittest.TestCase):
@@ -19671,7 +18954,7 @@ class ToolsTests(unittest.TestCase):
         self.assertIn('data-act="job-revert"', js)                                                 # (Revert, on the Processes page)
         self.assertIn('id="prefs"', js)
         for key in ("page_size", "tool_page_size", "backup", "backup_days"):
-            self.assertIn(f'"general", "{key}"', js)
+            self.assertIn(f'setRow("general_{key}")', js)
 
     def test_plex_metadata_backup_and_revert(self):
         """Before any change to Plex's records — a tool's merge, an edit made anywhere — the records it changes are backed
@@ -21298,9 +20581,17 @@ class _FakeApp:
 
     def __init__(self, **sections):
         self.store, self.events, self.sections = {}, [], {"general": {}, "truenas": {}, "plex2": {}, **sections}
-        self.settings = types.SimpleNamespace(section=lambda name: self.sections.setdefault(name, {}), update=lambda d: [self.sections.setdefault(k, {}).update(v) for k, v in d.items()])
+        self.settings = types.SimpleNamespace(section=lambda name: self.sections.setdefault(name, {}), update=lambda d: [self.sections.setdefault(k, {}).update(v) for k, v in d.items()],
+                                              value_of=self._value_of)
         self.activity = types.SimpleNamespace(event=lambda *a, **k: self.events.append((en(a[1]) if len(a) > 1 else "", k)))
         self.files, self.libraries, self.datasets, self.version, self.zfs, self.config_dir = [], [], [], "0", None, tempfile.mkdtemp(dir=TMP)
+
+    def _value_of(self, id_):
+        """Settings.value_of over these sections: what's set where settings.toml says it's saved, else its default."""
+        from plexcache import config
+        sec, key = config.CATALOG.where_saved(id_)[1]
+        got = self.sections.get(sec, {}).get(key)
+        return config.CATALOG.default_of(id_)["value"] if got is None else got
 
     def _load_json(self, name):
         return self.store.get(name)
@@ -25190,14 +24481,3 @@ class UpdateEdgeTests(unittest.TestCase):
         with mock.patch.object(app, "truenas", tn):
             self.assertIsNone(up.pulled_check())
         self.assertTrue(os.path.exists(note))
-
-
-# The page checks (a callboard template: tests/callboard_pagechecks, kept in step with it and never edited here), part
-# of this suite so tests/run.py and GitHub run them. tests/pagechecks.json names the pages they draw. A class of this
-# module (its tests the template's: the plan's, one per page, one per check left out), not the template's own imported: a test of another module would
-# have unittest end this one first (tearDownModule: TMP and the fake servers gone) for every test a worker runs after it.
-from tests.callboard_pagechecks import test_pagechecks as _pagechecks  # noqa: E402
-
-
-class PageChecks(_pagechecks.PageChecks):
-    """The page checks: the plan's test, a test per page tests/pagechecks.json names, a skipped test per check left out."""

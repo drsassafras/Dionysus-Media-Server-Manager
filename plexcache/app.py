@@ -2326,7 +2326,7 @@ class App:
             "settings_rev": self.settings.rev,
             # each library's optimizer choices and the converted kinds, by default: for their ↺ buttons
             "optimizer_defaults": {"library": dict(OPT_DEFAULTS)},
-            "library_health_defaults": {"checks": libhealth_defaults(), "subtitle_language": "en", "audio_quality": "poor"},
+            "library_health_defaults": {"checks": libhealth_defaults(), "subtitle_language": config.DEFAULTS["library_health"]["subtitle_language"], "audio_quality": config.DEFAULTS["library_health"]["audio_quality"]},
             "retries": self.optimizing.retrying(),  # failed files to try again, after the file in hand
             "playback": {"sessions": self.monitor.snapshot(), "error": self.monitor.last_error, "last_poll": self.monitor.last_poll},
             "activity": self.activity.snapshot(),

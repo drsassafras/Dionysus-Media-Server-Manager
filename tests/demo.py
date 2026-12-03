@@ -281,13 +281,22 @@ app.coverage.save()   # (and the activity's with its next entry, just below)
 app.activity.record("stream", label="Just now", player="Phone", transcoding=False, local=True, media="movie")
 _say("starting the app")
 # Its reads at boot not held to the disk's share while it starts (the warm-up's pacing, a few MB a second against the
-# demo's L2ARC fill rate): paced, the warm-up at boot took longer than the 20 seconds waited for it below, so every demo
+# demo's L2ARC fill rate): paced, the warm-up at boot took longer than the time waited for it below, so every demo
 # waited all of them before it answered, and its Caching page still changed under a check after. Paced again once it's
 # answering, as a server's reads are.
 from plexcache.reader import Pacer as _Pacer  # noqa: E402 — (where the demo uses it)
 
 _unpaced = _mock.patch.object(_Pacer, "wait_for", return_value=0.0)
 _unpaced.start()
+# Its pretend players' Now Playing reads done before it answers too, as on a server they've been playing on a while:
+# waiting out their start delay (15 seconds), they finished as a page check read its page, and the cache log they wrote
+# was saved by the scheduler's next look, under a page only read (cachelog.json on /optimizer).
+import threading as _threading  # noqa: E402 — (where the demo uses it)
+
+from plexcache import playback as _playback  # noqa: E402 — (where the demo uses it)
+
+_undelayed = _mock.patch.object(_playback, "start_delay", return_value=0.0)
+_undelayed.start()
 app.start()
 app.syncthing.refresh()  # (its first answer in before the pages are: none of them shows a server without its identity)
 # Every library read in before the pages are, as on a server that's been running a while: a page opened on a demo just
@@ -296,19 +305,34 @@ app.syncthing.refresh()  # (its first answer in before the pages are: none of th
 # The warm-up at boot done too: running, the Caching page has its Stop button and "Hasn't run yet", and a moment later
 # neither. (Read again till they all stay read: the app's own first look at the media, as it starts, can set a
 # library's files to be read again.)
-_say("reading its libraries in, and waiting for its warm-up at boot (20 seconds at most)")
+# (Whether there's a warm-up at boot is known once the app's start has looked: its "startup" thread, which starts it
+# before it ends. Taken before as ten seconds without one, a start slower than that, as on a machine busy with the rest
+# of the tests, answered with the warm-up still to come: it began after, and the cache log it wrote was saved by the
+# scheduler's next look, under a page only read (cachelog.json on /ssd and /library). 45 seconds at most: answering
+# within the minute a page check gives a server to start.)
+_say("reading its libraries in, and waiting for its warm-up at boot (45 seconds at most)")
 _started = time.time()
-_until, _still = _started + 20, 0
+_until, _still = _started + 45, 0
 while time.time() < _until and _still < 3:
     _waiting = [k for k in app.evaluator.libraries() if not app.libdata.data(k).ready and not app.libdata.data(k).errors]
     for _key in _waiting:
         app.libdata.gather(_key, wait=True)
     _ld = app.libdata.snapshot()
-    _warm = app.warmup_run is None and (app.last_warmup is not None or time.time() - _started > 10)
-    _still = _still + 1 if _warm and not _waiting and not _ld["current"] and not _ld["queue"] else 0
+    _booted = not any(t.name == "startup" and t.is_alive() for t in _threading.enumerate())
+    _warm = _booted and app.warmup_run is None
+    with app.monitor._lock:
+        _jobs = app.monitor._all_jobs()
+        _played = len(app.monitor.sessions) >= len(plex.sessions) and all(j.state in ("done", "failed", "cancelled") for j in _jobs)
+    _still = _still + 1 if _warm and _played and not _waiting and not _ld["current"] and not _ld["queue"] else 0
     time.sleep(0.1)
 _unpaced.stop()
+_undelayed.stop()
 _say(f"read in{'' if _still >= 3 else ' as far as it got'}")
+# What its start left to save, saved before it answers: the cache log the history above was put in, and this hour's
+# coverage. Left to the scheduler, its first look saved them half a minute after the app started, which is when a page
+# check, after the demo's "warm", reads its page: cachelog.json and coverage.json changed under a page only read.
+app.record_coverage()
+app.cachelog.save()
 port = int(sys.argv[1]) if len(sys.argv) > 1 else 8642
 if os.environ.get("DEMO_INLINE_STYLES"):
     # the style sample's Before (dev/style.py _demo): approved look files from before F-1-2026-058 wrote style="…", which

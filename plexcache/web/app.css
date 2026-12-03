@@ -266,6 +266,30 @@ h2 .info{vertical-align:2px}
 .libmodes{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px 18px;margin-top:6px}
 .libmode{display:flex;flex-direction:column;gap:6px;font-size:14px;font-weight:500}
 .libmode select{font:inherit;font-size:14px;font-weight:400;min-height:44px;border:1px solid var(--line);border-radius:8px;padding:0 12px;background:var(--panel);color:var(--ink)}
+/* The settings' rows (the shared drawer, settings.js: plexcache/settings.toml), in the look the hand-made fields had: the
+   name, its ⓘ and its ↺ (only once it's changed) on the first line, the field below, its summary under that. A switch is
+   a row of checks: the ⓘ, the box and its name, the summary under. Its bubble is the app's own (.infopop) */
+.set-row{display:grid;grid-template-columns:auto auto auto auto minmax(0,1fr);align-items:center;align-content:start}
+.set-text{display:contents}
+.set-label{grid-row:1;grid-column:1;font-size:14px;font-weight:600}
+.set-tag{grid-row:1;grid-column:2;display:inline-flex}
+.set-row>.info{grid-row:1;grid-column:3}
+.set-row>.revert{grid-row:1;grid-column:4}
+.set-row>.revert:disabled,.set-row.set-at-default>.revert{visibility:hidden}
+.set-fields{grid-row:2;grid-column:1/-1;margin-top:6px;display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}
+.set-summary{grid-row:3;grid-column:1/-1;font-size:13px;color:var(--muted);margin-top:5px}
+.set-error{grid-row:4;grid-column:1/-1;font-size:13px;color:var(--bad);margin-top:5px}
+.set-fields select,.set-fields input[type=number],.set-fields input[type=text],.set-fields input[type=password],.set-fields textarea{font:inherit;font-size:14px;min-height:44px;border:1px solid var(--line);border-radius:8px;padding:0 12px;background:var(--panel);color:var(--ink);flex:1 1 0;min-width:0;box-sizing:border-box}
+.set-fields input[type=range]{flex:1 1 0;accent-color:var(--accent);min-height:32px}
+.set-onoff{display:flex;align-items:center;gap:8px;font-size:14px;min-height:32px;flex:none}
+.set-onoff>span{display:none}  /* (a box says on or off itself, as the hand-made ones did) */
+.set-onoff input{width:18px;height:18px;accent-color:var(--accent);margin:0}
+.set-unit{font-size:13px;color:var(--muted)}
+.set-sub{display:flex;flex-direction:column;gap:6px;flex:1 1 140px}
+.set-sub>.set-unit{display:none}
+.set-sub>input,.set-sub>select{flex:none!important;width:100%}
+.set-sub input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);margin:0}
+.set-sub-label{font-size:14px;font-weight:600}
 #mappings select,#mappings input[type=text]{font:inherit;font-size:14px;width:100%;min-height:40px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--panel);color:var(--ink);margin-top:8px}
 #disk-speed input[data-speed]{font:inherit;font-size:14px;width:110px;min-height:40px;border:1px solid var(--line);border-radius:8px;padding:0 10px;background:var(--panel);color:var(--ink);margin-right:6px}
 .scanctl{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px;margin-top:6px}.scanctl .info{margin-left:0}
@@ -945,3 +969,18 @@ svg.edgevine{position:absolute;overflow:visible;pointer-events:none;z-index:-1}
 .s-mt8_maxw520 { margin-top: 8px !important; max-width: 520px !important; }
 .s-w60p { width: 60% !important; }
 .s-wspre { white-space: pre-wrap !important; }
+/* The settings' rows, continued: a switch drawn as a row of checks (its ⓘ, box and name on one line; its sub-settings
+ under), a slider's value beside it — after the rest, as they're the most particular */
+.set-fields>input[type=range]+.set-unit{font-family:var(--mono);color:var(--accent);font-weight:500}  /* a slider's value, as .val said it */
+.set-sub:has(>.set-onoff){flex-basis:100%;flex-direction:row;align-items:center;gap:8px;grid-column:1/-1;margin-left:33px}
+.set-sub>.set-onoff{order:-1}
+.set-sub:has(>.set-onoff)>.set-sub-label{font-weight:400}
+.set-row:has(>.set-fields>.set-onoff:first-child){column-gap:0;margin:0 0 10px;position:relative}
+.set-row:has(>.set-fields>.set-onoff:first-child)>.info{grid-column:1;margin:0}
+.set-row:has(>.set-fields>.set-onoff:first-child) .set-label{grid-column:3;font-weight:400;margin-left:44px;min-height:32px;display:flex;align-items:center}
+.set-row:has(>.set-fields>.set-onoff:first-child)>.set-tag{grid-column:4}
+.set-row:has(>.set-fields>.set-onoff:first-child)>.revert{grid-column:5;justify-self:start;margin-left:18px}
+.set-row:has(>.set-fields>.set-onoff:first-child) .set-summary{grid-row:2;grid-column:3/-1;margin:2px 0 0 10px}
+.set-row:has(>.set-fields>.set-onoff:first-child)>.set-fields{grid-row:3;margin:0}
+.set-row:has(>.set-fields>.set-onoff:first-child)>.set-fields>.set-onoff:first-child{position:absolute;left:33px;top:0}
+.set-row:has(>.set-fields>.set-onoff:first-child)>.set-fields:has(>.set-sub){display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:18px 28px;margin-top:12px}

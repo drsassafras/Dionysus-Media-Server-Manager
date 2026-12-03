@@ -102,8 +102,10 @@ class Node {
   get isConnected() { let n = this; while (n.parentNode) n = n.parentNode; return n === this.ownerDocument; }
   remove() {
     const p = this.parentNode;
-    if (p) { p.childNodes.splice(p.childNodes.indexOf(this), 1); this.parentNode = null; p._mut = (p._mut || 0) + 1; }
+    if (p) { p.childNodes.splice(p.childNodes.indexOf(this), 1); this.parentNode = null; p._touch(); }
   }
+  // a change under a node: its markup as given (innerHTML) no longer holds, nor any of its parents'
+  _touch() { for (let n = this; n; n = n.parentNode) n._mut = (n._mut || 0) + 1; }
   removeChild(k) { k.remove(); return k; }
   insertBefore(k, ref) { if (!ref) this.append(k); else this._insert(this.childNodes.indexOf(ref), [k]); return k; }
   contains(k) { for (let n = k; n; n = n.parentNode) if (n === this) return true; return false; }
@@ -115,7 +117,7 @@ class Node {
     for (const k of kids) k.remove();
     this.childNodes.splice(at, 0, ...kids);
     for (const k of kids) k.parentNode = this;
-    this._mut = (this._mut || 0) + 1;
+    this._touch();
   }
   append(...items) { this._insert(this.childNodes.length, items); }
   appendChild(k) { this.append(k); return k; }

@@ -57,14 +57,14 @@ def space(app, key: str, needed: int) -> dict:
 def life(app) -> int:
     """How long a backup is kept, in seconds (general.backup_days): a snapshot the app takes, files set aside or copied."""
     try:
-        return int(app.settings.section("general").get("backup_days") or LIFE // 86400) * 86400
+        return int(app.settings.value_of("general_backup_days") or LIFE // 86400) * 86400
     except (TypeError, ValueError):
         return LIFE
 
 
 def backup_kind(app) -> str:
     """The Backup preference: "snapshot", "manual" or "copies"."""
-    kind = str(app.settings.section("general").get("backup") or "snapshot")
+    kind = str(app.settings.value_of("general_backup") or "snapshot")
     return kind if kind in ("snapshot", "manual", "copies") else "snapshot"
 
 

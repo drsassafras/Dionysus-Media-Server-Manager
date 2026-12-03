@@ -40,14 +40,13 @@ PCI18N.ready.then(function () {
     return '<span class="mode-ic mk-' + kind + '" role="img" title="' + esc(T(m.text)) + '" aria-label="' + esc(T(m.text)) + '">' +
       '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="currentColor">' + MODE_ICONS[m.icon] + "</svg></span>";
   }
-  // A setting that's wholly one kind gets its mark beside its name (in dropdowns, each choice has
-  // its own). Settings that apply with or without an L2ARC get none.
+  // A setting that's wholly one kind gets its mark on its row (the drawer's tag). Settings that apply with or without an
+  // L2ARC get none.
   const SETTING_ICON = {
-    "warmup.reserve_gb": "ssd-only", "warmup.pacing_percent": "ssd-only",
-    "general.l2arc_cooldown_lead_in_minutes": "ssd-only", "general.l2arc_cooldown_whole_minutes": "ssd-only",
-    "general.ram_cooldown_lead_in_minutes": "ram-only", "general.ram_cooldown_whole_minutes": "ram-only"
+    warmup_reserve_gb: "ssd-only", warmup_pacing_percent: "ssd-only",
+    general_l2arc_cooldown_lead_in_minutes: "ssd-only", general_l2arc_cooldown_whole_minutes: "ssd-only",
+    general_ram_cooldown_lead_in_minutes: "ram-only", general_ram_cooldown_whole_minutes: "ram-only"
   };
-  function iconFor(sec, key) { return mark(SETTING_ICON[sec + "." + key]); }
   function modeLegend() {
     const c = ST.cache || {}; let now;
     if (c.no_l2arc) now = H("<strong>RAM only</strong> — you chose not to use an L2ARC.");
@@ -565,49 +564,120 @@ PCI18N.ready.then(function () {
     if (!guides[sec]) return "";
     return '<div class="guide">' + cols.map(function (c) { return "<div><h3>" + c[0] + "</h3><p>" + c[1] + "</p></div>"; }).join("") + "</div>";
   }
-  // A small "↺" that puts a setting back to its default; only shown once it's been changed.
-  // Every setting with a default has one (tests/test_plexcache.py checks): the field builders
-  // below add it, and hand-built fields use revertBtn too. Dropdowns note their choices' names
-  // here, so the button can say "Back to the default (Automatic)".
-  const REVERT_LABELS = {};
-  function revertInner(sec, key, unit) {
-    const d = ST.defaults && ST.defaults[sec] ? ST.defaults[sec][key] : undefined;
-    if (d === undefined || String(S[sec][key]) === String(d)) return "";
-    const labels = REVERT_LABELS[sec + "." + key];
-    const shown = labels && labels[String(d)] != null ? labels[String(d)] : typeof d === "boolean" ? (d ? T("on") : T("off")) : d === "" ? T("empty") :
-      d === 0 && sec + "." + key === "warmup.pause_disk_busy" ? T("off") : /_minutes$/.test(key) ? minutesText(d) : typeof d === "number" ? fmtNum(d) + (unit ? " " + unit : "") : String(d);
-    return '<button type="button" class="revert" data-revert="' + sec + "." + key + '" title="' + H("Back to the default ({value})", { value: shown }) +
-      '" aria-label="' + H("Reset to the default, {value}", { value: shown }) + '">↺</button>';
+  // ---- The settings (plexcache/settings.toml), each drawn by the shared drawer (/static/settings.js, MyStandards'
+  // settingslib) by its id: its row — the ⓘ and its info (what it does, when to use it, its configuration), its label
+  // and summary, its field, the ↺ — the same wherever it's put. A page puts setRow(id) where a setting goes, and render()
+  // fills each in (fillRows); a change is saved at once (saveSetting), to where settings.toml says it's kept.
+  let CATALOG = null, DRAW = null;
+  const SWITCHES = { nowplaying: "nowplaying_enabled" };   // (the switches drawn in a card's heading, by their card)
+
+  function savedAt(id) { return CATALOG.settings[id].saved_says.key.split("."); }
+  function settingValue(id) {
+    const p = savedAt(id), sec = S && S[p[0]];
+    return !sec || CATALOG.settings[id].kind === "secret" ? undefined : sec[p[1]];   // (a secret: never on the page, only whether one is set)
   }
-  // A slot that's always there, so the button can appear the moment a value changes (no redraw needed).
-  function revertBtn(sec, key, unit) {
-    return '<span class="rv-slot" data-rv="' + sec + "." + key + '" data-unit="' + esc(unit || "") + '">' + revertInner(sec, key, unit) + "</span>";
+  function saveSetting(id, member, value) {
+    const p = savedAt(id), v = value === undefined ? ((ST.defaults || {})[p[0]] || {})[p[1]] : value;   // (undefined: back to its default)
+    const body = {};
+    body[p[0]] = {};
+    body[p[0]][p[1]] = v === undefined ? "" : v;
+    setLocal(p[0], p[1], body[p[0]][p[1]]);
+    return api("/api/settings", body).then(function (r) {
+      S = r.settings; if (ST) ST.settings = S;
+      toast(T("Saved"));
+      return Promise.all([load(), loadCatalog()]);
+    }).catch(function (e) { load(); throw e; });
   }
-  function refreshRevert(sec, key) {
-    const slot = main.querySelector('.rv-slot[data-rv="' + sec + "." + key + '"]');
-    if (slot) setHtml(slot, revertInner(sec, key, slot.dataset.unit));
+  function loadCatalog() {
+    return api("/api/settings/catalog").then(function (c) {
+      CATALOG = c;
+      DRAW = window.SettingsLib.make({
+        catalog: c, t: T, save: saveSetting,
+        change: function (id, member, value) {   // (as it's moved: the lines worked out from it follow)
+          const p = savedAt(id);
+          if (value === undefined || !S) { setTimeout(function () { markDefaults(main); }, 0); return; }
+          setLocal(p[0], p[1], value);
+          markDefaults(main);
+          refreshRamLines();
+          if (p[0] === "warmup") {   // (the sizing table and the estimate follow as you type)
+            const siz = main.querySelector(".sizing"), est = main.querySelector(".est");
+            if (siz) setHtml(siz, sizingHtml(true), "outer");
+            if (est) setHtml(est, estimateHtml(), "outer");
+          }
+        },
+        tag: function (set) {
+          if (!SETTING_ICON[set.id]) return null;
+          const t = document.createElement("span");
+          setHtml(t, mark(SETTING_ICON[set.id]));
+          return t;
+        },
+        extra: function (set) {
+          const now = note(set.id).now;
+          if (!now) return [];
+          const words = document.createElement("span");
+          setHtml(words, now);
+          return [[T("Here now"), words]];
+        },
+        classes: { info: "info set-info", revert: "revert set-revert", pop: "infopop set-pop", para: "ipara set-para", saved: "mono set-saved" },   // (the bubble: the app's own)
+        value: function (id) { return settingValue(id); },
+        state: function (id) {
+          const p = savedAt(id);
+          if (id === "warmup_pacing_percent" && S && ST) return { shown: !S.warmup.pacing_auto || !ST.l2arc_rate };   // (automatic pacing that can't read ZFS's rate falls back to it)
+          return CATALOG.settings[id].kind === "secret" && S ? { set: !!S[p[0]][p[1] + "_set"] } : null;
+        },
+      });
+      if (ST && !editing()) render();
+    });
   }
-  function range(sec, key, label, min, max, step, unit, help) {
-    const id = "f-" + sec + "-" + key;
-    const h = splitHelp(help);
-    return '<div class="fld"><span class="lbl"><label for="' + id + '">' + esc(label) + iconFor(sec, key) + "</label>" + info(h.more, label) + '<span class="val" data-val="' + id + '">' + esc(S[sec][key]) + " " + unit + "</span>" + revertBtn(sec, key, unit) + "</span>" +
-      '<input id="' + id + '" type="range" min="' + min + '" max="' + max + '" step="' + step + '" value="' + esc(S[sec][key]) + '" data-set="' + sec + "." + key + '" data-unit="' + unit + '">' +
-      helpDiv(h) + "</div>";
+  // What the page knows now about a setting, beyond its info in settings.toml: s, a line under its row; now, said in
+  // its bubble (worked out each time it's drawn or opened).
+  const NOTES = {
+    warmup_pacing_auto: function () {
+      const fill = ST.l2arc_fill, rate = ST.l2arc_rate, mbs = function (b) { return T("{n} MB/s", { n: dec(b / 1e6, b < 1e7 ? 1 : 0) }); };
+      return { s: !S.warmup.pacing_auto ? "" : rate ? H("Reads from the disks at up to {rate} — just under the {fill} ZFS copies to the SSD.", { rate: mbs(rate), fill: mbs(fill) }) :
+        H("Couldn’t read how fast ZFS fills the L2ARC (l2arc_write_max), so the share of disk time below is used until it can.") };
+    },
+    general_ram_reserve_gb: function () {
+      const r = ST.ram;
+      return { now: r && r.cache_max ? H("<strong>Total memory available</strong> is what the ZFS cache holds ({size}) plus free RAM; RAM used by apps and services doesn’t count. " +
+        "<strong>Available now</strong> is that minus the reserve: what Now Playing Cache and Prefetch share. Both change as apps use more or less RAM.", { size: fmtBytes(r.arc_size || 0) }) : "" };
+    },
+    nowplaying_ram_percent: function () { return { now: ramNow("nowplaying") }; },
+    nextepisode_ram_percent: function () { return { now: ramNow("nextepisode") }; },
+    plex_url: function () { return { now: H("Likely {url}", { url: ST.host ? "https://" + ST.host + ":32400" : "https://192.168.1.10:32400" }) }; },
+    truenas_url: function () { return { now: H("Likely {url}", { url: ST.host ? "https://" + ST.host : "https://192.168.1.10" }) }; },
+  };
+  function ramNow(feature) {
+    const r = ST.ram;
+    if (!r || !r.usable) return r && r.cache_max ? H("No ZFS cache is left after the reserve (<a href=\"/caching#arc\" data-nav>Caching → Cache Settings</a>).") : "";
+    return H("{pct}% of the {usable} available now: total memory available {avail} minus {reserve} left for the rest of the NAS (see “Reserve ZFS cache”).",
+      { pct: S[feature].ram_percent, usable: fmtBytes(r.usable), avail: fmtBytes(r.available), reserve: fmtBytes(r.reserve) });
   }
-  function select(sec, key, label, options, help) {
-    const id = "f-" + sec + "-" + key;
-    const cur = String(S[sec][key]), h = splitHelp(help);
-    const unit = key === "poll_seconds" ? T("s") : "";  // for the ↺ button's "Back to the default (5 s)"
-    const names = REVERT_LABELS[sec + "." + key] = {};
-    options.forEach(function (o) { names[String(o[0])] = o[1]; });
-    return '<div class="fld"><span class="lbl"><label for="' + id + '">' + esc(label) + iconFor(sec, key) + "</label>" + info(h.more, label) + revertBtn(sec, key, unit) + '</span><select id="' + id + '" data-set="' + sec + "." + key + '">' +
-      options.map(function (o) { return '<option value="' + esc(o[0]) + '"' + (String(o[0]) === cur ? " selected" : "") + ">" + esc(o[1]) + "</option>"; }).join("") +
-      "</select>" + helpDiv(h) + "</div>";
+  function note(id) { return ST && NOTES[id] ? NOTES[id]() : {}; }
+  function setRow(id) {
+    const s = note(id).s;
+    return '<div data-setrow="' + esc(id) + '"></div>' + (s ? '<div class="chkblk"><div class="help">' + s + "</div></div>" : "");
   }
-  function number(sec, key, label, min, max, help) {
-    const id = "f-" + sec + "-" + key, h = splitHelp(help);
-    return '<div class="fld"><span class="lbl"><label for="' + id + '">' + esc(label) + iconFor(sec, key) + "</label>" + info(h.more, label) + revertBtn(sec, key, "") + '</span><input id="' + id + '" type="number" min="' + min + '" max="' + max + '" value="' + esc(S[sec][key]) + '" data-set="' + sec + "." + key + '">' +
-      helpDiv(h) + "</div>";
+  function fillRows(root) {
+    root.querySelectorAll("[data-setrow]").forEach(function (slot) {
+      const r = DRAW && DRAW.draw(slot.getAttribute("data-setrow"));
+      if (r) slot.replaceWith(r); else slot.remove();
+    });
+    markDefaults(root);
+  }
+  // A row whose setting (and each sub-setting) is at its default: its ↺ is kept out of sight, as it always was here — shown
+  // only once there's something to go back from
+  function markDefaults(root) {
+    if (!CATALOG || !S) return;
+    root.querySelectorAll("[data-setting]").forEach(function (r) {
+      const def = CATALOG.settings[r.getAttribute("data-setting")];
+      if (!def) return;
+      const at = [def.id].concat(def.subs || []).every(function (id) {
+        const p = savedAt(id), d = ((ST.defaults || {})[p[0]] || {})[p[1]];
+        return d !== undefined && String(settingValue(id)) === String(d);
+      });
+      r.classList.toggle("set-at-default", at);
+    });
   }
 
   function estimateHtml() {
@@ -792,44 +862,27 @@ PCI18N.ready.then(function () {
 
   function sizingControls() {
     return '<div class="grid s-maxw520">' +
-      range("warmup", "reserve_gb", T("System buffer"), 0, 500, 10, "GB",
-        H("Room on the SSD for everything else ZFS caches. The larger the buffer, the longer cached files stay cached.")) + "</div>";
+      setRow("warmup_reserve_gb") + "</div>";
   }
   function sizingAdvanced() {
     return details("l2-advanced", H("Safety margins"),
       '<p class="help s-m8-0-0">' + H("When the L2ARC is too small for your seconds, warm-up shortens them, but never below each file’s metadata: at its start, whole records through 60% of a record of video, and at its end the index, tags, fonts and cover art.") + "</p>" +
       '<div class="grid s-mt8">' +
-      number("warmup", "padding_video", T("Video safety margin (%)"), 0, 100, H("Extra on top of the average bitrate, for scenes that run higher.")) +
-      number("warmup", "padding_audio", T("Audio safety margin (%)"), 0, 100, "") + "</div>");
+      setRow("warmup_padding_video") +
+      setRow("warmup_padding_audio") + "</div>");
   }
 
 
-  function checkbox(sec, key, label, help) {
-    const h = splitHelp(help);
-    return '<div class="chkblk"><div class="chk">' + infoOrGap(h.more, label) + '<label><input type="checkbox" data-check="' + sec + "." + key + '"' + (S[sec][key] ? " checked" : "") + ">" + esc(label) + "</label>" + revertBtn(sec, key, "") + "</div>" +
-      helpDiv(h) + "</div>";
-  }
-  // every row of checks starts with its ⓘ, so they line up in one column; a row without one keeps the space
-  function infoOrGap(html, about) {
-    return html ? info(html, about) : '<span class="info gap" aria-hidden="true"></span>';
-  }
 
   // ---- L2ARC Cache Settings (SSD Cache page): how all caching that needs an L2ARC behaves —
   // warm-up, and Prefetch's steps with the grey SSD icon. Caching that works on RAM never waits.
   // L2ARC pacing: automatic (just under how fast ZFS copies to the SSD) or a share of disk time.
   function pacingFields() {
-    const w = S.warmup, fill = ST.l2arc_fill, rate = ST.l2arc_rate, mbs = function (b) { return T("{n} MB/s", { n: dec(b / 1e6, b < 1e7 ? 1 : 0) }); };
-    const autoHelp = {
-      s: w.pacing_auto ? (rate ? H("Reads from the disks at up to {rate} — just under the {fill} ZFS copies to the SSD.", { rate: mbs(rate), fill: mbs(fill) }) :
-        H("Couldn’t read how fast ZFS fills the L2ARC (l2arc_write_max), so the share of disk time below is used until it can.")) : "",
-      more: H("ZFS doesn’t write to the L2ARC directly: everything is read into RAM first, and about once a second ZFS copies a little of what’s about to leave RAM to the SSD — at most <span class=\"mono\">l2arc_write_max</span> a second. " +
-        "Anything read from the disks faster than that leaves RAM before it’s copied, so the read was wasted. Automatic pacing reads just under that speed. " +
-        "Reads that come from the SSD or RAM already aren’t held back: there’s nothing to copy.<br><br>" +
-        "To warm up faster, raise <span class=\"mono\">l2arc_write_max</span> (Health shows how); automatic pacing follows it. Warm-up’s “Run Now” runs at full speed.") };
+    const w = S.warmup, rate = ST.l2arc_rate;
     const manual = !w.pacing_auto || !rate;
-    return '<div class="s-mt12">' + checkbox("warmup", "pacing_auto", T("L2ARC pacing: match how fast ZFS fills the L2ARC (automatic)"), autoHelp) + "</div>" +
+    return '<div class="s-mt12">' + setRow("warmup_pacing_auto") + "</div>" +
       (manual ? '<div class="grid s-maxw520_mt4">' +
-        range("warmup", "pacing_percent", T("L2ARC pacing"), 5, 100, 5, T("% of disk time"), H("A share of disk time instead. Lower is gentler on other workloads; too high, and reads outrun what ZFS can copy to the SSD (Health warns). Warm-up’s “Run Now” runs at full speed.")) + "</div>" : "");
+        setRow("warmup_pacing_percent") + "</div>" : "");
   }
   function l2arcSettingsCard() {
     const q = ST.l2arc_queue || {};
@@ -849,12 +902,11 @@ PCI18N.ready.then(function () {
       (wp ? '<div class="note">' + badge("warn", T("Paused")) + " " + esc(T("Warm-up: {why}", { why: msg(wp) })) + "</div>" : "") + queue +
       pacingFields() +
       '<h3 class="subh">' + H("Pause while") + "</h3>" +
-      checkbox("warmup", "pause_buffering", T("A player is buffering"), H("Plex reports a stream waiting for data. Stays paused for 3 minutes after it clears.")) +
-      checkbox("warmup", "pause_preload", T("Now Playing Cache or Prefetch is reading for someone"), H("Someone watching now comes first — usually a pause of a minute or two while a title loads. (Other L2ARC-only reads don’t count.)")) +
-      checkbox("warmup", "pause_scrub", T("A scrub or resilver is running"), H("They already keep every disk in the pool busy; caching would only slow them down. Needs the TrueNAS API.")) +
+      setRow("warmup_pause_buffering") +
+      setRow("warmup_pause_preload") +
+      setRow("warmup_pause_scrub") +
       '<div class="grid s-mt8_maxw520">' +
-      select("warmup", "pause_disk_busy", T("The pool’s disks are busy with other work"), [[40, T("{n}% busy or more", { n: 40 })], [50, T("{n}% busy or more", { n: 50 })], [60, T("{n}% busy or more", { n: 60 })], [0, T("Don’t pause for this")]],
-        H("File copies, backups or other apps. Measured while L2ARC-only caching is idle, so its own reads don’t count. Warm-up’s “Run Now” ignores this.")) +
+      setRow("warmup_pause_disk_busy") +
       "</div>" + cooldownFields("l2arc") + "</section>";
   }
 
@@ -872,23 +924,6 @@ PCI18N.ready.then(function () {
     return "";
   }
 
-  function reserveHelp() {
-    const r = ST.ram, why = H("Now Playing Cache and Prefetch never fill this much of the ZFS cache, so TrueNAS, shares and other apps keep their cached data.");
-    if (!r || !r.cache_max) return { more: why };
-    return { s: H("Total memory available: {total} · Available now: {left}", { total: fmtBytes(r.available), left: fmtBytes(r.usable || 0) }),
-      more: why + " " + H("<strong>Memory reserved</strong> is this setting. <strong>Total memory available</strong> is what the ZFS cache holds ({size}) plus free RAM; RAM used by apps and services doesn’t count. " +
-        "<strong>Available now</strong> is that minus the reserve: what Now Playing Cache and Prefetch share. Both change as apps use more or less RAM.", { size: fmtBytes(r.arc_size || 0) }) };
-  }
-
-  // "≈ 20.8 GB of the 52 GB usable RAM cache, shared by all streams"
-  function ramHelp(feature, how) {
-    const r = ST.ram;
-    if (!r || !r.usable) return { s: r && r.cache_max ? H("No ZFS cache is left after the reserve (<a href=\"/caching#arc\" data-nav>Caching → Cache Settings</a>).") : H("Share of the usable ZFS cache."), more: how };
-    return { s: H("Up to {size} now, shared by all streams", { size: fmtBytes(r[feature]) }),
-      more: how + " " + H("{pct}% of the {usable} available now: total memory available {avail} minus {reserve} left for the rest of the NAS (see “Reserve ZFS cache”).",
-        { pct: r_pct(feature), usable: fmtBytes(r.usable), avail: fmtBytes(r.available), reserve: fmtBytes(r.reserve) }) };
-  }
-  function r_pct(feature) { return S[feature].ram_percent; }
   function speedGuess() {
     const sp = S.general.disk_speeds || {}; let best = 0;
     Object.keys(sp).forEach(function (k) { best = Math.max(best, sp[k].mb_s); });
@@ -921,26 +956,18 @@ PCI18N.ready.then(function () {
         }) }) + " " + H("<a href=\"/health\" data-nav>See the fix</a>.") + "</div>";
       }
       out += '<div class="grid">' +
-        select("nowplaying", "delay_sec", T("When to start"), [[0, T("Automatic (after Plex’s buffer)")], [15, T("{n} s after playback starts", { n: 15 })], [30, T("{n} s after playback starts", { n: 30 })], [60, T("{n} s after playback starts", { n: 60 })]],
-          n.delay_sec ? { s: H("Counted from when Plex reports “playing” — after the player’s start-up buffering."),
-                          more: H("Plex reports a stream as playing once the player has finished its start-up buffering; the wait starts then.") } :
-            { s: H("Plex reports “playing” after the player’s start-up buffering; this then waits for Plex’s buffer to fill."),
-              more: H("After the start-up buffering, Plex keeps reading ahead to fill the rest of its buffer. Automatic waits for the time the disks take to read that " +
-                "(see Automatic start timing below), so Now Playing Cache doesn’t compete with it.") }) +
-        number("nowplaying", "max_streams", T("Files to read at the same time"), 1, 20,
-          { more: H("If more people are watching, the others wait their turn — every stream still gets cached.<br><br>" +
-              "Different disks cope with several reads at once very differently. <strong>Hard drives</strong> slow right down: the heads jump between the files, so one or two at a time finishes each sooner. " +
-              "<strong>SATA SSDs</strong> have no heads to move, but a single link that a few reads fill. <strong>NVMe SSDs</strong> are built for many reads at once.<br><br>" +
-              "Suggested: <strong>2</strong> for hard drives · <strong>4</strong> for SATA SSDs · <strong>8</strong> for NVMe SSDs.") }) +
+        setRow("nowplaying_delay_sec") +
+        setRow("nowplaying_max_streams") +
+        setRow("nowplaying_pacing_percent") +
         "</div>";
       if (!n.delay_sec) {
         out += details("np-timing", H("Automatic start timing"),
           '<p class="help s-m8-0-12">' + H("The wait is Plex’s buffer read at the disks’ speed.") + info(H("Plex keeps filling its buffer after playback starts. The wait is that buffer — some seconds of playback at the file’s bitrate — read at the measured speed of its dataset (<a href=\"/system#disk-speed\" data-nav>System → Disk Speed</a>). " +
           "For example, 60 s of an 80 Mbps remux is 600 MB: about {s} s at {speed} MB/s.", { s: Math.max(n.min_delay_sec, Math.round(600 / speedGuess())), speed: speedGuess() }), T("automatic timing")) + "</p>" +
           '<div class="grid s-mt0">' +
-          number("nowplaying", "buffer_direct_sec", T("Direct Play: seconds of playback buffer"), 0, 600, "") +
-          number("nowplaying", "buffer_transcode_sec", T("Transcoding: seconds of playback buffer"), 0, 600, "") +
-          number("nowplaying", "min_delay_sec", T("Never start sooner than (seconds)"), 0, 600, H("Gives the player time to open the file.")) + "</div>");
+          setRow("nowplaying_buffer_direct_sec") +
+          setRow("nowplaying_buffer_transcode_sec") +
+          setRow("nowplaying_min_delay_sec") + "</div>");
       }
     }
     out += "</section>";
@@ -951,7 +978,6 @@ PCI18N.ready.then(function () {
   // ---- Cache Settings (with or without an L2ARC: the RAM caching shares) and RAM Only Settings.
   // Cooldowns (see plexcache/cachelog.py): one pair for RAM only, one for an L2ARC (SSD Cache page).
   const AUTO = -1;  // the cooldown worked out from what's been measured (config.AUTO)
-  const COOLDOWNS = { ram: [AUTO, 0, 10, 30, 60, 120, 180, 240, 360, 720], l2arc: [AUTO, 0, 10, 60, 180, 360, 720, 1440, 2880, 4320, 10080] };  // minutes
   function minutesText(m) {
     if (m === AUTO) return T("Automatic — measured on this NAS");
     if (!m) return T("No cooldown");
@@ -989,9 +1015,6 @@ PCI18N.ready.then(function () {
   function ageText(sec) { return minutesText(Math.round(sec / 60)); }
   function cooldownFields(kind) {
     const sk = kind + "_cooldown_", modeOn = modeIs(kind === "l2arc" ? "l2arc" : "ram");
-    const opts = function () {
-      return COOLDOWNS[kind].map(function (m) { return [m, minutesText(m)]; });
-    };
     const cl = ST.cachelog || { lead_ins: 0, whole_files: 0 };
     const r = ((ST.survival || {}).routes || {})[kind === "l2arc" ? "ssd" : "ram"] || {};
     const autoOn = S.general[sk + "lead_in_minutes"] === AUTO || S.general[sk + "whole_minutes"] === AUTO;
@@ -1000,8 +1023,8 @@ PCI18N.ready.then(function () {
       H("Automatic: not enough recent reads measured yet, so a typical value is used for now.")) + "</p>";
     return '<h3 class="subh">' + H("Cooldown") + cooldownInfo(kind) + "</h3>" +
       '<div class="grid s-mt0">' +
-      select("general", sk + "lead_in_minutes", T("Lead-in cooldown"), opts(), H("Warm-up, and Prefetch’s lead-ins.")) +
-      select("general", sk + "whole_minutes", T("Whole file cooldown"), opts(), H("Prefetch near the end, and Now Playing Cache when the whole file fit.")) +
+      setRow(kind === "l2arc" ? "general_l2arc_cooldown_lead_in_minutes" : "general_ram_cooldown_lead_in_minutes") +
+      setRow(kind === "l2arc" ? "general_l2arc_cooldown_whole_minutes" : "general_ram_cooldown_whole_minutes") +
       "</div>" + (modeOn ? '<p class="help s-mt8">' + H("Logged now: {lead} and {whole}.", { lead: P(cl.lead_ins, "{n} lead-in", "{n} lead-ins"), whole: P(cl.whole_files, "{n} whole file", "{n} whole files") }) + "</p>" : "") +
       autoLine + suggestLine(kind === "l2arc" ? "ssd" : "ram");
   }
@@ -1027,11 +1050,8 @@ PCI18N.ready.then(function () {
     return '<div class="help">' + H("{pct}% of what’s available", { pct: pct }) + "</div>" +
       '<div class="help">' + H("Up to {size} now, shared by all streams", { size: fmtBytes(usable * pct / 100) }) + "</div>";
   }
-  function ramSlider(sec, key, label, min, max, step, unit, help) {
-    const id = "f-" + sec + "-" + key, h = splitHelp(help);
-    return '<div class="fld"><span class="lbl"><label for="' + id + '">' + esc(label) + "</label>" + info(h.more, label) + revertBtn(sec, key, unit) + "</span>" +
-      '<input id="' + id + '" type="range" min="' + min + '" max="' + max + '" step="' + step + '" value="' + esc(S[sec][key]) + '" data-set="' + sec + "." + key + '" data-unit="' + unit + '">' +
-      '<div class="ramlines" data-lines="' + sec + "." + key + '">' + ramLines(sec, key) + "</div></div>";
+  function ramRow(id, sec, key) {
+    return '<div class="fld">' + setRow(id) + '<div class="ramlines" data-lines="' + sec + "." + key + '">' + ramLines(sec, key) + "</div></div>";
   }
   function refreshRamLines() {
     main.querySelectorAll("[data-lines]").forEach(function (el) { const p = el.dataset.lines.split("."); setHtml(el, ramLines(p[0], p[1])); });
@@ -1040,9 +1060,9 @@ PCI18N.ready.then(function () {
     return '<section class="card" id="arc"><h2>' + H("Cache Settings") + "</h2>" +
       '<p class="help s-m4-0-0">' + H("These apply whether or not there’s an L2ARC: how much of the RAM cache (the ZFS ARC) Now Playing Cache and Prefetch may use.") + "</p>" +
       '<div class="grid">' +
-      ramSlider("general", "ram_reserve_gb", T("Reserve ZFS cache"), 0, Math.min(4096, Math.max(16, Math.ceil(((ST.ram || {}).cache_max || 0) / 1e9))), 1, "GB", { more: reserveHelp().more }) +
-      ramSlider("nowplaying", "ram_percent", T("Now Playing Cache RAM limit"), 5, 90, 5, "%", { more: ramHelp("nowplaying", H("Reads the whole file if it fits, otherwise as much as fits ahead of the viewer.")).more }) +
-      ramSlider("nextepisode", "ram_percent", T("Prefetch RAM limit"), 5, 90, 5, "%", { more: ramHelp("nextepisode", H("The Whole File Cache, and without an L2ARC the Lead-in Cache too. With an L2ARC, lead-ins only pass through RAM on their way to the SSD, so they don’t count.")).more }) +
+      ramRow("general_ram_reserve_gb", "general", "ram_reserve_gb") +
+      ramRow("nowplaying_ram_percent", "nowplaying", "ram_percent") +
+      ramRow("nextepisode_ram_percent", "nextepisode", "ram_percent") + setRow("nextepisode_pacing_percent") +
       "</div></section>" +
       '<section class="card" id="ram-only"><h2>' + H("RAM Only Settings") + "</h2>" +
       '<p class="help s-m4-0-0">' + H("These apply only when there’s no L2ARC.") + "</p>" +
@@ -3018,9 +3038,7 @@ PCI18N.ready.then(function () {
         : '<p class="muted">' + (ST.pending || ST.checking ? H("Checking the pools…") : ST.l2arc === "unknown" ? H("Couldn’t check the pools yet. <a href=\"/system\" data-nav>Connect TrueNAS in System</a> to see them.") : H("No media pools found yet.")) + "</p>") +
       (arc && arc.l2_present ? '<p class="muted s-fs13_m10-0-0">' + H("L2ARC (SSD cache): {used} of {total} filled", { used: fmtBytes(arc.l2_asize), total: fmtBytes(ST.zfs.l2_total || arc.l2_size || 0) }) + "</p>" : "") +
       (ST.l2arc === "absent" && !c.no_l2arc && !ST.pending ? '<div class="note">' + H("No L2ARC found. To add one in TrueNAS: Storage → your media pool → Manage Devices → Add VDEV → Cache, and pick an SSD.") + "</div>" : "") +
-      '<div class="s-mt14">' + checkbox("general", "no_l2arc", T("I won’t use an L2ARC"),
-        { s: H("Runs on RAM only, without a warning in Health."),
-          more: H("Settings then always use their RAM-only defaults, choices that need an SSD fall back, and warm-up stays off. Untick it if you add an L2ARC later.") }) + "</div>" +
+      '<div class="s-mt14">' + setRow("general_no_l2arc") + "</div>" +
       "</section>";
     out += l2arcSettingsCard();
     // ---- how big
@@ -3082,7 +3100,7 @@ PCI18N.ready.then(function () {
   // ---- Lead-in Cache: a file's first seconds plus its index, per library — how long a lead-in
   // is, Warm-up (whole libraries on a schedule) and Prefetch (what's likely to play next).
   function leadInCard() {
-    const w = S.warmup, noL2 = ST.l2arc === "absent";
+    const noL2 = ST.l2arc === "absent";
     let out = '<section class="card" id="leadin"><div class="head"><h2>' + H("Lead-in Cache") + '</h2><span class="s-flex1"></span>' + guideBtn("leadin") + "</div>" +
       '<p class="lede">' + H("The first seconds of each file, plus its metadata, kept ready so anything you press play on starts instantly.") + "</p>" +
       guide("leadin", [
@@ -3104,14 +3122,8 @@ PCI18N.ready.then(function () {
       const scheds = ST.warmup.schedules || {};
       const used = Object.keys(scheds).map(function (k) { return scheds[k]; });
       const timed = used.filter(function (v) { return WARM_TIMED.indexOf(v) >= 0; }).length > 0;
-      const weekly = used.indexOf("weekly") >= 0 || used.indexOf("twice_weekly") >= 0;
       out += warmupStatus() + '<div class="grid s-mt0">' +
-        '<div class="fld"><label for="f-warmup-time">' + H("Timed warm-ups start at") + '</label><div class="inline">' +
-          (weekly ? '<select aria-label="' + H("Day") + '" data-set="warmup.weekday">' + [0, 1, 2, 3, 4, 5, 6].map(function (i) {
-            const d = new Date(2024, 0, 1 + i).toLocaleDateString(LOCALE, { weekday: "long" });  // 1 Jan 2024 was a Monday
-            (REVERT_LABELS["warmup.weekday"] = REVERT_LABELS["warmup.weekday"] || {})[String(i)] = d;
-            return '<option value="' + i + '"' + (w.weekday === i ? " selected" : "") + ">" + esc(d) + "</option>"; }).join("") + "</select>" + revertBtn("warmup", "weekday", "") : "") +
-          '<input id="f-warmup-time" type="time" value="' + esc(w.time) + '" data-set="warmup.time">' + revertBtn("warmup", "time", "") + '</div><div class="help">' +
+        '<div class="fld">' + setRow("warmup_time") + '<div class="help">' +
           (ST.warmup.next_run ? H("Next run {when}", { when: fmtIso(ST.warmup.next_run) }) : timed ? "" : H("Every library warms up at boot only.")) +
           (used.indexOf("twice_weekly") >= 0 ? " " + H("Twice weekly: this day and three days later.") : "") +
           (used.indexOf("twice_monthly") >= 0 ? " " + H("Twice monthly: the 1st and 15th.") : "") + "</div></div>" +
@@ -3840,22 +3852,6 @@ PCI18N.ready.then(function () {
     return out;
   }
 
-  function secretInput(sec, key, label, id) {
-    const set = S[sec][key + "_set"];
-    // A plain text field, not a password field or one masked with CSS: browsers treat either as a
-    // login and offer to save it. It's cleared the moment it's saved, so the key isn't left on screen.
-    return '<div class="fld"><label for="' + id + '">' + esc(label) + '</label><input id="' + id + '" type="text" class="secret" autocomplete="off" autocapitalize="off" spellcheck="false" ' +
-      'data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other" placeholder="' + (set ? H("Saved — paste to replace") : H("Paste it here")) +
-      '" value="" data-secret="' + sec + "." + key + '"></div>';
-  }
-  // Fields with no meaningful default (where your servers are): no ↺
-  const NO_REVERT = { "plex.url": 1, "truenas.url": 1, "syncthing.url": 1, "mqtt.host": 1, "mqtt.username": 1 };
-  function textInput(sec, key, label, id, help, placeholder) {
-    const h = splitHelp(help);
-    return '<div class="fld"><span class="lbl"><label for="' + id + '">' + esc(label) + "</label>" + info(h.more, label) + (NO_REVERT[sec + "." + key] ? "" : revertBtn(sec, key, "")) + '</span><input id="' + id + '" type="text" value="' + esc(S[sec][key]) + '" placeholder="' + esc(placeholder || "") +
-      '" data-set="' + sec + "." + key + '">' + helpDiv(h) + "</div>";
-  }
-
   // The Dionysus at each mirror's site (peerlink.py): found from that Plex server's addresses, paired by itself through the
   // synced folders when that's safe, then asked directly — what Mirror Checks' disk comparison relies on. One block per
   // server some library is mirrored by, with its five lights and Pair Now, Unpair; the found/paired/talking light is on the Mirror page too.
@@ -3960,18 +3956,11 @@ PCI18N.ready.then(function () {
       info(H("They find each other from the mirror’s Plex addresses, and pair by themselves when it’s safe: each writes a public key into the synced .plexcache folder, and a pairing is taken only from the mirror’s address, with the key the folder carried. " +
         "Every request after that is signed with a key the two work out from those, which never leaves either side. What they ask each other only reads: how each side is, and a library’s list of files.<br><br>" +
         "Meant for your network, a VPN or Tailscale: don’t open its port to the internet."), T("Mirror Dionysus")) + "</p>" +
-      '<div class="s-mt10">' + checkbox("peer", "enabled", T("Look for a Dionysus at each mirror’s site"),
-        { s: H("Untick when there’s none there: Mirror Checks then compare the Plexes only.") }) + "</div>";
+      '<div class="s-mt10">' + setRow("peer_enabled") + "</div>";
     if (!ps.enabled) return out + "</section>";
-    out += checkbox("peer", "auto_pair", T("Pair by itself"),
-      { s: H("When the other one answers from the mirror’s address with the key the synced folder carried."),
-        more: H("Off: the two pair only when you press Pair Now on both, within 10 minutes of each other. Then compare the fingerprints: what each shows for the other is what the other shows as its own.") });
-    out += checkbox("peer", "remote_update", T("The other Dionysus may start updates here"),
-      { s: H("When it runs a newer build, it asks this one to update: the same update this page’s Update Now makes, from GitHub, through the TrueNAS API."),
-        more: H("The two must speak the same language: every command of the link has a version, and the Version light says when the other side lacks one. The side that is up to date asks the one that is behind, once per build; nothing named in its request is installed — only what this side’s own update check finds on GitHub for its channel.") });
-    out += '<div class="grid">' + number("peer", "port", T("The port this one answers on"), 0, 65535,
-      { s: own.port ? H("0 works it out: {port} now.", { port: String(own.port) }) : H("0 works it out."),
-        more: H("The port the other Dionysus reaches this one on, told to it through the synced folder. 0 works it out: from TrueNAS’s settings for this app, or the port this page is open on. Set it when a port mapping or a proxy changes it.") }) + "</div>";
+    out += setRow("peer_auto_pair");
+    out += setRow("peer_remote_update");
+    out += '<div class="grid">' + setRow("peer_port") + "</div>";
     if ((own.addresses || []).length) out += '<div class="det">' + H("This one answers at {addresses}, port {port}.", { addresses: own.addresses.join(", "), port: String(own.port) }) + "</div>";
     if (!peerLinks.length) return out + '<div class="det muted">' + H("No library is mirrored yet: the Dionysus at a mirror’s site is looked for once one is (<a href=\"/mirrors\" data-nav>Mirror</a>).") + "</div></section>";
     out += peerLinks.map(function (lk) { return peerServerBlock(lk, pe); }).join("") +
@@ -3993,29 +3982,15 @@ PCI18N.ready.then(function () {
       { reach: Object.keys((lt.reach || {}).fix || {}).map(function (did) {
         return '<button class="btn" type="button" data-act="syncthing-address" data-device="' + esc(did) + '" title="' + H("Gives the device the mirror’s address as tcp://host:22000, keeping what it has.") + '">' + H("Add Its Address") + "</button>";
       }).join(" ") }) + certLight("syncthing", "Syncthing", testing) + "</div>" +
-      '<div class="grid">' + textInput("syncthing", "url", T("Syncthing address"), "s-syurl", H("Its web UI’s address on this server, filled in by itself when one is found among TrueNAS’s apps or on port 8384. Port 8384 is used if you leave it off."), "http://192.168.1.10:8384") +
-      secretInput("syncthing", "api_key", T("API key"), "s-sykey") + "</div>" +
+      '<div class="grid">' + setRow("syncthing_url") +
+      setRow("syncthing_api_key") + "</div>" +
       details("stkey", H("How to find the API key"),
         "<ol class=\"s-m8-0-0_pl20\"><li>" + H("In Syncthing, open <strong>Actions → Settings</strong> (top right).") + "</li>" +
         "<li>" + H("On the <strong>General</strong> tab, copy the <strong>API Key</strong>.") + "</li>" +
         "<li>" + H("Paste it above.") + "</li></ol>",
         !!(S.syncthing || {}).url && !(lt.key && lt.key.status === "ok")) +
-      (String((S.syncthing || {}).url || "").toLowerCase().indexOf("https://") === 0 ? '<div class="s-mt12">' + checkbox("syncthing", "verify_tls", T("Verify the certificate against a CA"),
-        { s: H("For an https:// address with a real certificate (a reverse proxy). Off, the certificate is pinned on first use instead — Syncthing’s own is self-signed by design.") }) + "</div>" : "") +
-      '<div class="s-mt12">' + checkbox("syncthing", "throttle", T("Hold Syncthing back while people watch and the disks are busy"),
-        { s: H("A season just dropped in, someone starts watching, and Syncthing scans and sends it all at once: the disks serve three things. With this on, the devices the mirrored folders are shared with are held to a rate while something plays and the media pool’s disks are busy, and let go once they’re calm or nobody is watching."),
-          more: H("Syncthing’s own per-device rate limits are what’s set, so it applies at once and the small .plexcache files still travel; pausing the folder would stop those too. The limits a device had are kept and put back. Held after half a minute over the busy mark, let go after a minute under the calm mark, or at once when the last stream ends. Each hold and release is in the Activity log.") }) + "</div>" +
-      ((S.syncthing || {}).throttle ? '<div class="grid">' +
-        number("syncthing", "throttle_kbps", T("Held to (KB/s)"), 100, 1000000, { s: H("What the devices may send and receive while held back. 2000 leaves a trickle; a mirror a season behind catches up once the film ends.") }) +
-        number("syncthing", "throttle_busy", T("Hold when the disks pass (%)"), 10, 100, { s: H("The media pool’s disks’ busy share while something plays, as Metrics’ “Disks While People Watched” measures it.") }) +
-        number("syncthing", "throttle_calm", T("Let go when they’re under (%)"), 0, 100, { s: H("Lower than the hold mark, so it doesn’t flap.") }) + "</div>" : "") +
-      '<div class="s-mt12">' + checkbox("syncthing", "giveway", T("Give way to remote streams on your internet connection"),
-        { s: H("A stream to a player away from home leaves over your upload, often right at its limit. While one plays, the devices Syncthing reaches over the internet — not those on this NAS’s own networks — are held to what’s left of your upload, and let go a minute after the last remote stream ends."),
-          more: H("Which players are remote is Plex’s call, from its LAN Networks setting: the Plex card’s LAN networks light checks that this NAS’s networks and Tailscale’s range are in it, so a viewer at home or on your tailnet never counts. Devices on your LAN keep full speed throughout. The rate is your upload less the streams’ bandwidth and a fifth of headroom, never under the floor; without your upload speed, the floor alone.") }) + "</div>" +
-      ((S.syncthing || {}).giveway ? '<div class="grid">' +
-        number("syncthing", "giveway_up_mbps", T("Your upload speed (Mbit/s)"), 0, 100000, { s: H("0: not known — the floor below is used as the rate.") }) +
-        number("syncthing", "giveway_floor_kbps", T("Never under (KB/s)"), 50, 1000000, { s: H("What Syncthing keeps whatever plays.") }) + "</div>" +
-        '<div class="s-mt8">' + checkbox("syncthing", "giveway_both", T("Hold receiving too (my ISP pools upload and download)"), { s: H("Off: only what Syncthing sends is held, since a stream leaves over your upload. On: what it receives too, for a connection whose two directions share one limit.") }) + "</div>" : "") +
+      '<div class="s-mt12">' + setRow("syncthing_verify_tls") + "</div>" +   // (shown for an https:// address alone: settings.toml's shown_when)
+      '<div class="s-mt12">' + setRow("syncthing_throttle") + setRow("syncthing_giveway") + "</div>" +   // (each with its own under it: syncthing_throttle_kbps…, syncthing_giveway_up_mbps…)
       '<div class="acts"><button class="btn' + (testing ? " spinning" : "") + '" type="button" data-act="syncthing-test"' + (testing ? " disabled" : "") + ">" + (testing ? H("Testing…") : H("Test Again")) + "</button></div>";
     return out + "</section>";
   }
@@ -4134,8 +4109,7 @@ PCI18N.ready.then(function () {
         '<div class="acts"><button class="btn" type="button" data-act="plex2-address" data-server="' + esc(sv.id) + '">' + H("Use This Address") + "</button></div></div>";
     });
     // looking for mirrors: a sample of each library's files looked for on each of the account's servers' libraries, by path
-    out += '<div class="s-mt10">' + checkbox("sync", "discover", T("Look for mirrors among my Plex account’s servers"),
-      { s: H("Weekly while a library’s mirror isn’t chosen, when this page opens after an hour, and on Look for Mirrors — which also compares each mirror chosen over all of the library’s files.") }) + "</div>" +
+    out += '<div class="s-mt10">' + setRow("sync_discover") + "</div>" +
       '<div class="acts"><button class="btn" type="button" data-act="sync-discover"' + (sy.running ? " disabled" : "") + ">" + (sy.running ? H("Looking…") : H("Look for Mirrors")) + "</button>" +
       ' <span class="muted s-fs13">' + esc(sy.discovered_at ? T("looked {when}", { when: ago(sy.discovered_at) }) : T("Not looked yet")) + "</span></div>";
     if (sy.error) out += '<div class="det bad">' + esc(sy.error) + "</div>";
@@ -4193,10 +4167,8 @@ PCI18N.ready.then(function () {
     out += '<section class="card"><h2>' + icon("watched") + H("Watched State") + "</h2>" +
       '<p class="hint">' + H("What each person has watched, and their ratings: Plex carries these between your servers itself. Everything else about a library is brought in line by <a href=\"/sync\" data-nav>Sync Libraries</a>.") + "</p>" +
       '<div class="grid">' +
-      select("sync", "watched", T("Watched state and ratings"), [["plex", T("Plex’s own sync carries them")], ["off", T("Not synced")]],
-        { s: H("Plex syncs watched state and ratings between your own servers when “Sync my watch state and ratings” is on in your Plex account. Leave it to Plex rather than doing it twice.") }) +
-      select("sync", "users", T("Whose"), [["home", T("Everyone in my Plex Home")], ["me", T("Just me")]],
-        { s: H("For what’s synced per user (a later part): every user of the Plex Home, or only you.") }) +
+      setRow("sync_watched") +
+      setRow("sync_users") +
       "</div></section>";
     // ---- what uses it
     const on = !!p2.any_mirror;
@@ -4236,10 +4208,8 @@ PCI18N.ready.then(function () {
     return '<section class="card" id="themes"><h2>' + icon("themes") + H("Themes") + '</h2><p class="hint">' +
       H("How Dionysus looks, on every page. Each theme has a light and a dark look. Kept with its settings, so every browser that opens it shows the same, unless a device picks its own below.") + "</p>" +
       '<div class="grid">' +
-      select("themes", "theme", T("Theme"), opts) +
-      select("themes", "mode", T("Mode"), modes,
-        { s: H("Auto follows each device’s own light or dark setting, and changes with it."),
-          more: H("Phones, tablets and computers can be set to a light or a dark look (often dark at night). With Auto, the theme shows its light or its dark look to match.") }) +
+      setRow("themes_theme") +
+      setRow("themes_mode") +
       mine("theme", T("Theme on this device"), opts,
         { s: H("Only this browser on this device, for example Classic on a phone and Dionysus on a computer."),
           more: H("Kept in this browser, not with the settings: other devices keep showing the theme set above. Clearing the browser’s site data forgets it.") }) +
@@ -4283,13 +4253,9 @@ PCI18N.ready.then(function () {
         : badge(S.general.lan_only ? "info" : "warn", T("No sign-in")) + " " +
           (S.general.lan_only ? H("Any device on your local network can change settings and run the optimizer.") : H("Any device that can reach it can change settings and run the optimizer.")) + " " +
           H("To require a sign-in, set PLEXCACHE_USERNAME and PLEXCACHE_PASSWORD in the app’s YAML (Apps → plex-cache → Edit).")) + "</div>" +
-      '<div class="s-mt10">' + checkbox("general", "lan_only", T("Local network only"),
-        { s: H("Devices outside your network — the internet — are refused, signed in or not."),
-          more: H("Your network means private addresses (10.x.x.x, 172.16–31.x.x, 192.168.x.x), this NAS, and VPNs into your network that use their own range, such as Tailscale (100.64–127.x.x). " +
-            "Behind a reverse proxy, the proxy’s address is what counts. Turning this off from outside your network isn’t possible: change it from a device on your network.") }) + "</div></section>";
+      '<div class="s-mt10">' + setRow("general_lan_only") + "</div></section>";
 
     // ---- Plex
-    const guessPlex = ST.host ? "https://" + ST.host + ":32400" : "https://192.168.1.10:32400";
     const tokOk = c.plex_token && c.plex_token.status === "ok";
     out += '<section class="card' + (integrationMark("plex", "Plex") ? " hasfp" : "") + '" id="plex">' + integrationMark("plex", "Plex") + "<h2>" + brand("plex") + 'Plex</h2><p class="hint">' + H("Used to list your libraries and see what’s playing.") + "</p>" +
       '<div class="lights">' + integrationLights("plex", testing, { api: info(H("Plex publishes no list of its API, so this light tries every read the app makes — the server, its identity, the libraries, what’s playing, a library’s items and collections, an item, a show’s episodes — and is green when each one answers. The changes the tools make go to the same paths and aren’t tried."), T("API compatibility")) },
@@ -4297,25 +4263,16 @@ PCI18N.ready.then(function () {
             (c.plex_lan && c.plex_lan.iface ? '<button class="btn" type="button" data-act="plex-iface" title="' + H("Sets Plex’s Preferred network interface (Settings → Network) to any, so Plex answers on every network this NAS is on.") + '">' + H("Answer on All Networks") + "</button>" : ""),
           urls: c.plex_urls && c.plex_urls.add && c.plex_urls.add.length ? '<button class="btn" type="button" data-act="plex-urls" title="' + H("Adds this NAS’s tailnet address, on Plex’s port, to Plex’s Custom server access URLs (Settings → Network), keeping what’s there.") + '">' + H("Add URLs to Plex") + "</button>" : "" }) + certLight("plex", "Plex", testing) + "</div>" +
       '<div class="grid">' +
-      textInput("plex", "url", T("Server address"), "s-purl", H("Usually your NAS’s IP. Port 32400 is used if you leave it off."), guessPlex) +
-      secretInput("plex", "token", T("Token (filled in when you sign in)"), "s-ptok") +
-      select("general", "poll_seconds", T("Check what’s playing every"), [[3, P(3, "{n} second", "{n} seconds")], [5, P(5, "{n} second", "{n} seconds")], [10, P(10, "{n} second", "{n} seconds")], [30, P(30, "{n} second", "{n} seconds")]],
-        { s: H("Drives Now Playing Cache and Prefetch."), more: H("How often the app asks Plex what’s playing. Each check is one small request on your own network, so the load is tiny at any of these. " +
-          "What changes is how quickly it reacts: when a stream starts, when someone skips (Now Playing Cache then reads from the new spot), and when a player buffers (L2ARC-only caching pauses for it).<br><br>" +
-          "<strong>3 seconds</strong> — a lot of music, or viewers who skip around: reacts a little sooner.<br>" +
-          "<strong>5 seconds</strong> — the best fit for most people.<br>" +
-          "<strong>10 seconds</strong> — fine for mostly movies and TV watched straight through.<br>" +
-          "<strong>30 seconds</strong> — the fewest requests, but streams and skips can be noticed up to half a minute late; short songs may be half over, and brief buffering can be missed.<br><br>" +
-          "Faster than 3 seconds gains little: Now Playing Cache waits for Plex’s own start-up buffer anyway.") }) + "</div>" +
-      (String((S.plex || {}).url || "").toLowerCase().indexOf("https://") === 0 ? '<div class="s-mt12">' + checkbox("plex", "verify_tls", T("Verify the certificate against a CA"),
-        { s: H("For an https:// address with a real certificate (a reverse proxy). Off, the certificate is pinned on first use instead; a plex.direct address is always fully verified.") }) + "</div>" : "") +
+      setRow("plex_url") +
+      setRow("plex_token") +
+      setRow("general_poll_seconds") + "</div>" +
+      (String((S.plex || {}).url || "").toLowerCase().indexOf("https://") === 0 ? '<div class="s-mt12">' + setRow("plex_verify_tls") + "</div>" : "") +
       '<div class="acts"><button class="btn' + (tokOk ? "" : " pri") + '" data-act="plex-signin">' + (tokOk ? H("Sign In Again") : H("Sign In with Plex")) + "</button>" +
       '<span class="muted s-fs13">' + H("Why sign in?") + info(H("Plex only shares your libraries and what’s playing with apps that hold a token for your account, so this step is required. " +
       "“Sign In with Plex” opens plex.tv; once you approve “Dionysus”, Plex gives this app a token. It’s kept only in this app’s config folder and is used to read from your server — " +
       "it can’t see your password. If you already have a token, you can paste it instead."), T("signing in")) + "</span></div></section>";
 
     // ---- TrueNAS
-    const guessTn = ST.host ? "https://" + ST.host : "https://192.168.1.10";
     const pf = ST.platform || {};
     out += '<section class="card' + (integrationMark("truenas", "TrueNAS") ? " hasfp" : "") + '" id="truenas">' + integrationMark("truenas", "TrueNAS") + "<h2>" + brand("truenas") + 'TrueNAS <span class="muted s-fw400_fs14">· ' + H("optional, recommended") + "</span></h2>" +
       // where this is running: TrueNAS for certain (the API, or the host's version file), or another Linux host
@@ -4329,10 +4286,9 @@ PCI18N.ready.then(function () {
       '<div class="lights">' + integrationLights("truenas", testing, { api: info(H("TrueNAS renames API methods between releases (<code>zfs.snapshot.*</code> became <code>pool.snapshot.*</code> in 25.04). This light checks every call Dionysus makes — signing in, the version, pools, disks, dataset settings, apps, updates, snapshots — against the list of methods this TrueNAS offers, and is green when each has a name there. " +
         "<strong>If it’s orange, please report it on GitHub</strong> with your TrueNAS version and the calls it names: the app then learns the new name, and the features that need it work again. A weekly check against the next TrueNAS release runs on GitHub too, so most renames are caught before they reach you."), T("API compatibility")) }) + certLight("truenas", "TrueNAS", testing) + "</div>" +
       '<div class="grid">' +
-      textInput("truenas", "url", T("TrueNAS address"), "s-turl", H("https:// is used automatically — TrueNAS revokes API keys sent over plain http."), guessTn) +
-      secretInput("truenas", "api_key", T("API key"), "s-tkey") + "</div>" +
-      '<div class="chk s-mt12">' + infoOrGap("", "") + '<label><input type="checkbox" data-check="truenas.verify_tls"' + (S.truenas.verify_tls ? " checked" : "") +
-      ">" + H("Verify the certificate against a CA (leave off for TrueNAS’s self-signed one: it’s pinned on first use instead)") + "</label>" + revertBtn("truenas", "verify_tls", "") + "</div>" +
+      setRow("truenas_url") +
+      setRow("truenas_api_key") + "</div>" +
+      '<div class="s-mt12">' + setRow("truenas_verify_tls") + "</div>" +
       details("apikey", H("How to create an API key"),
         "<ol class=\"s-m8-0-0_pl20\"><li>" + H("In TrueNAS, open your user menu (top right) → <strong>API Keys</strong>.") + "</li>" +
         "<li>" + H("Choose <strong>Add</strong>, name it “plex-cache”, and save.") + "</li>" +
@@ -4350,24 +4306,16 @@ PCI18N.ready.then(function () {
     out += mappingsCard();
 
     // ---- Preferences: lists, and what stands in for a snapshot before files change
-    const g = S.general;
     out += '<section class="card" id="prefs"><h2>' + icon("prefs") + H("Preferences") + '</h2><div class="grid">' +
-      number("general", "page_size", T("Entries per Library page"), 25, 1000, H("On the Library views, a tool’s rows, a job’s files: a long list a page at a time, with the pages told by what’s on them.")) +
-      number("general", "tool_page_size", T("Entries per Tools page"), 5, 200, H("On every tool’s page, the Optimizer’s and the check pages: the cards a page at a time. All still ticks every page’s.")) +
-      select("general", "backup", T("Backup before changes"), [["snapshot", T("A snapshot, taken through TrueNAS")], ["manual", T("A backup I make myself")], ["copies", T("The copies the action keeps")]],
-        { s: H("Before any action rewrites, moves or deletes files — the file tools, Optimize Selected, Child Dataset — a recent snapshot of the library’s dataset must be in reach, or this stands in for it.") + " " +
-            H("Before Plex’s records change — Merge Duplicates, Sync Libraries, the merge Organize Folders makes — the app backs up each record it changes, under a snapshot or the copies an action keeps; with a backup you make yourself, it doesn’t."),
-          more: H("<strong>A snapshot</strong> is the whole dataset as it is this minute, taken through TrueNAS when you press Take a Snapshot on the action’s page, named <code>plexcache-&lt;tool&gt;-&lt;library&gt;-&lt;time&gt;</code> and deleted by the app after the days set below. Needs TrueNAS connected with a key allowed to make snapshots (TrueNAS 24.10 and later).<br><br>" +
-          "<strong>A backup I make myself</strong>: you make one, and say so on the action’s page; it counts for half an hour.<br><br>" +
-          "<strong>The copies the action keeps</strong>: where an action sets files aside rather than deleting them (Duplicate Versions, Child Dataset), those are the backup. An action that keeps none asks for a snapshot or a backup instead.") }) +
-      number("general", "backup_days", T("Keep backups for (days)"), 1, 365, H("How long a backup made before files change is kept: a snapshot the app takes is deleted after this long, by the app itself (TrueNAS keeps a snapshot for ever otherwise); files set aside or copied as a backup are deleted after it too. Until then a backup holds the space the changed files took, and a change can be reverted from it.") + " " + H("A backup of Plex’s records is kept as long, then deleted by the app.")) +
+      setRow("general_page_size") +
+      setRow("general_tool_page_size") +
+      setRow("general_backup") +
+      setRow("general_backup_days") +
       "</div></section>";
     out += themesCard();
     // ---- Updates
     out += '<section class="card" id="updates"><h2>' + icon("updates") + H("Updates") + '</h2>' +
-      '<div class="chk s-mt8">' + info(H("Every 6 hours the app asks GitHub for the branch’s newest finished build — a small download, nothing about your setup is sent — " +
-        "and, when there’s a newer one, says so under the app’s name and in Home Assistant’s update entity. Check Now asks straight away; Update Now has TrueNAS pull it."), T("update check")) +
-      '<label><input type="checkbox" data-check="general.update_check"' + (g.update_check ? " checked" : "") + ">" + H("Check GitHub for new versions") + "</label>" + revertBtn("general", "update_check", "") + updateLine() + "</div>" + mirrorUpdates() + "</section>";
+      '<div class="s-mt8">' + setRow("general_update_check") + updateLine() + "</div>" + mirrorUpdates() + "</section>";
     out += diskSpeedCard();
     out += mqttCard();
     out += "</div>";
@@ -4457,37 +4405,20 @@ PCI18N.ready.then(function () {
         "“Allow control” for a watch-only connection. Broker ACLs can limit this login to the <code>{base}/#</code> and <code>{prefix}/#</code> topics.",
         { base: M.base_topic, n: M.interval, prefix: M.discovery_prefix }), "MQTT") + "</p>" +
       '<div class="lights">' + mqttLights() + "</div>" + mqttRetryLine() +
-      '<div class="chk s-mt12">' + infoOrGap("", "") + '<label><input type="checkbox" data-check="mqtt.enabled"' + (on ? " checked" : "") + ">" + H("Publish over MQTT") + "</label></div>";
+      setRow("mqtt_enabled");
     if (!on) return out + "</section>";
     out += '<div class="grid">' +
-      textInput("mqtt", "host", T("Broker address"), "s-mhost", H("For Home Assistant’s Mosquitto add-on, Home Assistant’s IP."), "192.168.1.20") +
-      number("mqtt", "port", T("Port"), 1, 65535, { s: H("1883, or 8883 with TLS."), more: H("1883 is the usual port without TLS and 8883 with it. " +
-        "In Home Assistant’s Mosquitto add-on, 8883 only opens when the add-on has certificate files (its log says “SSL not enabled - No valid certs found!” otherwise). " +
-        "Its websocket ports (1884, 8884) are for browsers and won’t work here.") }) +
-      textInput("mqtt", "username", T("Username"), "s-muser", "", "plexcache") +
-      secretInput("mqtt", "password", T("Password"), "s-mpass") +
-      select("mqtt", "language", T("Language in Home Assistant"), PCI18N.LANGUAGES.map(function (l) { return [l[0], l[0] === "en" ? T("{name} — original", { name: l[1] }) : l[1]]; }),
-        { s: H("Names, descriptions and status text."), more: H("Home Assistant doesn’t tell MQTT devices which language it uses, so pick it here. " +
-          "Entity IDs stay the same in every language, so automations keep working when you change it. This page follows your browser instead (menu at the top right).") }) + "</div>" +
-      '<div class="chk s-mt12">' + infoOrGap("", "") + '<label><input type="checkbox" data-check="mqtt.tls"' + (M.tls ? " checked" : "") + ">" + H("Use TLS") + "</label>" + revertBtn("mqtt", "tls", "") +
-      (M.tls ? info(H("Leave off for a self-signed certificate, or when connecting by IP to a broker whose certificate names a domain (such as a Let’s Encrypt one). " +
-          "Off, its certificate is pinned on first use, and must be the same on every connection after that; on, it’s checked against your system’s certificate authorities."), T("Verify")) +
-        '<label><input type="checkbox" data-check="mqtt.verify_tls"' + (M.verify_tls ? " checked" : "") + ">" + H("Verify the broker’s certificate") + "</label>" + revertBtn("mqtt", "verify_tls", "") :
-        '<label><input type="checkbox" data-check="mqtt.allow_plain"' + (M.allow_plain ? " checked" : "") + ">" + H("Send the login unencrypted") +
-        info(H("Without TLS, your broker’s username and password are refused unless you tick this. Ticked, anyone on the network between here and the broker can read them, and use them. Only for a broker that can’t use TLS."), T("Send the login unencrypted")) + "</label>" + revertBtn("mqtt", "allow_plain", "")) +
-      '<label><input type="checkbox" data-check="mqtt.discovery"' + (M.discovery ? " checked" : "") + ">" + H("Home Assistant discovery") +
-      info(H("Publishes Home Assistant’s discovery messages, so the “Dionysus” device and its entities appear on their own. openHAB and Domoticz can read them too. " +
-        "Off: only the state, availability and command topics, for tools that don’t use discovery. Turning it off removes the entities from Home Assistant."), T("Home Assistant discovery")) + "</label>" + revertBtn("mqtt", "discovery", "") +
-      '<label><input type="checkbox" data-check="mqtt.allow_control"' + (M.allow_control ? " checked" : "") + ">" + H("Allow control") +
-      info(H("Accepts commands on <code>{base}/set/…</code>: switch the three features on or off, run or stop warm-up, re-run health checks, " +
-        "benchmark disks, change RAM limits and pacing, and pick each library’s Prefetch choices. In Home Assistant these are switches, buttons, sliders and selects. " +
-        "Off: status only.", { base: M.base_topic }), T("Allow control")) + "</label>" + revertBtn("mqtt", "allow_control", "") + "</div>" +
+      setRow("mqtt_host") +
+      setRow("mqtt_port") +
+      setRow("mqtt_username") +
+      setRow("mqtt_password") +
+      setRow("mqtt_language") + "</div>" +
+      '<div class="s-mt12">' + setRow("mqtt_tls") + setRow("mqtt_verify_tls") + setRow("mqtt_allow_plain") + setRow("mqtt_discovery") + setRow("mqtt_allow_control") + "</div>" +
       details("mqtt-more", H("More options"), '<div class="grid">' +
-        number("mqtt", "interval", T("Send an update every (seconds)"), 5, 600, H("Changes are sent straight away too.")) +
-        select("mqtt", "report_period", T("Metrics figures cover"), [["today", T("Today")], ["week", T("Last 7 days")], ["month", T("Last 30 days")]],
-          H("The skips, Prefetch and Now Playing Cache figures.")) +
-        textInput("mqtt", "base_topic", T("Topic"), "s-mbase", H("Status goes to &lt;topic&gt;/state; commands come in on &lt;topic&gt;/set/…."), "plexcache") +
-        (M.discovery ? textInput("mqtt", "discovery_prefix", T("Discovery prefix"), "s-mdisc", H("Leave as homeassistant unless you changed it in Home Assistant."), "homeassistant") : "") +
+        setRow("mqtt_interval") +
+        setRow("mqtt_report_period") +
+        setRow("mqtt_base_topic") +
+        setRow("mqtt_discovery_prefix") +
         "</div>", false) +
       "</section>";
     return out;
@@ -4524,7 +4455,7 @@ PCI18N.ready.then(function () {
       });
       out += "</tbody></table></div>";
     }
-    out += '<div class="grid">' + number("general", "hdd_mb_per_sec", T("Speed assumed for datasets not measured yet (MB/s)"), 10, 5000, H("A typical hard drive pool reads 150–250 MB/s.")) + "</div>";
+    out += '<div class="grid">' + setRow("general_hdd_mb_per_sec") + "</div>";
     if (b.last && b.last.error) out += '<div class="note">' + esc(b.last.error) + "</div>";
     if (b.last && b.last.rows && b.last.rows.length) {
       let rowsHtml = "";
@@ -5909,6 +5840,7 @@ PCI18N.ready.then(function () {
     const held = middle();
     const y = window.scrollY, keep = refresh && held && held.clicked && Date.now() - CLICKED_AT < HOLD_BACK ? Array.prototype.slice.call(main.childNodes) : null;
     setHtml(main, PAGES[page]());
+    fillRows(main);
     fitBars();
     fitPosters();
     reattachInfo();
@@ -6127,10 +6059,10 @@ PCI18N.ready.then(function () {
     if (orv) {
       e.preventDefault();
       if (orv.dataset.lhlangRevert !== undefined) {
-        queueSave("library_health", "subtitle_language", (ST.library_health_defaults || {}).subtitle_language || "en", true);
+        saveSetting("library_health_subtitle_language", null, undefined).catch(function (err) { toast(T("Not saved: {why}", { why: err.message })); });   // (back to its default)
         LIB.health = {};
       } else if (orv.dataset.lhqualityRevert !== undefined) {
-        queueSave("library_health", "audio_quality", (ST.library_health_defaults || {}).audio_quality || "poor", true);
+        saveSetting("library_health_audio_quality", null, undefined).catch(function (err) { toast(T("Not saved: {why}", { why: err.message })); });   // (back to its default)
         LIB.health = {};
       } else if (orv.dataset.optlibRevert !== undefined) {
         const libs = JSON.parse(JSON.stringify((S.optimizer || {}).libraries || {}));
@@ -6159,14 +6091,6 @@ PCI18N.ready.then(function () {
     if (sr) {
       e.preventDefault();
       saveLibSeconds(sr.dataset.libsecRevert, null);
-      render();
-      return;
-    }
-    const rv = e.target.closest("[data-revert]");
-    if (rv) {
-      e.preventDefault();  // it sits inside a <label>
-      const rp = rv.dataset.revert.split(".");
-      queueSave(rp[0], rp[1], ST.defaults[rp[0]][rp[1]], true);
       render();
       return;
     }
@@ -6241,9 +6165,9 @@ PCI18N.ready.then(function () {
     const t = e.target.closest("[data-toggle],[data-guide],[data-act],[data-copy]");
     if (!t) return;
     if (t.dataset.toggle) {
-      if (t.disabled) return;
-      const sec = t.dataset.toggle;
-      queueSave(sec, "enabled", !S[sec].enabled, true);
+      if (t.disabled || !SWITCHES[t.dataset.toggle]) return;
+      const sec = t.dataset.toggle;   // (Now Playing Cache's switch, in its card's heading: the setting nowplaying_enabled)
+      saveSetting(SWITCHES[sec], null, !S[sec].enabled).catch(function (err) { toast(T("Not saved: {why}", { why: err.message })); });
       render();
     } else if (t.dataset.guide) {
       guides[t.dataset.guide] = !guides[t.dataset.guide];
@@ -6652,50 +6576,8 @@ PCI18N.ready.then(function () {
       if (sl2) sl2.focus();
       return;
     }
-    if (el.type === "number" && el.dataset.set && el.value !== "") {
-      const np = el.dataset.set.split("."), n = Number(el.value), lo = Number(el.min), hi = Number(el.max);
-      if (n >= lo && n <= hi) {
-        setLocal(np[0], np[1], n);
-        refreshRevert(np[0], np[1]);
-        if (np[0] === "warmup") {  // the sizing table follows as you type
-          const siz2 = main.querySelector(".sizing");
-          if (siz2) setHtml(siz2, sizingHtml(true), "outer");
-          const est2 = main.querySelector(".est");
-          if (est2) setHtml(est2, estimateHtml(), "outer");
-        }
-      }
-      return;
-    }
-    if (el.type === "range" && el.dataset.set) {
-      const parts = el.dataset.set.split(".");
-      setLocal(parts[0], parts[1], Number(el.value));
-      const lab = main.querySelector('[data-val="' + el.id + '"]');
-      if (lab) lab.textContent = el.value + " " + el.dataset.unit;
-      refreshRevert(parts[0], parts[1]);
-      refreshRamLines();
-      if (parts[0] === "warmup") {
-        const est = main.querySelector(".est");
-        if (est) setHtml(est, estimateHtml(), "outer");
-        const siz = main.querySelector(".sizing");
-        if (siz) setHtml(siz, sizingHtml(true), "outer");
-      }
-    }
   });
 
-  // A key pasted into a secret field is saved and tried at once — no need to leave the field — and its card says Checking…
-  // meanwhile (the state's testing or busy, until the server has asked the service).
-  main.addEventListener("paste", /** @param {On<ClipboardEvent>} e */ function (e) {
-    const el = e.target;
-    if (!el || !el.dataset || !el.dataset.secret) return;
-    setTimeout(function () {
-      const q = el.dataset.secret.split("."), v = (el.value || "").trim();
-      if (!v) return;
-      queueSave(q[0], q[1], v, true);
-      el.value = "";
-      if (q[0] === "syncthing") { if (ST.syncthing) ST.syncthing.busy = true; } else ST.testing = true;
-      render();
-    }, 0);
-  });
   main.addEventListener("change", /** @param {On<Event>} e */ function (e) {
     const el = e.target;
     if (el.id === "theme-file") {  // a theme file to add (System → Themes)
@@ -6716,24 +6598,7 @@ PCI18N.ready.then(function () {
       toast(T("Saved on this device"));
       return;
     }
-    if (el.dataset.set) {
-      const p = el.dataset.set.split(".");
-      queueSave(p[0], p[1], parseVal(p[0], p[1], el), el.tagName === "SELECT");
-      refreshRevert(p[0], p[1]);
-      if (el.tagName === "SELECT") render();
-    } else if (el.dataset.secret) {
-      const q = el.dataset.secret.split(".");
-      if (el.value) {
-        queueSave(q[0], q[1], el.value.trim(), true);
-        // Don't leave it in the page: browsers offer to save fields that still hold a key.
-        el.value = "";
-        el.placeholder = T("Saved — paste to replace");
-      }
-    } else if (el.dataset.check) {
-      const c = el.dataset.check.split(".");
-      queueSave(c[0], c[1], el.checked, true);
-      refreshRevert(c[0], c[1]);
-    } else if (el.dataset.lib) {
+    if (el.dataset.lib) {
       const keys = [];
       // Greyed-out boxes (folder not found yet) stay wanted: they're cached once the folder is fixed.
       main.querySelectorAll("[data-lib]").forEach(function (cb) { if (!cb.checked && !cb.disabled) keys.push(cb.dataset.lib); });
@@ -6797,13 +6662,13 @@ PCI18N.ready.then(function () {
     const el = e.target;
     if (!el.dataset) return;
     if (el.dataset.lhlang !== undefined) {  // the subtitle language wanted: the check runs again with it
-      queueSave("library_health", "subtitle_language", el.value, true);
+      saveSetting("library_health_subtitle_language", null, el.value).catch(function (err) { toast(T("Not saved: {why}", { why: err.message })); });
       LIB.health = {};
       return;
     }
     if (el.dataset.change && el.tagName === "SELECT") { action(el.dataset.change, el); return; }  // (a choice acts when changed — data-change, never data-act: a click only opens it)
     if (el.dataset.lhquality !== undefined) {  // the audio quality level: the floors move, so the checks run again
-      queueSave("library_health", "audio_quality", el.value, true);
+      saveSetting("library_health_audio_quality", null, el.value).catch(function (err) { toast(T("Not saved: {why}", { why: err.message })); });
       LIB.health = {};
       return;
     }
@@ -6941,7 +6806,11 @@ PCI18N.ready.then(function () {
   }
 
   page = location.pathname.replace("/", "") || "health";
-  load().then(function () {
+  // The first draw waits for the settings' rows too (asked for at once, beside the state), so a page that's reloaded comes
+  // back as it was, its fields there to hold what was typed; a catalog that's slow (3 s) or fails holds nothing up: its
+  // rows are drawn when it comes
+  const catalogIn = loadCatalog().catch(function () {});
+  Promise.all([load(), Promise.race([catalogIn, new Promise(function (ok) { setTimeout(ok, 3000); })])]).then(function () {
     go(page, false);
     if (!location.hash && keptScroll[page] > 0) scrollBack(keptScroll[page]);
     // A link straight to a card (/ssd#l2arc-settings)

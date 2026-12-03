@@ -1,10 +1,10 @@
 # The Python the app runs on: 3.15, pinned to the digest of a patch release (a tag can be re-pushed; the digest can't —
 # dev/upkeep.py moves it to the tag's newest at each look, which is how patch releases arrive). The tag is an argument so
-# dev/future.py can build the same image on the next Python (--build-arg PYTHON_TAG=3.16-rc-slim-trixie, digest and all).
+# Callboard's Previews (callboard tool previews) build the same image on the next Python (--build-arg PYTHON_TAG=3.16-rc-slim-trixie, digest and all).
 # Debian, because MKVToolNix's own repository (mkvtoolnix.download) builds for it: each release there within days.
 ARG PYTHON_TAG=3.15-slim-trixie@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 # The Debian that jpegtran and ffmpeg are built on (the stages below): the Python image's own, without Python — neither
-# uses it, so a new Python (dev/future.py's alpha, or the image refreshed upstream) doesn't build ffmpeg again (minutes).
+# uses it, so a new Python (the Previews' alpha, or the image refreshed upstream) doesn't build ffmpeg again (minutes).
 # Moved with PYTHON_TAG's Debian (the suite checks the two agree).
 ARG DEBIAN_TAG=trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
@@ -18,7 +18,7 @@ ARG MKVTOOLNIX=104.0
 ARG FFMPEG=9.1
 ARG OXIPNG=10.2.1
 ARG LIBJPEG_TURBO=3.2.1
-# dev/future.py builds ffmpeg from its git snapshot instead: FFMPEG_SOURCE the tarball's URL (any compression tar knows),
+# The Previews build ffmpeg from its git snapshot instead: FFMPEG_SOURCE the tarball's URL (any compression tar knows),
 # FFMPEG_STAMP the week, so the layer is built again when it changes. Empty: the release above.
 ARG FFMPEG_SOURCE=""
 ARG FFMPEG_STAMP=""
