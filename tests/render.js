@@ -6,51 +6,76 @@
 // where the state is the server's /api/state (settings included) and <page> a path such as "system".
 "use strict";
 require("../dev/cli.js").front(process.argv.slice(2), "node tests/render.js", "A page of the web UI drawn in node, from the /api/state answer given on stdin (for the tests: PageStructureTests).",
-  ["node tests/render.js [<page>] < state.json     # the page (health, with none given) as JSON on stdout"]);
+  ["node tests/render.js [<page>] < state.json     # the page (health, with none given) as JSON on stdout",
+   "node tests/render.js --batch < jobs.json        # many at once, in the one node: [{\"page\", \"state\", \"web\"}] in, a list of the same answers out"],
+  { options: ["--batch"] });
 const fs = require("fs"), path = require("path");
 const { page } = require("./dom.js");
 
 process.on("unhandledRejection", (e) => { console.error("render.js: " + (e && e.stack || e)); process.exit(1); });
 process.on("uncaughtException", (e) => { console.error("render.js: " + (e && e.stack || e)); process.exit(1); });
-const state = JSON.parse(fs.readFileSync(0, "utf-8"));
-const pageName = process.argv[2] || "health";
-const web = process.env.PC_WEB || path.join(__dirname, "..", "plexcache", "web");  // (PC_WEB: the scripts as built, WebBuildTests)
+const read = new Map();   // (each file read once: a batch draws many pages from the same few)
+const file = (f) => { if (!read.has(f)) read.set(f, fs.readFileSync(f, "utf-8")); return read.get(f); };
 
-// one answer: the state given (and settings.toml's catalog, the state's _catalog); every other request stays pending (nothing else is read for a first draw)
-const never = new Promise(() => {});
-const answer = (got) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(got) });
-function fetch(url) {
-  const u = new URL(url).pathname;
-  if (process.env.RENDER_DEBUG) console.error("render.js: fetch " + url);
-  if (u.startsWith("/api/state")) return answer(state);
-  if (u.startsWith("/api/settings/catalog") && state._catalog) return answer(state._catalog);
-  if (u.startsWith("/api/processes") && state._proc) return answer(state._proc);
-  if (u.startsWith("/api/library/health") && state._health) return answer(state._health);
-  if (u.startsWith("/api/optimizer/files") && state._optfiles) return answer(state._optfiles);
-  if (u.startsWith("/api/tools/readiness") && state._ready) return answer(state._ready);
-  return never;
+// One page drawn from one state, on a stand-in page of its own (tests/dom.js: nothing shared with another drawn beside
+// it): the answer, or an Error where the page's scripts threw. ``web``: the scripts as built (WebBuildTests), else the source.
+function draw(state, pageName, web) {
+  web = web || path.join(__dirname, "..", "plexcache", "web");
+  // one answer: the state given (and settings.toml's catalog, the state's _catalog); every other request stays pending (nothing else is read for a first draw)
+  const never = new Promise(() => {});
+  const answer = (got) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(got) });
+  function fetch(url) {
+    const u = new URL(url).pathname;
+    if (process.env.RENDER_DEBUG) console.error("render.js: fetch " + url);
+    if (u.startsWith("/api/state")) return answer(state);
+    if (u.startsWith("/api/settings/catalog") && state._catalog) return answer(state._catalog);
+    if (u.startsWith("/api/processes") && state._proc) return answer(state._proc);
+    if (u.startsWith("/api/library/health") && state._health) return answer(state._health);
+    if (u.startsWith("/api/optimizer/files") && state._optfiles) return answer(state._optfiles);
+    if (u.startsWith("/api/tools/readiness") && state._ready) return answer(state._ready);
+    return never;
+  }
+  const html = file(path.join(web, "index.html"));
+  const body = /<body[^>]*>([\s\S]*?)<script\b/i.exec(html)[1];
+  const p = page(body, {
+    fetch, base: "http://localhost/" + pageName,
+    globals: { location: { pathname: "/" + pageName, hash: "", search: "", origin: "http://localhost", href: "http://localhost/" + pageName, reload() {} },
+      navigator: { language: "en-CA", languages: ["en-CA"], clipboard: { writeText: () => Promise.resolve() } } },
+  });
+  p.run(file(path.join(web, "i18n.js")));
+  p.run(file(path.join(__dirname, "..", "plexcache", "settingslib", "settings.js")));   // (the settings' drawer: served from there, /static/settings.js)
+  p.run(file(path.join(web, "app.js")));
+  if (p.errors.length) { p.close(); return Promise.reject(p.errors[0]); }
+  // the first draw comes after PCI18N.ready and the state's promise: a few turns of the event loop
+  return new Promise((ok, no) => setTimeout(() => {
+    if (p.errors.length) { p.close(); return no(p.errors[0]); }
+    const w = p.window, $ = (id) => p.document.getElementById(id);
+    if (process.env.RENDER_DEBUG) console.error("render.js: locale " + (w.PCI18N && w.PCI18N.locale) + ", main drawn: " + !!($("main") && $("main").innerHTML));
+    const main = $("main") ? $("main").innerHTML : "";
+    const text = main.replace(/<style[\s\S]*?<\/style>/g, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, " ").trim();
+    const mc = $("count-tools"), ts = $("toolsub");  // (the count beside Tools in the menu, and the tools under it)
+    const menu = mc ? { html: mc.innerHTML, hidden: !!mc.hidden, cls: mc.className.split(/\s+/).filter(Boolean), title: mc.getAttribute("title"), sub: ts && !ts.hidden ? ts.innerHTML : "" } : null;
+    p.close();
+    ok({ html: main, text, title: p.document.title, info: w.PCINFO || {}, blocks: w.PCBLOCKS || {}, menu });
+  }, 300));
 }
-const html = fs.readFileSync(path.join(web, "index.html"), "utf-8");
-const body = /<body[^>]*>([\s\S]*?)<script\b/i.exec(html)[1];
-const p = page(body, {
-  fetch, base: "http://localhost/" + pageName,
-  globals: { location: { pathname: "/" + pageName, hash: "", search: "", origin: "http://localhost", href: "http://localhost/" + pageName, reload() {} },
-    navigator: { language: "en-CA", languages: ["en-CA"], clipboard: { writeText: () => Promise.resolve() } } },
-});
-p.run(fs.readFileSync(path.join(web, "i18n.js"), "utf-8"));
-p.run(fs.readFileSync(path.join(__dirname, "..", "plexcache", "settingslib", "settings.js"), "utf-8"));   // (the settings' drawer: served from there, /static/settings.js)
-p.run(fs.readFileSync(path.join(web, "app.js"), "utf-8"));
-if (p.errors.length) { console.error("render.js: " + (p.errors[0] && p.errors[0].stack || p.errors[0])); process.exit(1); }
-// the first draw comes after PCI18N.ready and the state's promise: a few turns of the event loop
-setTimeout(() => {
-  if (p.errors.length) { console.error("render.js: " + (p.errors[0] && p.errors[0].stack || p.errors[0])); process.exit(1); }
-  const w = p.window, $ = (id) => p.document.getElementById(id);
-  if (process.env.RENDER_DEBUG) console.error("render.js: locale " + (w.PCI18N && w.PCI18N.locale) + ", main drawn: " + !!($("main") && $("main").innerHTML));
-  const main = $("main") ? $("main").innerHTML : "";
-  const text = main.replace(/<style[\s\S]*?<\/style>/g, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, " ").trim();
-  const mc = $("count-tools"), ts = $("toolsub");  // (the count beside Tools in the menu, and the tools under it)
-  const menu = mc ? { html: mc.innerHTML, hidden: !!mc.hidden, cls: mc.className.split(/\s+/).filter(Boolean), title: mc.getAttribute("title"), sub: ts && !ts.hidden ? ts.innerHTML : "" } : null;
-  p.close();
-  // (all of it out before node stops: a long page is more than a pipe takes at once)
-  process.stdout.write(JSON.stringify({ html: main, text, title: p.document.title, info: w.PCINFO || {}, blocks: w.PCBLOCKS || {}, menu }), () => process.exit(0));
-}, 300);
+
+// (all of it out before node stops: a long page is more than a pipe takes at once)
+const out = (got) => process.stdout.write(JSON.stringify(got), () => process.exit(0));
+const failed = (e) => "render.js: " + (e && e.stack || e);
+const given = JSON.parse(fs.readFileSync(0, "utf-8"));
+if (process.argv[2] === "--batch") {
+  // many pages, each drawn as one alone is and none waiting on another — a few at a time, so a long list is never all in
+  // memory at once; one that threw says so in its place ({"error"}), the rest drawn all the same
+  const answers = new Array(given.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < given.length) {
+      const i = next++, job = given[i];
+      try { answers[i] = await draw(job.state, job.page || "health", job.web); } catch (e) { answers[i] = { error: failed(e) }; }
+    }
+  };
+  Promise.all(Array.from({ length: Math.min(16, given.length) }, worker)).then(() => out(answers));
+} else {
+  draw(given, process.argv[2] || "health", process.env.PC_WEB).then(out, (e) => { console.error(failed(e)); process.exit(1); });
+}

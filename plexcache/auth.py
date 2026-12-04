@@ -26,6 +26,8 @@ import secrets
 import threading
 import time
 
+from . import secureheaders
+
 COOKIE = "pc_session"
 
 
@@ -180,20 +182,23 @@ class Auth:
         except OSError:
             pass  # still revoked until the app restarts
 
-    def cookie_value(self, headers) -> str | None:
-        """The session cookie's value from the request's headers, or None."""
+    def cookie_value(self, headers, secure: bool = False) -> str | None:
+        """The session cookie's value from the request's headers, or None. ``secure``: the request came over HTTPS, where
+        the cookie is the one named __Host-… (which only an HTTPS page of this host can have set); one under the plain
+        name isn't taken there, nor the other way round."""
+        wanted = secureheaders.cookie_name(COOKIE, secure)
         for part in (headers.get("Cookie") or "").split(";"):
             name, _, value = part.strip().partition("=")
-            if name == COOKIE:
+            if name == wanted:
                 return value
         return None
 
-    def request_ok(self, headers, address: str | None = None) -> bool:
+    def request_ok(self, headers, address: str | None = None, secure: bool = False) -> bool:
         """Is this request signed in (session cookie, or Basic auth for scripts)? Basic auth's password checks count
         against the same per-address lockout as the sign-in form (``address``), so guessing is capped either way."""
         if not self.enabled:
             return True
-        if self.session_ok(self.cookie_value(headers), address or ""):
+        if self.session_ok(self.cookie_value(headers, secure), address or ""):
             return True
         authz = headers.get("Authorization") or ""
         if authz.startswith("Basic "):
@@ -224,5 +229,6 @@ class Auth:
 
     @staticmethod
     def cookie(value: str, max_age: int, secure: bool = False) -> str:
-        """The session cookie; ``secure`` when the browser reached the app over HTTPS (a reverse proxy)."""
-        return f"{COOKIE}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Strict" + ("; Secure" if secure else "")
+        """The session cookie (the shared library's: HttpOnly, SameSite=Strict); ``secure`` when the browser reached the
+        app over HTTPS (its own, or a reverse proxy's): Secure then, and named __Host-…."""
+        return secureheaders.cookie(COOKIE, value, max_age, secure)

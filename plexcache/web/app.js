@@ -4247,12 +4247,16 @@ PCI18N.ready.then(function () {
     out += '<div class="stack s-maxw980">';
 
     // ---- Access: who may use the web UI and the API
-    const au = ST.auth || {};
+    const au = ST.auth || {}, tls = ST.https || {};
     out += '<section class="card" id="access"><h2>' + icon("access") + H("Access") + '</h2><p class="hint">' + H("Who can open Dionysus and change its settings.") + "</p>" +
       '<div class="det">' + (au.enabled ? badge("pass", T("Sign-in required")) + " " + H("Signed in as {user}.", { user: au.user })
         : badge(S.general.lan_only ? "info" : "warn", T("No sign-in")) + " " +
           (S.general.lan_only ? H("Any device on your local network can change settings and run the optimizer.") : H("Any device that can reach it can change settings and run the optimizer.")) + " " +
           H("To require a sign-in, set PLEXCACHE_USERNAME and PLEXCACHE_PASSWORD in the app’s YAML (Apps → plex-cache → Edit).")) + "</div>" +
+      // (the app's own HTTPS, where the YAML asks for it: on, with the authority to trust; or why it's off)
+      (tls.on ? '<div class="det">' + badge("pass", T("HTTPS")) + " " + H("Dionysus answers over HTTPS with a certificate of its own. A browser warns about it until its device trusts the app’s certificate authority: download it, then add it to the device’s trusted certificates.") +
+          ' <a href="/authority.crt" download>' + H("Download the certificate authority") + "</a></div>"
+        : tls.asked ? '<div class="det">' + badge("warn", T("HTTPS off")) + " " + H("PLEXCACHE_HTTPS is set, but HTTPS couldn’t be set up: {why}. Dionysus answers plain HTTP.", { why: tls.problem }) + "</div>" : "") +
       '<div class="s-mt10">' + setRow("general_lan_only") + "</div></section>";
 
     // ---- Plex

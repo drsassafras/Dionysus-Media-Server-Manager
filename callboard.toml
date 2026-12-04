@@ -240,17 +240,21 @@ stale_days = 90
 dormant_days = 365
 debian_grace_days = 8
 review_days = 182
-move = "all"
+move = "minor"
 also = ["MKVToolNix: ARG MKVTOOLNIX from page:https://mkvtoolnix.download/debian/dists/trixie/main/binary-amd64/Packages /^Version: (\\d+(?:\\.\\d+)+)-/; major=0; cve=cpe:bunkus:mkvtoolnix; todo=ARG MKVTOOLNIX in the Dockerfile, once mkvtoolnix.download has the release for the image's Debian.", "ffmpeg: ARG FFMPEG from page:https://ffmpeg.org/releases/ /ffmpeg-(\\d+(?:\\.\\d+)+)\\.tar\\.xz/; built=https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz; sum=FFMPEG_SHA256@https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz; sum=FFMPEG_GH_SHA256@https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n{version}.tar.gz; cve=cpe:ffmpeg:ffmpeg; repo=FFmpeg/FFmpeg; tag=n{version}; todo=ARG FFMPEG in the Dockerfile; the optimizer tests inside the image then say whether the swap checks still pass.", "oxipng: ARG OXIPNG from github:oxipng/oxipng; built=https://github.com/oxipng/oxipng/releases/download/v{version}/oxipng-{version}-x86_64-unknown-linux-gnu.tar.gz; sum=OXIPNG_SHA256_AMD64@https://github.com/oxipng/oxipng/releases/download/v{version}/oxipng-{version}-x86_64-unknown-linux-gnu.tar.gz; sum=OXIPNG_SHA256_ARM64@https://github.com/oxipng/oxipng/releases/download/v{version}/oxipng-{version}-aarch64-unknown-linux-gnu.tar.gz; cve=osv:crates.io:oxipng; todo=ARG OXIPNG in the Dockerfile; CoverArtTests inside the image say whether it still compresses as expected.", "libjpeg-turbo: ARG LIBJPEG_TURBO from github:libjpeg-turbo/libjpeg-turbo; built=https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/{version}/libjpeg-turbo-{version}.tar.gz; sum=LIBJPEG_TURBO_SHA256@https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/{version}/libjpeg-turbo-{version}.tar.gz; cve=cpe:libjpeg-turbo:libjpeg-turbo; tag={version}; todo=ARG LIBJPEG_TURBO in the Dockerfile; CoverArtTests inside the image say whether jpegtran still does.", "Home Assistant (MQTT discovery): plexcache/homeassistant.py /HA_CHECKED = \"([^\"]+)\"/ from pypi:homeassistant; major=0; check=python3 dev/ha_keys.py {version}; todo=Change the discovery messages (plexcache/homeassistant.py: entities and _publish_discovery, and DISCOVERY_KEYS) for that release's MQTT rules (home-assistant.io/integrations/mqtt), then HA_CHECKED."]
 images = ["main: ghcr.io/drsassafras/plex-cache:latest", "dev: ghcr.io/drsassafras/plex-cache:dev"]
 
 [upkeep.dev]
-behind = "warn"
+major = "warn"
+minor = "info"
+patch = "info"
+held = "info"
 cves = "warn"
-move = "all"
+move = "minor"
 
 [upkeep.stable]
 move = "minor"
+major = "off"
 
 [style]
 web = "plexcache/web"

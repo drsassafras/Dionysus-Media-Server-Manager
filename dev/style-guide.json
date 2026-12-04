@@ -822,13 +822,18 @@
    "sample": "c861604eb6d0d7ee099eb16ed07cb9698cfcf238064fd0036dca6bde0c0f626b",
    "looks": 15,
    "on": "review page"
+  },
+  {
+   "date": "2026-12-03",
+   "files": "kept again",
+   "looks": 0
   }
  ],
- "seal": "30152a34565d9a44095beb0583171bc6fe92cbc93dcc128e96dbbbb1070edf15",
+ "seal": "011f36777556a7078b20eff9ff788db2a5896b2c95c778a12efbf72b6a0f5914",
  "files": {
   "plexcache/themes.py": "1cf8d0bc108d390a36d954f7649d0ffaf423a3b3",
   "plexcache/web/app.css": "71d352ac1528c4f9e85097e92e81293c432e1bea",
-  "plexcache/web/app.js": "4e7cf4ea02b8ff8b4e14b51783393a62e4031118",
+  "plexcache/web/app.js": "d4a4d02ad2ad194a7b868f3be54a7ce4f3a97409",
   "plexcache/web/apple-touch-icon.png": "5c81853ad26b960043b08ce08002ba01fc43e8c1",
   "plexcache/web/decor.js": "2d8729fac144996038435c741fca2b39a5f2fa30",
   "plexcache/web/favicon.ico": "e42931ec410a8ef8cc1a2499eae89962913f4b2c",

@@ -34,6 +34,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -218,7 +219,9 @@ func isInt(v any) (int64, bool) {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		return r.Int(), true
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return int64(r.Uint()), true
+		if u := r.Uint(); u <= math.MaxInt64 { // (one past what an int64 holds is no number a setting takes: never wrapped to a negative)
+			return int64(u), true
+		}
 	}
 	return 0, false
 }

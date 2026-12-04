@@ -39,8 +39,11 @@ services:
       # Put a # in front of both lines to turn the login off (anyone on your network can then use it).
       PLEXCACHE_USERNAME: plex-cache
       PLEXCACHE_PASSWORD: "change-me"
-      # The web UI is plain HTTP on your network: the password and the session cookie travel unencrypted there. For TLS,
-      # put a reverse proxy with HTTPS in front of it and set PLEXCACHE_URL to the address you open it by (README: Who can reach it).
+      # The web UI is plain HTTP on your network unless you say otherwise: the password and the session cookie travel
+      # unencrypted there. Two ways to HTTPS (README: HTTPS). The app's own, with a certificate it makes itself:
+      # PLEXCACHE_HTTPS: "on"                          # then open https://<address>:8642 and trust its authority once (System → Access)
+      # PLEXCACHE_HTTPS_NAMES: nas.local,192.168.1.10  # optional: names and addresses you open it by, known from the first start
+      # Or a reverse proxy with HTTPS in front of it: set PLEXCACHE_URL to the address you open it by.
       # PLEXCACHE_URL: https://plexcache.example.com   # only behind a reverse proxy: the address links should use
       # PLEXCACHE_TRUSTED_PROXY: 172.16.0.1          # …and the address the proxy connects from (its X-Forwarded-For is believed only from there)
     volumes:

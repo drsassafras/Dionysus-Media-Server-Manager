@@ -83,10 +83,10 @@
     "typescript": "7.0.2"
   },
   "dependencies": {
-    "@mdn/browser-compat-data": "8.1.11",
+    "@mdn/browser-compat-data": "8.1.12",
     "browserslist": "4.29.6",
     "html-minifier-terser": "7.2.0",
-    "html-validate": "11.24.0",
+    "html-validate": "11.25.0",
     "stylelint-no-unsupported-browser-features": "8.1.2"
   }
 }

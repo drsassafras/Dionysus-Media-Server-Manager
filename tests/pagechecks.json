@@ -14,7 +14,33 @@
    "routes_from": [
     "plexcache/server.py"
    ],
-   "table": "plexcache/routes.json"
+   "table": "plexcache/routes.json",
+   "sign_in": "the showcase runs with no sign-in set, so every page can be drawn: the sign-in itself is tried on the server below, the same app with a password set"
+  },
+  "signin": {
+   "cmd": [
+    "python3",
+    "tests/demo.py",
+    "{port}"
+   ],
+   "env": {
+    "DEMO_SHOWCASE": "1",
+    "PLEXCACHE_USERNAME": "demo",
+    "PLEXCACHE_PASSWORD": "cb-demo-sign-in-1"
+   },
+   "ready": "/healthz",
+   "sign_in": {
+    "path": "/login",
+    "body": {
+     "username": "demo",
+     "password": "cb-demo-sign-in-1"
+    },
+    "wrong": {
+     "password": "cb-wrong"
+    },
+    "out": "/logout",
+    "behind": "/api/state"
+   }
   }
  },
  "pages": [
@@ -199,6 +225,9 @@
    }
   }
  ],
+ "readable_secrets": {
+  "config/optimizer/token": "the optimizer's token, in a folder of its own that holds nothing else: the optimizer may run as another user of the apps group, and reads it from that folder mounted read-only. No other user of the computer can read it"
+ },
  "wait_for": "h1",
  "settle": 1500
 }

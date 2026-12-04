@@ -63,5 +63,8 @@
   "features": {
    "clipboard-write": "copying a command or an address to paste elsewhere"
   }
+ },
+ "secrets": {
+  "tests/fixtures/localhost.key": "a key made for the tests alone, for a certificate that names localhost: the fake HTTPS servers the tests start use it, and it guards nothing real"
  }
 }

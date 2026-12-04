@@ -81,6 +81,9 @@
   "GET /favicon.ico": {
    "serves": "the tab's icon, for a browser without SVG icons"
   },
+  "GET /authority.crt": {
+   "serves": "the app's own HTTPS (PLEXCACHE_HTTPS): its authority's certificate, for a browser's computer to trust; never a key"
+  },
   "GET /healthz": {
    "serves": "that the app is up, and its version: the container's health check"
   },
@@ -237,6 +240,11 @@
   },
   "GET /api/export": {
    "serves": "the settings as a file"
+  },
+  "POST /csp-report": {
+   "body": "any",
+   "max": 16384,
+   "changes": "notes in the activity log what a page's browser reports its security policy stopped"
   },
   "POST /login": {
    "body": {

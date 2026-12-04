@@ -14,16 +14,18 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import tomllib
 import unittest
+from collections.abc import Callable
 
-try:   # (run by callboard's Unit Tests: its pinned Playwright, and a need not met said as missing, not skipped)
-    from callboard import checks
+try:   # (run by callboard's Unit Tests: its pinned Playwright, a need not met said as missing, not skipped, and the pages borrowed of the computer's workers)
+    from callboard import budget, checks
     from callboard.needs import needs
 except ImportError:
-    checks = needs = None
+    budget = checks = needs = None
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(os.path.dirname(HERE), "pagechecks.json")
@@ -102,7 +104,8 @@ TIMEOUT = 1800   # (s: the whole run, every page)
 
 def _run(test: unittest.TestCase, page: int) -> dict:
     """The page's findings, {"findings": […]}, as soon as its page is done (pagechecks.js run once for every test here,
-    each reading its own page's), or the test skipped or failed as the run couldn't be made."""
+    each reading its own page's), or the test skipped or failed as the run couldn't be made, or failed as its page
+    couldn't be checked (its "error": that page's test alone)."""
     if "got" not in _RAN:
         _RAN["got"] = _launch()
     got = _RAN["got"]
@@ -112,6 +115,9 @@ def _run(test: unittest.TestCase, page: int) -> dict:
         test.skipTest(got["skip"])
     if got.get("fail"):
         test.fail(got["fail"])
+    if got.get("error"):   # (this page couldn't be checked: it fails alone, with what was found on it before; the others are checked)
+        found = [f["message"] for f in got.get("findings") or [] if isinstance(f, dict) and f.get("severity") == "error"]
+        test.fail("\n".join([f"{got.get('label') or 'this page'} couldn't be checked: {got['error']}", *found]))
     return got
 
 
@@ -136,9 +142,28 @@ def _launch() -> dict:
     _, said = _opt_outs()
     left = ",".join(k for k, v in said.items() if isinstance(v, str) and v.strip())
     over = [f"--leave-out={k}" for k, v in _leave_out().items() if isinstance(v, str) and v.strip()]
-    proc = subprocess.Popen(["node", os.path.join(HERE, "pagechecks.js"), SETTINGS, "--stream", *([f"--skip={left}"] if left else []), *over],
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=ROOT)
-    stream = _Stream(proc)
+    # (the pages it draws at once, borrowed of the computer's workers while it runs — callboard's budget.Borrowed: as many
+    # as it's told, else the plan's, else pagechecks.js's own guess, but only what's free of the run's other workers and
+    # the other runs', who wait for them in turn; each page is several of a browser's processes at work, and drawn
+    # beside a whole suite's workers they starved till pages timed out)
+    lent = None
+    if budget is not None and hasattr(budget, "Borrowed"):
+        try:
+            asked = int(env.get("PAGECHECKS_WORKERS") or _plan().get("workers") or min(6, max(2, os.cpu_count() or 1)))
+        except (OSError, ValueError, TypeError, AttributeError):
+            asked = min(6, max(2, os.cpu_count() or 1))
+        lent = _Pages(budget.Borrowed(asked), len(pages) if isinstance(pages, list) else 0)
+        env["PAGECHECKS_WORKERS"], env["PAGECHECKS_PAGES_FILE"] = str(lent.held.asked), lent.file   # (the most it may draw; how many now)
+    try:
+        proc = subprocess.Popen(["node", os.path.join(HERE, "pagechecks.js"), SETTINGS, "--stream", *([f"--skip={left}"] if left else []), *over],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=ROOT)
+    except BaseException:
+        if lent is not None:
+            lent.close()
+        raise
+    stream = _Stream(proc, lent.close if lent is not None else None)
+    if lent is not None:
+        lent.follow(stream)
     return {"pages": stream.page, "stop": lambda: (stream.finish(), _stop(proc))}
 
 
@@ -176,37 +201,55 @@ class _Stream:
     """pagechecks.js --stream as it runs: each page's findings kept as its line comes ({page, label, findings}), and the
     last line, the run's own, read as _ended reads it."""
 
-    def __init__(self, proc: subprocess.Popen) -> None:
-        self.proc, self.done, self.end, self.err, self.kept = proc, {}, None, [], False
+    def __init__(self, proc: subprocess.Popen, ended: Callable[[], None] | None = None) -> None:
+        """``ended``: called once the run has ended (its pages given back to the computer's workers: budget.Borrowed)."""
+        self.proc, self.done, self.end, self.err, self.kept, self.ended = proc, {}, None, [], False, ended
         _STARTED["served"] = _served()   # (what the servers are started from, as this run starts: kept with its record)
         self.until = time.monotonic() + TIMEOUT
         self.cond = threading.Condition()
-        threading.Thread(target=lambda: self.err.extend(proc.stderr or []), daemon=True).start()   # (never left full)
+        threading.Thread(target=self._read_err, daemon=True).start()   # (never left full)
         threading.Thread(target=self._read, daemon=True).start()
+
+    def _read_err(self) -> None:
+        """What the run says on stderr, kept for what's wrong with it; the pipe closed once it's read to its end (left
+        to be closed when it's collected, it's a ResourceWarning in a run that makes every warning one)."""
+        err = self.proc.stderr
+        if err is None:
+            return
+        try:
+            self.err.extend(err)
+        finally:
+            err.close()
 
     def _read(self) -> None:
         last = ""
-        for line in self.proc.stdout or []:
-            try:
-                got = json.loads(line)
-            except ValueError:
-                got = None
-            with self.cond:
-                if isinstance(got, dict) and isinstance(got.get("page"), int) and "findings" in got:
-                    self.done[got["page"]] = got
-                    self.cond.notify_all()
-                    continue
-                if line.strip():
-                    last = line
-            # (the run's own last line, its whole answer: kept as soon as it's said, never left till the run has ended.
-            # A server's program can outlive it — "go run" stopped leaves what it ran, its output still open — and the
-            # tests are done by then: a run that ended with them, its record not yet kept, kept nothing)
-            if isinstance(got, dict) and ("findings" in got or "error" in got) and self.end is None:
-                self._settle(line)
-        self.proc.wait()
-        time.sleep(0.05)   # (what's left of stderr read)
-        if self.end is None:
-            self._settle(last)
+        try:
+            for line in self.proc.stdout or []:
+                try:
+                    got = json.loads(line)
+                except ValueError:
+                    got = None
+                with self.cond:
+                    if isinstance(got, dict) and isinstance(got.get("page"), int) and "findings" in got:
+                        self.done[got["page"]] = got
+                        self.cond.notify_all()
+                        continue
+                    if line.strip():
+                        last = line
+                # (the run's own last line, its whole answer: kept as soon as it's said, never left till the run has ended.
+                # A server's program can outlive it — "go run" stopped leaves what it ran, its output still open — and the
+                # tests are done by then: a run that ended with them, its record not yet kept, kept nothing)
+                if isinstance(got, dict) and ("findings" in got or "error" in got) and self.end is None:
+                    self._settle(line)
+        finally:   # (however its reading ends, an error in it too: the run settled, never a page waited for to TIMEOUT)
+            if self.proc.stdout is not None:
+                self.proc.stdout.close()   # (read to its end: closed, as stderr is — _read_err)
+            self.proc.wait()
+            if self.ended is not None:
+                self.ended()
+            time.sleep(0.05)   # (what's left of stderr read)
+            if self.end is None:
+                self._settle(last)
 
     def _settle(self, last: str) -> None:
         """The run's end as its last line says it (_ended), and the run kept (_keep)."""
@@ -236,6 +279,51 @@ class _Stream:
             if self.end.get("skip") or self.end.get("fail"):
                 return self.end
             return {"fail": "the page checks ended with this page not checked"}
+
+
+class _Pages:
+    """The pages pagechecks.js draws at once, borrowed of the computer's workers (callboard's budget.Borrowed) and said
+    to it as the run goes, in a file of its own (PAGECHECKS_PAGES_FILE): every EVERY seconds asked again, as many as
+    there are pages not yet done — more as the rest of the run's workers are done, fewer as the pages run out — and
+    given back once the run has ended (``close``)."""
+
+    EVERY = 1.0
+
+    def __init__(self, held, total: int) -> None:
+        self.held, self.total, self.over = held, total, threading.Event()
+        self.folder = tempfile.mkdtemp(prefix="pagechecks-pages-")
+        self.file = os.path.join(self.folder, "pages")
+        self._say(held.count)
+
+    def _say(self, n: int) -> None:
+        """How many it may draw now, written whole (never read half written)."""
+        try:
+            with open(self.file + ".new", "w", encoding="utf-8") as fh:
+                fh.write(str(n))
+            os.replace(self.file + ".new", self.file)
+        except OSError:
+            pass   # (its folder gone: the run's over)
+
+    def follow(self, stream: _Stream) -> None:
+        """Asked again as the run's pages are done, till it ends (a callboard with no asking again: what it has at the start)."""
+        again = getattr(self.held, "again", None)
+        if not callable(again):
+            return
+
+        def lend() -> None:
+            while not self.over.wait(self.EVERY):
+                with stream.cond:
+                    done = sum(1 for k in stream.done if k < self.total)
+                got = again(max(1, self.total - done))
+                if isinstance(got, int):
+                    self._say(got)
+        threading.Thread(target=lend, name="pages", daemon=True).start()
+
+    def close(self) -> None:
+        """The run over: the pages given back, the file gone."""
+        self.over.set()
+        self.held.close()
+        shutil.rmtree(self.folder, ignore_errors=True)
 
 
 def _record_file() -> str:

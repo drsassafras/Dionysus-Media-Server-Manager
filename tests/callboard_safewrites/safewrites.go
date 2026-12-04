@@ -216,6 +216,7 @@ func keep(b Breach) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	// #nosec G703 -- (SAFEWRITES_LOG: where whoever runs the server says its log goes, never a request's word)
 	fh, err := os.OpenFile(where, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return

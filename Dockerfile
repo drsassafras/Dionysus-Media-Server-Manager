@@ -134,7 +134,7 @@ RUN set -eux; \
     case "$arch" in amd64) rust=x86_64; oxisum="${OXIPNG_SHA256_AMD64}" ;; arm64) rust=aarch64; oxisum="${OXIPNG_SHA256_ARM64}" ;; *) echo "no builds of the tools for $arch"; exit 1 ;; esac; \
     apt-get update; \
     apt-get upgrade -y; \
-    apt-get install -y --no-install-recommends ca-certificates curl gnupg; \
+    apt-get install -y --no-install-recommends ca-certificates curl gnupg openssl; \
     curl -fsSL https://mkvtoolnix.download/gpg-pub-moritzbunkus.gpg -o /usr/share/keyrings/gpg-pub-moritzbunkus.gpg; \
     # the key is what the repository's packages are checked against, so the key itself is checked: its fingerprint,
     # against the one mkvtoolnix.download publishes (authenticity.html)

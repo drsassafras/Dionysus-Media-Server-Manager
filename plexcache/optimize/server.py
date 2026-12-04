@@ -268,8 +268,8 @@ def folder_action(svc: Service, body: dict) -> tuple[int, dict]:
 
 def make_handler(svc: Service):
     """The HTTP handler for the service."""
+    @secureheaders.quiet("plexcache-optimizer")
     class Handler(BaseHTTPRequestHandler):
-        server_version = "plexcache-optimizer"
 
         def log_message(self, format, *args):  # noqa: A002 — quiet: the app keeps the history
             pass
@@ -383,5 +383,5 @@ def serve() -> int:
         print(f"waiting for the app's token ({token_file}): mount the app's config folder here, read-only", flush=True)
     print(f"optimizer listening on {port}, media under {', '.join(svc.roots) or 'nothing'}", flush=True)
     safewrites.install()   # (every write made while a GET is answered is seen from here on)
-    ThreadingHTTPServer(("0.0.0.0", port), make_handler(svc)).serve_forever()
+    secureheaders.bounded(ThreadingHTTPServer)(("0.0.0.0", port), make_handler(svc)).serve_forever()
     return 0

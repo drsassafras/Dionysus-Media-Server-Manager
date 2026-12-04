@@ -10,7 +10,7 @@
  "files": {
   "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "cases.json": "252b3b2312f38064c62cc7583537d2c4f97365f82b572f5f00e43adabf03cfce",
-  "routes.go": "1e19e68423d6d14331cb45d61866f99336d5a8b319a9b7843bdfa40b67e6862f",
+  "routes.go": "6b4adee7a069ba51e29f492bd1a343942fb94a04f6a2eee20b7a6b1678ee8fe3",
   "routes.py": "ad100ab120a6fb60f152de998169cd808ce721e1ddbfe67b42fc9c963ec1cbc1",
   "routes_test.go": "8f75d210f82d637f994ab35dafa8cbd0bf8d46676b1ae5914f2534b2ddf86891",
   "template.toml": "b09d858af042ce1cc3e3cd87df170ae2a9ce1f264020ff92d9e59b062e900d20",

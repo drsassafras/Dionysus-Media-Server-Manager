@@ -678,6 +678,7 @@ func said(method, target string, no *Refused, refused bool) {
 	line, _ := json.Marshal(map[string]any{"method": method, "path": path, "status": no.Status, "why": no.Why, "refused": refused})
 	logLock.Lock()
 	defer logLock.Unlock()
+	// #nosec G703 -- (ROUTES_LOG: where whoever runs the server says its log goes, never a request's word)
 	if fh, err := os.OpenFile(kept, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 		fh.Write(append(line, '\n'))
 		fh.Close()

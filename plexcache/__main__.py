@@ -50,6 +50,7 @@ def _problem_server(host: str, port: int, message: str) -> ThreadingHTTPServer:
             "<p class=note>This page reloads itself.</p>"
             "<script nonce='{nonce}'>setTimeout(function(){location.reload()}," + str(RETRY_SECONDS * 1000) + ")</script>")
 
+    @secureheaders.quiet("PlexCache")
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             nonce = secrets.token_urlsafe(18)
@@ -62,13 +63,31 @@ def _problem_server(host: str, port: int, message: str) -> ThreadingHTTPServer:
             self.end_headers()
             self.wfile.write(body)
 
+        def do_POST(self):
+            # (the one thing sent to this page: its browser's report of something its security policy stopped)
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = -1
+            took = self.path.split("?", 1)[0] == "/csp-report" and 0 <= n <= secureheaders.REPORT_MAX
+            if took:
+                line = reports.take(self.rfile.read(n) if n else b"")
+                if line:
+                    log.warning("The setup page's security policy stopped something, and the browser reported it: %s", line)
+            self.send_response(204 if took else 404)
+            self.send_header("Content-Length", "0")
+            for k, v in secureheaders.headers():
+                self.send_header(k, v)
+            self.end_headers()
+
         def log_message(self, format, *args):  # noqa: A002 — (http.server's name for it)
             pass
 
+    reports = secureheaders.Reports()
     # (each request said: safewrites; held to the page's own table first: routes. Only reporting, as the app's server is)
     with open(os.path.join(os.path.dirname(__file__), "routes_setup.json"), encoding="utf-8") as fh:
         table = routes.load(fh.read())
-    httpd = ThreadingHTTPServer((host, port), routes.handler(table, refuse=False)(safewrites.handler(Handler)))
+    httpd = secureheaders.bounded(ThreadingHTTPServer)((host, port), routes.handler(table, refuse=False)(safewrites.handler(Handler)))
     httpd.daemon_threads = True
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd

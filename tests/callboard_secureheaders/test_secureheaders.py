@@ -21,7 +21,10 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import tempfile
+import threading
+import time
 import tomllib
 import unittest
 
@@ -30,7 +33,29 @@ SETTINGS = os.path.join(os.path.dirname(HERE), "secureheaders.json")
 ROOT = os.path.dirname(os.path.dirname(HERE))
 NAME = "secureheaders"
 
-_spec = importlib.util.spec_from_file_location("callboard_secureheaders_engine", os.path.join(HERE, "secureheaders.py"))
+
+def _engine(name: str) -> str:
+    """The library file these tests load: the app's own copy, where ../secureheaders.json's "runtime" names one that's
+    this copy byte for byte (the code the app runs: what the tests reach of it is counted where it runs, by a coverage
+    tool that goes by file), else this copy."""
+    mine = os.path.join(HERE, name)
+    try:
+        with open(SETTINGS, encoding="utf-8") as fh:
+            said = json.load(fh).get("runtime")
+        with open(mine, "rb") as fh:
+            want = fh.read()
+        for folder, files in (said.items() if isinstance(said, dict) else ()):
+            theirs = os.path.join(ROOT, str(folder), name)
+            if isinstance(files, list) and name in files and os.path.isfile(theirs) and os.path.realpath(theirs) != os.path.realpath(mine):
+                with open(theirs, "rb") as fh:
+                    if fh.read() == want:
+                        return theirs
+    except (OSError, ValueError, AttributeError):
+        pass
+    return mine
+
+
+_spec = importlib.util.spec_from_file_location("callboard_secureheaders_engine", _engine("secureheaders.py"))   # (the app's own copy, where it's this one)
 assert _spec is not None and _spec.loader is not None, "secureheaders.py, beside this test, can't be loaded"
 lib = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(lib)
@@ -215,7 +240,7 @@ def policies(root: str, plan: dict) -> list[dict]:
                 end += 1
             body, makes = text[m.end():end], []
             for k in _MAKER.finditer(body):
-                makes.append({"kind": k.group(1), "any": bool(_PASSES.match(body, k.end()))})
+                makes.append({"kind": k.group(1), "any": bool(_PASSES.match(body, k.end())), "strict": bool(re.match(r"\s*strictHTML\b(?!\s*\()", body[k.end():]))})
             out.append({"path": path, "line": text.count("\n", 0, m.start()) + 1, "name": m.group(2), "makes": makes})
     return out
 
@@ -239,6 +264,24 @@ def policies_listed(root: str, plan: dict) -> list[str]:
             told.add(name)
             out.append(f"{at}: the policy \"{name}\" passes any string it's handed ({', '.join(loose)}), so nothing filters what goes through it: "
                        f"say what it's only ever handed ({where} \"allow\" \"policies\" \"{name}\": {{\"why\": …, \"takes\": …}}), or have it check")
+    return out
+
+
+def policies_strict(root: str, plan: dict) -> list[str]:
+    """Each Trusted Types policy the code makes whose createHTML isn't the library's own (secureheaders.STRICT_HTML:
+    {createHTML: strictHTML}, the function word for word in the same file — or written into it from STRICT_HTML, by a
+    Python page that writes its script)."""
+    want, out, code = re.sub(r"\s+", "", lib.STRICT_HTML), [], _code(root, plan)
+    for made in policies(root, plan):
+        at, name, text = f"{made['path']}:{made['line']}", made["name"], code.get(made["path"], "")
+        for k in made["makes"]:
+            if k["kind"] != "createHTML":
+                continue
+            if not k["strict"]:
+                out.append(f"{at}: the policy \"{name}\" hands the page HTML through a createHTML of its own: every policy's is the library's "
+                           f"(createHTML: strictHTML, secureheaders.STRICT_HTML), which refuses HTML that could run a script")
+            elif want not in re.sub(r"\s+", "", text) and not (made["path"].endswith(".py") and "STRICT_HTML" in text):
+                out.append(f"{at}: the policy \"{name}\" names strictHTML, but the function in this file isn't the library's word for word (secureheaders.STRICT_HTML)")
     return out
 
 
@@ -279,8 +322,355 @@ def allowances_explained(root: str, plan: dict) -> list[str]:
     return out
 
 
+# What a secret looks like where it's written down: the shapes the services give theirs, a private key's first line, a
+# password in an address, and a long mixed value given to a name that says it's one.
+_SECRETS = [("a private key", re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----")),
+            ("an AWS access key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+            ("a GitHub token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})\b")),
+            ("a Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),
+            ("a Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+            ("a Stripe live key", re.compile(r"\b[sr]k_live_[0-9A-Za-z]{20,}")),
+            ("an API key (sk-…)", re.compile(r"\bsk-(?:ant-)?[A-Za-z0-9_-]{32,}")),
+            ("a signed token (JWT)", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
+            ("a password in an address", re.compile(r"\b[a-z][a-z0-9+.-]*://[^/\s:@'\"<>{}$%]+:[^/\s:@'\"<>{}$%*]{6,}@[A-Za-z0-9.-]+"))]
+_SECRET_GIVEN = re.compile(r"""(?i)\b[a-z0-9_]*(?:password|passwd|secret|api_?key|token|private_?key)\b["']?\s*[:=]\s*["']([A-Za-z0-9+/_=-]{20,})["']""")
+
+
+def _kept(root: str) -> list[str]:
+    """The files the project keeps (git's: tracked, and new ones it doesn't ignore), as paths from its folder; every
+    file under it where it isn't a git checkout."""
+    try:
+        got = subprocess.run(["git", "ls-files", "-co", "--exclude-standard", "-z"], cwd=root, capture_output=True, timeout=60)
+        if got.returncode == 0:
+            return sorted(p for p in got.stdout.decode("utf-8", "replace").split("\0") if p)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    out = []
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "__pycache__")]
+        out += [os.path.relpath(os.path.join(folder, f), root).replace(os.sep, "/") for f in files]
+    return sorted(out)
+
+
+def no_secrets_committed(root: str, plan: dict) -> list[str]:
+    """Each secret written into a file the project keeps: a private key, a token in the shape a service gives its
+    own, a password in an address, a long mixed value given to a name that says it's a secret. One that's no secret
+    (a key made for a test, that guards nothing) is declared with why: "secrets": {"<path>": "<why>"}."""
+    got = plan.get("secrets")
+    said: dict = got if isinstance(got, dict) else {}
+    out = [f"{os.path.relpath(SETTINGS, ROOT)}: \"secrets\" {path}: declared with no reason: say why it's no secret" for path, why in said.items() if not (isinstance(why, str) and why.strip())]
+    seen = set()
+    for path in _kept(root):
+        full = os.path.join(root, path)
+        try:
+            if not os.path.isfile(full) or os.path.getsize(full) > 2_000_000:
+                continue
+            with open(full, "rb") as fh:
+                raw = fh.read()
+        except OSError:
+            continue
+        if b"\0" in raw[:8000]:   # (not text)
+            continue
+        for n, line in enumerate(raw.decode("utf-8", "replace").splitlines(), 1):
+            what = next((name for name, shape in _SECRETS if shape.search(line)), "")
+            if not what:
+                m = _SECRET_GIVEN.search(line)
+                v = m.group(1) if m else ""
+                if v and len(set(v)) >= 12 and re.search(r"[a-z]", v) and re.search(r"[A-Z]", v) and re.search(r"\d", v):
+                    what = "a secret's value"
+            if what:
+                seen.add(path)
+                if path not in said:
+                    out.append(f"{path}:{n}: {what} is written here: a secret is never kept with the code (read it from the environment or a file "
+                               f"outside the project), and one already kept is changed where it's used, since git remembers it")
+    out += [f"{os.path.relpath(SETTINGS, ROOT)}: \"secrets\" {path}: nothing that looks like a secret is there any more: take it out" for path in said if path not in seen]
+    return out
+
+
+# Where a command line is handed to a shell to read: the shell splits it, so whatever is in its text runs as written.
+# Python's shell=True, os.system and os.popen, subprocess.getoutput; a shell named with -c in any language (sh, bash,
+# zsh, dash, ksh, cmd /c, powershell -Command); Node's exec and execSync, and shell: true.
+_SHELL_NAME = r"""["'](?:/(?:usr/)?bin/)?(?:sh|bash|zsh|dash|ksh)["']\s*,\s*["']-[a-z]*c["']"""
+_SHELLS = [("shell=True", re.compile(r"\bshell\s*=\s*True\b")), ("os.system", re.compile(r"\bos\.(?:system|popen)\s*\(")),
+           ("subprocess.getoutput", re.compile(r"\bsubprocess\.get(?:status)?output\s*\(")),
+           ("a shell's -c", re.compile(_SHELL_NAME)), ("cmd /c", re.compile(r"""["']cmd(?:\.exe)?["']\s*,\s*["']/[cC]["']""")),
+           ("powershell -Command", re.compile(r"""(?i)["'](?:powershell|pwsh)(?:\.exe)?["']\s*,[^\n]*["']-c(?:ommand)?["']""")),
+           ("execSync", re.compile(r"\bexecSync\s*\(|\bchild_process\b[^\n]*\.exec\s*\(")), ("shell: true", re.compile(r"\bshell\s*:\s*true\b"))]
+_COMMENT = re.compile(r"^\s*(?:#|//|\*|/\*)")
+
+
+def shells_declared(root: str, plan: dict) -> list[str]:
+    """Each file of the app's code that hands a command line to a shell, and isn't declared with where that line's
+    text comes from ("shells": {"<path>": "<what the text is made of, and why no request can put words in it>"}):
+    a shell runs whatever its text says, so a value from a request that reached it would be a command of the
+    sender's. One declared that runs no shell any more is said too."""
+    got = plan.get("shells")
+    said: dict = got if isinstance(got, dict) else {}
+    out = [f"{os.path.relpath(SETTINGS, ROOT)}: \"shells\" {path}: declared with no reason: say what the command line is made of" for path, why in said.items() if not (isinstance(why, str) and why.strip())]
+    seen = set()
+    for path, text in _code(root, plan).items():
+        for n, line in enumerate(text.splitlines(), 1):
+            if _COMMENT.match(line):
+                continue
+            how = next((name for name, shape in _SHELLS if shape.search(line)), "")
+            if not how:
+                continue
+            seen.add(path)
+            if path not in said:
+                out.append(f"{path}:{n}: a command line is handed to a shell here ({how}): run the program itself with its arguments as a list, "
+                           f"or declare the file with what the line's text is made of (\"shells\" in {os.path.relpath(SETTINGS, ROOT)})")
+    out += [f"{os.path.relpath(SETTINGS, ROOT)}: \"shells\" {path}: no command line is handed to a shell there any more: take it out" for path in said if path not in seen]
+    return out
+
+
+# Where a server is started: Python's http.server classes made with an address, Go's http.Server and the calls that
+# make one unseen.
+_PY_SERVER = re.compile(r"\b(?:Threading|Forking)?(?:HTTP|TCP|WSGI)Server\s*\)?\s*\(\s*\(")
+_GO_UNSEEN = re.compile(r"\bhttp\.(?:ListenAndServe(?:TLS)?|Serve(?:TLS)?)\s*\(")
+_GO_SERVE = re.compile(r"\.Serve(?:TLS)?\(\s*([^)\s,]*)")
+
+
+def servers_bounded(root: str, plan: dict) -> list[str]:
+    """Each place the app's code starts a server that isn't the library's bounded one: a http.server class made
+    without bounded(…) around it; Go's http.Server in a file that doesn't Bound it, served on a listener that isn't
+    Capped, or made unseen by http.ListenAndServe. One that isn't bounded is held by anyone who opens a connection
+    and sends nothing."""
+    out = []
+    for path, text in _code(root, plan).items():
+        lines = [(n, line) for n, line in enumerate(text.splitlines(), 1) if not _COMMENT.match(line)]
+        if path.endswith(".py"):
+            out += [f"{path}:{n}: a server is started here that isn't bounded: make it secureheaders.bounded(<its class>)(…), so a sender that sends nothing is dropped and its connections are capped"
+                    for n, line in lines if _PY_SERVER.search(line) and "bounded(" not in line]
+        elif path.endswith(".go"):
+            made = [n for n, line in lines if re.search(r"\bhttp\.Server\s*\{", line)]
+            if made and "secureheaders.Bound(" not in text:
+                out.append(f"{path}:{made[0]}: a server is made here and never bounded: call secureheaders.Bound on it, so a sender that sends nothing is dropped")
+            for n, line in lines:
+                if _GO_UNSEEN.search(line):
+                    out.append(f"{path}:{n}: a server is started here with no bounds (http.ListenAndServe, http.Serve): make an http.Server, secureheaders.Bound it, and serve it on secureheaders.Capped(listener, …)")
+                elif made and (m := _GO_SERVE.search(line)) and not m.group(1).startswith("secureheaders.Capped("):
+                    out.append(f"{path}:{n}: a server is served here on a listener that isn't capped: serve it on secureheaders.Capped(listener, secureheaders.Most)")
+    return out
+
+
+# The files that say how the app runs in a container: what an image is built from, and how each service is started.
+_DOCKERFILE = re.compile(r"(?:^|/)(?:Dockerfile(?:\.[\w-]+)?|[\w-]+\.Dockerfile|Containerfile)$")
+_COMPOSE = re.compile(r"(?:^|/)(?:docker-)?compose(?:[._-][\w.-]+)?\.ya?ml$")
+_FROM_LINE = re.compile(r"(?i)^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?")
+_ROOT = re.compile(r"""^["']?(?:0|root)(?::.*)?["']?$""")
+CONTAINER_RULES = {
+    "pinned": "named by a tag alone: a tag can be pushed again with other contents, so name it by its digest too (image:tag@sha256:…)",
+    "user": "runs as root: a fault in the app is then root inside the container, so name another user (USER in the Dockerfile; user: in the service)",
+    "add_url": "ADD fetches an address as the image is built, unchecked: fetch it in a RUN and check its hash, or give ADD a --checksum",
+    "read_only": "its own files can be written: read_only: true, so nothing (not even a fault) changes the app's files, with a volume or tmpfs for what it writes",
+    "cap_drop": "keeps the kernel capabilities a container starts with: cap_drop: [ALL], and add back only one it's shown to need",
+    "no_new_privileges": "may gain privileges it wasn't started with: security_opt: [no-new-privileges:true]",
+    "privileged": "is privileged: it has the host's devices and every capability, which is the host itself",
+    "docker_socket": "is given the host's Docker socket: whoever holds it starts any container, which is the host itself",
+    "host_network": "is on the host's network: every port it opens is the host's, and it reaches what only the host can",
+    "host_pid": "shares the host's processes", "host_ipc": "shares the host's memory between processes",
+    "cap_add": "is given capabilities back (cap_add)"}
+
+
+def _dockerfile_found(text: str) -> list[tuple[int, str, str]]:
+    """What a Dockerfile's text leaves open, as (line, rule, what)."""
+    args: dict = {}
+    stages: set = set()
+    out, user, last = [], None, 0
+    for n, line in enumerate(text.splitlines(), 1):
+        if m := re.match(r"(?i)^\s*ARG\s+(\w+)=(\S+)", line):
+            args.setdefault(m.group(1), m.group(2).strip("\"'"))
+        elif m := _FROM_LINE.match(line):
+            image = re.sub(r"\$\{?(\w+)\}?", lambda v: args.get(v.group(1), v.group(0)), m.group(1))
+            if image.lower() != "scratch" and image not in stages and "@sha256:" not in image:
+                out.append((n, "pinned", image))
+            if m.group(2):
+                stages.add(m.group(2))
+            user, last = None, n   # (a stage of its own: the last one's user is the image's)
+        elif m := re.match(r"(?i)^\s*USER\s+(\S+)", line):
+            user = m.group(1)
+        elif re.match(r"(?i)^\s*ADD\s+(?!.*--checksum=)(?:--\S+\s+)*https?://", line):
+            out.append((n, "add_url", ""))
+    if last and (user is None or _ROOT.match(user)):
+        out.append((last, "user", ""))
+    return out
+
+
+def _services(text: str) -> dict:
+    """A compose file's services, read as far as these checks need (no YAML reader here: indentation, keys, lists):
+    {name: (line, {key: (line, [values])})}."""
+    lines = [(n, re.sub(r"(^|\s)#.*$", "", raw).rstrip()) for n, raw in enumerate(text.splitlines(), 1)]
+    lines = [(n, line, len(line) - len(line.lstrip())) for n, line in lines if line.strip()]
+    out: dict = {}
+    at = next((i for i, (_, line, dent) in enumerate(lines) if dent == 0 and re.match(r"services\s*:\s*$", line)), None)
+    if at is None:
+        return out
+    block = []
+    for row in lines[at + 1:]:
+        if row[2] == 0:
+            break
+        block.append(row)
+    if not block:
+        return out
+    name_at = block[0][2]
+    name, keys, key, key_at = "", {}, "", None
+    for n, line, dent in block:
+        body = line.strip()
+        if dent == name_at and (m := re.match(r"""["']?([\w.-]+)["']?\s*:\s*$""", body)):
+            name, keys, key, key_at = m.group(1), {}, "", None
+            out[name] = (n, keys)
+        elif name and (key_at is None or dent == key_at) and (m := re.match(r"([\w.-]+)\s*:\s*(.*)$", body)) and not body.startswith("- "):
+            key_at, key = dent, m.group(1)
+            value = m.group(2).strip()
+            keys[key] = (n, [v.strip().strip("\"'") for v in value.strip("[]").split(",") if v.strip()] if value else [])
+        elif name and key and key_at is not None and dent >= key_at:   # (under a key: a list's items, a mapping's lines)
+            keys[key][1].append(re.sub(r"^-\s*", "", body).strip("\"'"))
+    return out
+
+
+def _compose_found(text: str) -> list[tuple[int, str, str]]:
+    """What a compose file's services leave open, as (line, rule, service)."""
+    out = []
+    for name, (at, keys) in _services(text).items():
+        def has(key: str, shape: str, keys: dict = keys) -> bool:
+            return any(re.search(shape, v, re.I) for v in keys.get(key, (0, []))[1])
+        if "user" not in keys or any(_ROOT.match(v) for v in keys["user"][1]):
+            out.append((keys.get("user", (at,))[0], "user", name))
+        if not has("read_only", r"^true$"):
+            out.append((at, "read_only", name))
+        if not has("cap_drop", r"^ALL$"):
+            out.append((at, "cap_drop", name))
+        if not has("security_opt", r"^no-new-privileges(?:[:=]true)?$"):
+            out.append((at, "no_new_privileges", name))
+        if has("privileged", r"^true$"):
+            out.append((keys["privileged"][0], "privileged", name))
+        if has("volumes", r"docker\.sock"):
+            out.append((keys["volumes"][0], "docker_socket", name))
+        for key, rule in (("network_mode", "host_network"), ("pid", "host_pid"), ("ipc", "host_ipc")):
+            if has(key, r"^host$"):
+                out.append((keys[key][0], rule, name))
+        if keys.get("cap_add", (0, []))[1]:
+            out.append((keys["cap_add"][0], "cap_add", name))
+    return out
+
+
+def containers_hardened(root: str, plan: dict) -> list[str]:
+    """Each thing a container of the project's is left open by: a Dockerfile built on an image named by a tag alone,
+    or whose image runs as root, or that ADDs an address unchecked; a compose service that runs as root, may write
+    its own files, keeps capabilities, may gain privileges, is privileged, holds the Docker socket or shares the
+    host's network or processes. One that's meant is declared with why: "containers": {"<path>: <rule>": "<why>"}
+    for a Dockerfile, {"<path>: <service>: <rule>": "<why>"} for a service. One declared that's no longer so is
+    said too."""
+    got = plan.get("containers")
+    said: dict = got if isinstance(got, dict) else {}
+    where = os.path.relpath(SETTINGS, ROOT)
+    out = [f"{where}: \"containers\" {key}: declared with no reason: say why it's meant" for key, why in said.items() if not (isinstance(why, str) and why.strip())]
+    seen = set()
+    for path in _kept(root):
+        docker, compose = _DOCKERFILE.search(path), _COMPOSE.search(path)
+        if not (docker or compose):
+            continue
+        try:
+            with open(os.path.join(root, path), encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        for n, rule, what in (_dockerfile_found(text) if docker else _compose_found(text)):
+            key = f"{path}: {rule}" if docker else f"{path}: {what}: {rule}"
+            seen.add(key)
+            if key in said:
+                continue
+            who = ("the image" if rule != "pinned" else f"the image is built on {what},") if docker else f"the service {what}"
+            out.append(f"{path}:{n}: {who} {CONTAINER_RULES[rule]}; one that's meant is declared with why (\"containers\": \"{key}\" in {where})")
+    out += [f"{where}: \"containers\" {key}: that's no longer so there: take it out" for key in said if key not in seen]
+    return out
+
+
+# The workflows a code host runs for the project (GitHub Actions): what each may do, and whose code it runs.
+_WORKFLOW = re.compile(r"^\.github/workflows/[^/]+\.ya?ml$")
+_USES = re.compile(r"""^\s*(?:-\s*)?uses\s*:\s*["']?([^\s"'#]+)""")
+_UNTRUSTED = re.compile(r"\$\{\{[^}]*\bgithub\.(?:event\.(?!inputs\b|repository\.(?:default_branch|id)\b|number\b)[\w.]+|head_ref)\b")
+WORKFLOW_RULES = {
+    "pinned": "named by a tag or a branch, which its owner can move to other code: name it by the commit (owner/action@<40 hex digits>  # v1.2.3)",
+    "permissions": "says nothing of what its token may do, so it gets the repository's default, which may be everything: permissions: at the top (contents: read, and each more that a job needs)",
+    "write_all": "gives its token everything (write-all): name each permission it uses",
+    "pull_request_target": "runs on pull_request_target: with the repository's secrets and a writing token, for a change anyone can send",
+    "untrusted_in_run": "puts text anyone can write (a title, a branch's name, a comment) into a command line: pass it through env: and use the variable"}
+
+
+def _workflow_found(text: str) -> list[tuple[int, str, str]]:
+    """What a workflow's text leaves open, as (line, rule, what)."""
+    out, rows = [], [(n, raw, len(raw) - len(raw.lstrip())) for n, raw in enumerate(text.splitlines(), 1) if raw.strip() and not raw.lstrip().startswith("#")]
+    top = {m.group(1): n for n, raw, dent in rows if dent == 0 and (m := re.match(r"""["']?(\w+)["']?\s*:""", raw))}
+    jobs, job_at, name = {}, None, ""
+    run_at, in_jobs = None, False
+    for n, raw, dent in rows:
+        body = re.sub(r"\s+#.*$", "", raw).strip()
+        if m := _USES.match(raw):
+            what = m.group(1)
+            ok = what.startswith("./") or (re.search(r"@sha256:[0-9a-f]{64}$", what) if what.startswith("docker://") else re.search(r"@[0-9a-f]{40}$", what))
+            if not ok:
+                out.append((n, "pinned", what.split("@")[0]))
+        if dent == 0:
+            job_at, name = None, ""
+            in_jobs = body.startswith("jobs")
+        elif "jobs" in top and n > top["jobs"] and in_jobs:
+            if job_at is None:
+                job_at = dent
+            if dent == job_at and (m := re.match(r"""["']?([\w-]+)["']?\s*:\s*$""", body)):
+                name = m.group(1)
+                jobs[name] = [n, False]
+            elif name and re.match(r"permissions\s*:", body) and jobs[name][0] is not None:
+                jobs[name][1] = True
+        if re.match(r"permissions\s*:\s*write-all\b", body):
+            out.append((n, "write_all", ""))
+        if re.search(r"\bpull_request_target\b", body) and (dent == 0 or ("on" in top and "jobs" in top and top["on"] < n < top["jobs"]) or ("on" in top and "jobs" not in top)):
+            out.append((n, "pull_request_target", ""))
+        if run_at is not None and dent <= run_at:
+            run_at = None
+        if m := re.match(r"\s*(?:-\s*)?run\s*:(.*)$", raw):
+            run_at = dent + (2 if raw.lstrip().startswith("- ") else 0)
+            if _UNTRUSTED.search(m.group(1)):
+                out.append((n, "untrusted_in_run", ""))
+        elif run_at is not None and _UNTRUSTED.search(raw):
+            out.append((n, "untrusted_in_run", ""))
+    if "permissions" not in top and (not jobs or not all(said for _, said in jobs.values())):
+        out.append((top.get("jobs", 1), "permissions", ""))
+    return out
+
+
+def workflows_hardened(root: str, plan: dict) -> list[str]:
+    """Each thing a workflow of the project's is left open by: an action named by a tag or a branch and not by its
+    commit, a token whose permissions aren't said (or are all of them), a run on pull_request_target, text anyone
+    can write put into a command line. One that's meant is declared with why: "workflows": {"<path>: <rule>":
+    "<why>"} ("<path>: pinned <owner/action>" for an action). One declared that's no longer so is said too."""
+    got = plan.get("workflows")
+    said: dict = got if isinstance(got, dict) else {}
+    where = os.path.relpath(SETTINGS, ROOT)
+    out = [f"{where}: \"workflows\" {key}: declared with no reason: say why it's meant" for key, why in said.items() if not (isinstance(why, str) and why.strip())]
+    seen = set()
+    for path in _kept(root):
+        if not _WORKFLOW.match(path):
+            continue
+        try:
+            with open(os.path.join(root, path), encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        for n, rule, what in _workflow_found(text):
+            key = f"{path}: {rule}" + (f" {what}" if what else "")
+            seen.add(key)
+            if key in said:
+                continue
+            who = f"the action {what} is" if rule == "pinned" else "the workflow"
+            out.append(f"{path}:{n}: {who} {WORKFLOW_RULES[rule]}; one that's meant is declared with why (\"workflows\": \"{key}\" in {where})")
+    out += [f"{where}: \"workflows\" {key}: that's no longer so there: take it out" for key in said if key not in seen]
+    return out
+
+
 FOUND_BY = {"runtime_copy": runtime_copy, "only_source": only_source, "every_server": every_server, "allowances_explained": allowances_explained,
-            "policies_listed": policies_listed}
+            "policies_listed": policies_listed, "policies_strict": policies_strict, "no_secrets_committed": no_secrets_committed, "shells_declared": shells_declared, "servers_bounded": servers_bounded,
+            "containers_hardened": containers_hardened, "workflows_hardened": workflows_hardened}
 
 
 def _check(name: str):
@@ -352,12 +742,346 @@ class LibraryTests(unittest.TestCase):
         tried = {check for case in CASES["held"] for check in case["problems"]}
         self.assertEqual(sorted(tried), sorted(lib.CHECKS))
 
+    def test_a_report_is_one_safe_line_or_nothing(self):
+        """Each case's body, as a browser POSTs it to the report address, is the line the cases say: which rule, what
+        it stopped, where — no address's query, no line of the sender's making, nothing long; and what's no report is
+        nothing."""
+        self.assertTrue(CASES["reported"])
+        for case in CASES["reported"]:
+            with self.subTest(case["name"]):
+                self.assertEqual(lib.reported(case["body"].encode()), case["line"])
+        self.assertIsNone(lib.reported(b'{"csp-report": {"effective-directive": "img-src", "blocked-uri": "' + b"a" * lib.REPORT_MAX + b'"}}'))
+        self.assertIsNone(lib.reported(b"\xff\xfe"))
+        self.assertIsNone(lib.reported(b"[" * 5000))   # (nested past what JSON reads: no fault)
+
+    def test_reports_past_the_limit_are_counted_not_logged(self):
+        """Reports takes so many in a while; the rest are only counted, and the next one logged says how many."""
+        now = [0.0]
+        reports = lib.Reports(most=2, every=60, clock=lambda: now[0])
+        body = b'{"csp-report": {"effective-directive": "img-src", "blocked-uri": "inline"}}'
+        self.assertEqual(reports.take(body), "img-src stopped inline")
+        self.assertEqual(reports.take(body), "img-src stopped inline")
+        self.assertIsNone(reports.take(body))
+        self.assertIsNone(reports.take(body))
+        self.assertIsNone(reports.take(b"{bad"))   # (no report: not counted either)
+        now[0] = 61.0
+        self.assertEqual(reports.take(body), "img-src stopped inline (and 2 more before it, not said: more than 2 in 60 seconds)")
+        self.assertEqual(reports.take(body), "img-src stopped inline")
+        self.assertEqual(len(reports.recent), 4)
+
+    def test_a_bounded_server_holds_no_sender_that_sends_nothing(self):
+        """bounded(ServerClass), with a second of patience and five connections at most: a connection that says
+        nothing, a head sent a byte at a time, a body that stops arriving and a connection idle after its answer
+        are each closed in about a second; a whole request is answered, and so is an upload that keeps coming
+        slower than a second's worth; past five connections a new one is closed as it's made, and when they've
+        gone the server answers again."""
+        import http.server
+        import socket
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format, *args):   # noqa: A002
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(str(len(raw)))))
+                self.end_headers()
+                self.wfile.write(str(len(raw)).encode())
+        server = lib.bounded(http.server.ThreadingHTTPServer, seconds=1.0, most=5, rate=1000)(("127.0.0.1", 0), Handler)
+        self.assertEqual(type(server).__name__, "ThreadingHTTPServer")
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def dial(first: bytes = b"") -> socket.socket:
+            sock = socket.create_connection(server.server_address)
+            self.addCleanup(sock.close)
+            if first:
+                sock.sendall(first)
+            return sock
+
+        def ended(sock: socket.socket, within: float = 4.0) -> float | None:
+            """How long till the server closed it (None: still open after ``within``)."""
+            sock.settimeout(within)
+            start = time.monotonic()
+            try:
+                while sock.recv(4096):
+                    pass
+            except TimeoutError:
+                return None
+            except OSError:
+                pass
+            return time.monotonic() - start
+
+        def answer(sock: socket.socket, ends: bytes) -> bytes:
+            """What's answered on ``sock``, up to its body's end."""
+            sock.settimeout(4.0)
+            got = b""
+            while not got.endswith(b"\r\n\r\n" + ends):
+                more = sock.recv(4096)
+                if not more:
+                    break
+                got += more
+            return got
+        ask = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+        kept = dial(ask)
+        self.assertTrue(answer(kept, b"ok").startswith(b"HTTP/1.1 200"))
+        kept.sendall(ask)   # (the same connection, again: kept while it's used)
+        self.assertTrue(answer(kept, b"ok").startswith(b"HTTP/1.1 200"))
+        slow = dial(b"GET / HTTP/1.1\r\nHost: x\r\nX-Slow: ")
+
+        def trickle() -> None:
+            try:
+                for _ in range(40):
+                    slow.sendall(b"a")
+                    time.sleep(0.1)
+            except OSError:
+                pass
+        threading.Thread(target=trickle, daemon=True).start()
+        for what, sock in (("idle after its answer", kept), ("that says nothing", dial()), ("whose head comes a byte at a time", slow),
+                           ("whose body stops arriving", dial(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\nabc"))):
+            took = ended(sock)
+            self.assertIsNotNone(took, f"a connection {what} was held")
+            assert took is not None
+            self.assertLess(took, 3.0, what)
+        steady = dial(b"POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 3000\r\n\r\n")
+        for _ in range(6):   # (1.5 seconds in all, past a second: each 1000 bytes that came bought a second more)
+            steady.sendall(b"a" * 500)
+            time.sleep(0.25)
+        self.assertTrue(answer(steady, b"3000").endswith(b"3000"))
+        many = [dial() for _ in range(9)]
+        time.sleep(0.3)
+        self.assertEqual(server._cb_open, 5)   # (the steady one has been answered and waits; four of the nine)
+        deadline = time.monotonic() + 5
+        while server._cb_open and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(server._cb_open, 0)
+        self.assertTrue(answer(dial(ask), b"ok").startswith(b"HTTP/1.1 200"))
+        self.assertEqual(len(many), 9)
+
+    def test_a_bounded_servers_buffered_answer_is_sent_whole_and_starts_the_next_wait(self):
+        """A handler that buffers what it writes (wbufsize: its wfile the connection's own file) is answered whole on
+        a bounded server, and each answer starts the wait for the next request: a connection used again within the
+        second after each answer is kept past the first second, then closed in about a second once it's idle."""
+        import http.server
+        import socket
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            wbufsize = -1   # (buffered: the handler's writes go through the connection's file, not straight to it)
+
+            def log_message(self, format, *args):   # noqa: A002
+                pass
+
+            def do_GET(self):
+                body = b"x" * 20000   # (more than one buffer's worth: written in parts, and flushed at the end)
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+        server = lib.bounded(http.server.ThreadingHTTPServer, seconds=1.0, most=5, rate=1000)(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        sock = socket.create_connection(server.server_address)
+        self.addCleanup(sock.close)
+        sock.settimeout(4.0)
+
+        def answered() -> bytes:
+            sock.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            got = b""
+            while not (b"\r\n\r\n" in got and len(got.split(b"\r\n\r\n", 1)[1]) >= 20000):
+                more = sock.recv(65536)
+                if not more:
+                    break
+                got += more
+            return got
+        start = time.monotonic()
+        for _ in range(3):   # (each 0.6 seconds after the last answer: past a second from the first, held as each answer began a wait)
+            got = answered()
+            self.assertTrue(got.startswith(b"HTTP/1.1 200"), got[:40])
+            self.assertEqual(len(got.split(b"\r\n\r\n", 1)[1]), 20000)
+            time.sleep(0.6)
+        self.assertGreater(time.monotonic() - start, 1.5)
+        idle = time.monotonic()
+        try:
+            while sock.recv(4096):
+                pass
+        except OSError:
+            pass
+        self.assertLess(time.monotonic() - idle, 3.0)
+
+    @unittest.skipUnless(__import__("shutil").which("openssl"), "the openssl command isn't installed here")
+    def test_https_of_the_apps_own_is_a_certificate_for_the_local_network_only(self):
+        """certificate(): made once (a second ask makes nothing), its keys the owner's to read only; made again when
+        the server's names change, by the same authority while the name is one it may sign, by a new one where it
+        isn't; an address that isn't a local one is left out; and the authority's certificate says it signs for the
+        local network and the names it was made for, nothing else."""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "https")
+            first = lib.certificate(folder, ["NAS.local.", "192.168.1.10", "8.8.8.8", "not a name", "[fd00::5]"], app="Tested")
+            self.assertEqual((first["made"], first["left"]), (["authority", "certificate"], ["8.8.8.8"]))
+            self.assertEqual(first["names"], ["localhost", "nas.local", "127.0.0.1", "192.168.1.10", "::1", "fd00::5"])
+            for name in ("server.key", "authority.key"):
+                self.assertEqual(os.stat(os.path.join(folder, name)).st_mode & 0o777, 0o600, name)
+            self.assertEqual(os.stat(folder).st_mode & 0o777, 0o700)
+            with open(first["authority"], encoding="ascii") as fh:
+                authority = fh.read()
+            self.assertNotIn("PRIVATE KEY", authority)   # (what's handed out is the certificate, never a key)
+            said = subprocess.run(["openssl", "x509", "-in", first["authority"], "-noout", "-text"], capture_output=True, text=True, check=True).stdout
+            self.assertRegex(said, r"Name Constraints: critical")
+            self.assertRegex(said, r"CA:TRUE, pathlen:0")
+            for permitted in ("DNS:local", "DNS:localhost", "IP:192.168.0.0/255.255.0.0", "IP:10.0.0.0/255.0.0.0"):
+                self.assertIn(permitted, said)
+            self.assertEqual(lib.certificate(folder, ["nas.local", "192.168.1.10", "fd00::5"], app="Tested")["made"], [])
+            self.assertEqual(lib.certificate(folder, ["nas.local", "192.168.1.11"], app="Tested")["made"], ["certificate"])
+            with open(first["authority"], encoding="ascii") as fh:
+                self.assertEqual(fh.read(), authority)   # (the same authority: nothing to trust again)
+            self.assertEqual(lib.certificate(folder, ["nas.example.com"], app="Tested")["made"], ["authority", "certificate"])
+            subprocess.run(["openssl", "verify", "-CAfile", first["authority"], first["cert"]], capture_output=True, check=True)
+            with self.assertRaises(lib.HttpsError):
+                lib.certificate(folder, ["nas.local"], openssl="no-such-openssl-here")
+
+    @unittest.skipUnless(__import__("shutil").which("openssl"), "the openssl command isn't installed here")
+    def test_an_https_server_is_bounded_too_and_sends_plain_http_on(self):
+        """bounded(ServerClass, tls=context(…)): a browser that trusts the authority is answered at each name the
+        certificate is for, and the handler is told it's HTTPS; one that doesn't trust it is not; a plain HTTP request on
+        the same port is sent on to https:// at the same host and path, but never to another host; a connection that
+        says nothing, or stops in the middle of its handshake, is closed when the patience runs out."""
+        import http.server
+        import socket
+        import ssl
+        import urllib.request
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format, *args):   # noqa: A002
+                pass
+
+            def do_GET(self):
+                secure = lib.https(self.connection)
+                body = lib.cookie("session", "abc", 60, secure).encode()
+                self.send_response(200)
+                for k, v in lib.headers(https=secure):
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            made = lib.certificate(tmp, ["nas.local"], app="Tested")
+            server = lib.bounded(http.server.ThreadingHTTPServer, seconds=1, tls=lib.context(made["cert"], made["key"]))(("127.0.0.1", 0), Handler)
+            port = server.server_address[1]
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                trusting = ssl.create_default_context(cafile=made["authority"])
+                for host in ("localhost", "127.0.0.1"):
+                    with urllib.request.urlopen(f"https://{host}:{port}/", context=trusting, timeout=5) as got:
+                        self.assertEqual(got.read(), b"__Host-session=abc; Path=/; Max-Age=60; HttpOnly; SameSite=Strict; Secure")
+                        self.assertEqual(got.headers["Reporting-Endpoints"], 'csp="/csp-report"')
+                        self.assertTrue(got.headers["Content-Security-Policy"].endswith("; report-uri /csp-report; report-to csp"))
+                        self.assertIsNone(got.headers["Strict-Transport-Security"])   # (never: it would hold for the host's every port)
+                with self.assertRaises(OSError):   # (a browser that wasn't given the authority doesn't trust it)
+                    urllib.request.urlopen(f"https://localhost:{port}/", context=ssl.create_default_context(), timeout=5)
+                old = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                old.load_verify_locations(made["authority"])
+                with __import__("warnings").catch_warnings():
+                    __import__("warnings").simplefilter("ignore", DeprecationWarning)
+                    old.maximum_version = ssl.TLSVersion.TLSv1_1
+                with self.assertRaises(OSError):   # (nothing older than TLS 1.2)
+                    urllib.request.urlopen(f"https://localhost:{port}/", context=old, timeout=5)
+
+                def plain(send: bytes) -> bytes:
+                    with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                        if send:
+                            sock.sendall(send)
+                        got = b""
+                        while chunk := sock.recv(4096):
+                            got += chunk
+                        return got
+
+                sent_on = plain(f"GET /settings?tab=2 HTTP/1.1\r\nHost: nas.local:{port}\r\n\r\n".encode())
+                self.assertTrue(sent_on.startswith(b"HTTP/1.1 308 "), sent_on)
+                self.assertIn(f"\r\nLocation: https://nas.local:{port}/settings?tab=2\r\n".encode(), sent_on)
+                for elsewhere in (b"GET //other.example/ HTTP/1.1\r\nHost: nas.local\r\n\r\n", b"GET / HTTP/1.1\r\nHost: other.example/x\r\n\r\n",
+                                  b"GET https://other.example/ HTTP/1.1\r\nHost: nas.local\r\n\r\n", b"GET / HTTP/1.0\r\n\r\n"):
+                    got = plain(elsewhere)
+                    self.assertTrue(got.startswith(b"HTTP/1.1 400 "), got)
+                    self.assertNotIn(b"Location", got)
+                for stalled in (b"", b"\x16\x03\x01"):   # (says nothing; starts a handshake and stops)
+                    start = time.monotonic()
+                    self.assertEqual(plain(stalled), b"")
+                    self.assertLess(time.monotonic() - start, 3)
+                deadline = time.monotonic() + 5
+                while server._cb_open and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                self.assertEqual(server._cb_open, 0)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_https_is_the_connections_own_or_a_trusted_proxys_word(self):
+        """https(): a plain connection is HTTPS only where it's from a reverse proxy the app trusts and the proxy says
+        so; anyone else saying so isn't believed. cookie(): over HTTPS Secure and named __Host-…; a name or value that
+        could break out of the header is refused."""
+        says = {"X-Forwarded-Proto": "https"}
+        self.assertEqual((lib.https(object(), says, proxied=True), lib.https(object(), says, proxied=False), lib.https(object(), says),
+                          lib.https(object(), {"X-Forwarded-Proto": "http"}, proxied=True), lib.https(object(), {}, proxied=True),
+                          lib.https(object(), {"X-Forwarded-Proto": "HTTPS , http"}, proxied=True)),
+                         (True, False, False, False, False, True))
+        self.assertEqual(lib.cookie("s", "v", 0, False), "s=v; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
+        self.assertEqual((lib.cookie_name("s", True), lib.cookie_name("s", False)), ("__Host-s", "s"))
+        for name, value in (("s", "v; Domain=other.example"), ("s\r\nX", "v"), ("", "v"), ("s", "a b")):
+            with self.assertRaises(ValueError):
+                lib.cookie(name, value, 60, True)
+
     def test_a_header_sent_twice_is_said(self):
         """A second Content-Security-Policy says the server sends headers from two places; and a header's name is read
         whatever its case."""
         sent = [*lib.headers(), ("content-security-policy", "default-src 'self'")]
         self.assertEqual([check for check, _ in lib.problems(sent)], ["csp_strict"])
         self.assertEqual(lib.problems([(k.upper(), v) for k, v in lib.headers()]), [])
+
+    def test_a_quiet_handler_names_only_the_app_and_answers_errors_in_a_line(self):
+        """quiet(): the Server header is the app's bare name (no Python, no version), an error http.server answers
+        itself is one plain line and not its stock page, and a name with a version in it is refused."""
+        import http.client
+        import http.server
+        import threading
+
+        @lib.quiet("MyApp")
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):   # noqa: A002
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=10)
+            conn.request("BREW", "/")
+            res = conn.getresponse()
+            body = res.read().decode()
+            conn.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(res.getheader("Server"), "MyApp")
+        self.assertEqual(res.getheader("Content-Type"), "text/plain; charset=utf-8")
+        self.assertRegex(body, r"^501 [^\n]*\n$")
+        self.assertNotIn("Error code explanation", body)
+        for name in ("MyApp/1.2", "My App", "Python3", ""):
+            with self.assertRaises(ValueError, msg=name):
+                lib.quiet(name)
 
     def test_what_is_let_in_says_why(self):
         """allowances_explained on what a project could declare."""
@@ -443,6 +1167,166 @@ class LibraryTests(unittest.TestCase):
             self.assertRegex(runtime_copy(root, plan)[0], r"app/secureheaders.py: not the library's copy")
             self.assertIn("doesn't say where the app's own copy", runtime_copy(root, {**plan, "runtime": {}})[0])
             self.assertIn("names none of the app's code", only_source(root, {**plan, "code": ["nothing/*.py"]})[0])
+
+    def test_every_policy_that_hands_the_page_html_is_the_strict_one(self):
+        """policies_strict on a project made here: a createHTML of a policy's own is found, whatever it does; one that
+        names strictHTML is found till the file holds the library's function word for word; a Python page that writes
+        STRICT_HTML into its script holds it; and a policy that makes no HTML isn't looked at."""
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "app"))
+
+            def put(name: str, text: str) -> None:
+                with open(os.path.join(root, "app", name), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            put("own.js", 'trustedTypes.createPolicy("own", {createHTML: (s) => DOMPurify.sanitize(s)});\n')
+            put("named.js", 'function strictHTML(s) { return s; }\ntrustedTypes.createPolicy("named", {createHTML: strictHTML});\n')
+            put("held.js", lib.STRICT_HTML.replace("\n  ", "\n\t") + '\ntrustedTypes.createPolicy("held", { createHTML: strictHTML });\n')
+            put("page.py", 'JS = "var T=trustedTypes.createPolicy(\'page\',{createHTML:strictHTML});" + secureheaders.STRICT_HTML\n')
+            put("files.js", 'trustedTypes.createPolicy("files", {createScriptURL: (u) => check(u)});\n')
+            got = policies_strict(root, {"code": ["app/*.js", "app/*.py"]})
+            self.assertEqual(sorted(line.split(", ")[0].split(" of its own")[0] for line in got),
+                             ['app/named.js:2: the policy "named" names strictHTML', 'app/own.js:1: the policy "own" hands the page HTML through a createHTML'])
+
+    def test_the_strict_createhtml_refuses_what_could_run_a_script(self):
+        """STRICT_HTML itself, run by node: each kind of HTML that could run a script is refused (a TypeError), however
+        it's written — a tag's case, an attribute after a quoted ">", no space before it, a scheme with spaces or
+        entities in it, an SVG animation of an address; and what only looks like it is handed back as it came: the same
+        words as text, a data- attribute, an address with & in its query, a ">" inside a quoted value."""
+        import shutil
+        import subprocess
+        if not shutil.which("node"):
+            self.skipTest("node isn't on this computer")
+        refused = ["<script>x</script>", "<SCRIPT src=a>", "<img src=x onerror=alert(1)>", '<a title=">" onclick="x">', '<a href="javascript:alert(1)">',
+                   '<a href=" java\tscript:x">', '<a href="java&#115;cript:x">', "<iframe src=/>", '<svg><a xlink:href="javascript:1">',
+                   '<svg><animate attributeName="href" values="javascript:1"/>', "<svg><set attributeName=href to=javascript:1>", "<form><button formaction=javascript:x>",
+                   "<object data=x>", "<base href=//e>", "<img/onload=x>", '<x srcdoc="a">', "<embed>", '<a href="data:text/html,x">', '<img src="x"onerror="y">', "</script >"]
+        kept = ["<b>hi</b> a < b onclick=1", '<a href="/x?a=1&amp;b=2">x</a>', '<svg viewBox="0 0 1 1"><path d="M0 0"/><use href="#i"/></svg>',
+                '<img src="/static/p.png" alt="on=1">', "text only onerror= javascript:", '<p class="note" data-onx="1">ok</p>', '<a href="https://e.x/a?b#c">',
+                '<td title="a > b">x</td>', '<input value="javascript:">', "", "plain"]
+        js = (lib.STRICT_HTML + "\nconst out = {let: [], stopped: []};\n"
+              "for (const b of JSON.parse(process.argv[1])) { try { strictHTML(b); out.let.push(b); } catch (e) { if (!(e instanceof TypeError)) throw e; } }\n"
+              "for (const g of JSON.parse(process.argv[2])) { try { if (strictHTML(g) !== g) out.stopped.push(g); } catch { out.stopped.push(g); } }\n"
+              "process.stdout.write(JSON.stringify(out));\n")
+        got = subprocess.run(["node", "-e", js, json.dumps(refused), json.dumps(kept)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        self.assertEqual(json.loads(got.stdout), {"let": [], "stopped": []})
+
+    def test_a_secret_kept_with_the_code_is_found(self):
+        """no_secrets_committed on a project made here: a private key, a service's token, a password in an address
+        and a long value given to a name that says it's a secret are each found on their line; what only looks a
+        little like one isn't (a short test password, a placeholder, an address with no password); and a file declared
+        with why is passed over, till nothing in it looks like a secret."""
+        with tempfile.TemporaryDirectory() as root:
+            def put(name: str, text: str) -> None:
+                os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+                with open(os.path.join(root, name), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            put("app/settings.py", "DEBUG = True\nAPI_TOKEN = '" + "aB3dE6gH9jK2" + "mN5pQ8sT1vW4" + "'\nurl = 'postgres://app:" + "hunter2222" + "@db.example/app'\n")
+            put("deploy/key.pem", "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIB\n")
+            put("ci.yml", "token: gh" + "p_" + "a1B2" * 9 + "\n")
+            put("tests/test_app.py", "password = 'right'\nsecret = '<your secret here, twenty or more>'\nurl = 'http://localhost:8080/@me'\ntoken = '" + "a" * 30 + "'\n")
+            self.assertEqual(sorted(line.split(" is written here")[0] for line in no_secrets_committed(root, {})),
+                             ["app/settings.py:2: a secret's value", "app/settings.py:3: a password in an address", "ci.yml:1: a GitHub token", "deploy/key.pem:1: a private key"])
+            said = {"secrets": {"deploy/key.pem": "made for the tests' own server: it guards nothing", "ci.yml": " "}}
+            got = no_secrets_committed(root, said)
+            self.assertEqual(sorted(line.split(" is written here")[0].split(": declared")[0] for line in got),
+                             sorted(["app/settings.py:2: a secret's value", "app/settings.py:3: a password in an address", os.path.relpath(SETTINGS, ROOT) + ': "secrets" ci.yml']))
+            os.remove(os.path.join(root, "deploy", "key.pem"))
+            self.assertIn("nothing that looks like a secret is there any more", "\n".join(no_secrets_committed(root, said)))
+
+    def test_a_command_line_handed_to_a_shell_is_found(self):
+        """shells_declared on a project made here: each way a command line reaches a shell is found on its line
+        (Python's, Go's, Node's), a program run by itself with a list of arguments isn't, nor a comment that names
+        one; a file declared with what its line is made of is passed over, till it runs no shell."""
+        with tempfile.TemporaryDirectory() as root:
+            def put(name: str, text: str) -> None:
+                os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+                with open(os.path.join(root, name), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            put("app/run.py", "import os, subprocess\nsubprocess.run(['git', 'status'])\n# subprocess.run(x, shell" + "=True) was here\nsubprocess.run(cmd, shell" + "=True)\nos.sys" + "tem(cmd)\n"
+                              "subprocess.Popen(['bash', '-" + "c', cmd])\n")
+            put("app/run.go", 'package app\n\nfunc run(c string) {\n\texec.Command("git", "status")\n\texec.Command("sh", "-' + 'c", c)\n}\n')
+            put("app/run.js", "const { execFileSync, exec" + "Sync } = require('child_process');\nexecFileSync('git', ['status']);\nexec" + "Sync(cmd);\nspawn(cmd, { shell" + ": true });\n")
+            put("app/run_test.go", 'package app\n\nfunc t() { exec.Command("sh", "-' + 'c", "true") }\n')
+            plan = {"code": ["app/*"]}
+            self.assertEqual(sorted(line.split(": a command line")[0] + line.split("here")[1].split("): run")[0] + ")" for line in shells_declared(root, plan)),
+                             ["app/run.go:5 (a shell's -c)", "app/run.js:3 (execSync)", "app/run.js:4 (shell: true)", "app/run.py:4 (shell=True)", "app/run.py:5 (os.system)", "app/run.py:6 (a shell's -c)"])
+            said = dict(plan, shells={"app/run.py": "the project's own configured command, never a request's", "app/run.go": " ", "app/gone.py": "was a shell once"})
+            got = shells_declared(root, said)
+            self.assertEqual(sorted(line.split(": a command line")[0].split(": declared")[0].split(": no command line")[0] for line in got),
+                             sorted(["app/run.js:3", "app/run.js:4", os.path.relpath(SETTINGS, ROOT) + ': "shells" app/run.go', os.path.relpath(SETTINGS, ROOT) + ': "shells" app/gone.py']))
+
+    def test_a_server_started_without_bounds_is_found(self):
+        """servers_bounded on a project made here: a http.server class made bare, a Go server never bounded, one
+        served on a bare listener and one made by http.ListenAndServe are each found on their line; the bounded
+        ones aren't."""
+        with tempfile.TemporaryDirectory() as root:
+            def put(name: str, text: str) -> None:
+                os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+                with open(os.path.join(root, name), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            made = "ThreadingHTTP" + "Server"
+            put("app/good.py", f"httpd = secureheaders.bounded({made})((host, port), Handler)\n")
+            put("app/bare.py", f"# {made}((host, port), Handler) was here\nhttpd = {made}((host, port), Handler)\nother = http.server.HTTP" + "Server(('', 80), H)\n")
+            put("app/good.go", "package app\n\nfunc run() {\n\tsrv := &http.Server" + "{Handler: h}\n\tsecureheaders.Bound(srv)\n\tgo srv.Serve(secureheaders.Capped(l, secureheaders.Most))\n}\n")
+            put("app/bare.go", "package app\n\nfunc run() {\n\tsrv := &http.Server" + "{Handler: h}\n\tgo srv.Serve(l)\n}\n")
+            put("app/half.go", "package app\n\nfunc run() {\n\tsrv := &http.Server" + "{Handler: h}\n\tsecureheaders.Bound(srv)\n\tgo srv.Serve(l)\n}\n")
+            put("app/unseen.go", "package app\n\nfunc run() {\n\thttp.ListenAnd" + "Serve(\":80\", h)\n}\n")
+            self.assertEqual(sorted(line.split(": a server")[0] for line in servers_bounded(root, {"code": ["app/*"]})),
+                             ["app/bare.go:4", "app/bare.go:5", "app/bare.py:2", "app/bare.py:3", "app/half.go:6", "app/unseen.go:4"])
+
+    def test_a_container_left_open_is_found(self):
+        """containers_hardened on a project made here: an image built on a tag alone and run as root, and a service
+        left with what a container starts with, are each found by rule; the hardened ones aren't; one declared with
+        why is let be, and one declared that's no longer so is said."""
+        with tempfile.TemporaryDirectory() as root:
+            def put(name: str, text: str) -> None:
+                os.makedirs(os.path.dirname(os.path.join(root, name)) or root, exist_ok=True)
+                with open(os.path.join(root, name), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            digest = "@sha256:" + "a" * 64
+            put("Dockerfile", f"ARG TAG=3.15-slim{digest}\nFROM golang:1.24{digest} AS build\nRUN true\nFROM python:${{TAG}}\nCOPY --from=build /x /x\nUSER 568:568\n")
+            put("bad/Dockerfile", "FROM golang:1.24 AS build\nUSER 568\nFROM build AS mid\nFROM alpine:3.20\nADD https://example.com/x /x\nUSER root\n")
+            put("compose.yaml", "services:\n  app:\n    image: x\n    user: \"568:568\"\n    read_only: true\n    cap_drop:\n      - ALL\n    security_opt:\n      - no-new-privileges:true\n"
+                                "    volumes:\n      - /a:/b   # not /var/run/docker.sock\n    # network_mode: host\nvolumes:\n  data:\n")
+            put("bad/docker-compose.yml", "services:\n  one:\n    image: x\n    privileged: true\n    network_mode: host\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n"
+                                          "  two:\n    user: \"0:0\"\n    read_only: true\n    cap_drop: [ALL]\n    cap_add: [CHOWN]\n    security_opt: [\"no-new-privileges:true\"]\n    pid: host\n")
+            found = lambda plan: sorted(m.group(1) if (m := re.search(r'\("containers": "([^"]+)"', line)) else line for line in containers_hardened(root, plan))
+            want = ["bad/Dockerfile: add_url", "bad/Dockerfile: pinned", "bad/Dockerfile: pinned", "bad/Dockerfile: user"]
+            want += [f"bad/docker-compose.yml: one: {r}" for r in ("cap_drop", "docker_socket", "host_network", "no_new_privileges", "privileged", "read_only", "user")]
+            want += [f"bad/docker-compose.yml: two: {r}" for r in ("cap_add", "host_pid", "user")]
+            self.assertEqual(found({}), sorted(want))
+            where = os.path.relpath(SETTINGS, ROOT)
+            said = {"bad/docker-compose.yml: one: host_network": "the page is on the host's own 127.0.0.1 only", "bad/Dockerfile: user": " ", "compose.yaml: app: user": "was root once"}
+            got = found({"containers": said})
+            self.assertNotIn("bad/docker-compose.yml: one: host_network", got)
+            self.assertIn(f'{where}: "containers" bad/Dockerfile: user: declared with no reason: say why it\'s meant', got)
+            self.assertIn(f'{where}: "containers" compose.yaml: app: user: that\'s no longer so there: take it out', got)
+
+    def test_a_workflow_left_open_is_found(self):
+        """workflows_hardened on a project made here: an action named by a tag, a token with no permissions said, a
+        run on pull_request_target and a title put into a command line are each found by rule; the workflow that
+        does none of them isn't; one declared with why is let be."""
+        with tempfile.TemporaryDirectory() as root:
+            def put(name: str, text: str) -> None:
+                os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+                with open(os.path.join(root, name), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            sha = "a" * 40
+            put(".github/workflows/good.yml", f"name: good\non:\n  push:\npermissions:\n  contents: read\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@{sha}  # v4\n"
+                                              "      - uses: ./local/action\n      - name: say\n        env:\n          TITLE: ${{ github.event.pull_request.title }}\n        run: |\n          echo \"$TITLE\" ${{ github.event.inputs.x }}\n")
+            put(".github/workflows/jobs.yml", f"on: push\njobs:\n  a:\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@{sha}\n  b:\n    permissions: {{}}\n    steps:\n      - run: echo hi\n")
+            put(".github/workflows/bad.yml", "on:\n  pull_request_target:\njobs:\n  a:\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/checkout@v4\n      - uses: docker://alpine:3.20\n"
+                                             "  b:\n    steps:\n      - run: echo ${{ github.event.issue.title }}\n      - run: |\n          git checkout ${{ github.head_ref }}\n      - name: after\n        if: ${{ github.event.issue.title }}\n")
+            put(".github/workflows/all.yaml", "on: push\npermissions: write-all\njobs:\n  a:\n    steps:\n      - run: true\n")
+            put("docs/workflows/not.yml", "on: push\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n")
+            found = lambda plan: sorted(m.group(1) if (m := re.search(r'\("workflows": "([^"]+)"', line)) else line for line in workflows_hardened(root, plan))
+            bad = ".github/workflows/bad.yml: "
+            self.assertEqual(found({}), sorted([".github/workflows/all.yaml: write_all", bad + "permissions", bad + "pinned actions/checkout", bad + "pinned docker://alpine:3.20",
+                                                bad + "pull_request_target", bad + "untrusted_in_run", bad + "untrusted_in_run"]))
+            got = found({"workflows": {bad + "pull_request_target": "labels a pull request, and checks out none of its code", ".github/workflows/good.yml: permissions": "once"}})
+            self.assertNotIn(bad + "pull_request_target", got)
+            self.assertIn(f'{os.path.relpath(SETTINGS, ROOT)}: "workflows" .github/workflows/good.yml: permissions: that\'s no longer so there: take it out', got)
 
 
 if __name__ == "__main__":

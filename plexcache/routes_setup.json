@@ -5,6 +5,11 @@
   },
   "GET /*": {
    "serves": "the same page, whatever is asked"
+  },
+  "POST /csp-report": {
+   "body": "any",
+   "max": 16384,
+   "changes": "notes in the log what the page's browser reports its security policy stopped"
   }
  }
 }

@@ -13,8 +13,8 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import filehistory, plexbackup, routes, safewrites, secureheaders, themes
-from .auth import SESSION_DAYS, Auth
+from . import filehistory, ownhttps, plexbackup, routes, safewrites, secureheaders, themes
+from .auth import SESSION_DAYS, Auth, trusted_proxy
 from .config import SettingsError
 from .i18n import M, jsonable, msg
 from .plex import PlexError, check_pin, create_pin
@@ -47,14 +47,27 @@ SOURCES = {"script": ("'self'",),
            "policies": ("dionysus", "dionysus-decor", "dionysus-theme")}
 ALLOW = ("clipboard-write",)
 CSP = secureheaders.csp(**SOURCES)
-_SENT: dict[str, list[tuple[str, str]]] = {}
+MOST_BYTES = 10 ** 15  # the most a request's count of bytes is taken as (the routes' table says the same): a number with no end is no fault
+REPORTS = secureheaders.Reports()  # what the pages' browsers report of that policy: a few a minute noted, the rest counted
+_SENT: dict[tuple[str, bool], list[tuple[str, str]]] = {}
 
 
-def sent(cache: str = "no-store") -> list[tuple[str, str]]:
-    """What every response sends (secureheaders), with its Cache-Control: built once for each."""
-    if cache not in _SENT:
-        _SENT[cache] = secureheaders.headers(cache=cache, allow=ALLOW, **SOURCES)
-    return _SENT[cache]
+def sent(cache: str = "no-store", https: bool = False) -> list[tuple[str, str]]:
+    """What every response sends (secureheaders), with its Cache-Control: built once for each. ``https``: the request
+    came over HTTPS (the app's own, or a reverse proxy's), where the Reporting API is told where reports go too."""
+    if (cache, https) not in _SENT:
+        _SENT[cache, https] = secureheaders.headers(cache=cache, allow=ALLOW, https=https, **SOURCES)
+    return _SENT[cache, https]
+
+
+def over_https(connection, headers, address: str) -> bool:
+    """Whether a request came over HTTPS: on the app's own (PLEXCACHE_HTTPS), as a reverse proxy named in
+    PLEXCACHE_TRUSTED_PROXY says (X-Forwarded-Proto, believed from it alone), or asked of the https:// name
+    PLEXCACHE_URL gives (a proxy's own, which only it answers to)."""
+    if secureheaders.https(connection, headers, proxied=trusted_proxy(address)):
+        return True
+    proxied = urllib.parse.urlsplit(os.environ.get("PLEXCACHE_URL", ""))
+    return proxied.scheme == "https" and bool(proxied.netloc) and (headers.get("Host") or "").strip().lower() == proxied.netloc.lower()
 
 
 def _plex_urls(app) -> list:
@@ -196,15 +209,18 @@ def make_handler(app):
     auth = getattr(app, "auth", None) or Auth()
     refused, refused_lock = {}, threading.Lock()  # address -> when a refusal from it was last logged
 
+    @secureheaders.quiet("PlexCache")  # no answer says what serves it: no Python, no version, no stock error page
     class Handler(BaseHTTPRequestHandler):
-        server_version = "PlexCache"
-        sys_version = ""
         timeout = 30  # drop connections that go quiet, so idle sockets can't pile up
 
         def log_message(self, format, *args):  # noqa: A002 — quiet access log unless debugging
             log.debug("%s - %s", self.address_string(), format % args)
 
         # ------------------------------------------------------------ utils
+        def _https(self) -> bool:
+            """Whether this request came over HTTPS (over_https): what its cookie is called and its headers say."""
+            return over_https(self.connection, self.headers, self.client_address[0])
+
         def _send(self, status: int, body: bytes, ctype: str, extra: dict | None = None):
             self.send_response(status)
             self.send_header("Content-Type", ctype)
@@ -212,7 +228,7 @@ def make_handler(app):
             # Only this app's own files may run or load; nothing may frame the page (clickjacking), no other site's
             # window keeps a hold on it; never kept by a shared cache (no-store, unless the response says its own).
             extra = dict(extra or {})
-            for k, v in sent(extra.pop("Cache-Control", "no-store")):
+            for k, v in sent(extra.pop("Cache-Control", "no-store"), self._https()):
                 self.send_header(k, v)
             for k, v in extra.items():
                 self.send_header(k, v)
@@ -313,7 +329,8 @@ def make_handler(app):
 
         def _signed_in(self, path: str) -> bool:
             """Let the request through, or answer it with the sign-in page / a 401."""
-            if not auth.enabled or path in OPEN_PATHS or path.startswith("/static/") or auth.request_ok(self.headers, auth.client(self.headers, self.client_address[0])):
+            # (and, where the app answers HTTPS of its own, its authority's certificate: a device needs it before it can sign in untroubled)
+            if not auth.enabled or path in OPEN_PATHS or (path == "/authority.crt" and app.https) or path.startswith("/static/") or auth.request_ok(self.headers, auth.client(self.headers, self.client_address[0]), self._https()):
                 return True
             if path in PAGES:
                 self._file(os.path.join(WEB_DIR, "login.html"))
@@ -364,6 +381,13 @@ def make_handler(app):
                 return self._file(os.path.join(WEB_DIR, name))
             if path == "/healthz":
                 return self._json({"ok": True, "version": app.version})
+            if path == "/authority.crt":
+                # the app's own HTTPS (ownhttps): the authority's certificate, for a browser's computer to trust — what
+                # every HTTPS answer shows anyone already, never a key; open then, so it can be had before signing in
+                body = app.https.authority() if app.https else None
+                if body is None:
+                    return self._error("not found", 404)
+                return self._send(200, body, "application/x-x509-ca-cert", {"Content-Disposition": 'attachment; filename="dionysus-authority.crt"'})
             if path in ("/theme.css", "/theme.js"):
                 # the themes' colours, and which one shows (themes.py): asked for again on every page load, never kept
                 ts = app.settings.section("themes")
@@ -395,11 +419,11 @@ def make_handler(app):
                     return self._error("not found", 404)
                 if need != "largest":
                     try:
-                        need = max(0, int(need))
+                        need = min(max(0, int(need)), MOST_BYTES)
                     except ValueError:
                         need = 0
                 try:
-                    retained = max(0, int((rq.get("retained") or ["0"])[0]))
+                    retained = min(max(0, int((rq.get("retained") or ["0"])[0])), MOST_BYTES)
                 except ValueError:
                     retained = 0
                 tool = (rq.get("tool") or [""])[0]
@@ -549,6 +573,8 @@ def make_handler(app):
                 return self._peer("POST")
             if not self._same_origin():
                 return self._error("requests from other sites aren't accepted", 403)
+            if path == "/csp-report":  # (secureheaders.REPORTS)
+                return self._report(path)
             try:
                 body = self._body()
             except SettingsError as e:
@@ -556,8 +582,10 @@ def make_handler(app):
             if path == "/login":
                 return self._login(body)
             if path == "/logout":
-                auth.revoke(auth.cookie_value(self.headers), auth.client(self.headers, self.client_address[0]))
-                return self._send(200, b'{"ok": true}', "application/json", {"Set-Cookie": auth.cookie("", 0)})
+                auth.revoke(auth.cookie_value(self.headers, self._https()), auth.client(self.headers, self.client_address[0]))
+                # (and the browser told to drop what it kept of the app's pages and its cookies — not its own storage: the
+                # theme picked is the browser's, not the session's. A browser heeds it over HTTPS and on this computer)
+                return self._send(200, b'{"ok": true}', "application/json", {"Set-Cookie": auth.cookie("", 0, secure=self._https()), "Clear-Site-Data": '"cache", "cookies"'})
             if not self._signed_in(path):
                 return
             app.note_host(self.headers.get("Host"))
@@ -569,6 +597,23 @@ def make_handler(app):
             except SettingsError as e:
                 return self._error(msg(e), 400)
             return self._error("not found", 404)
+
+        def _report(self, path: str):
+            """A browser's own report of something a page did that its security policy stopped (the policy's
+            report-uri): noted in the activity log, a line of what was stopped and where. It carries no token of the
+            page's (the browser sends it by itself), so it's taken from a signed-in browser, small, and a few a minute."""
+            if not self._signed_in(path):
+                return
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = -1
+            if n < 0 or n > secureheaders.REPORT_MAX:
+                return self._error("request too large", 413)
+            line = REPORTS.take(self.rfile.read(n) if n else b"")
+            if line:
+                app.activity.event("settings", M("A page’s security policy stopped something, and the browser reported it: {what}", what=line), "warn")
+            self._send(204, b"", "text/plain")
 
         def _login(self, body: dict):
             """The sign-in page's POST: the username and password checked, a session's cookie when they're right."""
@@ -591,9 +636,8 @@ def make_handler(app):
                                          "in with it."), 403)
                 app.activity.event("settings", M("signed in to the web UI"))
                 app.note_host(self.headers.get("Host"))   # (signed in now: how the browser reached us, noted)
-                https = (self.headers.get("X-Forwarded-Proto") or "").lower() == "https"
                 return self._send(200, b'{"ok": true}', "application/json",
-                                  {"Set-Cookie": auth.cookie(auth.new_session(address), SESSION_DAYS * 86400, secure=https)})
+                                  {"Set-Cookie": auth.cookie(auth.new_session(address), SESSION_DAYS * 86400, secure=self._https())})
             app.activity.event("settings", M("failed sign-in from {address}", address=self.address_string()), "warn")
             return self._error(M("wrong username or password"), 401)
 
@@ -938,7 +982,15 @@ def make_handler(app):
 def serve(app, host: str, port: int):
     """The web server run for ``app`` at ``host``:``port``."""
     safewrites.install()   # (every write made while a GET is answered is seen from here on)
-    httpd = ThreadingHTTPServer((host, port), make_handler(app))
+    # (bounded: a sender that sends nothing, or a byte at a time, is dropped, and no more connections than its most are held at once)
+    # (PLEXCACHE_HTTPS: over TLS with the app's own certificate, where it could be made — ownhttps; else plain HTTP, said)
+    tls = None
+    if ownhttps.asked():
+        app.https = ownhttps.Own(app.config_dir, note=lambda said, level="info": app.activity.event("settings", said, level))
+        app.https.renew(app.https_hosts())
+        tls = app.https.current   # (asked each connection: a certificate made later is served without a restart)
+        threading.Thread(target=app.https.keep_fresh, args=(app.stopping,), daemon=True).start()
+    httpd = secureheaders.bounded(ThreadingHTTPServer, tls=tls)((host, port), make_handler(app))
     httpd.daemon_threads = True
-    log.info("Dionysus %s listening on http://%s:%d", app.version, host, port)
+    log.info("Dionysus %s listening on %s://%s:%d", app.version, "https" if app.https and app.https.current() else "http", host, port)
     return httpd

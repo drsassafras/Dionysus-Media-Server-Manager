@@ -242,6 +242,18 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(config.SettingsError):
             s.update({"warmup": {"movie_min_sec": 100}})
 
+    def test_the_settings_library_reads_the_settings_but_never_writes_them(self):
+        """settings.toml's settings are read from what's saved here (value_of, page), as it stands; a value saved through
+        the library itself is refused (config._Saved), so every change goes through Settings.update(), which holds it to
+        the rules and keeps settings.json. Nothing changes, in memory or in the file."""
+        s = config.Settings(self.dir)
+        s.update({"warmup": {"pacing_percent": 40}})
+        self.assertEqual((s.value_of("warmup_pacing_percent"), s.page()["states"]["warmup_pacing_percent"]["value"]), (40, 40))
+        for value in (60, None):   # (a value, and back to its default)
+            with self.assertRaisesRegex(config.settingslib.SettingsError, r"^warmup\.pacing_percent: changed with Settings\.update\(\), never written here$"):
+                s._catalog.save_value("warmup_pacing_percent", value)
+        self.assertEqual((s.section("warmup")["pacing_percent"], config.Settings(self.dir).section("warmup")["pacing_percent"]), (40, 40))
+
     def test_broken_file_is_set_aside(self):
         with open(os.path.join(self.dir, "settings.json"), "w") as fh:
             fh.write("{not json")
@@ -3207,6 +3219,63 @@ class ServerTests(unittest.TestCase):
         except urllib.error.HTTPError as e:
             with e:
                 return e.code, e.read(), e.headers
+
+    def test_the_settings_drawer_is_given_every_setting_as_it_stands(self):
+        """/api/settings/catalog: what the page's settings drawer (settings.js) draws from: every setting settings.toml
+        says, with its definition and info, and each one as it stands now (a change shows at once); a secret only as set
+        or not, never its value."""
+        from plexcache import config
+        app = self.app
+        before = app.settings.get()
+        try:
+            app.settings.update({"plex": {"url": "http://192.0.2.7:32400", "token": "catalog-canary-token"}, "warmup": {"pacing_percent": 37}})
+            status, body, headers = self.req("GET", "/api/settings/catalog")
+            self.assertEqual((status, headers["Cache-Control"]), (200, "no-store"))
+            got = json.loads(body)
+            self.assertEqual(set(got["settings"]), set(config.CATALOG.settings))
+            self.assertEqual(got, json.loads(json.dumps(app.settings.page(), default=str)))
+            self.assertEqual((got["states"]["plex_url"]["value"], got["states"]["warmup_pacing_percent"]["value"]), ("http://192.0.2.7:32400", 37))
+            self.assertTrue(got["states"]["plex_token"]["set"])
+            self.assertNotIn("value", got["states"]["plex_token"])
+            self.assertNotIn(b"catalog-canary-token", body)
+            app.settings.update({"warmup": {"pacing_percent": 52}})
+            self.assertEqual(json.loads(self.req("GET", "/api/settings/catalog")[1])["states"]["warmup_pacing_percent"]["value"], 52)
+        finally:
+            app.settings.update(before)
+
+    def test_a_request_the_routes_refuse_is_answered_each_server_s_own_way(self):
+        """When what isn't declared is refused (routes.py: ROUTES_REFUSE=1, as it will be once the tables are trusted),
+        each server answers the refusal itself (routes_refused): the app as its own errors are, with its headers, and
+        never to who it doesn't answer at all (a name that isn't local, without a sign-in: its 403 instead, which says
+        nothing of which routes there are); the optimizer as its own answers are, with the shared standard's headers."""
+        from http.server import ThreadingHTTPServer
+
+        from plexcache.optimize import server as osrv
+        with mock.patch.dict(os.environ, {"ROUTES_REFUSE": "1"}), self.assertLogs("routes", "WARNING"):
+            status, body, headers = self.req("GET", "/api/no-such-route")
+            self.assertEqual((status, json.loads(body), headers["Cache-Control"]), (404, {"error": "no such route"}, "no-store"))
+            self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+            self.assertIn("default-src", headers["Content-Security-Policy"])
+            r = urllib.request.Request(self.base + "/api/no-such-route", headers={"Host": "evil.example.com"})
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                urllib.request.urlopen(r)
+            with refused.exception as e:
+                self.assertEqual(e.code, 403)
+                self.assertIn("local name", json.loads(e.read())["error"]["_t"])
+            self.assertEqual(self.req("GET", "/healthz")[0], 200)   # (what's declared is answered as ever)
+            d = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, d, True)
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), osrv.make_handler(osrv.Service([d], "a-long-test-token-123456")))
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            try:
+                with self.assertRaises(urllib.error.HTTPError) as refused:
+                    urllib.request.urlopen(f"http://127.0.0.1:{httpd.server_address[1]}/api/no-such-route", timeout=5)
+                with refused.exception as e:
+                    self.assertEqual((e.code, json.loads(e.read())), (404, {"error": "no such route"}))
+                    self.assertEqual({k: e.headers[k] for k, _ in osrv.SENT}, dict(osrv.SENT))
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
 
     def test_no_request_moves_a_saved_secret_to_a_host_it_names(self):
         """F-1-2026-035, 036 and 038, with the login off (every request is anyone's): a request's Host header fills no address
@@ -6546,12 +6615,59 @@ const shows = () => ({ open: p.text(main()).includes("Pairing is open"), unprove
             self.skipTest("node isn't installed")
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         env = dict(os.environ, PC_WEB=web) if web else None
-        state = jsonable(state)
-        if "_catalog" not in state:
-            state = dict(state, _catalog=PageStructureTests._catalog(state.get("settings")))
+        state = PageStructureTests._drawable(state)
+        waiting = PageStructureTests._AHEAD.get(PageStructureTests._drawing(state, page, web))   # (drawn ahead with the rest, _render_ahead: each used once)
+        ahead = waiting.pop() if waiting else None
+        if ahead is not None:
+            self.assertNotIn("error", ahead, ahead.get("error"))
+            return ahead
         got = subprocess.run([node, os.path.join(root, "tests", "render.js"), page], input=json.dumps(state), capture_output=True, text=True, timeout=60, env=env)
         self.assertEqual(got.returncode, 0, got.stderr)
         return json.loads(got.stdout)
+
+    _AHEAD: dict = {}   # (pages drawn ahead, as many of each as were asked for, each kept until the test asks for it: _render_ahead)
+
+    @staticmethod
+    def _drawable(state):
+        """The state as render.js is given it: JSON's, with settings.toml's catalog for those settings."""
+        state = jsonable(state)
+        return state if "_catalog" in state else dict(state, _catalog=PageStructureTests._catalog(state.get("settings")))
+
+    @staticmethod
+    def _drawing(state, page, web):
+        import hashlib
+        return hashlib.sha256(json.dumps([state, page, web or ""], sort_keys=True).encode()).hexdigest()
+
+    def _render_ahead(self, jobs):
+        """Many pages drawn at once in one node (render.js --batch), for a test that draws dozens one after another:
+        ``jobs``, each (state, page) or (state, page, web), as the test will ask _render for them. Each is drawn just as
+        one alone is, on a page of its own, and kept until _render is asked for it (once: asked again, it's drawn
+        again). Nothing is kept past the test; where node isn't installed nothing is drawn, and _render skips."""
+        import subprocess
+        node = shutil.which("node")
+        if not node or not jobs:
+            return
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        catalogs: dict = {}
+
+        def drawable(state):   # (one catalog for the same settings, not one made per page)
+            state = jsonable(state)
+            if "_catalog" in state:
+                return state
+            key = json.dumps(state.get("settings"), sort_keys=True, default=str)
+            if key not in catalogs:
+                catalogs[key] = PageStructureTests._catalog(state.get("settings"))
+            return dict(state, _catalog=catalogs[key])
+        asked = [(drawable(job[0]), job[1], job[2] if len(job) > 2 else None) for job in jobs]
+        got = subprocess.run([node, os.path.join(root, "tests", "render.js"), "--batch"], input=json.dumps([{"state": s, "page": p, "web": w} for s, p, w in asked]),
+                             capture_output=True, text=True, timeout=60 + 5 * len(asked))
+        self.assertEqual(got.returncode, 0, got.stderr)
+        drawn = json.loads(got.stdout)
+        self.assertEqual(len(drawn), len(asked))
+        keys = [PageStructureTests._drawing(s, p, w) for s, p, w in asked]
+        for key, one in zip(keys, drawn, strict=True):
+            PageStructureTests._AHEAD.setdefault(key, []).append(one)
+        self.addCleanup(lambda: [PageStructureTests._AHEAD.pop(k, None) for k in keys])
 
     # settings.toml's catalog as the server gives the page for these settings (Settings.page(): each answer the file asks
     # for, the themes there are and whether an address is https, is theirs). A secret there is only masked, so only
@@ -10107,6 +10223,7 @@ class OptimizerTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PLEXCACHE_OPTIMIZER_TOKEN": "", "PLEXCACHE_MEDIA_ROOTS": "",
                                           "PLEXCACHE_OPTIMIZER_TOKEN_FILE": os.path.join(root, "nope"), "PLEXCACHE_OPTIMIZER_PORT": "9999"}), \
                 mock.patch.object(osrv, "ThreadingHTTPServer", fake), \
+                mock.patch.object(osrv.secureheaders, "bounded", lambda made: made), \
                 mock.patch("plexcache.zfs.writable_mounts", lambda exclude=(): []), \
                 mock.patch("builtins.print"):
             self.assertEqual(osrv.serve(), 0)
@@ -12934,6 +13051,37 @@ class LoginTests(unittest.TestCase):
         self.assertTrue(any("failed sign-in" in m for m in events))
         status, _, headers = self.req("POST", "/logout", {})
         self.assertIn("Max-Age=0", headers["Set-Cookie"])
+        # (and the browser told to drop what it kept of the app: its cache and its cookies — not its storage, where the theme picked is)
+        self.assertEqual(headers["Clear-Site-Data"], '"cache", "cookies"')
+
+    def test_a_browsers_report_of_what_the_policy_stopped_is_noted(self):
+        """What a page does that its security policy stops, its browser reports to the app itself (the policy's
+        report-uri): noted in the activity log as one line — which rule, what it stopped, where, with no address's
+        query. Taken from a signed-in browser only, small, and from no other site's page."""
+        from plexcache import secureheaders
+        self.assertIn(f"report-uri {secureheaders.REPORTS}", self.req("GET", "/")[2]["Content-Security-Policy"])
+        _, cookie = self.sign_in()
+
+        def report(raw: bytes, **headers):
+            r = urllib.request.Request(self.base + secureheaders.REPORTS, data=raw, method="POST", headers={"Content-Type": "application/csp-report", **headers})
+            try:
+                with urllib.request.urlopen(r) as resp:
+                    return resp.status
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code
+        body = json.dumps({"csp-report": {"document-uri": self.base + "/settings?code=SECRET", "effective-directive": "script-src-elem",
+                                          "blocked-uri": "https://other.example/x.js?key=SECRET", "original-policy": "default-src 'none'"}}).encode()
+        self.assertEqual(report(body), 401)   # (not signed in)
+        self.assertEqual(report(body, Cookie=cookie, Origin="https://other.example"), 403)   # (another site's page)
+        self.assertEqual(report(b"a" * (secureheaders.REPORT_MAX + 1), Cookie=cookie), 413)
+        noted = lambda: [str(e["message"]) for e in self.app.activity.snapshot()["events"] if "security policy stopped" in str(e["message"])]
+        self.assertEqual(noted(), [])
+        self.assertEqual(report(body, Cookie=cookie), 204)
+        self.assertEqual(report(b"{bad", Cookie=cookie), 204)   # (no report: answered, nothing noted)
+        self.assertEqual(len(noted()), 1)
+        self.assertIn(f"script-src-elem stopped https://other.example/x.js on {self.base}/settings", noted()[0])
+        self.assertNotIn("SECRET", noted()[0])
 
     def test_sign_out_revokes_the_session(self):
         _, cookie = self.sign_in()
@@ -13031,10 +13179,36 @@ class LoginTests(unittest.TestCase):
         self.assertEqual(found, [])
 
     def test_secure_cookie_over_https(self):
-        _, _, headers = self.req("POST", "/login", {"username": "admin", "password": "hunter2"})
+        """Over plain HTTP the session cookie is the plain one. A reverse proxy's word that the browser came over HTTPS
+        (X-Forwarded-Proto) is taken from the proxy PLEXCACHE_TRUSTED_PROXY names and no one else; then, and asked of
+        the https:// name PLEXCACHE_URL gives, the cookie is Secure and named __Host-…, the answer tells the Reporting
+        API where reports go, and the session is the one under that name only."""
+        login = {"username": "admin", "password": "hunter2"}
+        _, _, headers = self.req("POST", "/login", login)
         self.assertNotIn("Secure", headers["Set-Cookie"])
-        _, _, headers = self.req("POST", "/login", {"username": "admin", "password": "hunter2"}, headers={"X-Forwarded-Proto": "https"})
-        self.assertIn("; Secure", headers["Set-Cookie"])
+        self.assertIsNone(headers["Reporting-Endpoints"])
+        _, _, headers = self.req("POST", "/login", login, headers={"X-Forwarded-Proto": "https"})   # (anyone's word: not taken)
+        self.assertNotIn("Secure", headers["Set-Cookie"])
+        self.assertTrue(headers["Set-Cookie"].startswith("pc_session="))
+        with mock.patch.dict(os.environ, {"PLEXCACHE_TRUSTED_PROXY": "127.0.0.1"}):
+            _, _, headers = self.req("POST", "/login", login, headers={"X-Forwarded-Proto": "https"})
+            self.assertTrue(headers["Set-Cookie"].startswith("__Host-pc_session="), headers["Set-Cookie"])
+            self.assertIn("; Secure", headers["Set-Cookie"])
+            self.assertEqual(headers["Reporting-Endpoints"], 'csp="/csp-report"')
+            self.assertIn("; report-to csp", headers["Content-Security-Policy"])
+            cookie = headers["Set-Cookie"].split(";")[0]
+            over = {"X-Forwarded-Proto": "https"}
+            self.assertEqual(self.req("GET", "/api/state", headers={"Cookie": cookie, **over})[0], 200)
+            self.assertEqual(self.req("GET", "/api/state", headers={"Cookie": cookie})[0], 401)   # (the HTTPS session, asked for over plain HTTP)
+            self.assertEqual(self.req("GET", "/api/state", headers={"Cookie": cookie.replace("__Host-", ""), **over})[0], 401)   # (a plain page's cookie, over HTTPS)
+            _, _, headers = self.req("POST", "/logout", {}, headers={"Cookie": cookie, **over})
+            self.assertTrue(headers["Set-Cookie"].startswith("__Host-pc_session=;"), headers["Set-Cookie"])
+            self.assertEqual(self.req("GET", "/api/state", headers={"Cookie": cookie, **over})[0], 401)
+        with mock.patch.dict(os.environ, {"PLEXCACHE_URL": "https://dionysus.example.com"}):
+            _, _, headers = self.req("POST", "/login", login, headers={"Host": "dionysus.example.com"})
+            self.assertTrue(headers["Set-Cookie"].startswith("__Host-pc_session="), headers["Set-Cookie"])
+            _, _, headers = self.req("POST", "/login", login)   # (asked by another name: not the proxy's)
+            self.assertTrue(headers["Set-Cookie"].startswith("pc_session="), headers["Set-Cookie"])
 
     def test_every_answer_sends_the_standards_headers(self):
         """Every kind of answer the server gives is held to the shared standard (plexcache/secureheaders.py, the app's
@@ -13323,8 +13497,6 @@ class LockoutKeyTests(unittest.TestCase):
             # a browser can't send it cross-site without a preflight the app never answers, and a script sends no Origin
             # at all (which _same_origin lets through anyway): naming a host here gets a sender nothing it hadn't
             ("plexcache/server.py", "X-Forwarded-Host"),
-            # only whether the sign-in's own cookie is marked Secure: a direct client can only make its own cookie stricter
-            ("plexcache/server.py", "X-Forwarded-Proto"),
         }
         seen = set()
         for dirpath, _dirs, files in os.walk(os.path.join(ROOT, "plexcache")):
@@ -13340,6 +13512,13 @@ class LockoutKeyTests(unittest.TestCase):
                     if (rel, header) in not_real:
                         seen.add((rel, header))
                         continue
+                    if rel == "plexcache/secureheaders.py" and header == "X-Forwarded-Proto":
+                        # (the shared library's https(): read only where its caller says the connection is a trusted
+                        # proxy's, and the app's one caller says so by trusted_proxy)
+                        self.assertRegex(text, r'return bool\(proxied and headers is not None and \(headers\.get\("X-Forwarded-Proto"\)')
+                        server = _read(os.path.join(ROOT, "plexcache", "server.py"), encoding="utf-8")
+                        self.assertEqual(re.findall(r"secureheaders\.https\(([^\n]*)\)", server), ["connection, headers, proxied=trusted_proxy(address))"[:-1]])
+                        continue
                     if rel == "plexcache/auth.py" and header == "X-Forwarded-For":
                         body = text[text.index("    def client(headers"):]
                         body = body[:body.index("\n    @staticmethod")]
@@ -13348,6 +13527,101 @@ class LockoutKeyTests(unittest.TestCase):
                         continue
                     self.fail(f"{rel}:{line}: {header} read from any client, not only from PLEXCACHE_TRUSTED_PROXY")
         self.assertEqual(seen, not_real)  # (a mark for a read that's gone goes too)
+
+
+@unittest.skipUnless(shutil.which("openssl"), "the openssl command isn't installed here")
+class OwnHttpsTests(unittest.TestCase):
+    """The app's own HTTPS (PLEXCACHE_HTTPS: plexcache/ownhttps.py, the shared library's certificate): off unless asked."""
+
+    def served(self, env):
+        import plexcache.auth as authmod
+        from plexcache.server import serve
+        saved, authmod.FAIL_DELAY = authmod.FAIL_DELAY, 0
+        self.addCleanup(setattr, authmod, "FAIL_DELAY", saved)
+        patched = mock.patch.dict(os.environ, env)
+        patched.start()
+        self.addCleanup(patched.stop)
+        app = _new_app()
+        app.auth = authmod.Auth("admin", "hunter2", app.config_dir)
+        httpd = serve(app, "127.0.0.1", 0)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        self.addCleanup(app.stopping.set)
+        return app, httpd.server_address[1]
+
+    def test_off_unless_asked(self):
+        """With nothing asked the app answers plain HTTP as ever, makes no certificate, and has no authority to hand out."""
+        app, port = self.served({"PLEXCACHE_HTTPS": ""})
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz") as got:
+            self.assertEqual(got.status, 200)
+        self.assertIsNone(app.https)
+        self.assertFalse(os.path.exists(os.path.join(app.config_dir, "https")))
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/authority.crt")
+        self.assertEqual(refused.exception.code, 401)   # (nothing there to hand out: not one of the open addresses)
+        refused.exception.close()
+        self.assertEqual(app.state()["https"], {"asked": False, "on": False, "problem": "", "names": []})
+
+    def test_asked_for_the_app_answers_https_with_a_certificate_of_its_own(self):
+        """PLEXCACHE_HTTPS=on: a browser that trusts the app's authority is answered over HTTPS, the authority is there
+        to download before signing in (a certificate, never a key), the sign-in's cookie is Secure and named __Host-…,
+        a plain HTTP request is sent on to https://, the keys are the owner's to read only, the address a signed-in
+        browser used is in the certificate from then on (with no restart), links to the app are https:// ones, and the
+        container's health check passes."""
+        import ssl
+
+        from plexcache import healthcheck
+        app, port = self.served({"PLEXCACHE_HTTPS": "on", "PLEXCACHE_HTTPS_NAMES": "nas.local"})
+        folder = os.path.join(app.config_dir, "https")
+        trusting = ssl.create_default_context(cafile=os.path.join(folder, "authority.crt"))
+        base = f"https://localhost:{port}"
+        with urllib.request.urlopen(base + "/authority.crt", context=trusting) as got:
+            authority = got.read()
+            self.assertEqual(got.headers["Content-Type"], "application/x-x509-ca-cert")
+            self.assertIn("attachment", got.headers["Content-Disposition"])
+        self.assertIn(b"BEGIN CERTIFICATE", authority)
+        self.assertNotIn(b"PRIVATE KEY", authority)
+        for name in ("server.key", "authority.key"):
+            self.assertEqual(os.stat(os.path.join(folder, name)).st_mode & 0o777, 0o600, name)
+        with self.assertRaises(OSError):   # (a browser that wasn't given the authority doesn't trust it)
+            urllib.request.urlopen(base + "/healthz", context=ssl.create_default_context())
+        ask = urllib.request.Request(base + "/login", data=b'{"username": "admin", "password": "hunter2"}', method="POST",
+                                     headers={"Content-Type": "application/json", "Host": f"192.168.1.10:{port}"})
+        with urllib.request.urlopen(ask, context=trusting) as got:
+            cookie = got.headers["Set-Cookie"]
+            self.assertEqual(got.headers["Reporting-Endpoints"], 'csp="/csp-report"')
+            self.assertIsNone(got.headers["Strict-Transport-Security"])
+        self.assertTrue(cookie.startswith("__Host-pc_session=") and "; Secure" in cookie, cookie)
+        ask = urllib.request.Request(base + "/api/state", headers={"Cookie": cookie.split(";")[0]})
+        with urllib.request.urlopen(ask, context=trusting) as got:
+            state = json.loads(got.read())
+        self.assertEqual((state["https"]["asked"], state["https"]["on"], state["https"]["problem"]), (True, True, ""))
+        self.assertEqual(state["web_url"], f"https://192.168.1.10:{port}")   # (links to the app are HTTPS ones)
+        self.assertIn("192.168.1.10", state["https"]["names"])   # (the address the browser signed in by: in the certificate now)
+        self.assertIn("nas.local", state["https"]["names"])
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as raw, trusting.wrap_socket(raw, server_hostname="192.168.1.10"):
+            pass   # (served already, by the same authority: no restart, nothing to trust again)
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as plain:
+            plain.sendall(f"GET /system HTTP/1.1\r\nHost: nas.local:{port}\r\n\r\n".encode())
+            sent_on = plain.recv(4096)
+        self.assertTrue(sent_on.startswith(b"HTTP/1.1 308 "), sent_on)
+        self.assertIn(f"Location: https://nas.local:{port}/system\r\n".encode(), sent_on)
+        with mock.patch.dict(os.environ, {"PLEXCACHE_CONFIG": app.config_dir, "PLEXCACHE_PORT": str(port), "PLEXCACHE_OPTIMIZER_PORT": str(port)}):
+            self.assertEqual(healthcheck.main(), 0)
+
+    def test_where_it_cant_be_made_the_app_answers_plain_http_and_says_so(self):
+        """No ``openssl`` (or a folder that can't be written): the app is still reached, over plain HTTP, and System →
+        Access and Recent Events say why."""
+        from plexcache import secureheaders
+        with mock.patch.object(secureheaders, "certificate", side_effect=secureheaders.HttpsError("HTTPS needs the openssl command, and it isn't installed here")):
+            app, port = self.served({"PLEXCACHE_HTTPS": "on"})
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz") as got:
+            self.assertEqual(got.status, 200)
+        said = app.state()["https"]
+        self.assertEqual((said["asked"], said["on"]), (True, False))
+        self.assertIn("openssl", said["problem"])
+        self.assertTrue(any("HTTPS" in str(e["message"]) and e["level"] == "warn" for e in app.activity.events), list(app.activity.events))
 
 
 class SessionBindingTests(unittest.TestCase):
@@ -16668,6 +16942,9 @@ class WebBuildTests(unittest.TestCase):
             # the built pages are in d by now: render.js reads index.html from the folder it's given, beside the scripts
             pages = PageStructureTests()
             state = _new_app().state()
+            # (the built and the source of every page, all drawn at once in one node)
+            pages._render_ahead([(state, page, web) for page in PageStructureTests.PAGES_DRAWN for web in (d, None)])
+            self.addCleanup(pages.doCleanups)
             for page in PageStructureTests.PAGES_DRAWN:
                 with self.subTest(page=page):
                     self.assertEqual(pages._render(state, page, web=d), pages._render(state, page))
@@ -19918,6 +20195,9 @@ class CountStandardTests(unittest.TestCase):
                  ("failed", {"s": "failed", "why": "The library’s records couldn’t be read: boom"}),
                  ("partial", {"s": "pending", "why": "Inspecting the files: 3 of 12", "progress": {"done": 3, "total": 12}, "partial": 4}),
                  ("done", {"s": "done", "n": 7}))
+        # (every page in every state drawn at once, in one node: ninety pages, each a node of its own otherwise)
+        drawn._render_ahead([(self._forced(base, c), page) for _name, c in cases for page in pages + ["tools", "library", "tools"]])
+        self.addCleanup(drawn.doCleanups)
         for name, c in cases:
             st = self._forced(base, c)
             for page in pages + ["tools", "library"]:
@@ -21360,6 +21640,9 @@ class ServerRouteTests(unittest.TestCase):
             self.assertEqual(self.req("GET", "/api/tools/readiness?key=1&needed=abc&retained=x&keeps=1")[1], {"key": "1", "need": 0, "keeps": True, "retained": 0, "tool": ""})
             self.assertEqual(self.req("GET", "/api/tools/readiness?key=1&needed=largest&tool=optimizer")[1], {"key": "1", "need": "largest", "keeps": False, "retained": 77, "tool": "optimizer"})
             self.assertEqual(self.req("GET", "/api/tools/readiness?key=1&needed=500&retained=3")[1]["retained"], 3)
+            # (a number with no end is no fault: taken as the most a count of bytes may be, as the routes' table says)
+            huge = "9" * 400
+            self.assertEqual(self.req("GET", f"/api/tools/readiness?key=1&needed={huge}&retained={huge}")[1], {"key": "1", "need": 10 ** 15, "keeps": False, "retained": 10 ** 15, "tool": ""})
             self.assertEqual(self.req("GET", "/api/optimizer/files?key=1&offset=abc")[0], 400)
 
     def test_library_health_kept_or_waited_for(self):

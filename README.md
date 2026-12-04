@@ -239,9 +239,24 @@ The example password in `compose.yaml` (`change-me`) is never accepted — anyon
 
 To turn sign-in off, put a `#` in front of both lines (or remove them). The web UI then opens without a password, for anyone on your network; Health notes it, and warns if **Local network only** is off too.
 
-The browser stays signed in for 30 days (a signed, HttpOnly cookie; the signing key lives in the config folder). **Sign out** ends that session on the server too, so a copied cookie stops working, and changing the password signs everyone out. Wrong passwords are answered one at a time, a second apart (guessing in parallel is no faster), and logged under Metrics → Recent Events; after 10 wrong passwords from one device, it's refused for 15 minutes. Behind a reverse proxy that sends `X-Forwarded-Proto: https`, the cookie is marked Secure. Scripts can use HTTP Basic auth. `/healthz` stays open so TrueNAS can check the app is up.
+The browser stays signed in for 30 days (a signed, HttpOnly cookie; the signing key lives in the config folder). **Sign out** ends that session on the server too, so a copied cookie stops working, and changing the password signs everyone out. Wrong passwords are answered one at a time, a second apart (guessing in parallel is no faster), and logged under Metrics → Recent Events; after 10 wrong passwords from one device, it's refused for 15 minutes. Over HTTPS (below) the cookie is marked Secure and named `__Host-…`, so no plain HTTP page can set or read it. Scripts can use HTTP Basic auth. `/healthz` stays open so TrueNAS can check the app is up.
 
-**Plain HTTP on your network.** The web UI answers plain HTTP, as TrueNAS apps usually do: the password, the session cookie and Basic auth travel unencrypted between your browser and the NAS, so anyone who can watch your local network could read them. A session cookie only works from the address it was issued to, so one read off the network can't be used from another device. For TLS, put a reverse proxy with HTTPS in front of Dionysus and set `PLEXCACHE_URL` to its address and `PLEXCACHE_TRUSTED_PROXY` to the address the proxy connects from: the cookie is then marked Secure, and the sign-in lockout and a session's address are each client's the proxy names, not the proxy's. The proxy's `X-Forwarded-For` is believed only from that address, so a client reaching the app directly can't name another's. The update that brought this in signs everyone out once.
+**Plain HTTP on your network, unless you turn HTTPS on.** By default the web UI answers plain HTTP, as TrueNAS apps usually do: the password, the session cookie and Basic auth travel unencrypted between your browser and the NAS, so anyone who can watch your local network could read them. A session cookie only works from the address it was issued to, so one read off the network can't be used from another device. The update that brought this in signs everyone out once.
+
+### HTTPS
+
+There are two ways, and both are off until you set them.
+
+**The app's own HTTPS.** Set `PLEXCACHE_HTTPS: "on"` in the app's YAML and open `https://<address>:8642`. Dionysus makes its own certificate (with `openssl`, in the config folder's `https`), signed by a certificate authority it also makes. Your browser warns the first time, because no device trusts that authority yet: go on, sign in, then download the authority from **System → Access** (or `https://<address>:8642/authority.crt`) and add it to the device's trusted certificates (macOS: Keychain Access, then Always Trust; Windows: Trusted Root Certification Authorities; iOS: install the profile, then Settings → General → About → Certificate Trust Settings; Android: Settings → Security → Install a certificate → CA certificate; Firefox keeps its own list under Settings → Certificates). Do it once per device.
+
+- The authority can only sign for your local network: private addresses, `localhost`, local names (`.local`, `.lan`, `.home.arpa`, `.internal`) and the names the app is opened by. Trusting it doesn't let it vouch for any other site, even if its key were taken. Its key never leaves the config folder; only its certificate is downloaded.
+- The certificate is made for every address a signed-in browser has opened the app by, so the warning about the name goes away after your first sign-in from each address. To have them from the first start, list them: `PLEXCACHE_HTTPS_NAMES: nas.local,192.168.1.10`.
+- It renews itself a month before it ends, without a restart. The authority lasts ten years.
+- The same port answers a plain `http://` request by sending it on to `https://`.
+- `Strict-Transport-Security` is never sent: a browser applies it to every port of the NAS's name, which would lock you out of TrueNAS's own page or Plex where those are still plain HTTP.
+- If the certificate can't be made, the app answers plain HTTP as before and says so in the log, under Recent Events, and on System → Access.
+
+**A reverse proxy with HTTPS** in front of Dionysus: set `PLEXCACHE_URL` to its `https://` address and `PLEXCACHE_TRUSTED_PROXY` to the address the proxy connects from. The cookie is then marked Secure, and the sign-in lockout and a session's address are each client's the proxy names, not the proxy's. The proxy's `X-Forwarded-For` and `X-Forwarded-Proto` are believed only from that address, so a client reaching the app directly can't name another's or claim HTTPS. A proxy with a name of its own is also the place for `Strict-Transport-Security`.
 
 ### Who can reach it
 
@@ -419,6 +434,8 @@ The tests check the apostrophes and the Title Case.
 | Variable | |
 | --- | --- |
 | `PLEXCACHE_USERNAME`, `PLEXCACHE_PASSWORD` | web UI login ([see above](#the-web-ui-login)) |
+| `PLEXCACHE_HTTPS` | `on`: the web UI answers HTTPS with a certificate the app makes itself (README: HTTPS). Off unless set |
+| `PLEXCACHE_HTTPS_NAMES` | with `PLEXCACHE_HTTPS`: the names and addresses you open the app by (comma-separated), so its certificate is for them from the first start |
 | `PLEXCACHE_URL` | the address links to the web UI should use (Home Assistant's **Visit**), when it's behind a reverse proxy |
 | `PLEXCACHE_TRUSTED_PROXY` | behind a reverse proxy: the address it connects to the app from (several, comma-separated). Only its `X-Forwarded-For` is believed; without it every client behind the proxy counts as the proxy |
 | `PLEXCACHE_CONFIG` | settings folder (default `/config`) |

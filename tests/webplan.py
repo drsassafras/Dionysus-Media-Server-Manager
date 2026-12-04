@@ -47,20 +47,26 @@ def made(out: str) -> list[dict]:
     sys.path.insert(0, ROOT)
     from plexcache import themes
     from tests import test_plexcache as suite  # (the app on its fakes, and the pages drawn as the tests draw them)
+    pages = suite.PageStructureTests()
     try:
         files = [{"path": os.path.join(out, "theme.js"), "as": "/theme.js"}]
         with open(files[0]["path"], "w", encoding="utf-8") as fh:
             fh.write(themes.script({}))
-        pages, app = suite.PageStructureTests(), suite._new_app()
+        app = suite._new_app()
+        states = {}
         for when in ("checking", "checked"):
             app.checking = app.testing = when == "checking"
-            state = app.state()
+            states[when] = suite.jsonable(app.state())
+        # (every page in both states drawn at once, in one node: a node of its own for each takes several times as long)
+        pages._render_ahead([(state, page) for state in states.values() for page in suite.PageStructureTests.PAGES_DRAWN])
+        for when, state in states.items():
             for page in suite.PageStructureTests.PAGES_DRAWN:
                 files.append({"path": os.path.join(out, f"{page}-{when}.html"), "as": f"/{page} ({when})"})
                 with open(files[-1]["path"], "w", encoding="utf-8") as fh:
                     fh.write(pages._render(state, page)["html"])
         return files
     finally:
+        pages.doCleanups()   # (what was drawn ahead and not asked for: let go)
         suite.tearDownModule()
 
 

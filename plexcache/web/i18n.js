@@ -73,8 +73,47 @@
   // Content-Security-Policy names it and lets a string in no other way (plexcache/server.py SOURCES), so the places that
   // do are found by one name: here (apply, picker) and app.js's setHtml (PCI18N.html). A browser without Trusted Types
   // takes the string as it is.
+  // What the policy lets through is the shared standard's one createHTML, word for word (secureheaders.STRICT_HTML):
+  // it refuses HTML that could run a script, and the secure headers' tests hold it to that (policies_strict).
+  function strictHTML(s) {
+    s = String(s);
+    const no = function (why) { throw new TypeError("refused by the page's Trusted Types policy: HTML with " + why); };
+    const n = s.length;
+    for (let i = s.indexOf("<"); i !== -1; i = s.indexOf("<", i + 1)) {
+      let j = i + 1, c = s.charCodeAt(j);
+      if (c === 47) c = s.charCodeAt(++j);
+      if (!((c > 64 && c < 91) || (c > 96 && c < 123))) continue;
+      let k = j;
+      while (k < n && (c = s.charCodeAt(k)) > 32 && c !== 47 && c !== 62) k++;
+      const tag = s.slice(j, k).toLowerCase();
+      if (/^(script|iframe|frame|frameset|object|embed|base)$/.test(tag)) no("a <" + tag + "> in it");
+      while (k < n && s.charCodeAt(k) !== 62) {
+        while (k < n && ((c = s.charCodeAt(k)) <= 32 || c === 47)) k++;
+        let a = k;
+        while (k < n && (c = s.charCodeAt(k)) > 32 && c !== 61 && c !== 62 && c !== 47) k++;
+        const name = s.slice(a, k).toLowerCase();
+        while (k < n && s.charCodeAt(k) <= 32) k++;
+        let given = "";
+        if (s.charCodeAt(k) === 61) {
+          k++;
+          while (k < n && s.charCodeAt(k) <= 32) k++;
+          const q = s.charCodeAt(k);
+          if (q === 34 || q === 39) { a = k + 1; k = s.indexOf(s[k], a); if (k === -1) k = n; given = s.slice(a, k); k++; }
+          else { a = k; while (k < n && (c = s.charCodeAt(k)) > 32 && c !== 62) k++; given = s.slice(a, k); }
+        } else if (!name && k < n && s.charCodeAt(k) !== 62) k++;
+        if (name.charCodeAt(0) === 111 && name.charCodeAt(1) === 110) no("an " + name + " attribute in it");
+        if (name === "srcdoc") no("a srcdoc attribute in it");
+        if (name === "attributename" && /href/i.test(given)) no("an animation of a link's address in it");
+        if (/^(href|xlink:href|src|action|formaction|data|poster|background|ping|to|values|from|by)$/.test(name)) {
+          const start = given.replace(/[^!-￿]+/g, "").split(/[/?#]/)[0].toLowerCase();
+          if (start.indexOf("&") !== -1 || /^(javascript|vbscript|data):/.test(start)) no("a " + name + " that could run a script");
+        }
+      }
+    }
+    return s;
+  }
   const policy = window.trustedTypes && window.trustedTypes.createPolicy
-    ? window.trustedTypes.createPolicy("dionysus", { createHTML: function (s) { return s; } }) : null;
+    ? window.trustedTypes.createPolicy("dionysus", { createHTML: strictHTML }) : null;
   function trusted(s) { return policy ? policy.createHTML(s) : s; }
   function num(v) {
     try { return v.toLocaleString(locale, { maximumFractionDigits: 2 }); } catch { return String(v); }

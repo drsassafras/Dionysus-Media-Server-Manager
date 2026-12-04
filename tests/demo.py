@@ -168,7 +168,8 @@ plex.sessions = [
 # the machine running the demo (the developer's own), and shows that as this server's identity.
 os.makedirs(os.path.join(tmp, "config"), exist_ok=True)
 _demo_private = int("5eed" * 16, 16) | (1 << 255)
-with open(os.path.join(tmp, "config", "peer-key.json"), "w", encoding="utf-8") as _f:
+# (its own user's alone, as the app writes it: peerlink)
+with os.fdopen(os.open(os.path.join(tmp, "config", "peer-key.json"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as _f:
     _json.dump({"private": format(_demo_private, "x"), "public": format(pow(peerlink.G, _demo_private, peerlink.P), "x")}, _f)
 syncthing_mod.cert_device_id = lambda host, port=syncthing_mod.SYNC_PORT, timeout=4: None  # (the fake has no sync port)
 app = App(os.path.join(tmp, "config"))

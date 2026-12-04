@@ -280,6 +280,8 @@ class App:
         # The web UI's address as the browser sees it, port included (the app can't know which
         # host port TrueNAS maps to its 8642). Kept, so links work before anyone opens the page.
         self.web_url: str | None = (self._load_json("web.json") or {}).get("url")
+        self._hosts: list[str] | None = None   # (https_hosts: read from web.json once)
+        self.https = None   # (the app's own HTTPS, where the YAML asks for it: ownhttps.Own, set by the server)
         self._autodetected: set = set()
         # Warm-up
         self.warmup_run: WarmupRun | None = None
@@ -994,6 +996,16 @@ class App:
 
         threading.Thread(target=work, daemon=True).start()
 
+    def https_hosts(self) -> list[str]:
+        """The addresses signed-in browsers have reached the app by (note_host), oldest first: what its own HTTPS
+        certificate is made for (ownhttps), besides what the YAML names."""
+        if self._hosts is None:
+            kept = self._load_json("web.json") or {}
+            hosts = [h for h in kept.get("hosts") or [] if isinstance(h, str)]
+            last = _split_host(urllib.parse.urlsplit(kept.get("url") or "").netloc)[0]   # (from before hosts were kept)
+            self._hosts = hosts or ([last] if last else [])
+        return list(self._hosts)
+
     def note_host(self, host_header: str | None):
         """Remember how the browser reached us (for links, e.g. Home Assistant's "Visit"),
         and fill in empty Plex/TrueNAS addresses from it.
@@ -1005,10 +1017,15 @@ class App:
         if not host or not _is_local_name(host):
             return
         address = f"[{host}]" if ":" in host else host
-        web_url = f"http://{address}" + (f":{port}" if port and port != 80 else "")
-        if web_url != self.web_url:
-            self.web_url = web_url
-            self._save_json("web.json", {"url": web_url})
+        secure = bool(self.https and self.https.current())   # (the app's own HTTPS: its links are https:// ones)
+        web_url = ("https" if secure else "http") + f"://{address}" + (f":{port}" if port and port != (443 if secure else 80) else "")
+        known = self.https_hosts()
+        hosts = known if host in known else [*known, host][-12:]   # (every address a browser has used: the newest dozen)
+        if web_url != self.web_url or hosts != known:
+            self.web_url, self._hosts = web_url, hosts
+            self._save_json("web.json", {"url": web_url, "hosts": hosts})
+            if self.https and hosts != known:   # (its certificate made for this address too)
+                self.https.renew(hosts)
             if getattr(self, "ha", None):
                 self.ha.wake.set()
         if host == self.host:
@@ -2262,6 +2279,9 @@ class App:
             "testing": self.testing,
             "host": self.host,
             "web_url": self.web_url,
+            # the app's own HTTPS (PLEXCACHE_HTTPS): whether it was asked for, is on, and why not where it isn't
+            "https": {"asked": self.https is not None, "on": bool(self.https and self.https.current()),
+                      "problem": self.https.problem if self.https else "", "names": self.https.names if self.https else []},
             "locations": self.locations,
             "mapping_choices": self.mapping_choices,
             "l2arc": self.l2arc_status(),

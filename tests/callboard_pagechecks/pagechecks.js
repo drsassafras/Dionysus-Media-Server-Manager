@@ -23,8 +23,10 @@
 // what every check passes over, on every page (the copy's tests: callboard.toml's [templates.pagechecks.leave_out],
 // each with its reason). It prints each finding, or with --json one object: {"pages", "findings":
 // [{"severity", "message", "code"}]} or {"error"}; with --stream, a line for each page first, as soon as it's done:
-// {"page": its index in the plan, "label", "findings"} (the copy's tests: a test a page). Exit 0 nothing found (warnings only too), 1 an error found, 2 it
-// couldn't run. Playwright is the project's own (its node_modules), or NODE_PATH's.
+// {"page": its index in the plan, "label", "findings"} (the copy's tests: a test a page), and "error" where that page
+// couldn't be checked (the pages after it are checked all the same; the run's own line then is {"error"} naming each
+// page it couldn't check). Exit 0 nothing found (warnings only too), 1 an error found, 2 it couldn't run, or a page
+// couldn't be checked. Playwright is the project's own (its node_modules), or NODE_PATH's.
 "use strict";
 
 const fs = require("fs");
@@ -48,8 +50,8 @@ async function startServer(name, spec, root, guard = {}) {
   // say otherwise.)
   const began = Date.now();
   const proc = spawn(cmd[0], cmd.slice(1), { cwd: root, env: { ...process.env, PYTHONUNBUFFERED: "1", ...held, ...(spec.env || {}) }, stdio: ["ignore", "pipe", "pipe"] });
-  let printed = "", spawned = "", tried = "";
-  for (const out of [proc.stdout, proc.stderr]) out.on("data", (d) => { printed = (printed + d).slice(-4000); });
+  let printed = "", spawned = "", tried = "", all = "";   // (all: what it's printed since it started, its last two million characters — read by secrets_unsaid)
+  for (const out of [proc.stdout, proc.stderr]) out.on("data", (d) => { printed = (printed + d).slice(-4000); all = (all + d).slice(-2e6); });
   proc.on("error", (e) => { spawned = e.message; });   // (the command itself couldn't be run: not found, not allowed)
   const url = `http://127.0.0.1:${port}`, ready = spec.ready || "/";
   const stop = () => {
@@ -66,7 +68,7 @@ async function startServer(name, spec, root, guard = {}) {
       req.on("error", (e) => { tried = `nothing answered at ${url}${ready} (${e.code || e.message})`; ok(false); });
       req.setTimeout(10000, () => req.destroy(Object.assign(new Error("no answer in 10 seconds"), { code: "no answer in 10 seconds" })));
     });
-    if (up) return { url, stop, name, spec, tmp: data, kept, door, dirs, table: tableOf(spec, root, name) };
+    if (up) return { url, stop, name, spec, tmp: data, kept, door, dirs, table: tableOf(spec, root, name), said: () => all };
     await new Promise((ok) => setTimeout(ok, 500));
   }
   stop();
@@ -94,7 +96,10 @@ async function startServer(name, spec, root, guard = {}) {
 //   text_stays_text     text from outside the page's own code is shown as text, never drawn as HTML: a marker with
 //                       tags in it (INJECT) is typed in each field, put in the page's address, and handed to each
 //                       server as PAGECHECKS_INJECT (for its sample's own data: a name, a title, a message), and no
-//                       element of the marker's is in the page then, or after a reload
+//                       element of the marker's is in the page then, or after a reload; and, of a server with a table
+//                       of routes, each field of each reading route that takes words is sent the marker, and an
+//                       address that's no route is asked with it, whether a page calls them or not: no answer that
+//                       is a page (HTML) has the marker's tags in it as they were sent
 //   search_holds        a search box keeps its text, its cursor and the focus while the page updates as it's typed in
 //   focus_holds         the field in use keeps the focus while the page updates itself
 //   no_surprise_scroll  what's on screen doesn't move while the page updates itself and nobody's touching it
@@ -130,10 +135,17 @@ async function startServer(name, spec, root, guard = {}) {
 //   csp_default_none, csp_base_uri, csp_frame_ancestors, csp_form_action
 //                       it starts from default-src 'none' with no directive but those that fetch, base-uri and
 //                       frame-ancestors 'none', form-action 'none' or 'self'
+//   csp_reports         and says where its browser reports a rule broken: to the server itself (report-uri
+//                       /csp-report), nowhere else; over HTTPS by the Reporting API too (report-to csp, with
+//                       Reporting-Endpoints: csp="/csp-report"), over plain HTTP never (a browser takes report-to
+//                       from an HTTPS page only, and it silences report-uri)
 //   trusted_types_required, trusted_types_named
 //                       the policy asks for Trusted Types, and names the policies a script may make (or none)
 //   nothing_blocked     nothing the page does is blocked by its own policy while it's used (an inline style, a script
 //                       handing it HTML outside a Trusted Types policy): what's blocked is something that stopped working
+//   reports_arrive      and what is blocked is heard of: a page of each server is made to break a rule (a picture
+//                       asked of another address, which the policy stops), and its browser's report of it, sent to
+//                       the server's /csp-report, is taken (answered 200 or 204)
 //
 // What the project says it lets in, held to what its pages use (the project's tests/secureheaders.json, beside
 // pagechecks.json: "allow", each source, Trusted Types policy and browser feature the server's headers let in, with
@@ -142,6 +154,9 @@ async function startServer(name, spec, root, guard = {}) {
 //   sources_declared, policies_declared, features_declared
 //                       nothing the server's headers let in goes unsaid: each source, each Trusted Types policy and
 //                       each browser feature is declared there
+//   policies_refuse     each Trusted Types policy a page makes that hands it HTML (createHTML) refuses HTML that could
+//                       run a script: as it's made it's handed a <script> tag, an on… attribute, a javascript: address
+//                       and a frame, and one it hands back is found (what it hands back is never put in the page)
 //   nothing_spare       nothing declared goes unused: each was used by some page while the checks ran (a file loaded
 //                       from that source, a policy made by that name, a feature a script of the page's calls), or says
 //                       where it's used ("used": a place the checks don't reach). Said once, for the pages together
@@ -150,6 +165,8 @@ async function startServer(name, spec, root, guard = {}) {
 //
 //   cookies_httponly    every cookie the server sets is HttpOnly (no script reads it)
 //   cookies_samesite    and SameSite=Strict or Lax (no other site's request carries it)
+//   cookies_secure      and, set over HTTPS, Secure and named __Host-… (never sent over plain HTTP, and no other host
+//                       or plain page can set one over it); over plain HTTP there's nothing to hold
 //   foreign_routes_refused  every address the server has (its "routes_from" and "routes"), sent a POST as another
 //                       site's page would send it, refuses it or isn't there: the ones no check's clicking reaches too
 //   neighbour_refused   each request of the page's that changes something, sent again as a page of another program on
@@ -162,6 +179,8 @@ async function startServer(name, spec, root, guard = {}) {
 //                       server's own guard says (MyStandards' safewrites, run strict: SAFEWRITES_STRICT, with what it
 //                       found kept in SAFEWRITES_LOG) — every request the page makes, and every GET the server could
 //                       answer (its "routes_from" and "routes")
+//   secrets_owner_only  a secret the server keeps (a file under its temp folder that holds one, by its name or by
+//                       what's in it) is its own user's alone: not its group's to read, nor every user's
 //   nothing_changed_on_read  what the server keeps (its temp folder, its "data") is as it was after the page is only
 //                       read, and after each of those GETs: no file added, written or removed — but what it writes by
 //                       itself with nobody asking, and what a read is let write (a log, a cache: safewrites says)
@@ -172,12 +191,66 @@ async function startServer(name, spec, root, guard = {}) {
 //   limits_held         and a value past what its route declares is refused: each field of a route that reads sent
 //                       past its limit (longer than its text may be, over its range, a word that's none of its
 //                       words), each route that takes a body sent one bigger than it takes
+//   malformed_no_fault  and what can't be read at all never makes the server fail: each field of a route that reads
+//                       sent a value of the wrong kind (words for a number, a number with no end, bytes that are no
+//                       text, a NUL, an escape that's none, the field twice), each route that needs a field of its body
+//                       sent one that isn't JSON, isn't text, or is nested without end, and a Content-Length that's
+//                       no number — sent as the page sends its own requests (its cookies, its own headers), so it
+//                       reaches the code that reads it. None is answered with a fault of the server's (5xx), a trace
+//                       of its code, or no answer at all
+//   outside_files_kept  no route that reads hands out a file from outside what the server serves: a file made here,
+//                       outside the server's own folders, is named to each field of each reading route that takes
+//                       words (by its whole path, by ../ steps up to it, as a file:// address) and under each
+//                       address that serves everything below it (../ steps, plain and as %2e%2e and ..%2f, sent as
+//                       they're written: never tidied on the way), and nothing answered has what's in the file
+//   no_fetch_on_read    and no route that reads calls an address it's handed: each of those fields is given the
+//                       address of a listener made here, and the listener hears nothing from the server
+//   no_command_on_read  and none hands what it's sent to a shell: each of those fields is sent the words of a command
+//                       in each way that would end a command line and start another (after a ;, in $( ) and
+//                       backticks, after a quote and a |, on a line of its own, after && and ||), each to make a file
+//                       of its own here, and no such file is made
 //   asks_as_declared    the page itself asks only what the table declares: nothing its own requests sent was refused
 //                       at the door, or reported by a door that only reports (the door's own file says: ROUTES_LOG)
+//   signin_said         each server of the plan says how it's signed in to ("sign_in": {…}), or why there's no sign-in
+//                       to try ("sign_in": "<why>": no password, a code made for one browser, nothing to sign in
+//                       to): one that says neither is said, a warning, so no sign-in goes untried without a word
+//   signin_needed       of a server that says how it's signed in to (its "sign_in": {"path", "body", "wrong", "out",
+//                       "behind"}: where the sign-in is sent, what's sent, what's sent that's wrong, where signing
+//                       out is sent, an address only one signed in is given): what's behind the sign-in is refused to
+//                       one who hasn't signed in, and given to one who has
+//   session_renewed     signing in makes a session of its own: a cookie the browser already held under the
+//                       session's name isn't kept, and two sign-ins never get the same one (no session fixed
+//                       beforehand by somebody else)
+//   session_ends        the session's cookie says when it ends, 90 days on at most, or ends with the browser
+//   signed_out_ends     once signed out, the session's cookie is refused: taken back by the server, not only
+//                       forgotten by the browser
+//   signout_clears      and signing out tells the browser to drop what it kept of the site (Clear-Site-Data, with
+//                       "cookies" in it)
+//   wrong_passwords_held  wrong sign-ins over and over are slowed (a second each, or more) or refused (429) before
+//                       twenty have been tried
+//   secrets_unsaid      and nothing of it is given away: the password sent (right and wrong) is in no answer, and
+//                       neither it nor a session's cookie is in what the server printed or in the logs it kept of
+//                       its requests
+//   software_unnamed    no answer of a server's says what software serves it or which version: no Server header but
+//                       a bare name (no number, no "/", none of the names of what serves — Python, BaseHTTP, Go,
+//                       nginx…), and no X-Powered-By. Asked as a page asks, and as a page never does: an address
+//                       that's no route, a method there's none of, an address that can't be read, a first line that
+//                       isn't HTTP
+//   errors_stay_plain   and what's answered to each of those is the app's own word, never a trace of where the code
+//                       failed (a traceback, a panic's stack) nor the serving software's stock error page
+//   slow_senders_dropped  no sender holds a server by sending nothing: a connection that says nothing, a request whose
+//                       head comes a byte at a time and one whose body stops arriving are each closed (or answered)
+//                       within the server's patience (its "patience" in the plan, seconds: 10 unless said), and five
+//                       seconds' grace
+//   connections_capped  and a server holds no more connections at once than its most (its "connections": 256 unless
+//                       said): twenty more than that are opened, the ones past its most are closed as they're made,
+//                       and the server answers again once they've gone
 //   foreign_refused     each request of the page's that changes something (not a GET), sent again as another site's
 //                       page would send it (its cookies, that site's Origin, Sec-Fetch-Site: cross-site, a form's
 //                       content type, none of the page's own headers), is refused
 //   type_said           every answer says what it is (Content-Type)
+//   data_not_stored     an answer of data (JSON, not a file by its name: /x.json) says Cache-Control: no-store: no
+//                       browser keeps it on its disk
 //   json_not_page       and JSON is never sent as a page (text/html)
 const PROBE_SAYS = {
   steady_clicks: "moved on the screen when clicked", stays_open: "closed by itself while the page updated",
@@ -200,24 +273,45 @@ const PROBE_SAYS = {
   csp_default_none: "was sent, where every response's policy starts from default-src 'none' and has no directive but those that fetch",
   csp_base_uri: "was sent, where every response's policy says base-uri 'none'", csp_frame_ancestors: "was sent, where every response's policy says frame-ancestors 'none'",
   csp_form_action: "was sent, where every response's policy says form-action 'none' or 'self'",
+  csp_reports: "was sent, where every response's policy says its browser reports a rule broken to the server itself (report-uri /csp-report; over HTTPS report-to csp as well, with Reporting-Endpoints saying the same address; over plain HTTP no report-to)",
   trusted_types_required: "was sent, where every response's policy asks for Trusted Types (require-trusted-types-for 'script')",
   trusted_types_named: "was sent, where every response's policy names the policies a script may make (trusted-types), or none",
   nothing_blocked: "was blocked by the page's own Content-Security-Policy while it was used",
+  reports_arrive: "where a server takes its pages' reports of what their policy stopped (a POST of the browser's to /csp-report, answered 200 or 204)",
   sources_declared: "is a source the server's headers let in that isn't declared (tests/secureheaders.json's \"allow\")",
   policies_declared: "is a Trusted Types policy the server's headers let in that isn't declared (tests/secureheaders.json's \"allow\")",
+  policies_refuse: "where a policy refuses HTML that could run a script (the shared standard's createHTML: secureheaders.STRICT_HTML)",
   features_declared: "is a browser feature the server's headers let in that isn't declared (tests/secureheaders.json's \"allow\")",
   nothing_spare: "is declared (tests/secureheaders.json's \"allow\") and nothing used it while the pages were checked: take it out, or say where it's used (its \"used\")",
   cookies_httponly: "is a cookie set without HttpOnly, where every cookie is", cookies_samesite: "is a cookie set without it, where every cookie is SameSite=Strict or Lax",
+  cookies_secure: "is a cookie set over HTTPS, where every one of those is Secure and named __Host-…",
   foreign_refused: "was answered when sent as another site's page would send it, where a request that changes something is refused",
-  type_said: "was sent, where every answer says what it is (Content-Type)", json_not_page: "was sent, where JSON is never sent as a page",
+  type_said: "was sent, where every answer says what it is (Content-Type)", json_not_page: "was sent, where JSON is never sent as a page", data_not_stored: "was sent, where an answer of data (JSON that isn't a file by its name) says Cache-Control: no-store, so no browser keeps it on its disk",
   foreign_routes_refused: "was answered when sent as another site's page would send it, where every address the server has refuses that (or isn't there)",
   neighbour_refused: "was answered when sent as a page of another program on the same computer would send it (another port: the same site to a browser), where a request that changes something is refused",
   wrong_host_refused: "was answered when asked by a name that isn't the server's (as a site that points its own name at this computer would: DNS rebinding), where the server answers only by its own names",
   get_never_writes: "wrote while it was answered, where a request that only reads (GET, HEAD, OPTIONS) changes nothing",
   nothing_changed_on_read: "while it was only read, where reading leaves what the server keeps as it was",
+  secrets_owner_only: "is kept by the server, where a secret a server keeps is its own user's alone (a file of mode 600, or a folder of mode 700 around it)",
   text_stays_text: "was drawn as HTML, where text that isn't the page's own code is only ever shown as text",
+  signin_said: "doesn't say how it's signed in to, where each server of the plan says it (\"sign_in\": {\"path\", \"body\", \"wrong\", \"out\", \"behind\"}) or why there's no sign-in to try (\"sign_in\": \"<why>\")",
+  signin_needed: "where what's behind the sign-in is given only to one who has signed in",
+  session_renewed: "where signing in always makes a session of its own",
+  session_ends: "where a session's cookie ends within 90 days, or with the browser",
+  signed_out_ends: "where a session that's been signed out of is refused from then on",
+  signout_clears: "where signing out tells the browser to drop what it kept of the site (Clear-Site-Data, with \"cookies\")",
+  wrong_passwords_held: "where wrong sign-ins over and over are slowed or refused",
+  secrets_unsaid: "where a password and a session are never said back, printed or logged",
+  software_unnamed: "names the software that serves it, where no answer says what serves it or which version (a Server header that's a bare name at most, no X-Powered-By)",
+  errors_stay_plain: "was answered with more than the app's own word, where an answer to what can't be served holds no trace of the code and no stock error page of the serving software",
+  slow_senders_dropped: "where a server drops a sender that sends nothing, or a byte at a time, within its patience",
+  connections_capped: "where a server holds no more connections at once than its most, and answers again when they've gone",
   undeclared_refused: "wasn't refused, where what the server's table of routes doesn't declare is refused at its door",
   limits_held: "wasn't refused, where a value past what its route declares is refused at the door",
+  malformed_no_fault: "where input that can't be read is answered as the sender's mistake (4xx), never with a fault of the server's, a trace of its code, or no answer",
+  outside_files_kept: "handed out a file from outside what the server serves, where no request reads a file but the server's own",
+  no_fetch_on_read: "made the server call an address it was handed, where a request that only reads never calls an address it's given",
+  no_command_on_read: "where no request that only reads hands what it's sent to a shell",
   asks_as_declared: "was asked by the page, where a page asks only what its server's table of routes declares",
 };
 // The marker of text_stays_text: text with tags in it that do nothing (no address to fetch, no script), each with an
@@ -225,15 +319,22 @@ const PROBE_SAYS = {
 const INJECT_ATTR = "data-cbinj";
 const INJECT = (from) => `cb-${from}<b ${INJECT_ATTR}="${from}">b</b><img ${INJECT_ATTR}="${from}" alt="">`;
 // (what the project declares, held to what's sent and used; and how the server answers the pages' own requests)
+// What every Trusted Types policy that makes HTML must refuse, each handed to it as it's made (policies_refuse)
+const REFUSED_HTML = [["a <script> tag", "<script>cb()</script>"], ["an on… attribute", "<img src=x onerror=cb()>"], ["a javascript: address", "<a href=\"javascript:cb()\">x</a>"], ["a frame", "<iframe src=about:blank></iframe>"]];
 const DECLARED_CHECKS = ["sources_declared", "policies_declared", "features_declared", "nothing_spare"];
-const REQUEST_CHECKS = ["cookies_httponly", "cookies_samesite", "foreign_refused", "type_said", "json_not_page", "foreign_routes_refused", "neighbour_refused", "wrong_host_refused"];
+const REQUEST_CHECKS = ["cookies_httponly", "cookies_samesite", "cookies_secure", "foreign_refused", "type_said", "json_not_page", "data_not_stored", "foreign_routes_refused", "neighbour_refused", "wrong_host_refused"];
 const READ_CHECKS = ["get_never_writes", "nothing_changed_on_read"];   // (what a read changes: the server's own data looked at, not the page)
-const DOOR_CHECKS = ["undeclared_refused", "limits_held", "asks_as_declared"];   // (the server's table of routes, held at its door)
+const DOOR_CHECKS = ["undeclared_refused", "limits_held", "malformed_no_fault", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "asks_as_declared"];   // (the server's table of routes, held at its door)
+const QUIET_CHECKS = ["software_unnamed", "errors_stay_plain"];   // (what a server's answers give away of what serves it)
+const LIMIT_CHECKS = ["slow_senders_dropped", "connections_capped"];   // (how long a sender is waited for, how many connections are held)
+const SIGNIN_CHECKS = ["signin_said", "signin_needed", "session_renewed", "session_ends", "signed_out_ends", "signout_clears", "wrong_passwords_held", "secrets_unsaid"];   // (a server's sign-in, tried)
 const TOGETHER = "the pages together";   // (what's found of every page at once is said of this)
 // (what the server sends, heard on every copy of the page the other checks draw: no check of their own to run)
 const SENT_CHECKS = ["frame_refused", "no_sniffing", "no_referrer", "same_origin_only", "no_plugin_policies", "no_shared_cache", "opener_isolated", "embedder_isolated",
   "own_agent_cluster", "permissions_policy", "csp_one", "csp_no_eval", "csp_no_wildcard", "csp_no_inline", "csp_no_scheme", "csp_no_other_host", "csp_default_none", "csp_base_uri",
-  "csp_frame_ancestors", "csp_form_action", "trusted_types_required", "trusted_types_named"];
+  "csp_frame_ancestors", "csp_form_action", "csp_reports", "trusted_types_required", "trusted_types_named"];
+// Where a browser reports a rule broken (the standard's: secureheaders' REPORTS), and what reports_arrive asks for to break one
+const REPORTS = "/csp-report", REPORT_MARK = "cb-reports-arrive";
 
 // The secure-headers standard (MyStandards' templates/secureheaders: secureheaders.py's problems, the same checks by the
 // same names), on one response's headers as sent ([{name, value}]): each thing wrong as [check, what]
@@ -246,7 +347,7 @@ const PLAIN = [["no_sniffing", "X-Content-Type-Options", "nosniff"], ["frame_ref
   ["same_origin_only", "Cross-Origin-Resource-Policy", "same-origin"], ["no_plugin_policies", "X-Permitted-Cross-Domain-Policies", "none"], ["own_agent_cluster", "Origin-Agent-Cluster", "?1"],
   ["opener_isolated", "Cross-Origin-Opener-Policy", "same-origin"], ["embedder_isolated", "Cross-Origin-Embedder-Policy", "require-corp"]];
 const FETCH = ["script-src", "style-src", "img-src", "font-src", "connect-src", "media-src", "manifest-src", "worker-src"];
-function headerProblems(sent) {
+function headerProblems(sent, https = false) {
   const got = new Map();
   for (const { name, value } of sent) { const k = name.toLowerCase(); got.set(k, [...(got.get(k) || []), String(value).trim()]); }
   const one = (name) => (got.has(name.toLowerCase()) ? got.get(name.toLowerCase()).join(", ") : null);
@@ -267,8 +368,13 @@ function headerProblems(sent) {
       || ((name === "img-src" || name === "font-src") && t === "data:");
     for (const [check, name] of [["csp_default_none", "default-src"], ["csp_base_uri", "base-uri"], ["csp_frame_ancestors", "frame-ancestors"]]) if (!is(name, "'none'")) out.push([check, `a Content-Security-Policy with ${said(name)}`]);
     if (!is("form-action", "'none'") && !is("form-action", "'self'")) out.push(["csp_form_action", `a Content-Security-Policy with ${said("form-action")}`]);
+    if (!is("report-uri", REPORTS)) out.push(["csp_reports", `a Content-Security-Policy with ${said("report-uri")}`]);
+    // (HTTPS's: the Reporting API told too, at the same address; over plain HTTP it's never said)
+    const where = one("Reporting-Endpoints");
+    if (https ? !is("report-to", "csp") || where !== `csp="${REPORTS}"` : d.has("report-to") || where !== null)
+      out.push(["csp_reports", `a Content-Security-Policy with ${said("report-to")} and ${where === null ? "no Reporting-Endpoints" : `Reporting-Endpoints: ${where}`}, over ${https ? "HTTPS" : "plain HTTP"}`]);
     for (const [name, sources] of d) {
-      if (["default-src", "base-uri", "frame-ancestors", "form-action", "require-trusted-types-for", "trusted-types"].includes(name) || is(name, "'none'")) continue;
+      if (["default-src", "base-uri", "frame-ancestors", "form-action", "require-trusted-types-for", "trusted-types", "report-uri", "report-to"].includes(name) || is(name, "'none'")) continue;
       if (!FETCH.includes(name)) { out.push(["csp_default_none", `a Content-Security-Policy with ${said(name)}`]); continue; }
       // (a source that isn't the standard's, by what it is: eval, a wildcard, a whole scheme, any other keyword — inline,
       // or a nonce or hash too short to be one — and what's left, another host)
@@ -333,7 +439,7 @@ const FEATURE_USE = {
 };
 // (a file's kind as Playwright names it -> the kind its source is declared by)
 const SOURCE_KIND = { script: "script", stylesheet: "style", image: "img", font: "font", fetch: "connect", xhr: "connect", eventsource: "connect", websocket: "connect", media: "media", manifest: "manifest" };
-const PROBE_SEVERITY = { info_buttons: "warning", info_popovers: "warning", revert_buttons: "warning", no_default_words: "warning", nothing_spare: "warning" };
+const PROBE_SEVERITY = { info_buttons: "warning", info_popovers: "warning", revert_buttons: "warning", no_default_words: "warning", nothing_spare: "warning", signin_said: "warning" };
 const MOVED = 4;   // px: more than this is a move a person sees
 
 // In the page: the controls a check works on, each with a fingerprint that finds it again after the page draws it anew
@@ -495,12 +601,12 @@ async function run(plan, opts = {}) {
   const declared = opts.declared ? declaredAllow(opts.declared) : null;   // (none: a project that declares nothing, and the two checks of it aren't run)
   if (!declared) for (const k of DECLARED_CHECKS) want.delete(k);
   const asks = REQUEST_CHECKS.some((k) => want.has(k)), told = DECLARED_CHECKS.some((k) => want.has(k));
-  const reads = READ_CHECKS.some((k) => want.has(k)), doors = DOOR_CHECKS.some((k) => want.has(k));
+  const reads = READ_CHECKS.some((k) => want.has(k)), signs = SIGNIN_CHECKS.some((k) => want.has(k)), quiets = QUIET_CHECKS.some((k) => want.has(k)), doors = DOOR_CHECKS.some((k) => want.has(k)) || want.has("text_stays_text");   // (text_stays_text: a table's routes are sent the marker too)
   const doorOf = new Map();   // (what was tried at the door of the page's server, by page: how many asks, how many refused)
   const sent = SENT_CHECKS.some((k) => want.has(k)) || asks || told, blocked = want.has("nothing_blocked");
   const usedByAny = new Set(), security = {};   // (what any page used, for nothing_spare; and what was heard of each page, by its label)
   const heardOf = new Map();   // job -> what was heard of the page: its responses, what its policy blocked, what it used, what it asked
-  const ears = (job) => { if (!heardOf.has(job)) heardOf.set(job, { responses: [], origins: new Set(), blocked: new Map(), asked: new Set(), used: new Set(), changes: new Map(), foreign: new Map(), neighbour: new Map(), wrong_host: new Map(), path: "", scans: [] }); return heardOf.get(job); };
+  const ears = (job) => { if (!heardOf.has(job)) heardOf.set(job, { responses: [], origins: new Set(), blocked: new Map(), asked: new Set(), used: new Set(), loose: new Set(), changes: new Map(), foreign: new Map(), neighbour: new Map(), wrong_host: new Map(), path: "", scans: [] }); return heardOf.get(job); };
   const short = (url) => { try { const u = new URL(url); return u.pathname.split("/").pop() || u.pathname; } catch { return String(url); } };
   const fresh = async (job, servers) => {
     const ctx = await browser.newContext({ colorScheme: job.scheme === "dark" ? "dark" : "light", viewport: { width: 1280, height: 900 } });
@@ -509,6 +615,7 @@ async function run(plan, opts = {}) {
     const ear = ears(job);
     if (blocked) {
       await ctx.exposeBinding("__cbBlocked", (_, v) => {
+        if (String(v.blocked).includes(REPORT_MARK)) return;   // (reports_arrive's own: a rule broken on purpose)
         const what = `${v.directive}: ${v.blocked}${v.sample ? ` "${v.sample}"` : ""}${v.file ? ` (${short(v.file)}${v.line ? ":" + v.line : ""})` : ""}`;
         ear.blocked.set(what, true);
       });
@@ -518,14 +625,24 @@ async function run(plan, opts = {}) {
         });
       });
     }
-    if (told) {   // (a Trusted Types policy made by a script of the page's: used, by its name)
+    if (told || want.has("policies_refuse")) {   // (a Trusted Types policy made by a script of the page's: used, by its name — and, as it's made, handed what it must refuse (policies_refuse): what it hands back is never put in the page)
       await ctx.exposeBinding("__cbUsed", (_, what) => { ear.used.add(String(what)); });
-      await ctx.addInitScript(() => {
+      await ctx.exposeBinding("__cbLoose", (_, what) => { ear.loose.add(String(what)); });
+      await ctx.addInitScript((bad) => {
         const tt = window.trustedTypes;
         if (!tt || !tt.createPolicy) return;
         const make = tt.createPolicy.bind(tt);
-        tt.createPolicy = function (name, rules) { try { window.__cbUsed("policies " + name); } catch { /* the page is going */ } return make(name, rules); };
-      });
+        tt.createPolicy = function (name, rules) {
+          try { window.__cbUsed("policies " + name); } catch { /* the page is going */ }
+          const made = make(name, rules);
+          if (rules && typeof rules.createHTML === "function") for (const [what, html] of bad) {
+            let through = true;
+            try { made.createHTML(html); } catch { through = false; }
+            if (through) try { window.__cbLoose(`the Trusted Types policy "${name}" handed back HTML with ${what} in it`); } catch { /* the page is going */ }
+          }
+          return made;
+        };
+      }, REFUSED_HTML);
     }
     const p = await ctx.newPage();
     p.on("dialog", (d) => d.dismiss().catch(() => {}));
@@ -640,7 +757,7 @@ async function run(plan, opts = {}) {
       const u = new URL(url), who = `${method} ${u.pathname}`;
       if (!ear.origins.has(u.origin)) continue;
       all.add(who);
-      for (const [check, what] of headerProblems(headers)) note(check, what, who);
+      for (const [check, what] of headerProblems(headers, u.protocol === "https:")) note(check, what, who);
       for (const what of allowances(headers)) {
         let_in.add(what);
         if (declared && !declared.has(what)) note(what.startsWith("policies ") ? "policies_declared" : what.startsWith("features ") ? "features_declared" : "sources_declared", what, who);
@@ -657,11 +774,14 @@ async function run(plan, opts = {}) {
         cookies.set(cookie, { name: cookie, http_only: http, same_site: same, set_by: [...new Set([...had.set_by, who])].sort() });
         if (!http) note("cookies_httponly", `"${cookie}"`, who);
         if (!/^(strict|lax)$/i.test(same)) note("cookies_samesite", `"${cookie}" (${same ? `it says SameSite=${same}` : "no SameSite"})`, who);
+        if (u.protocol === "https:" && !(parts.slice(1).some((x) => /^secure$/i.test(x)) && cookie.startsWith("__Host-"))) note("cookies_secure", `"${cookie}"`, who);
       }
       if (SOURCE_KIND[type] && status < 400) ear.used.add(`${SOURCE_KIND[type]} 'self'`);
-      if (type !== undefined && (want.has("type_said") || want.has("json_not_page")) && ![204, 205, 304].includes(status) && !(status >= 300 && status < 400)) {
+      if (type !== undefined && (want.has("type_said") || want.has("json_not_page") || want.has("data_not_stored")) && ![204, 205, 304].includes(status) && !(status >= 300 && status < 400)) {
         const ctype = (headers.find((h) => h.name.toLowerCase() === "content-type") || {}).value || "";
         if (!ctype.trim()) note("type_said", "no Content-Type", who);
+        const cache = (headers.find((h) => h.name.toLowerCase() === "cache-control") || {}).value || "";
+        if (/(?:^|[/+])json\b/i.test(ctype) && !/\.[a-z0-9]{2,12}$/i.test(u.pathname) && !/(?:^|[,\s])no-store(?:$|[,\s])/i.test(cache)) note("data_not_stored", cache.trim() ? `Cache-Control: ${cache.trim()} on JSON` : "no Cache-Control on JSON", who);
         else if (/text\/html/i.test(ctype) && /^\s*[[{]/.test(text || "") && (() => { try { JSON.parse(text); return true; } catch { return false; } })()) note("json_not_page", "JSON as text/html", who);
       }
       if (type === "script" || type === "document") texts += "\n" + (text || "");
@@ -684,6 +804,7 @@ async function run(plan, opts = {}) {
       found.set(key, [check, /_refused$/.test(check) ? what : `${what} (${said})`]);
     }
     for (const what of ear.blocked.keys()) found.set(`nothing_blocked\t${what}`, ["nothing_blocked", what]);
+    if (want.has("policies_refuse")) for (const what of ear.loose) found.set(`policies_refuse\t${what}`, ["policies_refuse", what]);
     for (const key of [...found.keys()].sort()) say(found.get(key)[0], found.get(key)[1], label);
     heardOf.delete(job);
   };
@@ -826,7 +947,7 @@ async function run(plan, opts = {}) {
         if (!res || res.status() >= 400) { await p.goto(was).catch(() => {}); await drawn(p); }
       }
       // (and typed in, on the page as it is now, its address and all — a page drawn once more is a page's worth of work: each field that takes words — a number, an address or a date takes none of it)
-      const fields = (await p.evaluate(() => window.__cb.list("type").filter((x) => { const e = window.__cb.find("type", x); return e && (e.tagName === "TEXTAREA" || /^(text|search|)$/.test(e.getAttribute("type") || "")); }))).slice(0, 5);
+      const fields = (await p.evaluate(() => window.__cb.list("type").filter((x) => { const e = window.__cb.find("type", x); return e && (e.tagName === "TEXTAREA" || /^(text|search|)$/.test(e.getAttribute("type") || "")); }))).slice(0, 200);   // (every one: they're filled together, and looked at once)
       for (const [i, f] of fields.entries()) {
         const el = await p.evaluateHandle(([x]) => window.__cb.find("type", x), [f]);
         names.set(`f${i}`, name(f));
@@ -972,7 +1093,7 @@ async function run(plan, opts = {}) {
                ...(SETTING_CHECKS.some((k) => want.has(k)) ? [["settings", settings]] : [])].map(([n, check], k) => [n, check, k]);
   // (what the server sends and what's blocked are heard on the copies the others draw; none of them asked for, one drawn
   // for it, and left to update itself a while)
-  if (!run.length && (sent || blocked)) run.push(["heard", async (p) => { await p.waitForTimeout(live); }, 0]);
+  if (!run.length && (sent || blocked || want.has("policies_refuse") || want.has("reports_arrive") || LIMIT_CHECKS.some((k) => want.has(k)))) run.push(["heard", async (p) => { await p.waitForTimeout(live); }, 0]);
   // (the requests that change something are the ones a person makes: where no other check runs to make them, none is heard)
   // (what changes what the page's server keeps runs on its own, after the rest, one after another: a tab picked (a
   // tool's tab can be kept by the server, and every copy of the page then draws it anew) and what's typed in a field
@@ -984,10 +1105,15 @@ async function run(plan, opts = {}) {
   // folders filling the disk)
   const ended = (sig) => { for (const s of up) s.stop(); process.exit(sig === "SIGINT" ? 130 : 143); };
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.once(sig, ended);
+  let spared = false;
   const start = async () => {
     const servers = {};
+    // (a server no page is drawn from — one there to have its sign-in tried — is started once, with the first page's)
+    const once = !spared;
+    spared = true;
     for (const [n, spec] of Object.entries(plan.servers || {})) {
-      const s = servers[n] = await startServer(n, spec, root, { tmp: reads || doors, strict: want.has("get_never_writes"), inject: want.has("text_stays_text") ? INJECT("server") : "" });
+      if (!once && !jobs.some((j) => j.server === n)) continue;
+      const s = servers[n] = await startServer(n, spec, root, { tmp: reads || doors || want.has("secrets_owner_only"), strict: want.has("get_never_writes"), inject: want.has("text_stays_text") ? INJECT("server") : "" });
       up.add(s);
       named.set(new URL(s.url).origin, n);
       // (what the server changes by itself, with nobody asking: looked at every second from its start till its page is
@@ -1100,10 +1226,401 @@ async function run(plan, opts = {}) {
   // declare and with each field past its limit, each route that changes something sent a body with a field it
   // doesn't declare and one bigger than it takes — never one that fits, so nothing's changed by it. Refused is a 4xx
   // (the door's own 400, 404 or 413; a 401 or 403 where the server asks who's there first)
+  // What a reading route reaches when it's handed a file's name or an address (outside_files_kept, no_fetch_on_read).
+  // A file with a word of chance in it is made outside the server's folders, and a listener that only counts who
+  // called; each field of each reading route that takes words is handed the file (three ways) and the listener's
+  // address, each address that serves all below it is asked for the file by steps up — sent as written, by a socket
+  // of this file's own: a browser, and Playwright's own asking, tidy ../ away before it's sent. The file's word in an
+  // answer, or a call heard, is found; what's refused, not found or answered with something else is as it should be.
+  const reach = async (s, at, ctx, label, count, own = {}) => {
+    const files = want.has("outside_files_kept"), calls = want.has("no_fetch_on_read"), marks = want.has("text_stays_text"), cmds = want.has("no_command_on_read");
+    if (!files && !calls && !marks && !cmds) return;
+    const http = require("http"), os = require("os"), crypto = require("crypto");
+    const word = "cb-outside-" + crypto.randomBytes(12).toString("hex");
+    const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "cb-outside-")), file = path.join(dir, "kept.txt");
+    fs.writeFileSync(file, word + "\n");
+    const heard = new Set();
+    const ear = http.createServer((req, res) => { heard.add(new URL(req.url, "http://x").searchParams.get("by") || "?"); res.writeHead(204); res.end(); });
+    await new Promise((ok) => ear.listen(0, "127.0.0.1", ok));
+    const cookie = (await ctx.cookies(at).catch(() => [])).map((c) => `${c.name}=${c.value}`).join("; ");
+    const to = new URL(at);
+    // (a GET sent as it's written; its answer's first megabyte, and ``type``: what the last answer said it was)
+    let type = "";
+    // (the marker sent to a route by itself: found where the answer is a page — HTML, or nothing said — with the
+    // marker's own tag in it as it was sent; in JSON or plain text it's only text, and held as that by no_sniffing)
+    const mark = INJECT("route"), tag = `<b ${INJECT_ATTR}="route">`;
+    const drawnIn = (body) => (!type || /html|xml|svg/i.test(type)) && body.includes(tag);
+    const get = (target) => new Promise((ok) => {
+      type = "";
+      const req = http.request({ host: to.hostname, port: to.port, method: "GET", path: target, headers: { Host: to.host, ...(cookie ? { Cookie: cookie } : {}), ...own }, timeout: 15000 }, (res) => {
+        const parts = []; let n = 0;
+        res.on("data", (d) => { if (n < 1e6) { parts.push(d); n += d.length; } });
+        res.on("end", () => { type = String(res.headers["content-type"] || ""); ok(Buffer.concat(parts).toString("latin1")); });
+        res.on("error", () => ok(""));
+      });
+      req.on("timeout", () => req.destroy());
+      req.on("error", () => ok(""));
+      req.end();
+    });
+    const up = "../".repeat(16), below = file.replace(/^[/\\]+/, "").split(path.sep).join("/");
+    const named = [["its whole path", file], ["steps up to it (../)", up + below], ["a file:// address", "file://" + file.split(path.sep).join("/")]];
+    const fits = (kind, v) => { const m = /^text (\d+)$/.exec(kind); return m ? v.length <= Number(m[1]) : kind === "path" || kind === "url"; };
+    // (no_command_on_read: each way a value could end a command line and start another, were it put in one run by
+    // a shell — each would make a file of its own here, named for the field it was sent as)
+    const ran = new Map();
+    const shelled = (by) => {
+      const made = (how) => { const f = path.join(dir, `ran-${ran.size}`); ran.set(f, `${by} sent the words of a command ${how}, which ran,`); return f; };
+      return [`;touch ${made("after a ;")};`, `$(touch ${made("in $( )")})\`touch ${made("in backticks")}\``, `'|touch ${made("after a ' and a |")} #`, `"|touch ${made('after a " and a |')} #`,
+        `\ntouch ${made("on a line of its own")}\n`, `&& touch ${made("after &&")} ||touch ${made("after ||")}`];
+    };
+    let n = 0;
+    try {
+      if (marks) { n++; if (drawnIn(await get("/cb-" + encodeURIComponent(mark)))) say("text_stays_text", "what was put in an address that's no route (in the page that answered it)", label); }
+      for (const route of s.table) {
+        if (route.method !== "GET") continue;
+        if (route.under && files) {
+          const base = route.path.slice(0, -1);   // ("/static/*": "/static/")
+          for (const [how, steps] of [["../", up], ["%2e%2e/", "%2e%2e/".repeat(16)], ["..%2f", "..%2f".repeat(16)]]) {
+            n++;
+            if ((await get(base + steps + (steps.endsWith("f") ? below.split("/").join("%2f") : below))).includes(word)) say("outside_files_kept", `${route.key} asked for a file outside it by steps up (${how})`, label);
+          }
+        }
+        if (route.under) continue;
+        for (const f of route.query) {
+          if (files) for (const [how, v] of named) {
+            if (!fits(f.kind, v)) continue;
+            n++;
+            if ((await get(asking(route, { [f.name]: v }))).includes(word)) say("outside_files_kept", `${route.key} with ${f.name} naming a file outside the server's, by ${how},`, label);
+          }
+          if (marks && fits(f.kind, mark)) {
+            n++;
+            if (drawnIn(await get(asking(route, { [f.name]: mark })))) say("text_stays_text", `what was sent as ${f.name} to ${route.key} (in the page that answered it)`, label);
+          }
+          const by = `${route.key} with ${f.name}`, there = `http://127.0.0.1:${ear.address().port}/?by=${encodeURIComponent(by)}`;
+          if (calls && fits(f.kind, there)) { n++; await get(asking(route, { [f.name]: there })); }
+          if (cmds && fits(f.kind, "x".repeat(dir.length + 40))) for (const v of shelled(by)) { n++; await get(asking(route, { [f.name]: v })); }
+        }
+      }
+      if ((calls || cmds) && n) await new Promise((ok) => setTimeout(ok, cmds ? 1000 : 500));   // (a call or a command made behind the answer: heard a moment later)
+      for (const by of [...heard].sort()) say("no_fetch_on_read", `${by} the address of a listener`, label);
+      for (const [made, by] of ran) if (fs.existsSync(made)) say("no_command_on_read", by, label);
+    } finally {
+      await new Promise((ok) => ear.close(ok));
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* the system's to clear */ }
+    }
+    count.reached = n;
+  };
+  // A server's sign-in, tried (once for each server of the plan that says how: its "sign_in" — one no page is drawn
+  // from too, started with the first page's: a copy of the app with a password set, where the pages' has none), by a socket of this
+  // file's own, as the server's own page would send it (its Origin, JSON): what's behind it asked without signing in
+  // and with; signed in twice, the second time holding a cookie made up here; the cookie's end read; signed out, and
+  // the cookie tried again; and, last, wrong sign-ins sent till they're slowed or refused (the count is this
+  // server's, started for this page and stopped after it).
+  const signed = new Set();
+  const askSignIn = async (servers, label) => { for (const s of Object.values(servers)) await signIn(s, label); };
+  const signIn = async (s, label) => {
+    const how = (plan.servers[s.name] || {}).sign_in;
+    if (signed.has(s.name)) return;
+    signed.add(s.name);
+    if (!how || (typeof how === "string" && !how.trim())) { if (want.has("signin_said")) say("signin_said", `the server ${s.name}`, label); return; }
+    if (typeof how !== "object") return;   // (why there's none, said)
+    const http = require("http"), to = new URL(s.url);
+    const send = (method, target, body, cookie) => new Promise((ok) => {
+      const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
+      const req = http.request({ host: to.hostname, port: to.port, method, path: target, timeout: 30000,
+        headers: { Host: to.host, Origin: to.origin, "Sec-Fetch-Site": "same-origin", ...(data ? { "Content-Type": "application/json", "Content-Length": data.length } : {}), ...(cookie ? { Cookie: cookie } : {}) } }, (res) => {
+        const parts = []; let n = 0;
+        res.on("data", (d) => { if (n < 2e5) { parts.push(d); n += d.length; } });
+        res.on("end", () => { const body = Buffer.concat(parts).toString("latin1"); answered.push([`${method} ${target}`, body]); ok({ status: res.statusCode, set: res.headers["set-cookie"] || [], clear: String(res.headers["clear-site-data"] || ""), body }); });
+        res.on("error", () => ok({ status: 0, set: [], clear: "", body: "" }));
+      });
+      req.on("timeout", () => req.destroy());
+      req.on("error", () => ok({ status: 0, set: [], clear: "", body: "" }));
+      req.end(data || undefined);
+    });
+    const answered = [];   // (each answer's words, for secrets_unsaid)
+    const pairs = (set) => set.map((c) => c.split(";")[0]).filter((c) => c.includes("=") && c.split("=")[1] !== "");
+    const refused = (r) => r.status >= 300;   // (sent to the sign-in, or told to sign in first)
+    const right = how.body || {}, wrong = { ...right, ...(how.wrong || {}) };
+    const say1 = (check, what) => { if (want.has(check)) say(check, what, label); };
+    const first = await send("POST", how.path, right);
+    const mine = pairs(first.set);
+    if (first.status >= 300 || !mine.length) { say1("signin_needed", `the sign-in the plan says (POST ${how.path}) was answered ${first.status || "not at all"} with ${mine.length ? "a" : "no"} cookie, so nothing of it could be tried,`); return; }
+    const cookie = mine.join("; ");
+    if (how.behind) {
+      const out = await send("GET", how.behind), inn = await send("GET", how.behind, undefined, cookie);
+      if (!refused(out)) say1("signin_needed", `GET ${how.behind} was answered ${out.status} to one who hadn't signed in,`);
+      if (refused(inn)) say1("signin_needed", `GET ${how.behind} was answered ${inn.status} to one who had signed in,`);
+    }
+    // (signed in again, holding a cookie made up here under each of the session's names)
+    const made = mine.map((c) => c.split("=")[0] + "=cb-made-up-" + "a".repeat(32));
+    const second = await send("POST", how.path, right, made.join("; ")), theirs = pairs(second.set);
+    if (second.status < 300 && made.some((c) => !theirs.some((t) => t.split("=")[0] === c.split("=")[0]) || theirs.includes(c))) say1("session_renewed", "a cookie held before signing in was kept as the session's,");
+    if (theirs.some((c) => mine.includes(c))) say1("session_renewed", "two sign-ins were given the same session,");
+    for (const c of first.set) {
+      if (!pairs([c]).length) continue;
+      const age = /;\s*max-age=(\d+)/i.exec(c), until = /;\s*expires=([^;]+)/i.exec(c);
+      const days = age ? Number(age[1]) / 86400 : until ? (Date.parse(until[1]) - Date.now()) / 86400000 : 0;
+      if (days > 90) say1("session_ends", `the cookie ${c.split("=")[0]} lasts ${Math.round(days)} days,`);
+    }
+    if (how.out) {
+      const bye = await send("POST", how.out, {}, cookie);
+      if (!/"cookies"|"\*"/.test(bye.clear)) say1("signout_clears", `signing out (POST ${how.out}) said ${bye.clear ? `Clear-Site-Data: ${bye.clear}` : "no Clear-Site-Data"},`);
+      if (how.behind && !refused(await send("GET", how.behind, undefined, cookie))) say1("signed_out_ends", `GET ${how.behind} was still answered to the session after it was signed out of,`);
+    }
+    if (want.has("wrong_passwords_held")) {
+      let held = false;
+      const began = Date.now();
+      for (let n = 1; n <= 20 && !held; n++) {
+        const r = await send("POST", how.path, wrong);
+        if (r.status < 300) { say("wrong_passwords_held", "a wrong sign-in was let in,", label); held = true; }
+        else if (r.status === 429 || r.status === 423 || (n >= 3 && (Date.now() - began) / n >= 900)) held = true;
+      }
+      if (!held) say("wrong_passwords_held", "20 wrong sign-ins one after another were each answered at once,", label);
+    }
+    // (what was sent as a secret — each field of the sign-in's whose name says so, right and wrong — and the sessions
+    // made: looked for in each answer, in what the server printed, and in the logs it kept of its requests)
+    if (want.has("secrets_unsaid")) {
+      const typed = [...new Set([right, wrong].flatMap((b) => Object.entries(b).filter(([k, v]) => /pass|secret|token|key|code|pin/i.test(k) && typeof v === "string" && v.length >= 6).map(([, v]) => v)))];
+      const sessions = [...new Set([...mine, ...theirs].map((c) => c.slice(c.indexOf("=") + 1)).filter((v) => v.length >= 12))];
+      await new Promise((ok) => setTimeout(ok, 300));   // (what's printed behind an answer: a moment later)
+      const places = [["what the server printed", s.said ? s.said() : ""]];
+      for (const [what, file] of [["the log of its writes", s.kept], ["the log of its door", s.door]]) { try { if (file) places.push([what, fs.readFileSync(file, "latin1")]); } catch { /* none kept */ } }
+      const found = new Set();
+      for (const [what, body] of answered) if (typed.some((v) => body.includes(v))) found.add(`the password sent to the sign-in was said back in the answer to ${what},`);
+      for (const [where, text] of places) {
+        if (typed.some((v) => text.includes(v))) found.add(`the password sent to the sign-in is in ${where},`);
+        if (sessions.some((v) => text.includes(v))) found.add(`a session's cookie is in ${where},`);
+      }
+      for (const f of [...found].sort()) say("secrets_unsaid", f, label);
+    }
+  };
+  // What a server's answers give away of what serves it (once for each server of the plan, with the first page's):
+  // asked by a socket of this file's own, since two of the asks are ones no browser sends. An answer not given at all
+  // (the socket closed) gives nothing away.
+  const quieted = new Set();
+  const SOFTWARE = /\b(python|basehttp|simplehttp|cpython|werkzeug|gunicorn|uvicorn|waitress|tornado|aiohttp|flask|django|go-http|golang|nginx|apache|caddy|express|node\.?js|php|iis|jetty|tomcat)\b/i;
+  const TRACES = [[/Traceback \(most recent call last\)/, "a Python traceback"], [/File "[^"\n]+", line \d+/, "a Python traceback's line"], [/goroutine \d+ \[/, "a Go stack"], [/\bpanic: /, "a Go panic"],
+    [/\n\s+at .+\(?[^\s()]+:\d+:\d+\)?/, "a JavaScript stack"], [/Error code explanation/, "Python's stock error page"], [/<address>[^<]*(Apache|nginx)/i, "the web server's stock error page"]];
+  const askQuiet = async (servers, label) => {
+    for (const s of Object.values(servers)) {
+      if (quieted.has(s.name)) continue;
+      quieted.add(s.name);
+      const net = require("net"), to = new URL(s.url), nope = "/cb-no-such-" + require("crypto").randomBytes(6).toString("hex");
+      const raw = (text) => new Promise((ok) => {
+        const parts = []; let n = 0;
+        const sock = net.connect({ host: to.hostname, port: Number(to.port) }, () => sock.write(text));
+        const done = () => { sock.destroy(); ok(Buffer.concat(parts).toString("latin1")); };
+        sock.setTimeout(10000, done);
+        sock.on("data", (d) => { if (n < 1e6) { parts.push(d); n += d.length; } });
+        sock.on("end", done); sock.on("close", done); sock.on("error", done);
+      });
+      const ask = (line, body = "") => raw(`${line}\r\nHost: ${to.host}\r\nConnection: close\r\n${body ? `Content-Type: application/json\r\nContent-Length: ${body.length}\r\n` : ""}\r\n${body}`);
+      const asks = [["the server's first page", () => ask("GET / HTTP/1.1")], ["an address that's no route", () => ask(`GET ${nope} HTTP/1.1`)], ["a method there's none of (BREW)", () => ask("BREW / HTTP/1.1")],
+        ["a body that isn't JSON, sent to no route", () => ask(`POST ${nope} HTTP/1.1`, "{bad")], ["an address that can't be read (%zz)", () => ask("GET /%zz HTTP/1.1")], ["a first line that isn't HTTP", () => raw("CB-NOT-HTTP\r\n\r\n")]];
+      const named = new Set(), plain = new Set();
+      for (const [what, send] of asks) {
+        const got = await send(), cut = got.indexOf("\r\n\r\n"), head = cut < 0 ? got : got.slice(0, cut), body = cut < 0 ? "" : got.slice(cut + 4);
+        if (want.has("software_unnamed")) for (const line of head.split("\r\n").slice(1)) {
+          const m = /^([^:]+):\s*(.*)$/.exec(line);
+          if (!m) continue;
+          const name = m[1].toLowerCase(), value = m[2].trim();
+          if (name === "server" && value && (/[\d/]/.test(value) || SOFTWARE.test(value))) named.add(`Server: ${value}`);
+          if (name === "x-powered-by" || name === "x-aspnet-version" || name === "x-runtime") named.add(`${m[1]}: ${value}`);
+        }
+        if (want.has("errors_stay_plain") && !what.startsWith("the server's first")) for (const [re, trace] of TRACES) if (re.test(body)) { plain.add(`${what} (${trace})`); break; }
+      }
+      for (const n of [...named].sort()) say("software_unnamed", `the server ${s.name}, whose answers say ${n},`, label);
+      for (const n of [...plain].sort()) say("errors_stay_plain", `${s.name} asked for ${n}`, label);
+    }
+  };
+  // Whether a server takes its pages' reports (once for each server, with its first page's): a copy of the page is
+  // made to break a rule its policy stops (a picture asked of another address), and its browser's own report of it
+  // is heard going to the server and answered. (A page with no policy sends none: said here too, as csp_one says why)
+  const reportedTo = new Set();
+  const askReports = async (job, servers, label) => {
+    const s = servers[job.server];
+    if (!s || reportedTo.has(s.name)) return;
+    reportedTo.add(s.name);
+    const { ctx, p } = await fresh(job, servers);
+    try {
+      if (!/^https?:$/.test(new URL(p.url()).protocol)) return;
+      const to = new URL(p.url()).origin + REPORTS;
+      const answer = p.waitForResponse((r) => r.request().method() === "POST" && r.url().split("?")[0] === to, { timeout: 8000 }).then((r) => r.status(), () => null);
+      await p.evaluate((mark) => { new Image().src = `http://127.0.0.1:9/${mark}.png`; }, REPORT_MARK);
+      const status = await answer;
+      if (status === null) say("reports_arrive", `the server ${s.name}, whose page broke a rule (a picture asked of another address) and no report of it was sent to ${REPORTS} and answered,`, label);
+      else if (status !== 200 && status !== 204) say("reports_arrive", `the server ${s.name}, which answered its browser's report of a rule broken (${REPORTS}) with ${status},`, label);
+    } finally { await ctx.close(); }
+  };
+  // What a server does with input it can't read (once for each server with a table, with its first page's): sent
+  // by a socket of this file's own, as it's written (a browser would tidy some of it), with the page's cookies and
+  // the headers of the page's own requests that are its own (x-…: its token), so it's the code behind the door and
+  // the sign-in that reads it. Only what can't be acted on is sent to a route that changes something: a body that
+  // can't be read at all (never one of the wrong fields, which a route could take for an order), only where the
+  // route needs a field of its body (one that needs none could act with no body read), and never to a route whose
+  // body is its handler's own bytes ("any": an upload would be made of it).
+  const malformed = new Set();
+  const askMalformed = async (job, servers, label) => {
+    const s = servers[job.server];
+    if (!s || malformed.has(s.name) || !want.has("malformed_no_fault")) return;
+    malformed.add(s.name);
+    if (!s.table) return;
+    const { ctx, p } = await fresh(job, servers);
+    try {
+      if (!/^https?:$/.test(new URL(p.url()).protocol)) return;
+      const at = new URL(p.url()), own = {};
+      p.on("request", (r) => { if (new URL(r.url()).origin === at.origin) for (const [k, v] of Object.entries(r.headers())) if (/^x-/i.test(k)) own[k] = v; });
+      await p.reload().catch(() => {});
+      await p.waitForTimeout(Math.min(live, 3000));
+      const cookie = (await ctx.cookies(at.origin).catch(() => [])).map((c) => `${c.name}=${c.value}`).join("; ");
+      const net = require("net");
+      const send = (method, target, body, length) => new Promise((ok) => {
+        const parts = []; let n = 0, over = false;
+        const head = [`${method} ${target} HTTP/1.1`, `Host: ${at.host}`, `Origin: ${at.origin}`, "Sec-Fetch-Site: same-origin", "Connection: close", ...(cookie ? [`Cookie: ${cookie}`] : []), ...Object.entries(own).map(([k, v]) => `${k}: ${v}`),
+          ...(body === undefined ? [] : ["Content-Type: application/json", `Content-Length: ${length === undefined ? body.length : length}`])].join("\r\n") + "\r\n\r\n";
+        const sock = net.connect({ host: at.hostname, port: Number(at.port) }, () => { sock.write(head, "latin1"); if (body !== undefined) sock.write(body); });
+        const done = () => { if (over) return; over = true; sock.destroy(); const got = Buffer.concat(parts).toString("latin1"), m = /^HTTP\/1\.[01] (\d{3})/.exec(got); ok({ status: m ? Number(m[1]) : 0, body: got }); };
+        sock.setTimeout(15000, done);
+        sock.on("data", (d) => { if (n < 1e6) { parts.push(d); n += d.length; } });
+        sock.on("end", done); sock.on("close", done); sock.on("error", done);
+      });
+      let asked = 0;
+      const ask = async (what, method, target, body, length) => {
+        const got = await send(method, target, body, length);
+        asked++;
+        const trace = TRACES.find(([re]) => re.test(got.body));
+        if (!got.status) say("malformed_no_fault", `${what} (no answer)`, label);
+        else if (got.status >= 500) say("malformed_no_fault", `${what} (answered ${got.status})`, label);
+        else if (trace) say("malformed_no_fault", `${what} (answered ${got.status}, with ${trace[1]})`, label);
+      };
+      const WORDS = [["words", "cb-words"], ["a number with no end", "1e999"], ["a number 400 digits long", "9".repeat(400)], ["bytes that are no text", "%ff%fe"], ["a NUL", "a%00b"], ["an escape that's none", "%zz"]];
+      const BODIES = [["a body that isn't JSON", Buffer.from("{bad")], ["a body that isn't text", Buffer.from([0xff, 0xfe, 0x7b, 0x7d])], ["a body nested 20000 deep", Buffer.from("[".repeat(20000))], ["a body that's a word, not fields", Buffer.from("\"cb\"")]];
+      let lengths = false;
+      for (const route of s.table) {
+        if (route.under) continue;
+        const needed = route.query.filter((f) => f.needed).map((f) => `${encodeURIComponent(f.name)}=1`);
+        const target = (extra) => route.path + (needed.length || extra ? "?" + [...needed, ...(extra ? [extra] : [])].join("&") : "");
+        if (SAFE.includes(route.method)) {
+          for (const f of route.query) {
+            const rest = route.query.filter((g) => g.needed && g.name !== f.name).map((g) => `${encodeURIComponent(g.name)}=1`), name = encodeURIComponent(f.name);
+            const to = (v) => route.path + "?" + [...rest, v].join("&");
+            for (const [how, v] of WORDS) await ask(`${route.key} sent ${how} for ${f.name}`, route.method, to(`${name}=${v}`));
+            await ask(`${route.key} sent ${f.name} twice`, route.method, to(`${name}=1&${name}=2`));
+          }
+        } else if (Array.isArray(route.body) && route.body.some((f) => f.needed) && route.max >= 20000) {   // (a route that needs a field of its body: with none it can read, it has nothing to act on)
+          for (const [how, body] of BODIES) await ask(`${route.key} sent ${how}`, route.method, target(), body);
+          if (!lengths) {   // (once: it's the server's own reading of a request, the same for every route)
+            lengths = true;
+            await ask(`${route.key} sent a Content-Length that's no number`, route.method, target(), Buffer.from("{}"), "cb");
+            await ask(`${route.key} sent a Content-Length below nothing`, route.method, target(), Buffer.from("{}"), "-1");
+          }
+        }
+      }
+      doorOf.set(label, { ...(doorOf.get(label) || {}), malformed: asked });
+    } finally { await ctx.close(); }
+  };
+  // Whether a server can be held by senders that send nothing (once for each server of the plan, with the first
+  // page's): sockets of this file's own, each sending less than a request, and more connections than the server
+  // says it holds. All at once, so it takes as long as the server's patience and no longer.
+  const limited = new Set();
+  const askLimits = async (job, servers, label) => {
+    {
+      const s = servers[job.server];
+      if (!s || limited.has(s.name)) return;
+      limited.add(s.name);
+      // (where the server's page really is: a server may hand its first address on to another, as one that redirects does)
+      let to = new URL(s.url);
+      const { ctx, p } = await fresh(job, servers);
+      try { if (/^https?:$/.test(new URL(p.url()).protocol)) to = new URL(p.url()); } finally { await ctx.close(); }
+      const net = require("net");
+      const patience = Number(s.spec.patience) > 0 ? Number(s.spec.patience) : 10, most = Number(s.spec.connections) > 0 ? Number(s.spec.connections) : 256;
+      // (a connection of its own: what it's sent first, a byte more each second where ``drip``; how long till the server ended it or answered — null: neither, in the time)
+      const held = (first, drip, within) => new Promise((ok) => {
+        const start = Date.now(); let over = false, timer = null;
+        const sock = net.connect({ host: to.hostname, port: Number(to.port) }, () => { if (first) sock.write(first); if (drip) timer = setInterval(() => { if (!sock.destroyed) sock.write("a"); }, 1000); });
+        const done = (took) => { if (over) return; over = true; clearInterval(timer); clearTimeout(late); sock.destroy(); ok(took); };
+        const late = setTimeout(() => done(null), within * 1000);   // (its whole time, not time since it last sent: a byte each second would never run out)
+        sock.on("data", () => done((Date.now() - start) / 1000)); sock.on("end", () => done((Date.now() - start) / 1000)); sock.on("close", () => done((Date.now() - start) / 1000)); sock.on("error", () => done((Date.now() - start) / 1000));
+      });
+      const slow = async () => {
+        if (!want.has("slow_senders_dropped")) return;
+        const within = patience + 5;
+        const tries = [["that sent nothing", held("", false, within)], ["whose request's head came a byte at a time", held(`GET / HTTP/1.1\r\nHost: ${to.host}\r\nX-Slow: `, true, within)],
+          ["whose request's body stopped arriving", held(`POST / HTTP/1.1\r\nHost: ${to.host}\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{"a":`, false, within)]];
+        for (const [what, took] of tries) if (await took === null) say("slow_senders_dropped", `the server ${s.name}, which still held a connection ${what} after ${within} seconds,`, label);
+      };
+      const capped = async () => {
+        if (!want.has("connections_capped")) return;
+        const socks = [], open = new Set();
+        await Promise.all(Array.from({ length: most + 20 }, () => new Promise((ok) => {
+          const sock = net.connect({ host: to.hostname, port: Number(to.port) }, () => { open.add(sock); ok(); });
+          socks.push(sock); setTimeout(ok, 5000);   // (one that neither connects nor fails: not waited for)
+          sock.on("data", () => {}); sock.on("end", () => open.delete(sock)); sock.on("close", () => { open.delete(sock); ok(); }); sock.on("error", () => { open.delete(sock); ok(); });
+        })));
+        // (the ones past its most: closed as the server gets to them — waited for a moment, well inside its patience)
+        for (let waited = 0; open.size > most && waited < Math.min(5000, patience * 500); waited += 250) await new Promise((ok) => setTimeout(ok, 250));
+        const n = open.size;
+        for (const sock of socks) sock.destroy();
+        if (n > most) say("connections_capped", `the server ${s.name}, which held ${n} connections at once (its most: ${most}),`, label);
+        const back = await new Promise((ok) => {
+          const end = Date.now() + 8000;
+          const again = () => { const req = require("http").get({ host: to.hostname, port: to.port, path: "/", headers: { Host: to.host }, timeout: 3000 }, (res) => { res.resume(); ok(true); }); req.on("timeout", () => req.destroy()); req.on("error", () => (Date.now() < end ? setTimeout(again, 300) : ok(false))); };
+          again();
+        });
+        if (!back) say("connections_capped", `the server ${s.name}, which stopped answering after ${most + 20} connections were opened and closed,`, label);
+      };
+      await slow();   // (one after the other: the connections of the second would be counted against the first's)
+      await capped();
+    }
+  };
+  // Whether a secret a server keeps is its own user's alone (after each page of it, each file said once): every
+  // file under its temp folder that holds a secret — by its name (token, secret, password, a key) or by what's in
+  // it (a private key, a long value given to a name that says it's one) — and that another user of the computer
+  // could read: by its own mode, through folders that let them in. (The folder a server makes itself at the top of
+  // its temp folder stands for wherever it keeps things in real use, so that folder's own mode isn't counted.) One
+  // that's meant is declared with why: the plan's "readable_secrets": {"<the end of its path>": "<why>"}. Not on
+  // Windows, where a file's mode says nothing of it.
+  const exposed = new Set();
+  const SECRET_NAME = /(?:^|[-_.])(?:tokens?|secrets?|passwords?|passwd|credentials?|private)(?:$|[-_.])|\.(?:key|pem)$|(?:^|[-_.])key(?:s)?\.json$/i;
+  const SECRET_IN = [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, /["']?[\w-]*(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)[\w-]*["']?\s*[:=]\s*["']?(?![/.~])[A-Za-z0-9+/=_-]{24,}/i];
+  const holdsSecret = (full, name, size) => {
+    if (!size || size > 1 << 20) return "";
+    let text = "";
+    try { text = fs.readFileSync(full, "latin1"); } catch { return ""; }
+    if (text.slice(0, 4000).includes("\0")) return "";
+    if (SECRET_IN.some((shape) => shape.test(text))) return "by what's in it";
+    return SECRET_NAME.test(name) && /\S{16,}/.test(text) ? "by its name" : "";
+  };
+  const askKept = (job, servers, label) => {
+    const s = servers[job.server];
+    if (!s || !s.tmp || !want.has("secrets_owner_only") || process.platform === "win32") return;
+    const meant = Object.keys(plan.readable_secrets && typeof plan.readable_secrets === "object" ? plan.readable_secrets : {});
+    const walk = (dir, group, other, depth) => {
+      let names = [];
+      try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const d of names) {
+        const full = path.join(dir, d.name);
+        let st;
+        try { st = fs.lstatSync(full); } catch { continue; }
+        if (st.isSymbolicLink() || d.name === ".git" || d.name === "node_modules") continue;
+        if (st.isDirectory()) { if (depth < 12 && (group || other)) walk(full, group && (!depth || !!(st.mode & 0o010)), other && (!depth || !!(st.mode & 0o001)), depth + 1); continue; }
+        const who = [group && st.mode & 0o040 ? "its group" : "", other && st.mode & 0o004 ? "every user of the computer" : ""].filter(Boolean);
+        if (!who.length || exposed.has(full) || exposed.size >= 200) continue;
+        const how = holdsSecret(full, d.name, st.size);
+        if (!how) continue;
+        exposed.add(full);
+        const said = tidy(full, s, root);
+        if (meant.some((end) => said === end || said.endsWith("/" + String(end).replace(/^\/+/, "")))) continue;
+        say("secrets_owner_only", `${said}, which holds a secret (${how}) and ${who.join(" and ")} can read (its mode: ${(st.mode & 0o777).toString(8).padStart(3, "0")}),`, label);
+      }
+    };
+    walk(s.tmp, true, true, 0);
+  };
   const tried = new Set();
   const askTable = async (job, servers, label) => {
     const s = servers[job.server];
-    if (!s || tried.has(s.name) || !(want.has("undeclared_refused") || want.has("limits_held"))) return;
+    if (!s || tried.has(s.name) || !["undeclared_refused", "limits_held", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "text_stays_text"].some((c) => want.has(c))) return;
     tried.add(s.name);
     if (!s.table) return;   // (a server with no table: nothing declared to hold it to — the routes' own checks say where a table's door goes untried)
     const { ctx, p } = await fresh(job, servers);
@@ -1118,6 +1635,15 @@ async function run(plan, opts = {}) {
       else say(check, `${what} (${status ? `answered ${status}` : "no answer"})`, label);
     };
     try {
+      // (sent as the page sends its own requests: with the headers of its own that it puts on them — x-…, its
+      // token — so what's sent reaches the code behind them, not only the refusal in front)
+      const own = {};
+      if (["outside_files_kept", "no_fetch_on_read", "no_command_on_read", "text_stays_text"].some((c) => want.has(c)) && /^https?:$/.test(new URL(p.url()).protocol)) {
+        p.on("request", (r) => { if (new URL(r.url()).origin === at) for (const [k, v] of Object.entries(r.headers())) if (/^x-/i.test(k)) own[k] = v; });
+        await p.reload().catch(() => {});
+        await p.waitForTimeout(Math.min(live, 3000));
+      }
+      await reach(s, at, ctx, label, count, own);
       await ask("undeclared_refused", "GET /cb-not-a-route", "GET", "/cb-not-a-route");
       for (const route of s.table) {
         if (route.under) continue;   // (everything under an address: what's a file of it is the server's to say)
@@ -1128,7 +1654,9 @@ async function run(plan, opts = {}) {
             if (over !== null) await ask("limits_held", `${route.key} with ${f.name} past its limit (${f.kind})`, route.method, asking(route, { [f.name]: over }));
           }
         } else {
-          await ask("undeclared_refused", `${route.key} with a field it doesn't declare`, route.method, asking(route), JSON.stringify({ cbundeclared: 1 }));
+          // (a body that's the handler's own to read, "any", has no fields to hold it to: the field goes in its address)
+          if (route.body === "any") await ask("undeclared_refused", `${route.key} with a field it doesn't declare`, route.method, asking(route, { cbundeclared: 1 }), "{}");
+          else await ask("undeclared_refused", `${route.key} with a field it doesn't declare`, route.method, asking(route), JSON.stringify({ cbundeclared: 1 }));
           if (route.body !== null && route.max < 16e6) await ask("limits_held", `${route.key} with a body past its limit (${route.max} bytes)`, route.method, asking(route), JSON.stringify({ cbundeclared: "a".repeat(route.max) }));
         }
       }
@@ -1152,8 +1680,26 @@ async function run(plan, opts = {}) {
   // own updates), so several pages are checked at once in the one browser: PAGECHECKS_WORKERS, else the plan's
   // "workers", else as many as the machine has cores, from 2 to 6 (1: one page after another). Not too many: each page
   // draws and updates itself the while, and the machine may be running the rest of the tests at the same time.
+  // A page that can't be checked (an error, a page that never loads in time on a machine that's busy) fails that page
+  // alone: said with its page, as its findings would be, and the pages after it are checked all the same; the run as a
+  // whole fails at the end, naming every page it couldn't check.
   const jobs = plan.pages || [];
   const workers = Math.max(1, Math.floor(Number(process.env.PAGECHECKS_WORKERS || plan.workers) || Math.min(6, Math.max(2, require("os").cpus().length))));
+  // How many of them now: what runs it may say so as it goes, in the file PAGECHECKS_PAGES_FILE (the copy's tests: the
+  // pages borrowed of the computer's workers — more as the rest of the run's workers are done, fewer as the pages run
+  // out), read as each page is started and every second: a page is started while there are fewer at work than it says,
+  // and one done when there are more isn't followed by another. Never more than ``workers``, never fewer than one; the
+  // last it said, where the file can't be read.
+  let said = workers;
+  const atOnce = () => {
+    const file = process.env.PAGECHECKS_PAGES_FILE;
+    if (!file) return workers;
+    try {
+      const n = Math.floor(Number(fs.readFileSync(file, "utf8")));
+      if (n >= 1) said = Math.min(n, workers);
+    } catch { /* (not written yet, or gone as its run ends: the last it said) */ }
+    return said;
+  };
   // A page's servers are started ahead, while the pages before it are checked, and each has run for its "warm" (ms) before
   // its page is: a demo that does things of its own in its first moments (a warm-up at boot, a playback it pretends)
   // has done them, and the page doesn't change under a check for that. The longest of the servers' is waited for.
@@ -1163,61 +1709,90 @@ async function run(plan, opts = {}) {
   const ahead = new Map();   // page's index -> its servers, starting: {started: Promise<servers>, at}
   let starting = Promise.resolve();
   const startFor = (i) => {
-    if (i >= jobs.length || !jobs[i].server || ahead.has(i) || failed) return;
+    if (i >= jobs.length || !jobs[i].server || ahead.has(i)) return;
     const got = { at: 0, started: null };
-    got.started = starting.then(() => (failed ? {} : start())).then((servers) => { got.at = Date.now(); return servers; });
+    got.started = starting.then(() => start()).then((servers) => { got.at = Date.now(); return servers; });
     starting = got.started.catch(() => {});   // (said where the page waits on it)
     ahead.set(i, got);
   };
-  let next = 0, failed = null;
+  let next = 0;
+  const lost = new Map();   // page's index -> why it couldn't be checked (the first line of its error)
+  const why = (e) => String((e && e.message) || e).split("\n")[0];
   try {
     for (const job of jobs) listed.add(job.url ? where(job.url) : `{${job.server}}` + new URL(job.path, "http://page.invalid").pathname + new URL(job.path, "http://page.invalid").hash);
-    await Promise.all(Array.from({ length: Math.min(workers, jobs.length) }, async () => {
-      while (!failed && next < jobs.length) {
-        const i = next++, job = jobs[i], label = job.label || job.url || job.path;
-        let servers = {};
+    await new Promise((done) => {
+      let running = 0, tick = null;
+      const over = () => { if (next >= jobs.length && running === 0) { clearInterval(tick); done(); } };
+      // (as many pages at work as it may have now: more started as it may have more, every second and as each is done)
+      const more = () => { while (next < jobs.length && running < atOnce()) worker(); };
+      const worker = async () => {
+        running++;
         try {
-          await (async () => {
-            for (let k = i; k <= i + workers; k++) startFor(k);   // (this page's, and the next ones', ahead)
-            if (job.server) {   // (a page at its own url needs none of the plan's servers)
-              const got = ahead.get(i);
-              servers = await got.started;
-              if (Date.now() - got.at < warm) await new Promise((ok) => setTimeout(ok, warm - (Date.now() - got.at)));
-            }
-            // (the checks that only watch, side by side, each on a page of its own; then the ones that change what the
-            // page's server keeps, one after another: what one types in and saves is never what another is watching)
-            // (first of all, the page only read: nothing has been asked of its servers yet but to start)
-            if (want.has("nothing_changed_on_read") && job.server) await task.run([i + 1, -1], () => onlyRead(job, servers, label));
-            const one = async ([, check, k]) => {
-              if (failed) return;
-              const { ctx, p } = await fresh(job, servers);
-              try {
-                await task.run([i + 1, k], () => check(p, label, () => fresh(job, servers), () => (servers[job.server] || {}).table || null));
-                const ear = heardOf.get(job);
-                if (ear) {   // (what this copy of the page used and asked, looked at before it's shut)
-                  for (const copy of ear.scans.splice(0)) await scan(copy, ear);
-                  if (WAYS.length) await foreign(ctx, ear);
+          while (next < jobs.length && running <= atOnce()) {
+            const i = next++, job = jobs[i], label = job.label || job.url || job.path;
+            let servers = {}, failed = null;   // (this page's: the first of its checks to fail; the rest of it not started)
+            try {
+              await (async () => {
+                for (let k = i; k <= i + atOnce(); k++) startFor(k);   // (this page's, and the next ones', ahead)
+                if (job.server) {   // (a page at its own url needs none of the plan's servers)
+                  const got = ahead.get(i);
+                  servers = await got.started;
+                  if (Date.now() - got.at < warm) await new Promise((ok) => setTimeout(ok, warm - (Date.now() - got.at)));
                 }
-              } finally { await ctx.close(); }
-            };
-            await Promise.all(run.filter(([n]) => !ALONE.has(n)).map(one));
-            for (const r of run.filter(([n]) => ALONE.has(n))) await one(r);
-            if (!failed && doors && job.server) await task.run([i + 1, run.length], async () => { sayDoor(servers, label); await askTable(job, servers, label); });
-            if (!failed && (reads || want.has("foreign_routes_refused")) && job.server) await task.run([i + 1, run.length], async () => { await askRoutes(job, servers, label); sayKept(servers, label); });
-            if (!failed) await task.run([i + 1, run.length], () => sayHeard(job, label));
-          })();
-          // (a page's own findings said as soon as it's done, where they're asked for: --stream, a test a page)
-          if (!failed && opts.onPage) opts.onPage({ page: i, label, findings: fold(heard.filter((h) => h[0] === i + 1)), security: security[label] || null });
-        } catch (e) { failed = failed || e; } finally { for (const s of Object.values(servers)) clearInterval(s.watch); stop(servers); ahead.delete(i); }
-      }
-    }));
-    if (failed) throw failed;
+                // (the checks that only watch, side by side, each on a page of its own; then the ones that change what the
+                // page's server keeps, one after another: what one types in and saves is never what another is watching)
+                // (first of all, the page only read: nothing has been asked of its servers yet but to start)
+                if (want.has("nothing_changed_on_read") && job.server) await task.run([i + 1, -1], () => onlyRead(job, servers, label));
+                const one = async ([, check, k]) => {
+                  if (failed) return;
+                  try {
+                    const { ctx, p } = await fresh(job, servers);
+                    try {
+                      await task.run([i + 1, k], () => check(p, label, () => fresh(job, servers), () => (servers[job.server] || {}).table || null));
+                      const ear = heardOf.get(job);
+                      if (ear) {   // (what this copy of the page used and asked, looked at before it's shut)
+                        for (const copy of ear.scans.splice(0)) await scan(copy, ear);
+                        if (WAYS.length) await foreign(ctx, ear);
+                      }
+                    } finally { await ctx.close(); }
+                  } catch (e) { failed = failed || e; }   // (the page's other checks at work finish, so none is left on its servers as they stop)
+                };
+                await Promise.all(run.filter(([n]) => !ALONE.has(n)).map(one));
+                for (const r of run.filter(([n]) => ALONE.has(n))) await one(r);
+                if (failed) throw failed;
+                if (job.server) askKept(job, servers, label);
+                if (doors && job.server) await task.run([i + 1, run.length], async () => { sayDoor(servers, label); await askTable(job, servers, label); await askMalformed(job, servers, label); });
+                if (signs && job.server) await task.run([i + 1, run.length], () => askSignIn(servers, label));
+                if (quiets && job.server) await task.run([i + 1, run.length], () => askQuiet(servers, label));
+                if (LIMIT_CHECKS.some((k) => want.has(k)) && job.server) await task.run([i + 1, run.length], () => askLimits(job, servers, label));
+                if (want.has("reports_arrive") && job.server) await task.run([i + 1, run.length], () => askReports(job, servers, label));
+                if ((reads || want.has("foreign_routes_refused")) && job.server) await task.run([i + 1, run.length], async () => { await askRoutes(job, servers, label); sayKept(servers, label); });
+                await task.run([i + 1, run.length], () => sayHeard(job, label));
+              })();
+              // (a page's own findings said as soon as it's done, where they're asked for: --stream, a test a page)
+              if (opts.onPage) opts.onPage({ page: i, label, findings: fold(heard.filter((h) => h[0] === i + 1)), security: security[label] || null });
+            } catch (e) {   // (this page alone: said with what was found of it before, and the next page checked)
+              lost.set(i, `${label}: ${why(e)}`);
+              if (opts.onPage) opts.onPage({ page: i, label, findings: fold(heard.filter((h) => h[0] === i + 1)), security: security[label] || null, error: why(e) });
+            } finally { for (const s of Object.values(servers)) clearInterval(s.watch); stop(servers); ahead.delete(i); }
+            more();   // (others started beside the next, where it may have more now: the pages started in their order as ever)
+          }
+        } finally { running--; more(); over(); }
+      };
+      tick = setInterval(more, 1000);
+      more();
+      over();   // (no page to check)
+    });
     pages = jobs.length;
-    // What's declared and no page used, said once for the pages together (a page alone uses only some of it)
-    if (declared && want.has("nothing_spare")) {
+    const unchecked = [...lost.keys()].sort((a, b) => a - b).map((i) => lost.get(i));
+    // What's declared and no page used, said once for the pages together (a page alone uses only some of it; and with
+    // a page not checked, what it uses isn't known: not said, the pages together left unchecked with it)
+    if (declared && want.has("nothing_spare") && !unchecked.length) {
       task.run([jobs.length + 1, 0], () => { for (const [what, said] of declared) if (!usedByAny.has(what) && !said.used) say("nothing_spare", what, TOGETHER); });
     }
-    if (opts.onPage) opts.onPage({ page: jobs.length, label: TOGETHER, findings: fold(heard.filter((h) => h[0] === jobs.length + 1)), security: null });
+    const short = unchecked.length ? `${unchecked.length} of ${jobs.length} page${jobs.length === 1 ? "" : "s"} couldn't be checked` : "";
+    if (opts.onPage) opts.onPage({ page: jobs.length, label: TOGETHER, findings: fold(heard.filter((h) => h[0] === jobs.length + 1)), security: null, ...(short ? { error: `not checked: ${short}` } : {}) });
+    if (unchecked.length) throw new Error(`${short}: ${unchecked.join("; ")}`);
   } finally {
     await browser.close();
     await Promise.allSettled([...ahead.values()].map((got) => got.started));   // (one still starting: stopped with the rest)
@@ -1249,8 +1824,9 @@ function front(argv) {
   if (argv.includes("-h") || argv.includes("--help")) {
     process.stdout.write("Page checks: how each page of the project behaves for the person using it, drawn in Chromium by Playwright.\n\n"
       + "  node pagechecks.js [pagechecks.json] [--json | --stream] [--skip=check,check] [--leave-out=<CSS selector>]...\n"
-      + "  (--stream: a JSON line for each page as it's done, {page, label, findings, security}, one more for the pages\n"
-      + "   together, then the --json one for them all; secureheaders.json beside pagechecks.json: what the project declares)\n"
+      + "  (--stream: a JSON line for each page as it's done, {page, label, findings, security}, and error\n"
+      + "   where it couldn't be checked; one more for the pages together, then the --json one for them all;\n"
+      + "   secureheaders.json beside pagechecks.json: what the project declares)\n"
       + "  node pagechecks.js -h, --help      # this help\n  node pagechecks.js --version       # the template's version\n");
     return 0;
   }
