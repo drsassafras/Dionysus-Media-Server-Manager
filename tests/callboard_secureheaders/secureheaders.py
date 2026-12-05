@@ -53,7 +53,7 @@ server itself.
                                    reports than it takes in a minute. Nothing of a report is kept but what broke which
                                    rule where, cut short, with no address's query (it could hold a code)
     STRICT_HTML                    the one createHTML of every Trusted Types policy (JavaScript, as text): it refuses
-                                   HTML that could run a script
+                                   HTML that could run a script or restyle the page
     problems(headers)              what a response's headers get wrong, as (check, what) pairs: none, held to the
                                    standard. The checks: CHECKS (the page checks' own, by the same names)
 
@@ -187,7 +187,8 @@ def headers(nonce: str = "", *, cache: str = "no-store", allow: Iterable[str] = 
 # It reads each tag of what it's handed, and refuses (a TypeError) one that could run a script whatever the page's
 # Content-Security-Policy says, or none: <script>, a frame, <object>, <embed>, <base>; an on… attribute or srcdoc; an
 # address that's javascript:, vbscript: or data:, or whose scheme is written in entities; an SVG animation of a link's
-# address. What it lets through is handed back as it came. The projects' tests hold each policy to it (policies_strict),
+# address. And what could restyle the page, should the policy ever let styles in: <style>, <link>, a style attribute
+# (CSS can lay a fake page over the real one, or read the page out a character at a time). What it lets through is handed back as it came. The projects' tests hold each policy to it (policies_strict),
 # and the page checks hand each policy of a drawn page what it must refuse (policies_refuse).
 STRICT_HTML = r'''function strictHTML(s) {
   s = String(s);
@@ -200,7 +201,7 @@ STRICT_HTML = r'''function strictHTML(s) {
     let k = j;
     while (k < n && (c = s.charCodeAt(k)) > 32 && c !== 47 && c !== 62) k++;
     const tag = s.slice(j, k).toLowerCase();
-    if (/^(script|iframe|frame|frameset|object|embed|base)$/.test(tag)) no("a <" + tag + "> in it");
+    if (/^(script|iframe|frame|frameset|object|embed|base|style|link)$/.test(tag)) no("a <" + tag + "> in it");
     while (k < n && s.charCodeAt(k) !== 62) {
       while (k < n && ((c = s.charCodeAt(k)) <= 32 || c === 47)) k++;
       let a = k;
@@ -216,7 +217,7 @@ STRICT_HTML = r'''function strictHTML(s) {
         else { a = k; while (k < n && (c = s.charCodeAt(k)) > 32 && c !== 62) k++; given = s.slice(a, k); }
       } else if (!name && k < n && s.charCodeAt(k) !== 62) k++;
       if (name.charCodeAt(0) === 111 && name.charCodeAt(1) === 110) no("an " + name + " attribute in it");
-      if (name === "srcdoc") no("a srcdoc attribute in it");
+      if (name === "srcdoc" || name === "style") no("a " + name + " attribute in it");
       if (name === "attributename" && /href/i.test(given)) no("an animation of a link's address in it");
       if (/^(href|xlink:href|src|action|formaction|data|poster|background|ping|to|values|from|by)$/.test(name)) {
         const start = given.replace(/[^!-￿]+/g, "").split(/[/?#]/)[0].toLowerCase();

@@ -1188,7 +1188,7 @@ class LibraryTests(unittest.TestCase):
                              ['app/named.js:2: the policy "named" names strictHTML', 'app/own.js:1: the policy "own" hands the page HTML through a createHTML'])
 
     def test_the_strict_createhtml_refuses_what_could_run_a_script(self):
-        """STRICT_HTML itself, run by node: each kind of HTML that could run a script is refused (a TypeError), however
+        """STRICT_HTML itself, run by node: each kind of HTML that could run a script or restyle the page is refused (a TypeError), however
         it's written — a tag's case, an attribute after a quoted ">", no space before it, a scheme with spaces or
         entities in it, an SVG animation of an address; and what only looks like it is handed back as it came: the same
         words as text, a data- attribute, an address with & in its query, a ">" inside a quoted value."""
@@ -1199,10 +1199,13 @@ class LibraryTests(unittest.TestCase):
         refused = ["<script>x</script>", "<SCRIPT src=a>", "<img src=x onerror=alert(1)>", '<a title=">" onclick="x">', '<a href="javascript:alert(1)">',
                    '<a href=" java\tscript:x">', '<a href="java&#115;cript:x">', "<iframe src=/>", '<svg><a xlink:href="javascript:1">',
                    '<svg><animate attributeName="href" values="javascript:1"/>', "<svg><set attributeName=href to=javascript:1>", "<form><button formaction=javascript:x>",
-                   "<object data=x>", "<base href=//e>", "<img/onload=x>", '<x srcdoc="a">', "<embed>", '<a href="data:text/html,x">', '<img src="x"onerror="y">', "</script >"]
+                   "<object data=x>", "<base href=//e>", "<img/onload=x>", '<x srcdoc="a">', "<embed>", '<a href="data:text/html,x">', '<img src="x"onerror="y">', "</script >",
+                   "<style>b{color:red}</style>", "<STYLE>", '<link rel="stylesheet" href="/x.css">', '<svg><style>@import "/x"</style></svg>',
+                   '<b style="position:fixed">x</b>', "<p STYLE=color:red>", '<a title=">" style="x">']
         kept = ["<b>hi</b> a < b onclick=1", '<a href="/x?a=1&amp;b=2">x</a>', '<svg viewBox="0 0 1 1"><path d="M0 0"/><use href="#i"/></svg>',
                 '<img src="/static/p.png" alt="on=1">', "text only onerror= javascript:", '<p class="note" data-onx="1">ok</p>', '<a href="https://e.x/a?b#c">',
-                '<td title="a > b">x</td>', '<input value="javascript:">', "", "plain"]
+                '<td title="a > b">x</td>', '<input value="javascript:">', "", "plain",
+                '<g data-style="--hole:#000">x</g>', '<p title="style=x">a style tag</p>']
         js = (lib.STRICT_HTML + "\nconst out = {let: [], stopped: []};\n"
               "for (const b of JSON.parse(process.argv[1])) { try { strictHTML(b); out.let.push(b); } catch (e) { if (!(e instanceof TypeError)) throw e; } }\n"
               "for (const g of JSON.parse(process.argv[2])) { try { if (strictHTML(g) !== g) out.stopped.push(g); } catch { out.stopped.push(g); } }\n"

@@ -11,9 +11,9 @@
   "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "cases.json": "97dcf1ba1bd2544e45cee46e2c974070ce135dca5916037a0a1d05c442a79946",
   "secureheaders.go": "df478ced033c3f8bc04a6d2fa3f99ef894e7f3621aac6edacaa7bff392723760",
-  "secureheaders.py": "eb6a0677491191ef9ff7395b16e9f891de4e0ca1d07b8aac6a192184f303d04c",
+  "secureheaders.py": "1dc5aa5a9f9d54fdca9f8fdb2191e92a9fe9982ca4ff2ccc54ed972d0fcb8ae0",
   "secureheaders_test.go": "b3e4b305b80989b4e7901d593cc655a3c9b79a19abb3f017fb019fea4d75ab17",
   "template.toml": "b53a2f687901ae2ed2b4c3811f5bfaf6eebf02adab96b15ccdd5953cbbc765f5",
-  "test_secureheaders.py": "48986a7c66bf85c5cce5cd79213c0fd9f8659a424f24a8a3efb788dba3398bdd"
+  "test_secureheaders.py": "dfc24fd734c774c5d3221e7bfdc98af9b701cf2a7670ebe29a4b983fa7e8bfd1"
  }
 }

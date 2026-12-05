@@ -827,15 +827,21 @@
    "date": "2026-12-03",
    "files": "kept again",
    "looks": 0
+  },
+  {
+   "date": "2026-12-05",
+   "files": "kept again",
+   "looks": 0,
+   "on": "no look changed"
   }
  ],
- "seal": "011f36777556a7078b20eff9ff788db2a5896b2c95c778a12efbf72b6a0f5914",
+ "seal": "ea402633baeea90820163ff094bc69d77b04c959fb104fd46babc2766e7f9220",
  "files": {
   "plexcache/themes.py": "1cf8d0bc108d390a36d954f7649d0ffaf423a3b3",
   "plexcache/web/app.css": "71d352ac1528c4f9e85097e92e81293c432e1bea",
-  "plexcache/web/app.js": "d4a4d02ad2ad194a7b868f3be54a7ce4f3a97409",
+  "plexcache/web/app.js": "00fe767959f5b0812470079d09ca94a171290a79",
   "plexcache/web/apple-touch-icon.png": "5c81853ad26b960043b08ce08002ba01fc43e8c1",
-  "plexcache/web/decor.js": "2d8729fac144996038435c741fca2b39a5f2fa30",
+  "plexcache/web/decor.js": "37a8d7847fe7a09d2f4efcf0cfceb03f6c3dc566",
   "plexcache/web/favicon.ico": "e42931ec410a8ef8cc1a2499eae89962913f4b2c",
   "plexcache/web/fonts/cinzel-latin-ext.woff2": "3cfa50b430ef22ec529317ff0cfc63c633d45f44",
   "plexcache/web/fonts/cinzel-latin.woff2": "a54fd00bf0e964d4d13688d8e8907cf04350e214",
@@ -847,7 +853,7 @@
   "plexcache/web/fonts/sourcesans3-italic-latin.woff2": "7c4bc85b493cd84381dd1c95e655a673fdb6147b",
   "plexcache/web/fonts/sourcesans3-latin-ext.woff2": "7f78ca99b433c5e3ef9a72779397c30efa5c3169",
   "plexcache/web/fonts/sourcesans3-latin.woff2": "2622b1332b25c5a6f41264d563c43498b19c1c0d",
-  "plexcache/web/i18n.js": "16227554c971c795c1f0a32bd8cf8a9fabb6e684",
+  "plexcache/web/i18n.js": "8a84b29bf6342d61b4b3956c730df8f819dcf0b0",
   "plexcache/web/icon-192.png": "ade999d83e58ae40d7775f1793bada1c04ec2135",
   "plexcache/web/icon-512.png": "716dc6055c488fa3c03792f8d0a8d174f3627381",
   "plexcache/web/icon-maskable-512.png": "b2830ebae60c2f8dc2471cbd5ad5b2e6d194145b",

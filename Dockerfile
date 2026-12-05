@@ -59,6 +59,11 @@ RUN --mount=type=cache,id=jpegtran-ccache,target=/root/.ccache set -eux; \
     /usr/local/bin/jpegtran -version
 
 # ffmpeg (with ffprobe) built from its release, with no external libraries (zlib for PNG cover art). A few minutes of the build.
+# Everything it reads with is kept: every decoder, demuxer, parser and bitstream filter, so a file of any kind is probed
+# and hashed as a full ffmpeg would (closed captions are found by decoding the video). What it writes with is cut to what's
+# used: the hash and streamhash muxers and rawvideo for the checks, and for the tests' own media (made in the image by the
+# Previews) lavfi's test sources, the mpeg4, aac, mp2, mjpeg and png encoders and the matroska, mp4, avi and image muxers.
+# No network, devices or other filters: 45 MB of ffmpeg and ffprobe in place of 60.
 # The release's tarball is fetched from ffmpeg.org, tried again a few times; if ffmpeg.org still can't be reached, the same
 # release's tag from FFmpeg's own mirror on GitHub (the snapshot has only ffmpeg.org).
 FROM debian:${DEBIAN_TAG} AS ffmpeg
@@ -83,7 +88,13 @@ RUN set -eux; \
     mkdir /ffmpeg-src; tar xaf "${src##*/}" -C /ffmpeg-src --strip-components=1
 WORKDIR /ffmpeg-src
 RUN --mount=type=cache,id=ffmpeg-ccache,target=/root/.ccache set -eux; \
-    ./configure --cc="ccache gcc" --disable-doc --disable-debug --disable-ffplay --disable-autodetect --enable-zlib --disable-shared --enable-static >/dev/null; \
+    ./configure --cc="ccache gcc" --disable-doc --disable-debug --disable-ffplay --disable-autodetect --enable-zlib --disable-shared --enable-static \
+        --disable-network --disable-protocols --enable-protocol=file,pipe \
+        --disable-encoders --enable-encoder=rawvideo,pcm_s16le,mpeg4,aac,mp2,mjpeg,png \
+        --disable-muxers --enable-muxer=streamhash,hash,null,matroska,mov,mp4,avi,image2 \
+        --disable-devices --enable-indev=lavfi \
+        --disable-filters --enable-filter=buffer,buffersink,abuffer,abuffersink,format,aformat,scale,aresample,null,anull,trim,atrim,testsrc,testsrc2,sine \
+        >/dev/null; \
     make -j "$(nproc)" >/dev/null; \
     install -m 755 ffmpeg ffprobe /usr/local/bin/; \
     ffmpeg -version | head -1

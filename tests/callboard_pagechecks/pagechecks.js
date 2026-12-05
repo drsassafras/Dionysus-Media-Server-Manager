@@ -155,8 +155,9 @@ async function startServer(name, spec, root, guard = {}) {
 //                       nothing the server's headers let in goes unsaid: each source, each Trusted Types policy and
 //                       each browser feature is declared there
 //   policies_refuse     each Trusted Types policy a page makes that hands it HTML (createHTML) refuses HTML that could
-//                       run a script: as it's made it's handed a <script> tag, an on… attribute, a javascript: address
-//                       and a frame, and one it hands back is found (what it hands back is never put in the page)
+//                       run a script or restyle the page: as it's made it's handed a <script> tag, an on… attribute, a
+//                       javascript: address, a frame, a <style> tag, a stylesheet <link> and a style attribute, and one
+//                       it hands back is found (what it hands back is never put in the page)
 //   nothing_spare       nothing declared goes unused: each was used by some page while the checks ran (a file loaded
 //                       from that source, a policy made by that name, a feature a script of the page's calls), or says
 //                       where it's used ("used": a place the checks don't reach). Said once, for the pages together
@@ -280,7 +281,7 @@ const PROBE_SAYS = {
   reports_arrive: "where a server takes its pages' reports of what their policy stopped (a POST of the browser's to /csp-report, answered 200 or 204)",
   sources_declared: "is a source the server's headers let in that isn't declared (tests/secureheaders.json's \"allow\")",
   policies_declared: "is a Trusted Types policy the server's headers let in that isn't declared (tests/secureheaders.json's \"allow\")",
-  policies_refuse: "where a policy refuses HTML that could run a script (the shared standard's createHTML: secureheaders.STRICT_HTML)",
+  policies_refuse: "where a policy refuses HTML that could run a script or restyle the page (the shared standard's createHTML: secureheaders.STRICT_HTML)",
   features_declared: "is a browser feature the server's headers let in that isn't declared (tests/secureheaders.json's \"allow\")",
   nothing_spare: "is declared (tests/secureheaders.json's \"allow\") and nothing used it while the pages were checked: take it out, or say where it's used (its \"used\")",
   cookies_httponly: "is a cookie set without HttpOnly, where every cookie is", cookies_samesite: "is a cookie set without it, where every cookie is SameSite=Strict or Lax",
@@ -320,7 +321,7 @@ const INJECT_ATTR = "data-cbinj";
 const INJECT = (from) => `cb-${from}<b ${INJECT_ATTR}="${from}">b</b><img ${INJECT_ATTR}="${from}" alt="">`;
 // (what the project declares, held to what's sent and used; and how the server answers the pages' own requests)
 // What every Trusted Types policy that makes HTML must refuse, each handed to it as it's made (policies_refuse)
-const REFUSED_HTML = [["a <script> tag", "<script>cb()</script>"], ["an on… attribute", "<img src=x onerror=cb()>"], ["a javascript: address", "<a href=\"javascript:cb()\">x</a>"], ["a frame", "<iframe src=about:blank></iframe>"]];
+const REFUSED_HTML = [["a <script> tag", "<script>cb()</script>"], ["an on… attribute", "<img src=x onerror=cb()>"], ["a javascript: address", "<a href=\"javascript:cb()\">x</a>"], ["a frame", "<iframe src=about:blank></iframe>"], ["a <style> tag", "<style>b{color:red}</style>"], ["a stylesheet <link>", "<link rel=stylesheet href=/cb.css>"], ["a style attribute", "<b style=\"position:fixed\">x</b>"]];
 const DECLARED_CHECKS = ["sources_declared", "policies_declared", "features_declared", "nothing_spare"];
 const REQUEST_CHECKS = ["cookies_httponly", "cookies_samesite", "cookies_secure", "foreign_refused", "type_said", "json_not_page", "data_not_stored", "foreign_routes_refused", "neighbour_refused", "wrong_host_refused"];
 const READ_CHECKS = ["get_never_writes", "nothing_changed_on_read"];   // (what a read changes: the server's own data looked at, not the page)

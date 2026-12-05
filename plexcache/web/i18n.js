@@ -86,7 +86,7 @@
       let k = j;
       while (k < n && (c = s.charCodeAt(k)) > 32 && c !== 47 && c !== 62) k++;
       const tag = s.slice(j, k).toLowerCase();
-      if (/^(script|iframe|frame|frameset|object|embed|base)$/.test(tag)) no("a <" + tag + "> in it");
+      if (/^(script|iframe|frame|frameset|object|embed|base|style|link)$/.test(tag)) no("a <" + tag + "> in it");
       while (k < n && s.charCodeAt(k) !== 62) {
         while (k < n && ((c = s.charCodeAt(k)) <= 32 || c === 47)) k++;
         let a = k;
@@ -102,7 +102,7 @@
           else { a = k; while (k < n && (c = s.charCodeAt(k)) > 32 && c !== 62) k++; given = s.slice(a, k); }
         } else if (!name && k < n && s.charCodeAt(k) !== 62) k++;
         if (name.charCodeAt(0) === 111 && name.charCodeAt(1) === 110) no("an " + name + " attribute in it");
-        if (name === "srcdoc") no("a srcdoc attribute in it");
+        if (name === "srcdoc" || name === "style") no("a " + name + " attribute in it");
         if (name === "attributename" && /href/i.test(given)) no("an animation of a link's address in it");
         if (/^(href|xlink:href|src|action|formaction|data|poster|background|ping|to|values|from|by)$/.test(name)) {
           const start = given.replace(/[^!-￿]+/g, "").split(/[/?#]/)[0].toLowerCase();
