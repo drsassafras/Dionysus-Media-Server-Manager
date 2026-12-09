@@ -254,7 +254,10 @@ PCI18N.ready.then(function () {
   let toastTimer = 0;  // (the toast showing: its time to go)
   function toast(text, long) {
     const t = document.getElementById("toast");
-    t.textContent = text; t.classList.add("show"); t.classList.toggle("err", !!long);
+    // a place it names is a link there ([System → Plex](/system#plex): links()), so the toast is kept as an error's is, to be pressed
+    const html = links(text);
+    if (html.indexOf(" data-nav>") >= 0) long = true;
+    setHtml(t, html); t.classList.add("show"); t.classList.toggle("err", !!long);
     clearTimeout(toastTimer); toastTimer = setTimeout(function () { t.classList.remove("show"); }, long ? 12000 : 2600);
   }
   function api(path, body) {
@@ -424,7 +427,7 @@ PCI18N.ready.then(function () {
     "<strong>Second best</strong>: the neighbour on the side the bitrate leans to. <strong>Ideal</strong>: the dataset uses the recommended size. <strong>Pass</strong>: it uses the second best — " +
     "fine too, so a library near the line between two doesn’t flip back and forth. <strong>Warning</strong>: neither.<br><br>" +
     "<strong>To fix a warning</strong>: in TrueNAS, Datasets → the library’s dataset → Edit → Advanced Options → <strong>Record Size</strong>: the recommended size. " +
-    "It only applies to files written afterwards; on the Optimizer page, <strong>TrueNAS compression &amp; record size</strong> writes the existing ones again. " +
+    "It only applies to files written afterwards; on <a href=\"/optimizer\" data-nav>the Optimizer page</a>, <strong>TrueNAS compression &amp; record size</strong> writes the existing ones again. " +
     "If other libraries on the same dataset need a different size, see Media Datasets below.");
   const DS_RS_HELP = H("<strong>What it checks</strong>: that the dataset’s record size — the largest block ZFS writes a file in — suits every library on it. " +
     "Each library’s recommended size and second best come from its average bitrate (see Libraries above); one of them is <strong>Pass</strong>.<br><br>" +
@@ -437,13 +440,13 @@ PCI18N.ready.then(function () {
     "(their details, not their contents — a fraction of a second). Files smaller than one record don’t count: they’re a single block of their own size.<br><br>" +
     "<strong>Why it matters</strong>: ZFS uses a record size only for files written after it’s set. Files written before keep their old block size — and with it the slower reads " +
     "and cache use the dataset’s setting was chosen to avoid — until they’re written again.<br><br>" +
-    "<strong>To fix a warning</strong>: on the Optimizer page, <strong>TrueNAS compression &amp; record size</strong> writes those files again, one at a time.");
+    "<strong>To fix a warning</strong>: on <a href=\"/optimizer\" data-nav>the Optimizer page</a>, <strong>TrueNAS compression &amp; record size</strong> writes those files again, one at a time.");
   const COMP_HELP = H("<strong>What it checks</strong>: the dataset’s compression. Video barely compresses, but fonts, the index, tags and the padding at the end of each file do — and the index is cached with the start of every file, so the smaller it is, the more fits in the cache.<br><br>" +
     "<strong>Pass</strong>: ZSTD at levels 3 to 19. <strong>ZSTD-3</strong> (plain “ZSTD” in TrueNAS) is recommended. From level 3, ZFS gives up early on what won’t compress, so video costs almost nothing to try. " +
     "Higher levels make marginally smaller files but use more CPU when writing (imports, the optimizer); reading is no slower at any level. On a mostly idle NAS, a higher level is fine — your choice.<br><br>" +
     "<strong>Warning</strong>: ZSTD-1 and 2 (slightly less compression, and no faster in practice), LZ4 and ZSTD-FAST (less compression), and anything else (off, GZIP — also slower to read —, ZLE, LZJB).<br><br>" +
     "<strong>To fix a warning</strong>: in TrueNAS, Datasets → the dataset → Edit → Advanced Options → <strong>Compression Level</strong>: ZSTD. " +
-    "Files keep the compression they were written with; on the Optimizer page, <strong>TrueNAS compression &amp; record size</strong> writes them again. Files already written with ZSTD 3 to 19 are never written again just because the level changed.");
+    "Files keep the compression they were written with; on <a href=\"/optimizer\" data-nav>the Optimizer page</a>, <strong>TrueNAS compression &amp; record size</strong> writes them again. Files already written with ZSTD 3 to 19 are never written again just because the level changed.");
   const ATIME_HELP = H("<strong>What it checks</strong>: whether ZFS notes when each file was last read (atime). With it on, every read of a film or an episode " +
     "also writes to the disks, only to note the time. Neither Plex nor Dionysus uses it, and TrueNAS turns it on for new datasets, so it’s taken to be on by mistake.<br><br>" +
     "<strong>Pass</strong>: off. <strong>Warning</strong>: on — unless <strong>Keep access times</strong> is ticked in <a href=\"/system#truenas\" data-nav>System → TrueNAS</a>, for when something else needs it.<br><br>" +
@@ -482,7 +485,11 @@ PCI18N.ready.then(function () {
 
   // A place in the app named in server text is a link to it: "[System → Plex](/system#plex)" (the text escaped first)
   function links(text) {
-    return esc(text).replace(/\[([^\]]+)\]\((\/[a-z0-9-]*(?:#[a-z0-9-]+)?)\)/g, '<a href="$2" data-nav>$1</a>');
+    return navLinks(esc(text));
+  }
+  // The same in HTML already made (an H() text, its values escaped as they were filled in)
+  function navLinks(html) {
+    return html.replace(/\[([^\]]+)\]\((\/[a-z0-9-]*(?:#[a-z0-9-]+)?)\)/g, '<a href="$2" data-nav>$1</a>');
   }
   // Text from the server for an ⓘ (a check's help, an option's): plain text with its [links](/page), and the few marks
   // help is written with kept — <strong>, <em>, <code>, <br>, bare — so they show as marks, not as code. Anything else
@@ -777,7 +784,7 @@ PCI18N.ready.then(function () {
       [H("Your minimum"), H("Each file as it is, at your dataset’s record size: whole records through the metadata in front of the video and 60% of a record of video, plus the whole records its metadata at the end takes. The least warm-up caches: when the L2ARC is too small, it shortens lead-ins toward this.")],
       [H("Target"), H("Each file optimized, at the recommended record size, at the lead-in lengths on the sliders above. All the way down is the Target minimum.")],
       [H("Your library"), H("As your files are written now — the block sizes found on the dataset, their metadata where it is — at your lead-in lengths.")]];
-    const why = H("Each title’s lead-in (its length is set per library on the Caching page) × its library’s average bitrate ({video}% extra for video, {audio}% for audio, for bitrate spikes), " +
+    const why = H("Each title’s lead-in (its length is set per library on <a href=\"/caching#leadin\" data-nav>the Caching page</a>) × its library’s average bitrate ({video}% extra for video, {audio}% for audio, for bitrate spikes), " +
       "and its metadata ({how}): what’s in front of the video, and at the end the index, tags, fonts and cover art. ZFS caches whole records, so a lead-in rounds up to the record size — never less than 60% of a record of video — and metadata at the end of a file costs the records it touches there as well. " +
       "Optimizing the files (<a href=\"/optimizer\" data-nav>the Optimizer page</a>) and using the recommended record size give the Target columns; <a href=\"/health#media\" data-nav>Health → Libraries</a> shows each library’s record size and the one recommended for it. " +
       "Sizes are for your libraries as they are today: leave room on top for how much they’ll grow.",
@@ -993,9 +1000,9 @@ PCI18N.ready.then(function () {
   }
   function cooldownInfo(kind) {
     const how = kind === "l2arc" ?
-      H("With an L2ARC, everything read is taken to reach the SSD, where it stays for days — these apply, and the RAM ones on the Caching page don’t. " +
+      H("With an L2ARC, everything read is taken to reach the SSD, where it stays for days — these apply, and the RAM ones on <a href=\"/caching#ram-only\" data-nav>the Caching page</a> don’t. " +
         "Long enough that the whole library’s lead-ins aren’t read again every time something plays.") :
-      H("On RAM only, cached data stays in the ZFS cache (ARC) for hours at most — busy NASes push one-off reads out sooner. These apply then; with an L2ARC the ones on the SSD Cache page do.");
+      H("On RAM only, cached data stays in the ZFS cache (ARC) for hours at most — busy NASes push one-off reads out sooner. These apply then; with an L2ARC the ones on <a href=\"/ssd\" data-nav>the SSD Cache page</a> do.");
     return info(H("Everything cached is logged — lead-ins in one log, whole files in another — and isn’t read again until its cooldown has passed, whichever feature asks. " +
         "A whole file counts as a lead-in too.") + "<br><br>" + how + "<br><br>" +
         H("Too long, and something pushed out of the cache isn’t read again in time; too short, and it’s read again needlessly — cheap, since it comes from the cache. When unsure, shorter is safer.") + "<br><br>" +
@@ -1037,7 +1044,7 @@ PCI18N.ready.then(function () {
   // Whether a mode's settings are the ones in use right now, as a line under the card's description.
   function inUseNote(kind) {
     const on = modeIs(kind === "l2arc" ? "l2arc" : "ram");
-    const text = kind === "l2arc" ? (on ? H("In use now: this NAS has an L2ARC.") : H("Not in use now: no L2ARC is in use, so the RAM Only Settings on the Caching page apply.")) :
+    const text = kind === "l2arc" ? (on ? H("In use now: this NAS has an L2ARC.") : H("Not in use now: no L2ARC is in use, so the RAM Only Settings on <a href=\"/caching#ram-only\" data-nav>the Caching page</a> apply.")) :
       (on ? H("In use now: no L2ARC is in use.") : H("Not in use now: this NAS has an L2ARC, so the L2ARC Cache Settings on the <a href=\"/ssd#l2arc-settings\" data-nav>SSD Cache</a> page apply instead."));
     return '<p class="inuse ' + (on ? "on" : "off") + '">' + text + "</p>";
   }
@@ -1623,8 +1630,8 @@ PCI18N.ready.then(function () {
     const sv = e.servers || {};
     if (!sv.there) return "";
     const words = { same: T("has it"), other: T("an item of its own"), absent: T("doesn’t have this file"), waiting: T("waiting"),
-      unpaired: T("paths don’t line up (Mirror → Second Plex Server)") };
-    return '<div class="det">' + esc(T("This server: {here} · {name}: {there}", { here: words[sv.here] || sv.here, name: (ST.plex2 || {}).name || T("the other server"), there: words[sv.there] || sv.there })) + "</div>";
+      unpaired: T("paths don’t line up ([Mirror → Second Plex Server](/mirrors))") };
+    return '<div class="det">' + links(T("This server: {here} · {name}: {there}", { here: words[sv.here] || sv.here, name: (ST.plex2 || {}).name || T("the other server"), there: words[sv.there] || sv.there })) + "</div>";
   }
   // Each kind's ⓘ on the Convert to MKV page's options (the standard block draws the tool's options; this is the help it shows)
   const TOOL_OPTION_HELP = { convert: {} };
@@ -1888,7 +1895,7 @@ PCI18N.ready.then(function () {
     let out = top(T("Processes"), H("File jobs — optimizing, syncing cover art, converting a folder to a child dataset — one at a time: the one running now, the ones queued after it, and what each did, file by file."), "");
     out += '<div class="stack">';
     const cur = jobCard();
-    out += cur || '<section class="card">' + heading(esc(T("Running Now")), "") + '<p class="muted">' + H("No file job is running. Start one on the Optimizer page.") + "</p></section>";
+    out += cur || '<section class="card">' + heading(esc(T("Running Now")), "") + '<p class="muted">' + H("No file job is running. Start one on <a href=\"/optimizer\" data-nav>the Optimizer page</a>.") + "</p></section>";
     out += queueCard();
     out += '<section class="card">' + heading(esc(T("History")), H("Kept for good. Open a job to see its files."));
     if (!PROC) return out + '<p class="muted">' + H("Loading…") + "</p></section></div>";
@@ -2940,8 +2947,8 @@ PCI18N.ready.then(function () {
         chipsHtml += '<button type="button" class="badge b-' + (r.ignored ? "grey" : "warn") + " sschip" + (on ? " on" : "") + '" aria-expanded="' + on + '" data-act="lh-open" data-key="' + esc(key) + '" data-id="' + esc(id) + '"' +
           (r.ignored ? ' title="' + H("Ignored") + '"' : "") + ">" + esc(name ? msg(name) : r.id) + (rs.length > 1 ? " ×" + rs.length : "") + "</button>";
         if (on) rs.forEach(function (x) {
-          shown += '<div class="ssval' + (x.ignored ? " muted" : "") + '">' + esc(msg(x.text)) + (x.file && (it.files || []).length > 1 ? ' <span class="mono muted">' + esc(x.file) + "</span>" : "") +
-            (x.lines || []).map(function (l) { return '<div class="det">' + esc(msg(l)) + "</div>"; }).join("") +
+          shown += '<div class="ssval' + (x.ignored ? " muted" : "") + '">' + links(msg(x.text)) + (x.file && (it.files || []).length > 1 ? ' <span class="mono muted">' + esc(x.file) + "</span>" : "") +
+            (x.lines || []).map(function (l) { return '<div class="det">' + links(msg(l)) + "</div>"; }).join("") +
             (x.link ? '<div class="det"><a href="' + esc(x.link) + '" data-nav>' + H("Open {tool}", { tool: name ? msg(name) : r.id }) + "</a></div>" : "") + "</div>";
         });
         // what can be done about it (Mirror Checks' Scan Folder), once under the chip, and when it was last asked for
@@ -3660,7 +3667,7 @@ PCI18N.ready.then(function () {
     a.events.forEach(function (e) {
       const t = new Date(e.t * 1000).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
       const kind = EVENT_KINDS[e.kind] ? T(EVENT_KINDS[e.kind]) : e.kind, pic = EVENT_ICONS[e.kind] ? icon(EVENT_ICONS[e.kind]) : '<span class="pic gap"></span>';
-      out += '<div class="' + (e.level === "warn" ? "w" : "") + '">' + pic + esc(t) + "  " + esc((kind + "             ").slice(0, Math.max(13, kind.length + 1))) + " " + esc(e.message) + "</div>";
+      out += '<div class="' + (e.level === "warn" ? "w" : "") + '">' + pic + esc(t) + "  " + esc((kind + "             ").slice(0, Math.max(13, kind.length + 1))) + " " + links(e.message) + "</div>";
     });
     out += "</div></section>";
     return out;
@@ -4072,7 +4079,7 @@ PCI18N.ready.then(function () {
   function syncthingLine(key) {
     const sy = ST.syncthing || {};
     if (!sy.wanted) return "";
-    if (!sy.ok) return '<div class="det muted">' + H("Syncthing: not answering ([System → Syncthing](/system#syncthing))").replace(/\[([^\]]+)\]\(([^)]+)\)/, '<a href="$2" data-nav>$1</a>') + "</div>";
+    if (!sy.ok) return '<div class="det muted">' + navLinks(H("Syncthing: not answering ([System → Syncthing](/system#syncthing))")) + "</div>";
     const cover = (sy.libraries || {})[key] || [], f = cover.length ? (sy.folders || []).filter(function (x) { return x.id === cover[0].folder; })[0] : null;
     const chosen = (((S.syncthing || {}).folders || {})[key] || {}).folder || "";
     // the folder, chosen by hand when it isn't found by itself (a mount under another name, a listing Syncthing won't give)
@@ -5532,9 +5539,9 @@ PCI18N.ready.then(function () {
       },
       applies: function (sc) {
         // the warning (the way to do it is the choice among the options above), with what Apply does
-        const how = { watched: T("the mirror chosen on the Mirror page"), suspected: T("a server of your account whose files are here too — a mirror until you say otherwise on the Mirror page"), peer: T("another Dionysus sharing these folders") }[sc.mirror && sc.mirror.how];
+        const how = { watched: T("the mirror chosen on [the Mirror page](/mirrors)"), suspected: T("a server of your account whose files are here too — a mirror until you say otherwise on [the Mirror page](/mirrors)"), peer: T("another Dionysus sharing these folders") }[sc.mirror && sc.mirror.how];
         const out = sc.mirror
-          ? H("<strong>These files look mirrored on {name}</strong>{how}. Syncing files — Syncthing and the like — doesn’t carry a hard link: at the other site each path is a whole copy of its own. So here each link is made a file of its own, which copies the original into a duplicate; the sync then carries the same copies across. Afterwards, make sure your file sync and both Plex servers have caught up with the changes, then run <a href=\"/merge\" data-nav>Merge Duplicates</a> on each side. Removing the extra paths instead would delete the other site’s only copy, and Plex there would lose the item’s metadata.", { name: sc.mirror.name, how: how ? " (" + how + ")" : "" })
+          ? navLinks(H("<strong>These files look mirrored on {name}</strong>{how}. Syncing files — Syncthing and the like — doesn’t carry a hard link: at the other site each path is a whole copy of its own. So here each link is made a file of its own, which copies the original into a duplicate; the sync then carries the same copies across. Afterwards, make sure your file sync and both Plex servers have caught up with the changes, then run <a href=\"/merge\" data-nav>Merge Duplicates</a> on each side. Removing the extra paths instead would delete the other site’s only copy, and Plex there would lose the item’s metadata.", { name: sc.mirror.name, how: how ? " (" + how + ")" : "" }))
           : H("No mirror is known: <strong>removing the extra paths</strong> is the clean way — the file stays where Plex has it and nowhere else. Making each link a file of its own, then merging, is the safer way if these files are mirrored somewhere the app can’t see: a duplicate survives a sync, a removed path doesn’t.");
         return { warn: !!sc.mirror, more: out,
           does: unlinkRemoves(sc) ? H("For each ticked file, the paths Plex doesn’t list are removed; a link whose every path Plex lists is made a file of its own instead.") : H("Each ticked link is made a file of its own: its bytes copied under the same path, the dates kept."),
@@ -5662,13 +5669,13 @@ PCI18N.ready.then(function () {
     return out + libHealthView(only, tabs) + "</section></div>";
   }
   function pageFilechecks() {
-    return checksPage("filechecks", "file", "File Checks", H("Each check looks at a file’s tracks as the inspector read them: whether it has audio and subtitles, whether their languages are tagged and agree, what codecs the audio is in and whether FLAC would hold it better or play more widely. Only the items a check flags are listed (every item is on the Library page), each with a chip per check; a chip opens to what was found. Ignore greys an item’s findings out for good. The counts beside the switches leave ignored items out."));
+    return checksPage("filechecks", "file", "File Checks", H("Each check looks at a file’s tracks as the inspector read them: whether it has audio and subtitles, whether their languages are tagged and agree, what codecs the audio is in and whether FLAC would hold it better or play more widely. Only the items a check flags are listed (every item is on <a href=\"/library\" data-nav>the Library page</a>), each with a chip per check; a chip opens to what was found. Ignore greys an item’s findings out for good. The counts beside the switches leave ignored items out."));
   }
   function pagePlexchecks() {
-    return checksPage("plexchecks", "plex", "Plex Checks", H("Each check looks at an item as Plex has it: several files on one item named for different titles or years (a version added to the wrong item), versions whose running times differ by more than a little, a field you locked that holds nothing. The locked-field check reads each item’s own page, which the data layer gathers after the records. Only the items a check flags are listed (every item is on the Library page), each with a chip per check."));
+    return checksPage("plexchecks", "plex", "Plex Checks", H("Each check looks at an item as Plex has it: several files on one item named for different titles or years (a version added to the wrong item), versions whose running times differ by more than a little, a field you locked that holds nothing. The locked-field check reads each item’s own page, which the data layer gathers after the records. Only the items a check flags are listed (every item is on <a href=\"/library\" data-nav>the Library page</a>), each with a chip per check."));
   }
   function pageMirrorchecks() {
-    return checksPage("mirrorchecks", "mirror", "Mirror Checks", H("Each library paired with one on its mirror (the Mirror page) is compared file by file, by each file’s place in the library folder. " +
+    return checksPage("mirrorchecks", "mirror", "Mirror Checks", H("Each library paired with one on its mirror (<a href=\"/mirrors\" data-nav>the Mirror page</a>) is compared file by file, by each file’s place in the library folder. " +
       "<strong>The disks</strong>: through the Dionysus at the other site, its files against these — on one side only, or a different size. A file changed in the last hour is left out: it may still be syncing. " +
       "<strong>The Plexes</strong>: what the mirror’s Plex lists against what Plex here lists, and the files here that Plex doesn’t list. Scan Folder, under such a finding, asks the Plex that’s missing the file to look at its folder. " +
       "<strong>The folder sync</strong>: whether the markers and claims in the hidden .plexcache folder reach the other site. While they don’t, the two Dionysus instances could optimize the same file, so optimizing and the file tools are held in that library until the sync carries them, until you ignore the finding, or while its check is off.<br><br>" +

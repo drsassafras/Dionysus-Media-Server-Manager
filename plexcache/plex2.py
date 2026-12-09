@@ -288,7 +288,7 @@ class Mirrors:
         # this server's own sign-in lists the account's other servers too: a sign-in of its own only for a server another account can use
         token = self._token()
         if not token:
-            raise ValueError(M("Sign in with Plex first (System → Plex)."))
+            raise ValueError(M("Sign in with Plex first ([System → Plex](/system#plex))."))
         try:
             got = servers(self.app.settings.section("general")["client_id"], token)
         except PlexError as e:

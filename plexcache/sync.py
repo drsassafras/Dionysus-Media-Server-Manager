@@ -334,7 +334,7 @@ class Sync:
         library here), "of", "matches": {our key: {"found", "of"}}}], "rate"}]; and which libraries here were scored (compared)."""
         token = self.app.settings.section("plex2").get("account_token") or self.app.settings.section("plex").get("token")
         if not token:
-            raise ValueError(M("Sign in with Plex first (System → Plex)."))
+            raise ValueError(M("Sign in with Plex first ([System → Plex](/system#plex))."))
         mine_id = self.app.mirrors._main_id()
         libs = {str(lib["key"]): lib for lib in getattr(self.app, "libraries", []) or [] if lib.get("kind")}
         samples = {key: [f.path for f in list(self.app.files) if str(f.library_key) == key][:SAMPLE] for key in libs}

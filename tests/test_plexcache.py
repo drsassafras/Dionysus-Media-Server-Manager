@@ -1,3 +1,4 @@
+import ast
 import contextlib
 import copy
 import datetime as dt
@@ -7960,14 +7961,45 @@ const shows = () => ({ open: p.text(main()).includes("Pairing is open"), unprove
             self.assertIn(page, server.PAGES, f"{link}: no such page")
             if frag:
                 self.assertIn(frag, ids, f"{link}: nothing on the page has id={frag!r}")
-        # no text a page shows names a place without linking it ("System → Plex" and the like): the Health and Metrics
-        # items' texts (checks.py, report.py — rendered through links()) and the page's own H() texts. TrueNAS's own
-        # places ("in TrueNAS under System → …") aren't ours to link.
-        shown = "".join(re.findall(r'H\("((?:[^"\\]|\\.)*)"', js)) + "\n" + "".join(re.findall(r'M\("((?:[^"\\]|\\.)*)"', read("plexcache", "checks.py") + read("plexcache", "report.py")))
-        for m in re.finditer(r"(System|Caching|SSD Cache|Sync|Health|Tools) → [A-Z][A-Za-z ]+", shown):
-            before = shown[max(0, m.start() - 120):m.start()]
-            self.assertTrue("data-nav>" in before[-60:] or before.endswith("[") or before.endswith("TrueNAS under "),
-                            f"“{m.group(0)}” names a place without a link")
+        # No text names a place in the app without linking it, so a press takes you there: "System → Plex", "the Optimizer
+        # page", "open Health" and the like, wherever the app says it — every server text (each M(), in every module: a
+        # page shows it through links()) and the page's own (H(), T(), N(), P()). A link's or button's own words are its
+        # link already (<a … data-nav>' + H(…), {"href" or "job": …, "text": M(…)}). TrueNAS's own places ("in TrueNAS
+        # under System → …") aren't ours to link. Home Assistant's texts (homeassistant.py) are read in Home Assistant, where
+        # nothing opens a page here: left out, as the maintainer said (2026-12-09).
+        menu = re.findall(r'<span class="lbl" data-i18n>([^<]+)</span></a>', html)
+        self.assertIn("System", menu)
+        place = re.compile(r"\b(?:" + "|".join(map(re.escape, menu)) + r") → [A-Z][\w’-]*(?: [A-Z][\w’-]*)*|\bthe (?:[A-Z][\w-]* ){1,3}page\b"
+                           r"|\b(?:[Gg]o to|[Oo]pen) (?:the )?(?:" + "|".join(map(re.escape, menu)) + r")\b")
+        texts = []  # (where, text)
+        for d, _, names in os.walk(os.path.join(root, "plexcache")):
+            for n in sorted(names):
+                if not n.endswith(".py") or os.path.join(d, n) == os.path.join(root, "plexcache", "homeassistant.py"):
+                    continue
+                tree = ast.parse(read(d, n))
+                labels = {id(v) for x in ast.walk(tree) if isinstance(x, ast.Dict)
+                          for k, v in zip(x.keys, x.values, strict=True) if isinstance(k, ast.Constant) and k.value == "text"
+                          and any(isinstance(o, ast.Constant) and o.value in ("href", "job") for o in x.keys)}
+                for x in ast.walk(tree):
+                    if isinstance(x, ast.Call) and getattr(x.func, "id", None) == "M" and id(x) not in labels:
+                        for a in x.args[:1] + [k.value for k in x.keywords if k.arg == "one"]:
+                            if isinstance(a, ast.Constant) and isinstance(a.value, str):
+                                texts.append((f"{os.path.relpath(os.path.join(d, n), root)}:{a.lineno}", a.value))
+        lit = r'"(?:[^"\\\n]|\\.)*"'
+        chain = lit + r"(?:\s*\+\s*" + lit + r")*"
+        for m in re.finditer(r"(data-nav>' \+ )?\b(?:[HTN]\(|PH?\([^\"()]*,)\s*(" + chain + r")(?:\s*,\s*(" + chain + r"))?", js):
+            if not m.group(1):  # (P(n, one, other): both forms)
+                for g in m.group(2, 3):
+                    if g:
+                        texts.append((f"app.js:{js.count(chr(10), 0, m.start()) + 1}", "".join(x[1:-1].replace('\\"', '"') for x in re.findall(lit, g))))
+        self.assertGreater(len(texts), 2000)
+        unlinked = []
+        for where, text in texts:
+            for m in place.finditer(text):
+                before = text[:m.start()]
+                if not (before.endswith("[") or re.search(r"data-nav>[^<]*$", before) or before.endswith("TrueNAS under ")):
+                    unlinked.append(f"{where}: “{m.group(0).strip()}”")
+        self.assertFalse(unlinked, "places named without a link to them:\n" + "\n".join(unlinked))
 
     def test_every_page_starts_with_a_description(self):
         """Every page opens with its title and a short description under it (top()'s second argument):
@@ -12264,7 +12296,8 @@ class MirrorMigrationTests(unittest.TestCase):
         mig.waits["mirror_holding"] -= mg.HOLD_WAIT + 1
         c = self._by_id(mig.refresh())["mirror_holding"]
         self.assertEqual((c["level"], c["ok"]), ("error", False))
-        self.assertIn("Cabin hasn’t taken this up after 3 minutes. Check that the two Dionysus instances are talking", en(c["detail"]))
+        self.assertIn("Cabin answers this one, but after 3 minutes it still doesn’t say it holds its file jobs on Books. That’s decided on Cabin’s side", en(c["detail"]))
+        self.assertNotIn("aren’t talking", en(c["detail"]))                                           # (the link is up: never said to be down)
         self.assertEqual(checks._migration_items(app)[0]["status"], "fail")
         self.assertEqual({x["id"] for x in mig.blocking("aside")}, {"mirror_holding"})
         # the last pass's compare not there (it runs by itself when the copy ends): waited for, then red
@@ -22765,7 +22798,8 @@ class PeerLinkEdgeTests(unittest.TestCase):
 
     def test_the_link_looks_faster_when_it_matters(self):
         """Every five minutes as a rule; every pass while Pair Now is open here or a conversion is under way on either side;
-        and at once when a paired side talks to us before we talk to it."""
+        and at once when a paired side talks to us before we talk to it, or asks for our status a pass after our last look
+        at it (so a conversion's switch there is seen, and held for here, at its pace: not up to TICK_EVERY later)."""
         from plexcache import peerlink as pl
         a, ua, b, ub = self._paired()
         link = a.mirror_link
@@ -22788,6 +22822,21 @@ class PeerLinkEdgeTests(unittest.TestCase):
                 break
             time.sleep(0.05)
         self.assertTrue(b.mirror_link.talking())
+        for _ in range(200):
+            if not b.peerlinks.busy:
+                break
+            time.sleep(0.05)
+        b.mirror_link.ticked = time.time() - pl.TICK_FAST - 1                                       # (talking, its last look at a a pass old)
+        before = b.mirror_link.last_ok
+        self.assertTrue(a.mirror_link.talk())                                                        # (a asks b: b looks at a again)
+        for _ in range(200):
+            if b.mirror_link.last_ok > before:
+                break
+            time.sleep(0.05)
+        self.assertGreater(b.mirror_link.last_ok, before)
+        with mock.patch.object(b.peerlinks, "tick_async") as ta:                                     # (looked at lately: not again)
+            self.assertTrue(a.mirror_link.talk())
+        ta.assert_not_called()
 
     def test_folder_sync_rows_and_lights(self):
         from plexcache import peerlink as pl

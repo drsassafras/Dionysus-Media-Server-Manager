@@ -177,7 +177,7 @@ def _container(app, add, path: str, library: str) -> None:
     if why:
         add("container", "warn", M("Not MKV ({kind}), and not converted: {why}.", kind=name, why=why))
     elif tool is not None and not tool.enabled(library or None).get(kind):
-        add("container", "warn", M("Not MKV ({kind}). Converting this kind of file is off for this library: Tools → Convert to MKV.", kind=name))
+        add("container", "warn", M("Not MKV ({kind}). Converting this kind of file is off for this library: [Tools → Convert to MKV](/convert).", kind=name))
     else:
         add("container", "warn", M("Not MKV ({kind}): Convert to MKV converts it, if nothing in it would be lost.", kind=name))
 

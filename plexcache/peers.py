@@ -235,7 +235,7 @@ def optimizer_conflict(app, key: str, found: dict | None = None) -> M | None:
     for d in optimizer_differences(app, key, found):
         if d["fights"]:
             return M("{name} optimizes MKV files in this library too, with other choices — {settings}. With both sides remuxing them, {why}. "
-                     "Use the same choices on both sides (Use {name}’s Choices on the Optimizer page copies them here), or turn Optimize MKV files off on one side.",
+                     "Use the same choices on both sides (Use {name}’s Choices on [the Optimizer page](/optimizer) copies them here), or turn Optimize MKV files off on one side.",
                      name=d["name"], settings=difference_text(app, d), why=fight_why(d["differ"]))
     return None
 

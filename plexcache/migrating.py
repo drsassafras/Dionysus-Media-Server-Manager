@@ -402,7 +402,7 @@ class Migration:
         props = self._props(st["temp"])
         if props == "no-api":
             check("api", False, M("The TrueNAS API is connected"),
-                  M("It’s how the new dataset’s record size and compression are checked: System → TrueNAS."))
+                  M("It’s how the new dataset’s record size and compression are checked: [System → TrueNAS](/system#truenas)."))
             return
         if not check("dataset", props is not None, M("The new dataset {name} is there", name=st["temp"]),
                      "" if props else M("Create it as below, then check again.")) or not isinstance(props, dict):
@@ -476,7 +476,7 @@ class Migration:
             raise ValueError("nothing here needs a restart")
         name = self._app_name()
         if not name:
-            raise ValueError(M("Dionysus can’t restart itself without the TrueNAS API (System → TrueNAS, with a key allowed to manage apps). "
+            raise ValueError(M("Dionysus can’t restart itself without the TrueNAS API ([System → TrueNAS](/system#truenas), with a key allowed to manage apps). "
                                "Restart it in TrueNAS: Apps → plex-cache → Restart."))
         with self.lock:
             st["restart_asked"] = time.time()
@@ -843,11 +843,12 @@ class Migration:
                 check("mirror_holding", bool(holding), M("{name} holds its file jobs on {library}", name=name, library=title),
                       "" if holding else M("Normally completes automatically: {name} takes this up within a minute.", name=name),
                       level="waiting", doing=M("Waiting"), within=HOLD_WAIT, gate="aside",
-                      late=lambda waited: M("{name} hasn’t taken this up after {waited}. Check that the two Dionysus instances are talking and run the same version "
-                                            "(System → Mirror Dionysus, the Talking and Version lights), then press Check Again.", name=name, waited=waited))
+                      late=lambda waited: M("{name} answers this one, but after {waited} it still doesn’t say it holds its file jobs on {library}. That’s decided "
+                                            "on {name}’s side: on its own System page, under Mirror Dionysus, it has to show it’s talking to this one too, and {library} has to be "
+                                            "mirrored with this server there. Then press Check Again.", name=name, waited=waited, library=title))
             else:
                 check("mirror_holding", False, M("{name} holds its file jobs on {library}", name=name, library=title),
-                      M("Can’t be confirmed: the two Dionysus instances aren’t talking (System → Mirror Dionysus). Don’t run its file tools or the optimizer "
+                      M("Can’t be confirmed: the two Dionysus instances aren’t talking ([System → Mirror Dionysus](/system#peer)). Don’t run its file tools or the optimizer "
                         "on {library} there until this one is done.", library=title), level="warn")
         elif step == "verify":
             self._check_mirror_files(st, check, f, name, lib, force)
@@ -858,8 +859,8 @@ class Migration:
         title = M("{name} runs TrueNAS", name=name)
         if f is None:
             check("mirror_truenas", False, title,
-                  M("Can’t tell what it runs on: System → Mirror Dionysus says there’s no Dionysus at the mirror’s site.") if not links.wanted() else
-                  M("Can’t tell what it runs on: pair the two Dionysus instances (System → Mirror Dionysus), or let the folder sync carry .plexcache, then check again."))
+                  M("Can’t tell what it runs on: [System → Mirror Dionysus](/system#peer) says there’s no Dionysus at the mirror’s site.") if not links.wanted() else
+                  M("Can’t tell what it runs on: pair the two Dionysus instances ([System → Mirror Dionysus](/system#peer)), or let the folder sync carry .plexcache, then check again."))
             return
         p = f.get("platform")
         if not isinstance(p, dict):
@@ -869,14 +870,14 @@ class Migration:
         else:
             check("mirror_truenas", False, title,
                   M("It says: {what}. A child dataset needs TrueNAS on both servers.", what=p.get("label") or p.get("name") or "?") if p.get("truenas") is False else
-                  M("TrueNAS isn’t detected there for certain ({what}): connect its TrueNAS API (System → TrueNAS there), then check again.", what=p.get("label") or "?"))
+                  M("TrueNAS isn’t detected there for certain ({what}): connect its TrueNAS API there (on its own System page, under TrueNAS), then check again.", what=p.get("label") or "?"))
 
     def _check_mirror_files(self, st: dict, check, f: dict | None, name, lib: dict, force: bool) -> None:
         """Once switched: the files here, the same as the other site's (through the link), a file changed in the last hour
         left out — it may still be syncing. Compared at most every FILES_EVERY, or on Check Again."""
         title = M("The same files as on {name}", name=name)
         if not f or f.get("via") != "link" or not lib.get("key"):
-            check("mirror_files", False, title, M("Not compared: the two Dionysus instances aren’t talking (System → Mirror Dionysus). Compare the folder on both "
+            check("mirror_files", False, title, M("Not compared: the two Dionysus instances aren’t talking ([System → Mirror Dionysus](/system#peer)). Compare the folder on both "
                                                   "sides by hand, or pair them and check again."), level="warn")
             return
         cached = getattr(self, "_mf", None)
@@ -889,7 +890,7 @@ class Migration:
         got = cached[2]
         if got.get("pending"):
             check("mirror_files", False, title, M("Reading the files on both sides…"), level="waiting", doing=M("Reading"), within=FILES_WAIT,
-                  late=lambda waited: M("Still reading after {waited}. Check that the two Dionysus instances are talking (System → Mirror Dionysus), "
+                  late=lambda waited: M("Still reading after {waited}. Check that the two Dionysus instances are talking ([System → Mirror Dionysus](/system#peer)), "
                                         "then press Check Again.", waited=waited))
         elif got.get("error"):
             check("mirror_files", False, title, M("Not compared: {why}", why=got["error"]), level="warn")

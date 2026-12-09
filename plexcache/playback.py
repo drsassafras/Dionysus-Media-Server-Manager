@@ -582,7 +582,7 @@ class PlaybackMonitor:
         if "missing" not in self._seen[key]:  # (looked at once per stream)
             self._seen[key]["missing"] = not os.path.exists(path)
         if self._seen[key]["missing"]:
-            self._why(key, s, M("its file isn’t found here: {path} (see System → Media Mappings)", path=path))
+            self._why(key, s, M("its file isn’t found here: {path} (see [System → Media Mappings](/system#mappings))", path=path))
             return
         if not self._seen[key]["now"] and self.app.recently_cached(path, whole=True):
             self._seen[key]["now"] = True  # the whole file was cached within its cooldown (Prefetch, usually)

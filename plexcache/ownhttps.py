@@ -80,7 +80,7 @@ class Own:
             self.problem, self.names = "", made["names"]
             if "authority" in made["made"]:
                 log.info("HTTPS: a new authority was made (%s): each device trusts it once, from /authority.crt", made["authority"])
-                self._note(M("HTTPS: a new certificate authority was made. Each device needs to trust it once: download it from System → Access."), "info")
+                self._note(M("HTTPS: a new certificate authority was made. Each device needs to trust it once: download it from [System → Access](/system#access)."), "info")
             if made["made"]:
                 log.info("HTTPS: the certificate was made for %s", ", ".join(made["names"]))
             for left in made["left"]:

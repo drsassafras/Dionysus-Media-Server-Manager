@@ -61,11 +61,11 @@ class Context(ssl.SSLContext):
             if not self.pin and not self.observe:
                 s.close()
                 raise CertUnconfirmed(str(M("The server answered with a certificate ({new}) that hasn’t been confirmed yet: nothing was sent to it. "
-                                            "Check it and trust it on the System page.", new=short(got))))
+                                            "Check it and trust it on [the System page](/system).", new=short(got))))
             if self.pin and got != self.pin:
                 s.close()
                 raise CertChanged(str(M("The server’s certificate changed: {new} answered where {old} is pinned. If the service really has "
-                                        "a new certificate, trust it on the System page.", new=short(got), old=short(self.pin))))
+                                        "a new certificate, trust it on [the System page](/system).", new=short(got), old=short(self.pin))))
         return s
 
 

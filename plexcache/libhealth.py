@@ -111,7 +111,7 @@ CHECKS = {
                    "or the files are shared out among items differently on both sides. Split or merge the items in Plex on one side until each side’s items hold the same files; Sync Libraries then brings the rest in line.")},
         # Syncthing's (syncthing.py: live, from its API, where it's connected on System → Syncthing), on the library's folder in it
         {"id": "mirror_syncthing_down", "name": M("Syncthing not answering"), "applies": ALL,
-         "help": M("Syncthing is set up on System → Syncthing but isn’t answering there: not running, another address, or the API key refused. Until it answers, nothing is known of the folder sync.")},
+         "help": M("Syncthing is set up on [System → Syncthing](/system#syncthing) but isn’t answering there: not running, another address, or the API key refused. Until it answers, nothing is known of the folder sync.")},
         {"id": "mirror_syncthing_no_folder", "name": M("No Syncthing folder over the library"), "applies": ALL,
          "help": M("No folder in Syncthing has this library’s folder, or a folder above it, as its path — in any of the forms the folder is known by (as Plex, this app and the host see it) — so nothing carries it to the other site. Share the folder in Syncthing, or check its path.")},
         {"id": "mirror_syncthing_paused", "name": M("Syncthing folder paused"), "applies": ALL,

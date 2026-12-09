@@ -1059,12 +1059,13 @@ async function run(plan, opts = {}) {
       if (f && !(await p.evaluate(([x]) => { const el = window.__cb.find("toggle", x); return !!el && window.__cb.open(el); }, [f]))) say("survives_reload", `${name(f)}, opened`, label);
       // (found again by its data- attributes, else its words: a count beside its name can change meanwhile)
       if (tab && !(await p.evaluate(([x]) => [...document.querySelectorAll('[role="tab"]')].some((t) => (x.k ? window.__cb.key(t) === x.k : window.__cb.words(t) === x.w) && t.getAttribute("aria-selected") === "true"), [tab]))) say("survives_reload", `the "${tab.w}" tab, picked`, label);
-      // (the place scrolled to, waited for up to 5 s: a page can only scroll back once what it draws is tall enough again,
-      // which on a busy computer can take more than the moment drawn() waits; one that never comes back is still lost)
+      // (the place scrolled to: a page can only scroll back once what it draws is tall enough again, which on a busy
+      // computer can take far more than the moment drawn() waits — so that's waited for, as long as a page is given to
+      // draw (30 s), and then the page has a few seconds more to put its place back; one that never comes back is still lost)
       if (y > 100) {
-        let at = await p.evaluate(() => scrollY);
-        for (let n = 0; n < 50 && Math.abs(at - y) > 50; n++) { await p.waitForTimeout(100); at = await p.evaluate(() => scrollY); }
-        if (Math.abs(at - y) > 50) say("survives_reload", "the place scrolled to", label);
+        await p.waitForFunction((want) => document.scrollingElement.scrollHeight - innerHeight >= want || Math.abs(scrollY - want) <= 50, y, { timeout: 30000, polling: 100 }).catch(() => {});
+        await p.waitForFunction((want) => Math.abs(scrollY - want) <= 50, y, { timeout: 5000, polling: 100 }).catch(() => {});
+        if (Math.abs((await p.evaluate(() => scrollY)) - y) > 50) say("survives_reload", "the place scrolled to", label);
       }
     },
     async keeps_typing(p, label) {

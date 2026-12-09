@@ -664,7 +664,7 @@ class Evaluator:
         if not lib.get("kind"):
             return na(M("Dionysus doesn’t work on this kind of library."))
         if lib.get("excluded"):
-            return na(M("This library is left out (System → Media Mappings)."))
+            return na(M("This library is left out ([System → Media Mappings](/system#mappings))."))
         if page == "dataset":
             return self._dataset_count(key)
         if page == "library":  # (the Library page's Health view: the items flagged by every check and tool shown there)

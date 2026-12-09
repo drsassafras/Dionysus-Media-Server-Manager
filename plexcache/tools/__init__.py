@@ -592,7 +592,7 @@ class Tool:
         """A file action through the optimizer service, its refusal said in words."""
         client = self.app.optimizing.client
         if not client.configured:
-            raise ValueError(M("The optimizer service isn’t set up: it’s the part of Dionysus that may write to your media. See the Optimizer page."))
+            raise ValueError(M("The optimizer service isn’t set up: it’s the part of Dionysus that may write to your media. See [the Optimizer page](/optimizer)."))
         try:
             return client.file_action(action, path, to=to, root=root)
         except urllib.error.HTTPError as e:

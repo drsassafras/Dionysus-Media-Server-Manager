@@ -619,6 +619,10 @@ class PeerLinks:
             return 403, {"error": str(e)}
         if not link.talking():  # (a paired side talks to us before we talk to it — just paired, say: looked at now, not at the next pass)
             self.tick_async(force=True)
+        elif path == "/peer/v1/status" and time.time() - link.ticked >= TICK_FAST:
+            # the other side asking how this one is: it's asked in turn, so what it does (a conversion's switch, which this side
+            # holds its file jobs for) is seen here at its pace — not up to TICK_EVERY later, past what its holds wait (HOLD_WAIT)
+            self.tick_async(only=link)
         if path != "/peer/v1/unpair" and not link.proven():
             # a pairing whose key nothing vouched for (one from before, kept with "proven": "") gets nothing here: not the
             # status, not a file list, and never a write, an update or a probe (F-1-2026-021, 039)
@@ -703,15 +707,15 @@ class PeerLinks:
         return out
 
     # ------------------------------------------------------------ the regular look
-    def tick_async(self, force: bool = False, asked: bool = False) -> None:
-        """A look at each link due one (every one when ``force``), in the background; none while one is under way. ``asked``:
-        a person asked for it (Pair Now, Test Again) — then one under way is followed by another, so what was just set (a
-        code typed into Pair Now) is acted on now, not at the scheduler's next pass."""
+    def tick_async(self, force: bool = False, asked: bool = False, only: PeerLink | None = None) -> None:
+        """A look at each link due one (every one when ``force``; just ``only``, when given), in the background; none while
+        one is under way. ``asked``: a person asked for it (Pair Now, Test Again) — then one under way is followed by another,
+        so what was just set (a code typed into Pair Now) is acted on now, not at the scheduler's next pass."""
         with self._tick_lock:
             if self.busy:
                 self.again = self.again or asked
                 return
-            links = [lk for lk in self.used() if force or time.time() - lk.ticked >= lk.tick_every()]
+            links = [only] if only is not None else [lk for lk in self.used() if force or time.time() - lk.ticked >= lk.tick_every()]
             if not links:
                 return
             self.busy = True
@@ -1675,7 +1679,7 @@ class PeerLink:
         up = getattr(self.app, "updates", None)
         ours_newer = {c: v for c, v in self.commands_there(st).items() if v > COMMANDS.get(c, 0)}
         if ours_newer or (up is not None and up.available()):
-            return M("This Dionysus is the one behind: update it (System → Updates → Update Now).")
+            return M("This Dionysus is the one behind: update it ([System → Updates](/system#updates) → Update Now).")
         said = self.update_said
         if said and said[1]:
             return M("The Dionysus there was asked to update at {when}, and TrueNAS there is pulling the newer image.", when=time.strftime("%H:%M", time.localtime(said[0])))
@@ -1686,7 +1690,7 @@ class PeerLink:
             return M("The Dionysus there is older than this one and can’t be asked to update over the link: update it on its own System page (Updates → Update Now).")
         if st.get("channel") != CHANNEL:
             return M("The Dionysus there follows the {theirs} channel, this one {ours}: put both on the same channel, then update the one behind.", theirs=st.get("channel") or "?", ours=CHANNEL)
-        return M("The Dionysus there is behind this one: it’s asked to update once this side’s update check has run (System → Updates).")
+        return M("The Dionysus there is behind this one: it’s asked to update once this side’s update check has run ([System → Updates](/system#updates)).")
 
     def _version_light(self) -> dict:
         st = self.status if self.talking() else None

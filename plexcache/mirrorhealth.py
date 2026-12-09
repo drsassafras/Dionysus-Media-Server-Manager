@@ -231,7 +231,7 @@ class MirrorHealth:
             disk_why = (M("The link to the Dionysus at the other site isn’t working: {lights}.", lights=bad) if bad
                         else M("The link to the Dionysus at the other site isn’t working."), PEER_CARD)
         elif link is None or not link.wanted():  # (none there, or none found yet: nothing that should have been compared wasn't — not red)
-            notes.append(M("The other site’s files aren’t compared: System → Mirror Dionysus is set to say there’s no Dionysus there."))
+            notes.append(M("The other site’s files aren’t compared: [System → Mirror Dionysus](/system#peer) is set to say there’s no Dionysus there."))
         if disk_why:  # (the checks that need the other site's files, and the folder sync's, which needs the link)
             unchecked.append({"checks": ["mirror_only_here", "mirror_only_there", "mirror_size_differs"] + ([] if link is not None and link.talking() else ["mirror_sync_files"]),
                               "label": M("Other site’s files not compared"), "why": disk_why[0], "link": disk_why[1]})
@@ -641,7 +641,7 @@ class MirrorHealth:
         if "mirror_sync_files" in ((libhealth.ignored(self.app).get(str(key)) or {}).get(SYNC_ITEM) or []):
             return None
         return M("The link to the other Dionysus is down, and the .plexcache folder doesn’t reach the other site, so its Dionysus wouldn’t see this side’s claims or markers: the two could optimize the same file, or sync their Plexes over each other. "
-                 "Bring the link back (System → Mirror Dionysus: while it’s up it carries .plexcache itself), fix the folder sync (Syncthing: don’t ignore .plexcache; “Watch for Changes” on, pull order “Smallest First”), or ignore the finding on Mirror Checks.")
+                 "Bring the link back ([System → Mirror Dionysus](/system#peer): while it’s up it carries .plexcache itself), fix the folder sync (Syncthing: don’t ignore .plexcache; “Watch for Changes” on, pull order “Smallest First”), or ignore the finding on Mirror Checks.")
 
     @staticmethod
     def waiting_note(waiting) -> dict:

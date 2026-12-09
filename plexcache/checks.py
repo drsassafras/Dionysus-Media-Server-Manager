@@ -347,7 +347,7 @@ def check_zfs(app) -> dict:
     arc = z.get("arc")
     if arc:
         items.append(item("pass", M("ARC (RAM cache, whole NAS)"),
-                          M("{used} in use of {max} max. Whether caching is helping playback is on the Metrics page.",
+                          M("{used} in use of {max} max. Whether caching is helping playback is on [the Metrics page](/activity).",
                             used=_fmt_bytes(arc["arc_size"]), max=_fmt_bytes(arc["arc_max"]))))
     else:
         items.append(item("warn", M("Can’t read ZFS statistics"),
@@ -594,7 +594,7 @@ def check_cache_mode(app) -> dict:
                           M("Caching is planned around an SSD cache (L2ARC). Without one, settings use their RAM-only "
                             "defaults, SSD-only choices fall back, and warm-up can’t run."),
                           M("Add an SSD to the pool as a Cache (L2ARC) vdev in TrueNAS → Storage — or, to run on RAM only, "
-                            "tick “I won’t use an L2ARC” on the SSD Cache page.")))
+                            "tick “I won’t use an L2ARC” on [the SSD Cache page](/ssd).")))
     else:
         items.append(item("info", M("L2ARC not checked yet"),
                           M("Couldn’t tell whether the media pool has an L2ARC, so settings use their RAM-only defaults for now."),
@@ -603,7 +603,7 @@ def check_cache_mode(app) -> dict:
     fallback_help = M("Some choices only work with an SSD cache (L2ARC), because they read more than RAM can hold: every warm-up "
                       "schedule ([Caching → Warm-up](/caching#leadin)), and Prefetch’s larger steps — Whole season, Next season, All seasons, Every "
                       "show, and Rest of the season near the end. They’re marked with the SSD icon.<br><br>"
-                      "When the media pool has no L2ARC (or “I won’t use an L2ARC” is ticked on the SSD Cache page), the app uses "
+                      "When the media pool has no L2ARC (or “I won’t use an L2ARC” is ticked on [the SSD Cache page](/ssd)), the app uses "
                       "that setting’s RAM-only default instead — so nothing breaks, but you get less than you chose — and lists it "
                       "here for 24 hours.<br><br><strong>To fix a warning</strong>: add an L2ARC to the media pool, or pick choices "
                       "without the SSD icon.")
@@ -719,7 +719,7 @@ def _tool_items(app) -> list[dict]:
     if stuck:
         out.append(dict(item("warn", M("{n} set-aside files can’t be deleted yet", one="{n} set-aside file can’t be deleted yet", n=len(stuck)),
                              M("Plex here, or the mirror’s, still lists them after {days} days: {files}.", days=14, files=[os.path.basename(e["path"]) for e in stuck[:3]]),
-                             M("On the Duplicate Versions page: delete it now, put it back, or keep it set aside.")),
+                             M("On [the Duplicate Versions page](/versions): delete it now, put it back, or keep it set aside.")),
                         link={"href": "/versions", "text": M("Open Duplicate Versions")}))
     folders = (getattr(app, "tools", None) or {}).get("folders")
     late = folders.stuck() if folders else []
@@ -789,7 +789,7 @@ def _peer_items(app) -> list[dict]:
                              M("{differences}. Both sides optimize MKV files in {libraries}, so {why}.",
                                differences=peers.semicolons([M("{library} — {settings}", library=names.get(k, k), settings=peers.difference_text(app, d)) for k, d in rows]),
                                libraries=[names.get(k, k) for k, _ in rows], why=peers.fight_why([x for _, d in rows for x in d["differ"]])),
-                             M("Optimize Now is refused there until the choices match. On the Optimizer page, Use {name}’s Choices copies them here; "
+                             M("Optimize Now is refused there until the choices match. On [the Optimizer page](/optimizer), Use {name}’s Choices copies them here; "
                                "or turn Optimize MKV files off on one side — with it on one side only, nothing fights.", name=name)),
                         link={"href": "/optimizer", "text": M("Open the Optimizer page")}))
     return out
@@ -853,7 +853,7 @@ def _migration_items(app) -> list[dict]:
     return [dict(item(level, M("Action needed to finish converting {title} to a child dataset", title=title),
                       M("Next: {what}. {more}", what=what, more=more),
                       help=M("Turning a library folder into a dataset of its own goes step by step, and some steps are yours — in "
-                             "TrueNAS, or a button on the Optimizer page. Until then nothing moves on; the folder and Plex are as they were.")),
+                             "TrueNAS, or a button on [the Optimizer page](/optimizer). Until then nothing moves on; the folder and Plex are as they were.")),
                  link={"href": "/dataset", "text": M("Carry on, on its Tools page")})]
 
 
@@ -868,7 +868,7 @@ def _conflict_items(app) -> list[dict]:
         return []
     return [item("warn", M("{n} Syncthing conflict copies", one="{n} Syncthing conflict copy", n=len(found)),
                  M("Next to your media: {files}.", files=[os.path.basename(c["copy"]) for c in found[:3]]),
-                 M("Optimize Now on the Optimizer page deletes the ones the optimizer made that are the same as the file. "
+                 M("Optimize Now on [the Optimizer page](/optimizer) deletes the ones the optimizer made that are the same as the file. "
                    "Others are kept for you to compare and delete."),
                  help=M("When two systems sharing a library (Syncthing, both ways) change the same file at once, Syncthing "
                         "keeps both, the second as name.sync-conflict-<date>-<device>.mkv. The optimizer avoids it — it "

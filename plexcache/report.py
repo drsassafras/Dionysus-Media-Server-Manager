@@ -258,7 +258,7 @@ def build(app, period: str = "week", now: float | None = None) -> dict:
         attention.append({"status": "info", "title": M("Disks reached {pct}% busy while people watched", pct=busy_peak),
                           "detail": M("On average they were {pct}% busy during streams.", pct=busy_avg),
                           "fix": M("There’s little headroom left for skips that go to disk. Check what else uses the pool; "
-                                   "L2ARC-only caching pauses for busy disks (SSD Cache → L2ARC Cache Settings)."),
+                                   "L2ARC-only caching pauses for busy disks ([SSD Cache → L2ARC Cache Settings](/ssd#l2arc-settings))."),
                           "link": "/ssd#l2arc-settings"})
 
     has_data = any(s[k] for k in ("streams", "skips", "next", "ret_n", "read_cached", "read_disk", "read_ssd"))
