@@ -21,6 +21,7 @@ import re
 from ..i18n import M
 from ..libdata import link_of
 from ..libhealth import file_title_year
+from ..mediaserver import RECORDS, VERSIONS
 from ..paging import sort_key
 from ..sync import _compare_pair, side
 from . import MAX_ROWS, Tool
@@ -179,6 +180,7 @@ class MergeDuplicates(Tool):
     title = M("Merge Duplicates")
     page = "/merge"
     applies = ("movie", "tv")
+    requires = (RECORDS, VERSIONS)
     options = [{"id": "file", "name": M("The same file on two records"), "help": M("Two records hold the very same file — a link, or a copy in another folder with the same size and running time — whatever each is matched to."), "kinds": ("movie", "tv"), "default": True},
                {"id": "matched", "name": M("Two records with the same match"), "help": M("Two records Plex matched to the same film or show, with running times that agree and the same edition."), "kinds": ("movie", "tv"), "default": True},
                {"id": "named", "name": M("Unmatched records named alike"), "help": M("Two unmatched records whose files are named for the same title and year, with running times that agree."), "kinds": ("movie", "tv"), "default": True}]
@@ -245,7 +247,7 @@ class MergeDuplicates(Tool):
             for why in got["left"]:
                 log(why)
             return
-        self.app.plex().split(chosen)
+        self.app.media_server().split(chosen)
         log(M("{title} split into records of its own again (the folded records’ edits aren’t back: Plex matches them afresh)", title=row.get("title") or chosen))
 
     def apply_row(self, row: dict, log) -> dict:
@@ -254,7 +256,7 @@ class MergeDuplicates(Tool):
         chosen = str(row.get("keep_key") or row["keep"]["key"])  # (the arrow on the page: another record kept instead)
         keep = next((r for r in records if str(r["key"]) == chosen), row["keep"])
         others = [r["key"] for r in records if r is not keep]
-        self.app.plex().merge(keep["key"], others)
+        self.app.media_server().merge(keep["key"], others)
         log(M("{n} records merged into {title}", one="{n} record merged into {title}", n=len(others), title=keep["label"]))
         self.app.activity.event("tools", M("merged {n} records into {title}", n=len(others) + 1, title=keep["label"]))
         return {"result": "done", "merged": len(others)}

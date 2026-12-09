@@ -167,7 +167,7 @@ class Migration:
 
     def _plex_count(self, key: str) -> int | None:
         try:
-            return self.app.plex(timeout=30).library_count(key)
+            return self.app.media_server(timeout=30).library_count(key)
         except Exception:  # noqa: BLE001
             return None
 

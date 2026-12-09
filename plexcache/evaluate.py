@@ -38,6 +38,7 @@ import time
 from typing import cast
 
 from .i18n import M
+from .mediaserver import MIRRORS
 
 STATES = ("done", "pending", "na", "failed")
 FOCUS_FOR = 30          # seconds a page's focus lasts without the page asking again (it asks with every state: a few seconds)
@@ -189,7 +190,11 @@ class ToolUnit(Unit):
         self.stale_after = tool.stale_after
 
     def applies(self, key: str):
-        """None when the tool works on the library, else why not."""
+        """None when the tool works on the library, else why not: what the media server lacks of what the tool requires
+        (mediaserver.py), the library's kind, or the tool's own reason."""
+        lacks = self.app.server_lacks(self.tool.requires)
+        if lacks is not None:
+            return lacks
         if not self.tool.works_on(key):
             return M("{tool} doesn’t work on this kind of library.", tool=self.tool.title)
         return self.tool.not_applicable(key)
@@ -221,8 +226,9 @@ class MirrorUnit(Unit):
     title = M("Mirror Checks")
 
     def applies(self, key: str):
-        """None when Mirror Checks apply to the library, else why not."""
-        return self.app.mirror_health.not_applicable(key)
+        """None when Mirror Checks apply to the library, else why not (first: a media server whose account lists no
+        other servers to mirror — mediaserver.MIRRORS)."""
+        return self.app.server_lacks((MIRRORS,)) or self.app.mirror_health.not_applicable(key)
 
     def waiting(self, key):
         """What Mirror Checks wait for besides the library's data (the mirror's Plex), or None."""

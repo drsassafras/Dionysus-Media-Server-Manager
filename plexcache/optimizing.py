@@ -39,11 +39,11 @@ from . import tlspin, zfs, zfslog
 from .i18n import M, msg
 from .i18n import join as join_names
 from .jobs import Job
+from .mediaserver import MediaServerError
 from .optimize import VERSION, mkv
 from .optimize import compare as version_of
 from .optimize.optimizer import COVER_PREFIX, WORK, conflict_original, strips_tags
 from .paging import sort_key
-from .plex import PlexError
 from .projection import family
 
 IMAGE_MODES = ("unmatched", "remove", "compress", "plex")
@@ -1087,7 +1087,7 @@ class Optimizing:
         if want == "plex" and poster:
             try:
                 data = self._poster(poster)
-            except PlexError:
+            except MediaServerError:
                 return None
             if ours.get("PLEXCACHE_COVER") == COVER_PREFIX + hashlib.sha256(data).hexdigest():
                 return None  # Plex's poster, as it is now
@@ -1109,7 +1109,7 @@ class Optimizing:
             return sizes.get(poster)
         try:
             n = len(self._poster(poster))
-        except PlexError:
+        except MediaServerError:
             return None
         with self.lock:
             sizes[poster] = n
@@ -1149,7 +1149,7 @@ class Optimizing:
         if path not in cache:
             if len(cache) > 8:
                 cache.clear()
-            cache[path] = self.app.plex(timeout=60).image(path)
+            cache[path] = self.app.media_server(timeout=60).image(path)
         return cache[path]
 
     def _one(self, path: str, key: str, item: dict, rec: dict, poster: str = "") -> dict:
@@ -1175,12 +1175,12 @@ class Optimizing:
                 if images == "plex":
                     try:
                         cover = self._poster(poster)
-                    except PlexError as e:
+                    except MediaServerError as e:
                         return {"result": "failed", "reason": msg(e)}
                 send = lambda: self.client.optimize(path, images, False, cover, opts["tags"])  # noqa: E731
             else:
                 send = lambda: self.client.rewrite(path)  # noqa: E731
-        except PlexError as e:
+        except MediaServerError as e:
             return {"result": "failed", "reason": msg(e)}
         r = self._send(path, send, st.st_size)
         if r.get("result") in ("optimized", "already", "rewritten"):
@@ -1206,7 +1206,7 @@ class Optimizing:
         if images == "plex":
             try:
                 cover = self._poster(poster)
-            except PlexError as e:
+            except MediaServerError as e:
                 return {"result": "failed", "reason": msg(e)}
         if log:
             log(M("Inspecting what MKV would keep of it, then writing the MKV next to it"))

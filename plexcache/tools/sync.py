@@ -20,6 +20,7 @@ other side are backed up first (plexbackup.py), and Revert puts them back from t
 import os
 
 from ..i18n import M
+from ..mediaserver import EDITS, MIRRORS, RECORDS
 from ..peerlink import rel_files, rel_of
 from ..sync import _norm, _Side, compare_library
 from . import MAX_ROWS, Tool
@@ -38,6 +39,7 @@ class SyncLibraries(Tool):
     title = M("Sync Libraries")
     page = "/sync"
     applies = KINDS
+    requires = (RECORDS, EDITS, MIRRORS)
     reads = ("records", "files", "details", "mirror")  # (libdata.ALL: the mirror's side too)
     options = [
         {"id": "source", "name": M("Whose edits win"), "kinds": KINDS, "default": "this", "finds": True,

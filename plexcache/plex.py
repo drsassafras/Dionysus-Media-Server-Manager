@@ -1,4 +1,5 @@
-"""Minimal Plex Media Server client (standard library only)."""
+"""Minimal Plex Media Server client (standard library only): Plex as a media server of the layer (mediaserver.py) —
+every capability there is, since each was drawn from what Plex does."""
 
 import json
 import ssl
@@ -8,10 +9,10 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
-from dataclasses import dataclass, field
 
-from . import __version__, tlspin
+from . import __version__, mediaserver, tlspin
 from .i18n import M
+from .mediaserver import Library, MediaFile, MediaServer, MediaServerError, Session
 
 PRODUCT = "Dionysus"
 PAGE_SIZE = 500
@@ -22,13 +23,8 @@ KIND_BY_LIBRARY_TYPE = {"movie": "movie", "show": "tv", "artist": "audio"}
 LEAF_TYPE = {"movie": 1, "show": 4, "artist": 10}
 
 
-class PlexError(Exception):
-    """``code``: the HTTP status when Plex answered with one (0 otherwise)."""
-
-    def __init__(self, why, code: int = 0):
-        """The error ``why``, with Plex's HTTP status ``code``."""
-        super().__init__(why)
-        self.code = code
+class PlexError(MediaServerError):
+    """Plex couldn't be asked, or refused. ``code``: the HTTP status when Plex answered with one (0 otherwise)."""
 
 
 # Every read the app makes of Plex, by what it's for (as truenas.METHODS, syncthing.CALLS): Plex publishes no list of its API,
@@ -37,78 +33,6 @@ class PlexError(Exception):
 CALLS = {"the server itself": "/", "the server's identity": "/identity", "the libraries": "/library/sections", "what's playing": "/status/sessions",
          "a library's items": "/library/sections/{section_key}/all", "a library's collections": "/library/sections/{section_key}/collections",
          "an item": "/library/metadata/{rating_key}", "a show's episodes": "/library/metadata/{show_rating_key}/allLeaves", "the server's preferences": "/:/prefs"}
-
-
-@dataclass
-class MediaFile:
-    """A media file as Plex lists it: its path, bitrate, size and kind."""
-    path: str
-    kbps: int
-    size: int
-    kind: str  # movie | tv | audio
-    library: str = ""
-    library_key: str = ""
-    # Plex's poster for it (a path on the server, with a stamp that changes when the poster
-    # does): a movie's own, an episode's season poster (the show's when the season has none)
-    poster: str = ""
-    # Whether Plex matched it to an online entry (False: unmatched, its own "local://" item;
-    # None: Plex didn't say)
-    matched: bool | None = None
-    # How Plex names it: "Title (year)", "Show · S01E05", "Album · Track"
-    title: str = ""
-    # The Plex item it belongs to (a movie, an episode): a second version of it shares this
-    rating_key: str = ""
-    duration_ms: int = 0  # the file's running time, as Plex has it
-
-
-@dataclass
-class Library:
-    """A Plex library: its key, title, type and kind."""
-    key: str
-    title: str
-    type: str
-    kind: str | None
-    locations: list[str] = field(default_factory=list)
-    changed: str = ""  # Plex's stamp of the last change to the library's content (contentChangedAt, else updatedAt): the data layer reads again when it moves
-
-
-@dataclass
-class Session:
-    """Something playing on Plex: what, who's watching, where and how far in."""
-    session_key: str
-    rating_key: str
-    type: str  # movie | episode | track | ...
-    title: str
-    grandparent_title: str
-    grandparent_rating_key: str
-    season: int | None
-    episode: int | None
-    view_offset_ms: int
-    duration_ms: int
-    kbps: int
-    files: list[tuple[str, int]]  # (path, size)
-    player: str
-    state: str
-    local: bool
-    transcoding: bool
-    credits_start_ms: int | None
-    library_key: str = ""
-    parent_rating_key: str = ""  # the season, or for music and audiobooks the album
-    poster: str = ""  # Plex's poster (the show's or album's for an episode or track)
-
-    @property
-    def progress(self) -> float:
-        """How far in it is, from 0 to 1."""
-        return (self.view_offset_ms / self.duration_ms) if self.duration_ms else 0.0
-
-    @property
-    def label(self) -> str:
-        """Its name as the page says it: the show and episode, the album and track, or the title."""
-        if self.type == "episode" and self.season is not None and self.episode is not None:
-            return f"{self.grandparent_title} · S{self.season:02d}E{self.episode:02d}"
-        if self.grandparent_title:
-            return f"{self.grandparent_title} · {self.title}"
-        return self.title
 
 
 def _int(value, default=0) -> int:
@@ -221,8 +145,12 @@ def stream_summary(st: ET.Element, file: str) -> dict:
             "layout": st.get("audioChannelLayout") or "", "profile": st.get("profile") or ""}
 
 
-class PlexClient:
+@mediaserver.register
+class PlexClient(MediaServer):
     """A client for a Plex server's API."""
+    kind = "plex"
+    product = "Plex"
+    capabilities = frozenset(mediaserver.CAPABILITIES)
     # asked before each change to Plex's records, with (client, op, rating keys): the backup of them (plexbackup.guard;
     # set by App.plex() and Mirrors.client())
     before_change: Callable[..., None] | None = None

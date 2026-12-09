@@ -24,7 +24,7 @@ import time
 import urllib.error
 
 from .i18n import M
-from .plex import PlexError
+from .mediaserver import MediaServerError
 
 log = logging.getLogger(__name__)
 
@@ -77,8 +77,8 @@ class Conversions:
         """Ask Plex to scan the file's folder (its libraries may be scanned only by hand)."""
         e["scanned"] = time.time()
         try:
-            self.app.plex(timeout=30).scan(e["library"], os.path.dirname(e["plex_original"]))
-        except PlexError as err:
+            self.app.media_server(timeout=30).scan(e["library"], os.path.dirname(e["plex_original"]))
+        except MediaServerError as err:
             e["note"] = str(err)
 
     def tick(self) -> None:
@@ -104,7 +104,7 @@ class Conversions:
     def _where(self, e: dict) -> str:
         """Where Plex has the MKV: "same" (a version of the original's item), "other" (an item of its
         own), or "" (not yet)."""
-        files = self.app.plex(timeout=30).item_files(e["rating_key"]) if e.get("rating_key") else None
+        files = self.app.media_server(timeout=30).item_files(e["rating_key"]) if e.get("rating_key") else None
         if files and e["plex_new"] in files:
             return "same"
         # as the last library scan has them: merged in Plex since (into the MKV's item, say), the
@@ -139,14 +139,14 @@ class Conversions:
             e["checked"] = now
             try:
                 where = self._where(e)
-            except PlexError as err:
+            except MediaServerError as err:
                 e["note"] = str(err)
                 return True
             # the second server, if there's one for this library (plex2.py)
             other = getattr(self.app, "mirrors", None)
             try:
                 there = other.where(e, now) if other is not None else None
-            except PlexError as err:
+            except MediaServerError as err:
                 there = ""
                 e["note"] = M("{server}: {why}", server=(other.name_of(other.server_of(str(e["library"]))) if other is not None else None) or M("the other server"), why=str(err))
             else:

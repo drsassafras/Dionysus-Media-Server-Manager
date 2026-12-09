@@ -14,8 +14,8 @@ import os
 from ..i18n import M
 from ..libdata import same_bytes
 from ..libhealth import _same_file
+from ..mediaserver import RECORDS, SCAN, MediaServerError
 from ..paging import sort_key
-from ..plex import PlexError
 from . import MAX_ROWS, Tool
 
 
@@ -51,6 +51,7 @@ class DuplicateVersions(Tool):
     choice_keys = ("keep_key",)  # the arrow on the page: which copy is kept
     title = M("Duplicate Versions")
     page = "/versions"
+    requires = (RECORDS, SCAN)   # (the records' versions read; the library scanned once a copy is set aside)
     options = [{"id": "versions", "name": M("The same file twice on one record"), "help": M("One Plex record holds the same file as two of its versions — the same size and running time, the same bytes at both ends."), "kinds": ("movie", "tv", "audio"), "default": True},
                {"id": "unlisted", "name": M("A copy on disk Plex doesn’t list"), "help": M("A media file in the library folder that Plex doesn’t list, holding the same bytes as a file it does."), "kinds": ("movie", "tv", "audio"), "default": True}]
     scan_version = 4  # (each copy says, for each copy kept instead — the page's arrow — whether deleting it would destroy a record)
@@ -119,7 +120,7 @@ class DuplicateVersions(Tool):
                 held_there = _held(idx)
                 for r in rows:
                     self._there(library, there, idx, held_there, r)
-            except PlexError as e:
+            except MediaServerError as e:
                 for r in rows:
                     r["mirror_error"] = str(e)
         for r in rows:  # (red: a record here destroyed. A record destroyed on the mirror is said, grey, and doesn't stop it)
@@ -204,7 +205,7 @@ class DuplicateVersions(Tool):
             self.app.trash.act(x["local"], "restore")
             log(M("{file} put back", file=x["name"]))
         try:
-            plex = self.app.plex()
+            plex = self.app.media_server()
             for folder in sorted({os.path.dirname(x["path"]) for x in row.get("extras") or []}):
                 plex.scan(row["library"], folder)
         except Exception as e:  # noqa: BLE001
@@ -228,7 +229,7 @@ class DuplicateVersions(Tool):
             log(M("{file} set aside in the library’s trash", file=x["name"]))
             if os.path.dirname(x["path"]) not in folders:
                 folders.append(os.path.dirname(x["path"]))
-        plex = self.app.plex()
+        plex = self.app.media_server()
         for folder in folders:
             plex.scan(library, folder)
         try:

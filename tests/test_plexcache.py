@@ -125,7 +125,7 @@ os.environ["PLEXCACHE_PROC"] = fakes.make_proc(TMP, MEDIA, extra=((os.path.join(
 os.environ["PLEXCACHE_SYS"] = fakes.make_sys(TMP, {"l2arc_noprefetch": 1, "l2arc_write_max": 33554432,
                                                     "l2arc_rebuild_enabled": 1, "l2arc_mfuonly": 0})
 
-from plexcache import config, scheduler, zfs  # noqa: E402
+from plexcache import config, mediaserver, scheduler, zfs  # noqa: E402
 
 
 def en(v) -> str:
@@ -4405,6 +4405,32 @@ class StartupTests(unittest.TestCase):
             nonce = some(re.search(r"script-src 'nonce-([^']+)'; style-src 'nonce-\1'", some(resp.getheader("Content-Security-Policy")))).group(1)
             self.assertEqual((page.count(f"<style nonce='{nonce}'>"), page.count(f"<script nonce='{nonce}'>")), (1, 1))
             self.assertEqual((page.count("<style"), page.count("<script"), page.count("style=")), (1, 1, 0))
+            # the one thing sent to the page: its browser's report of something its security policy stopped — taken and
+            # logged (the query left out), a body that's no report answered with nothing logged, anything else refused
+            def post(path: str, body: bytes, length: str | None = None):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                conn.putrequest("POST", path)
+                conn.putheader("Content-Type", "application/csp-report")
+                conn.putheader("Content-Length", str(len(body)) if length is None else length)
+                conn.endheaders(body)
+                got = conn.getresponse()
+                got.read()
+                conn.close()
+                self.assertEqual((secureheaders.problems(got.getheaders()), got.getheader("Content-Length")), ([], "0"))
+                return got.status
+            report = json.dumps({"csp-report": {"document-uri": f"http://127.0.0.1:{port}/?code=SECRET", "effective-directive": "script-src-elem",
+                                                "blocked-uri": "https://other.example/x.js?key=SECRET", "original-policy": "default-src 'none'"}}).encode()
+            with self.assertLogs("plexcache", level="WARNING") as logged:
+                self.assertEqual(post(secureheaders.REPORTS, report), 204)
+            self.assertEqual(len(logged.output), 1)
+            self.assertIn("The setup page's security policy stopped something", logged.output[0])
+            self.assertIn("script-src-elem stopped https://other.example/x.js", logged.output[0])
+            self.assertNotIn("SECRET", logged.output[0])
+            with self.assertNoLogs("plexcache", level="WARNING"):
+                self.assertEqual(post(secureheaders.REPORTS + "?x=1", b"{bad"), 204)   # (no report: answered, nothing logged)
+                self.assertEqual(post(secureheaders.REPORTS, b""), 204)
+                self.assertEqual(post("/elsewhere", report), 404)
+                self.assertEqual(post(secureheaders.REPORTS, b"", length="lots"), 404)   # (a length that's no number)
             os.remove(blocker)  # fixed: it carries on by itself
             t.join(5)
             self.assertEqual(result, [True])
@@ -6110,6 +6136,184 @@ class TrueNASWatchTests(unittest.TestCase):
         self.assertEqual(sorted(watched - called - snapshot_names), [])
 
 
+class MediaServerLayerTests(unittest.TestCase):
+    """The media-server layer (mediaserver.py): what the app asks of a media server is said once, Plex is one server that
+    answers it, and nothing that isn't about Plex asks Plex for itself. Tests that hold every server and every tool,
+    present and future, to it — and that a server with the core alone and no capability still caches."""
+
+    ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plexcache")
+    # the parts that aren't about one kind of server: the caching, the optimizer, converting, and every tool
+    NEUTRAL = ("playback.py", "prefetch.py", "warmup.py", "converting.py", "optimizing.py", "migrating.py", "evaluate.py", "mediaserver.py")
+    # Plex's client's own, beside the layer's calls: its raw GET (plexbackup reads a record whole) and its own hooks
+    PLEX_OWN = {"get", "next_episode"}
+
+    def _fake(self, app, server=None):
+        """``app`` given a media server of another kind with the core alone (fakes.FakeMediaServer), for the test."""
+        server = server or fakes.FakeMediaServer()
+        self.enterContext(mock.patch.object(app, "server_class", lambda server="": fakes.FakeMediaServer))
+        self.enterContext(mock.patch.object(app, "media_server", lambda timeout=30, server="", s=server: s))
+        self.enterContext(mock.patch.object(app, "servers", lambda settings=None: [{"id": "fake", "kind": "fake", "product": "Fakeflix", "configured": True}]))
+        return server
+
+    def test_plex_is_a_server_of_the_layer_with_every_capability(self):
+        """Plex is registered under its kind with every capability there is, gives every call of the layer itself, and has
+        no call to its server that the layer doesn't know: a new one is given a capability (or the play order), so
+        what's built on it can say it doesn't apply elsewhere."""
+        self.assertIs(mediaserver.KINDS["plex"], PlexClient)
+        self.assertIs(mediaserver.kind("plex"), PlexClient)
+        self.assertIs(mediaserver.kind(""), PlexClient)   # (an install from before the layer: no kind saved)
+        self.assertEqual(PlexClient.capabilities, frozenset(mediaserver.CAPABILITIES))
+        self.assertEqual(sorted(mediaserver.CALLS_OF), sorted(mediaserver.CAPABILITIES))
+        self.assertEqual(sorted(mediaserver.NAMES), sorted(mediaserver.CAPABILITIES))
+        layer = [*mediaserver.CORE, *mediaserver.PLAY_ORDER, *(c for calls in mediaserver.CALLS_OF.values() for c in calls)]
+        self.assertEqual(len(layer), len(set(layer)))   # (each call in one place)
+        for call in layer:
+            self.assertTrue(callable(getattr(mediaserver.MediaServer, call, None)), call)
+            self.assertIsNot(getattr(PlexClient, call), getattr(mediaserver.MediaServer, call), f"Plex doesn't give {call}")
+        public = {n for n, v in vars(PlexClient).items() if callable(v) and not n.startswith("_")}
+        self.assertEqual(sorted(public - set(layer) - self.PLEX_OWN), [])
+        # the data it hands over is the layer's, under the names it always had; its error is one of the layer's
+        self.assertIs(_plexmod.Library, mediaserver.Library)
+        self.assertIs(_plexmod.MediaFile, mediaserver.MediaFile)
+        self.assertIs(_plexmod.Session, mediaserver.Session)
+        self.assertTrue(issubclass(PlexError, mediaserver.MediaServerError))
+        self.assertEqual(PlexError("no", 404).code, 404)
+
+    def test_a_server_is_held_to_the_layer_as_its_registered(self):
+        """register() takes a server only as the layer has it: a kind and a product named, capabilities there are, and
+        every call of each one it declares given — and of the core, whatever it declares."""
+        base = fakes.FakeMediaServer
+        before = dict(mediaserver.KINDS)
+        self.addCleanup(lambda: (mediaserver.KINDS.clear(), mediaserver.KINDS.update(before)))
+        with self.assertRaisesRegex(TypeError, "names its kind and its product"):
+            mediaserver.register(type("NoName", (mediaserver.MediaServer,), {}))
+        with self.assertRaisesRegex(TypeError, "no such capability: teleport"):
+            mediaserver.register(type("Unknown", (base,), {"capabilities": frozenset({"teleport"})}))
+        with self.assertRaisesRegex(TypeError, "declared but not given: scan, empty_trash, item_files"):
+            mediaserver.register(type("Empty", (base,), {"capabilities": frozenset({mediaserver.SCAN})}))
+        with self.assertRaisesRegex(TypeError, "declared but not given: identity, ping, verify_api, libraries, library_files, sessions"):
+            mediaserver.register(type("NoCore", (mediaserver.MediaServer,), {"kind": "x", "product": "X"}))
+        self.assertEqual(mediaserver.KINDS, before)   # (none of them taken)
+        self.assertIs(mediaserver.register(base), base)
+        self.assertIs(mediaserver.kind("fake"), base)
+
+    def test_a_call_of_a_capability_the_server_lacks_is_refused_by_name(self):
+        """A server asked for a capability it hasn't raises Unsupported, naming itself and what it would need; the play
+        order it has nothing to say on is an empty list, so Prefetch reads less and nothing fails."""
+        import inspect
+        server = fakes.FakeMediaServer()
+        for cap, calls in mediaserver.CALLS_OF.items():
+            for call in calls:
+                args = [""] * len([p for p in inspect.signature(getattr(server, call)).parameters.values() if p.default is p.empty])
+                with self.assertRaises(mediaserver.Unsupported, msg=call) as raised:
+                    getattr(server, call)(*args)
+                self.assertEqual(raised.exception.capability, cap)
+                self.assertIn("Fakeflix can’t do this", en(jsonable(raised.exception.args[0])))
+        self.assertEqual((server.show_episodes("1"), server.album_tracks("1"), server.artist_albums("1"), server.movie_collections("1", "1")), ([], [], [], []))
+        self.assertFalse(server.can(mediaserver.SCAN))
+        self.assertEqual(server.lacks((mediaserver.SCAN, mediaserver.EDITS)), [mediaserver.SCAN, mediaserver.EDITS])
+        self.assertEqual(en(jsonable(mediaserver.missing(server, (mediaserver.VERSIONS, mediaserver.SCAN)))),
+                         "Fakeflix doesn’t offer several versions on one record, which this needs.")
+        self.assertIsNone(mediaserver.missing(server, ()))
+        self.assertIsNone(mediaserver.missing(PlexClient, mediaserver.CAPABILITIES))
+
+    def test_the_core_is_each_servers_to_give(self):
+        """The layer gives none of the core itself: a server that left a core call out (register refuses one) would answer
+        it with NotImplementedError, never with someone else's data or an empty one — so nothing is cached from a server
+        that can't say what it has or what's playing."""
+        import inspect
+        bare = mediaserver.MediaServer()
+        lib = mediaserver.Library("1", "Films", "movie", "movie")
+        for call in mediaserver.CORE:
+            args = [lib if n == "lib" else "" for n, p in inspect.signature(getattr(bare, call)).parameters.items() if p.default is p.empty]
+            with self.assertRaises(NotImplementedError, msg=call):
+                getattr(bare, call)(*args)
+        # (and it isn't one of the layer's own errors: what catches a server that can't be reached doesn't swallow it)
+        self.assertFalse(issubclass(NotImplementedError, mediaserver.MediaServerError))
+        self.assertEqual((bare.can(mediaserver.SCAN), bare.lacks(mediaserver.CAPABILITIES)), (False, list(mediaserver.CAPABILITIES)))
+
+    def test_what_isnt_about_plex_asks_the_layer(self):
+        """The caching, the optimizer, converting and every tool reach the media server through the layer
+        (App.media_server) and catch the layer's error: none imports Plex's client or asks the app for Plex itself."""
+        import ast
+        files = [os.path.join(self.ROOT, n) for n in self.NEUTRAL] + [os.path.join(self.ROOT, "tools", n) for n in sorted(os.listdir(os.path.join(self.ROOT, "tools"))) if n.endswith(".py")]
+        for path in files:
+            tree, name = ast.parse(_read(path, encoding="utf-8")), os.path.relpath(path, self.ROOT)
+            imports = [n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[-1] in ("plex", "plex2")]
+            self.assertEqual(imports, [], f"{name} imports Plex's client")
+            calls = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "plex"]
+            self.assertEqual(calls, [], f"{name} asks the app for Plex itself: App.media_server is the way")
+
+    def test_every_tool_says_what_it_requires_of_the_server(self):
+        """A tool that calls the media server names the capability of each call it makes (Tool.requires), so on a server
+        without it the tool doesn't apply — said by the one standard count — instead of failing at Apply. Read from each
+        tool's code: a new tool, or a new call in an old one, is held to it."""
+        import ast
+        import inspect
+        app = _new_app()
+        cap_of = {call: cap for cap, calls in mediaserver.CALLS_OF.items() for call in calls}
+        seen = 0
+        for tool in app.tools.values():
+            self.assertEqual(sorted(set(tool.requires) - set(mediaserver.CAPABILITIES)), [], tool.name)
+            tree = ast.parse(_read(inspect.getsourcefile(type(tool)) or "", encoding="utf-8"))
+            served = lambda n: isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "media_server"
+            clients = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and served(n.value) for t in n.targets if isinstance(t, ast.Name)}
+            for n in ast.walk(tree):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and (served(n.func.value) or (isinstance(n.func.value, ast.Name) and n.func.value.id in clients)):
+                    seen += 1
+                    self.assertIn(n.func.attr, cap_of, f"{tool.name} calls {n.func.attr}, which the layer doesn't have")
+                    self.assertIn(cap_of[n.func.attr], tool.requires, f"{tool.name} calls {n.func.attr} without requiring {cap_of[n.func.attr]}")
+        self.assertGreaterEqual(seen, 8)   # (the tools' calls were found: merge, split, scan, empty_trash, items_titled…)
+        self.assertEqual({t.name: tuple(t.requires) for t in app.tools.values() if not t.requires}, {"unlink": ()})   # (files alone)
+
+    def test_tools_dont_apply_on_a_server_without_what_they_require(self):
+        """On Plex every tool applies as it always did. On a server with the core alone, each tool that requires a
+        capability doesn't apply to any library — its count "na", naming the server and what it lacks, through the
+        evaluator like every other reason — and the tool that needs none (Unlink Files) still does."""
+        app = _new_app()
+        app.scan_library()
+        units = app.evaluator.units()
+        movies = next(str(lib["key"]) for lib in app.libraries if lib["kind"] == "movie")
+        self.assertEqual(app.servers(), [{"id": "plex", "kind": "plex", "product": "Plex", "configured": True}])
+        self.assertIs(app.server_class(), PlexClient)
+        self.assertIsInstance(app.media_server(), PlexClient)
+        for name, tool in app.tools.items():
+            self.assertIsNone(app.server_lacks(tool.requires), name)
+            self.assertEqual(tool.works_on(movies), "movie" in tool.applies, name)
+        self._fake(app)
+        for name, tool in app.tools.items():
+            why = units[name].applies(movies)
+            if tool.requires:
+                self.assertFalse(tool.works_on(movies), name)
+                self.assertRegex(en(jsonable(why)), r"^Fakeflix doesn’t offer .+, which this needs\.$", name)
+                self.assertEqual(app.evaluator._unit_count(name, movies, None)["s"], "na", name)
+            else:
+                self.assertTrue(tool.works_on(movies), name)
+        self.assertIn("Fakeflix doesn’t offer listing the account’s other servers", en(jsonable(units["mirrorchecks"].applies(movies))))
+
+    def test_the_caching_runs_on_a_server_with_the_core_alone(self):
+        """A server that gives only the core — its libraries, their files, what's playing — is enough for what the caching
+        reads: the library listed, its records none (and nothing gone wrong), the monitor's poll answered."""
+        app = _new_app()
+        folder = os.path.join(CAT["root"], "Movies")
+        lib = mediaserver.Library("9", "Films", "movie", "movie", [folder])
+        path = sorted(os.path.join(dp, f) for dp, _, fs in os.walk(folder) for f in fs)[0]
+        file = mediaserver.MediaFile(path, 8000, os.path.getsize(path), "movie", "Films", "9", title="A Film", rating_key="f1")
+        playing = mediaserver.Session("s1", "f1", "movie", "A Film", "", "", None, None, 0, 60_000, 8000, [(path, file.size)], "TV", "playing", True, False, None, library_key="9")
+        server = self._fake(app, fakes.FakeMediaServer([lib], [file], [playing]))
+        app.scan_library()
+        self.assertIsNone(app.scan_error)
+        self.assertEqual([(i["key"], i["kind"], i["count"]) for i in app.libraries], [("9", "movie", 1)])
+        self.assertEqual([f.path for f in app.files], [path])
+        d = app.libdata.gather("9", ("records", "details"), wait=True)
+        self.assertEqual((d.records, d.errors), ([], {}))
+        app.monitor.poll(app.settings.get())
+        self.assertEqual([x["rating_key"] for x in (app.monitor.last_sessions or {})["sessions"]], ["f1"])
+        self.assertEqual(sorted(set(server.calls)), ["libraries", "library_files", "sessions"])
+        for j in app.monitor._bg_queue:
+            j.cancel = True
+
+
 class DataLayerTests(unittest.TestCase):
     """The library data layer (libdata.py): the tools and Library Health read one gathered copy of a library —
     Plex's records, the files on disk, the folder tree — never Plex or the disk themselves; one gathering serves
@@ -6117,7 +6321,7 @@ class DataLayerTests(unittest.TestCase):
     every tool, present and future, to it."""
 
     # what a scan may not call: Plex, and the disk (apply-time methods may: they go through the optimizer service)
-    FORBIDDEN_ATTRS = {"plex", "library_items", "item_detail", "library_files", "lstat", "stat", "walk", "listdir", "scandir", "islink", "isfile", "exists", "getsize", "statvfs"}
+    FORBIDDEN_ATTRS = {"plex", "media_server", "library_items", "item_detail", "library_files", "lstat", "stat", "walk", "listdir", "scandir", "islink", "isfile", "exists", "getsize", "statvfs"}
     APPLY_TIME = {"apply_row", "apply_async", "revert_row", "run_rows", "finished_job", "tick", "waiting", "stuck", "_wait_for", "file_action", "mirror", "mirror_name", "save", "snapshot", "root_of", "run", "revert_job"}
 
     def _calls(self, src: str):
@@ -17978,21 +18182,21 @@ const out = {}, tally = () => p.text(p.$(".pill.good")) + " / " + p.text(p.$(".p
     def test_check_tells_callboard_where_the_review_is(self):
         s = self.style
         with tempfile.TemporaryDirectory() as tmp:
-            self.assertEqual(s.review_line(3, tmp, self.now), "3 looks need your approval: callboard tool style review")
+            self.assertEqual(s.review_line(3, tmp, self.now), "3 looks need your approval: 'callboard tool style review'")
             with open(os.path.join(tmp, "index.html"), "w") as f:
                 f.write("x")
             with open(os.path.join(tmp, "sample.json"), "w") as f:
                 json.dump({"fingerprint": s.fingerprint(s.compare(s.load_guide()["looks"], self.now))}, f)
-            self.assertEqual(s.review_line(1, tmp, self.now), "1 look needs your approval: callboard tool style review")
+            self.assertEqual(s.review_line(1, tmp, self.now), "1 look needs your approval: 'callboard tool style review'")
             # some of it approved since: what's left is all in the sample as it showed it, so it's not out of date
             with open(os.path.join(tmp, "sample.json"), "w") as f:
                 json.dump({"fingerprint": "x", "items": [{"id": 0, "state": "new", "look": "css .zz", "was": None, "now": "gap:1px"},
                                                          {"id": 1, "state": "new", "look": "css .zy", "was": None, "now": "gap:2px"},
                                                          {"id": 2, "state": "new", "look": "css .zx", "was": None, "now": "gap:0"}]}, f)
             now = {**s.load_guide()["looks"], "css .zz": "gap:1px"}
-            self.assertEqual(s.review_line(1, tmp, now), "1 look needs your approval: callboard tool style review")
+            self.assertEqual(s.review_line(1, tmp, now), "1 look needs your approval: 'callboard tool style review'")
             now["css .zz"] = "gap:3px"                      # (but not as the sample showed it: out of date)
-            self.assertEqual(s.review_line(1, tmp, now), "1 look needs your approval: callboard tool style review")
+            self.assertEqual(s.review_line(1, tmp, now), "1 look needs your approval: 'callboard tool style review'")
 
 
 class HomeAssistantRulesTests(unittest.TestCase):
@@ -20926,6 +21130,14 @@ class _FakeApp:
         sec, key = config.CATALOG.where_saved(id_)[1]
         got = self.sections.get(sec, {}).get(key)
         return config.CATALOG.default_of(id_)["value"] if got is None else got
+
+    def media_server(self, timeout=30, server=""):
+        """The media server as the layer has it (App.media_server): the Plex a test gave."""
+        return self.plex(timeout=timeout)
+
+    def server_lacks(self, requires, server=""):
+        """App.server_lacks: the stand-in's server is Plex, which lacks nothing."""
+        return mediaserver.missing(PlexClient, requires)
 
     def _load_json(self, name):
         return self.store.get(name)

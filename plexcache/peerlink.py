@@ -1364,7 +1364,7 @@ class PeerLink:
             return
         try:
             mirrors.reconnect(self.server)
-        except Exception:  # noqa: BLE001 — plex.tv or the addresses away: the relay kept, tried again later
+        except Exception:  # (plex.tv or the addresses away: the relay kept, tried again later)
             log.debug("the mirror %s not reached off the relay", self.server, exc_info=True)
 
     # ------------------------------------------------------------ the other side's commands

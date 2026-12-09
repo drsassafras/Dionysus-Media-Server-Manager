@@ -42,7 +42,7 @@ import os
 import threading
 import time
 
-from . import safewrites
+from . import mediaserver, safewrites
 from .i18n import M
 
 VERSION = 1  # (raised when the data's shape changes: older copies on disk are gathered again)
@@ -396,7 +396,8 @@ class Gatherer:
                 leaf = TOP_TYPE.get(lib.get("type") or "")
                 old = d.records
                 try:
-                    recs = self.app.plex(timeout=120).library_items(key, leaf) if leaf else []
+                    # (a server that keeps no records to read: none, and nothing gone wrong — the files below are still the library's)
+                    recs = self.app.media_server(timeout=120).library_items(key, leaf) if leaf and self.app.server_lacks((mediaserver.RECORDS,)) is None else []
                     d.records = recs
                     d.errors.pop("records", None)
                     # and the library's files as Plex lists them now (app.files, the listing the files below come from): a
@@ -438,7 +439,9 @@ class Gatherer:
         when broken off for the library a page has open (``yield_now``): the pages read so far kept, and not read again
         when it picks up."""
         rks = sorted({f["rk"] for f in d.files if f.get("rk")})
-        client = self.app.plex(timeout=60)
+        if self.app.server_lacks((mediaserver.RECORDS,)) is not None:
+            return True  # (no item pages to read on this server: the files are known as they are on disk)
+        client = self.app.media_server(timeout=60)
         for i, rk in enumerate(rks):
             if i % 10 == 0:
                 step("details", i, len(rks))

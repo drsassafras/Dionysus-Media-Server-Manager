@@ -54,6 +54,10 @@ class Tool:
     page = ""                               # its page ("/merge")
     flag_help = M("")                       # what its chip on Library Health means
     applies = ("movie", "tv", "audio")      # the library kinds it works on
+    # what it needs of the media server (mediaserver's capabilities): on a server without one of them it doesn't apply to
+    # any library, and its count says which the server lacks (evaluate.ToolUnit.applies) — the standard way a tool is
+    # left out for a server, never a page or a rule of its own
+    requires: tuple[str, ...] = ()
     # the options, per library: [{"id", "name": M, "help": M, "kinds": the library kinds it's for, "default"}] — a switch
     # (default True/False: whether rows about that issue are live) or, with "choices": [(value, M)], a way to do it; with
     # "finds": True, a choice the scan itself goes by (what there is to find changes with it: worked out again, see finds())
@@ -297,9 +301,9 @@ class Tool:
         return n
 
     def works_on(self, library: str) -> bool:
-        """Whether it works on the library's kind."""
+        """Whether it works on the library: its kind, on a media server that has what the tool requires."""
         lib = self.app.library_info(library) or {}
-        return bool(lib.get("kind")) and lib.get("kind") in self.applies
+        return bool(lib.get("kind")) and lib.get("kind") in self.applies and self.app.server_lacks(self.requires) is None
 
     def ignored_rows(self, key: str, rows: list[dict]) -> list[dict]:
         """The rows whose items are ignored for this tool on Library Health (every item a row concerns): not counted."""

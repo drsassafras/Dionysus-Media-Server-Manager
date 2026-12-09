@@ -16,6 +16,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from xml.sax.saxutils import quoteattr
 
+from plexcache.mediaserver import MediaServer
+
 MiB = 1024 * 1024
 
 
@@ -399,6 +401,43 @@ class FakePlex:
                     out.append(f'<Video type="movie" ratingKey="{item["key"]}" title={quoteattr(item.get("title", "A Movie"))} {attrs}>{self._part(item)}{player}</Video>')
             return f'<MediaContainer size="{len(out)}">{"".join(out)}</MediaContainer>'
         return None
+
+
+class FakeMediaServer(MediaServer):
+    """A media server of another kind than Plex, with the layer's core and not one capability (plexcache/mediaserver.py):
+    what a test gives it of libraries, files and sessions, and each call noted. What every part of the app that isn't
+    about Plex must be able to run on."""
+    kind = "fake"
+    product = "Fakeflix"
+    capabilities: frozenset[str] = frozenset()
+
+    def __init__(self, libraries=(), files=(), sessions=()):
+        self._libraries, self._files, self._sessions = list(libraries), list(files), list(sessions)
+        self.calls: list[str] = []
+
+    def identity(self) -> dict:
+        self.calls.append("identity")
+        return {"version": "1.0", "machine_id": "fake-1", "ms": 1}
+
+    def ping(self) -> dict:
+        self.calls.append("ping")
+        return {"name": "Fakeflix", "version": "1.0", "machine_id": "fake-1", "ms": 1}
+
+    def verify_api(self) -> dict:
+        self.calls.append("verify_api")
+        return {}
+
+    def libraries(self):
+        self.calls.append("libraries")
+        return list(self._libraries)
+
+    def library_files(self, lib, limit=None):
+        self.calls.append("library_files")
+        return [f for f in self._files if f.library_key == lib.key][:limit]
+
+    def sessions(self):
+        self.calls.append("sessions")
+        return list(self._sessions)
 
 
 class FakePlexTV:

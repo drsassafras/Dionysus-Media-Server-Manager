@@ -20,6 +20,7 @@ original has gone already, put back from the snapshot.
 import os
 
 from ..i18n import M
+from ..mediaserver import SCAN
 from ..optimize import convert
 from ..paging import sort_key
 from . import MAX_ROWS, Tool
@@ -41,6 +42,7 @@ class ConvertToMkv(Tool):
     title = M("Convert to MKV")
     page = "/convert"
     applies = ("movie", "tv")
+    requires = (SCAN,)   # (the MKV is added beside the original and the server asked to scan the folder: how it keeps the item)
     options = [{"id": k, "name": OPTION_NAMES[k], "help": M("Files of this kind are converted."), "kinds": ("movie", "tv"), "default": convert.DEFAULT_TYPES[k]}
                for k in convert.TYPES]
     flag_help = M("A video file in another container than MKV (AVI, MPEG-TS, VOB…). Convert to MKV writes an MKV next to it — only when nothing in the file would be lost — sees it into Plex as a version of the same item, then removes the original; the item keeps its edits and watch history.")
@@ -135,7 +137,7 @@ class ConvertToMkv(Tool):
         self.file_action("remove_converted", new, to=local)
         log(M("{file} removed: the original stays", file=os.path.basename(new)))
         try:
-            self.app.plex(timeout=30).scan(row["library"], os.path.dirname(row["path"]))
+            self.app.media_server(timeout=30).scan(row["library"], os.path.dirname(row["path"]))
         except Exception:  # noqa: BLE001 — Plex finds out at its next scan
             pass
 

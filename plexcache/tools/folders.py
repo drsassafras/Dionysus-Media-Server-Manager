@@ -18,8 +18,8 @@ import time
 
 from ..i18n import M
 from ..libhealth import file_title_year
+from ..mediaserver import RECORDS, SCAN, VERSIONS, MediaServerError
 from ..paging import sort_key
-from ..plex import PlexError
 from . import MAX_ROWS, Tool
 
 WAIT, POLL = 600, 10  # how long Plex gets to list a moved file, checked every POLL seconds
@@ -65,6 +65,7 @@ class OrganizeFolders(Tool):
     title = M("Organize Folders")
     page = "/folders"
     applies = ("movie",)
+    requires = (RECORDS, SCAN, VERSIONS)   # (each film's record read, its new folder scanned, the record it makes merged back)
     options = [{"id": "loose", "name": M("Loose files into folders of their own"), "help": M("A film in the library folder itself rather than in a folder of its own: Plex matches it less reliably, and its subtitles and artwork have nowhere to belong. It’s moved into a folder named as Plex recommends; its sidecars go with it."), "kinds": ("movie",), "default": True},
                {"id": "rename", "name": M("Clean up folder names too"), "help": M("Folders that already hold one film are looked at: one whose name doesn’t carry the film’s title and year — <code>movie.2010.1080p</code>, say, or a folder named for another film — is renamed to <code>Title (Year)</code>, everything in it moving along. A folder you named with the title and year in it is left as it is."), "kinds": ("movie",), "default": False}]
     flag_help = M("A film loose in the library folder rather than in a folder of its own, or (with Clean up folder names) a folder not named for its film: Plex matches a film by its folder as much as by its file name, and a folder of its own is where subtitles, artwork and a second version belong. Organize Folders moves and renames without Plex losing anything.")
@@ -165,7 +166,7 @@ class OrganizeFolders(Tool):
             self.file_action("unlink", self.app.map_path(mv["to"]), to=self.app.map_path(mv["from"]))
         log(M("{n} files back at their old paths", one="{n} file back at its old path", n=len(row["moves"])))
         try:
-            plex = self.app.plex()
+            plex = self.app.media_server()
             for folder in sorted({os.path.dirname(mv["from"]) for mv in row["moves"]} | {f"{row['root']}/{row['folder']}"}):
                 plex.scan(row["library"], folder)
         except Exception as e:  # noqa: BLE001
@@ -175,7 +176,7 @@ class OrganizeFolders(Tool):
     def apply_row(self, row: dict, log) -> dict:
         """A row applied: each file linked at its new path, the old one removed, Plex asked to scan."""
         library, rk, moves = row["library"], row["rk"], row["moves"]
-        plex = self.app.plex()
+        plex = self.app.media_server()
         for mv in moves:
             self.file_action("link", self.app.map_path(mv["from"]), to=self.app.map_path(mv["to"]))
         log(M("{n} files given their new path in {folder} (the same files: nothing copied)", one="{n} file given its new path in {folder} (the same file: nothing copied)",
@@ -203,7 +204,7 @@ class OrganizeFolders(Tool):
             plex.scan(library, folder)
         try:
             plex.empty_trash(library)
-        except PlexError:
+        except MediaServerError:
             pass
         log(M("The old paths removed, and Plex asked to scan again"))
         self.app.activity.event("tools", M("{title} moved into {folder}", title=row["title"], folder=row["folder"]))
@@ -221,7 +222,7 @@ class OrganizeFolders(Tool):
         while True:
             try:
                 recs = plex.items_titled(library, 1, title)
-            except PlexError:
+            except MediaServerError:
                 recs = []
             got = {p: r["key"] for r in recs for p, _ in r.get("files") or [] if p in paths}
             if len(got) == len(paths):
@@ -265,7 +266,7 @@ class OrganizeFolders(Tool):
                 if now - e["at"] > MIRROR_GIVE_UP and not e.get("stuck"):
                     e["stuck"] = True
                     changed = True
-            except PlexError as err:
+            except MediaServerError as err:
                 e["note"] = str(err)
                 changed = True
         if changed:

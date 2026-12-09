@@ -22,6 +22,7 @@ from . import (
     integrations,
     libdata,
     mapping,
+    mediaserver,
     peers,
     plexbackup,
     prefetch,
@@ -50,6 +51,7 @@ from .jobs import Jobs
 from .languages import language_name
 from .libhealth import defaults as libhealth_defaults
 from .libhealth import scans as libhealth_scans
+from .mediaserver import Library, MediaServer, MediaServerError
 from .migrating import Migration
 from .mirrorhealth import MirrorHealth
 from .optimizing import DEFAULTS as OPT_DEFAULTS
@@ -428,6 +430,35 @@ class App:
         client.after_tls = lambda ok, c=ctx: (self.tls_ok("plex", c) if ok else self.tls_refused("plex", c))
         return client
 
+    # ----------------------------------------------------------- the media server (mediaserver.py)
+    def servers(self, settings: dict | None = None) -> list[dict]:
+        """The media servers set up here, the one the libraries are read from first: [{"id" (the settings section it's
+        kept in), "kind" (mediaserver.KINDS), "product" (how a page names it), "configured"}] — as the settings stand, or
+        as ``settings`` has them (a copy read earlier: the monitor's). One today, Plex — the list is what the rest of the
+        app goes by, so a second server is an entry here and not a change everywhere."""
+        p = settings["plex"] if settings is not None else self.settings.section("plex")
+        return [{"id": "plex", "kind": PlexClient.kind, "product": PlexClient.product, "configured": bool(p["url"] and p["token"])}]
+
+    def server_class(self, server: str = "") -> type[MediaServer]:
+        """The class of a media server set up here (``server``: its id in servers(); the first when none is named): its
+        kind, product and capabilities, without a connection."""
+        kind = next((s["kind"] for s in self.servers() if not server or s["id"] == server), "")
+        return mediaserver.kind(kind)
+
+    def media_server(self, timeout: float = 30, server: str = "") -> MediaServer:
+        """A client for a media server set up here (``server``: its id in servers(); the first when none is named), as
+        the layer has it: what everything that isn't about one kind of server asks — what's playing, the libraries and
+        their files, the play order, and each capability the server declares."""
+        cls = self.server_class(server)
+        if cls is PlexClient:
+            return self.plex(timeout=timeout)
+        raise MediaServerError(M("No media server of this kind is set up here: {kind}", kind=cls.kind))
+
+    def server_lacks(self, requires, server: str = "") -> M | None:
+        """Why something that needs ``requires`` (mediaserver's capabilities) doesn't apply with the media server set up
+        here (an M, for a count's "doesn't apply"), or None when the server has them all."""
+        return mediaserver.missing(self.server_class(server), requires)
+
     def truenas(self) -> TrueNASClient:
         """A client for TrueNAS, with its TLS settings."""
         t = self.settings.section("truenas")
@@ -536,12 +567,11 @@ class App:
         """One library's files listed from Plex again — the data layer asks when it reads the library's records again
         (Plex's change stamp moved, or Scan Again): that library's part of app.files replaced, the stats and the count with
         it, so what Plex has now is what every tool and check sees."""
-        from .plex import Library
         info = self.library_info(key) or {}
         if not info.get("kind") or info.get("excluded"):
             return
         lib = Library(str(info["key"]), info.get("title") or "", info.get("type") or "", info.get("kind"), list(info.get("locations") or []), str(info.get("changed") or ""))
-        lf = self.plex(timeout=120).library_files(lib)
+        lf = self.media_server(timeout=120).library_files(lib)
         with self.lock:
             self.files = [f for f in self.files if str(f.library_key) != str(key)] + lf
             for i in self.libraries:
@@ -556,7 +586,7 @@ class App:
                 return
             self.scanning = True
         try:
-            client = self.plex(timeout=120)
+            client = self.media_server(timeout=120)
             libs = client.libraries()
             excluded = set(self.settings.section("general")["excluded_libraries"])
             files, lib_info = [], []
@@ -581,7 +611,7 @@ class App:
                 self.scan_error = None
             self.libdata.invalidate_files()  # (Plex's listing read again: the data layer's files follow)
             self._share_out_old_choices()
-        except PlexError as e:
+        except MediaServerError as e:
             with self.lock:
                 self.scan_error = msg(e)
         finally:

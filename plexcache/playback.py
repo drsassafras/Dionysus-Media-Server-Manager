@@ -24,8 +24,8 @@ from typing import Any
 from . import cachemode, prefetch, zfs
 from .i18n import M, duration_text, join, msg, size_text
 from .layout import min_head, tail_ranges
+from .mediaserver import MediaServerError
 from .pauses import L2arcPauses, busy_percent
-from .plex import PlexError
 from .reader import MiB, Pacer, ReadResult, Stopped, is_probe_hit, read_range
 from .warmup import align_ranges, library_seconds, preload_bytes
 
@@ -327,7 +327,7 @@ class PlaybackMonitor:
             try:
                 self.poll(settings)
                 self.last_error = None
-            except PlexError as e:
+            except MediaServerError as e:
                 if self.last_error != str(e):
                     self.app.activity.event("playback", M("can’t read Plex sessions: {why}", why=msg(e)), "warn")
                 self.last_error = msg(e)
@@ -337,11 +337,10 @@ class PlaybackMonitor:
             self.stop.wait(settings["general"]["poll_seconds"])
 
     def poll(self, settings: dict):
-        """Plex asked what's playing, and the jobs for it started or stopped."""
-        plex_cfg = settings["plex"]
-        if not plex_cfg["url"] or not plex_cfg["token"]:
+        """The media server asked what's playing, and the jobs for it started or stopped."""
+        if not any(s["configured"] for s in self.app.servers(settings)):
             return
-        client = self.app.plex(timeout=10)  # (through the app: the certificate checked the same way everywhere)
+        client = self.app.media_server(timeout=10)  # (through the app: the certificate checked the same way everywhere)
         current = client.sessions()
         self.last_poll = time.time()
         # What Plex reported, as read (for the exported log, to look into streams that aren't cached)
@@ -663,7 +662,7 @@ class PlaybackMonitor:
             return  # nothing due now (e.g. lead-ins wait for Now Playing Cache, and whole files resolve to "Nothing")
         try:
             steps = self._steps(client, s, kind)
-        except PlexError as e:
+        except MediaServerError as e:
             self.app.activity.event("next-episode", M("couldn’t look up what plays after {title}: {why}", title=s.label, why=msg(e)), "warn")
             return
         if steps is None:
