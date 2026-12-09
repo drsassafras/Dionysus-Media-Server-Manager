@@ -58,7 +58,7 @@ def _problem_server(host: str, port: int, message: str) -> ThreadingHTTPServer:
             self.send_response(503)  # /healthz too: the container is up, the app isn't
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
-            for k, v in secureheaders.headers(nonce):
+            for k, v in secureheaders.headers(nonce, page=True):   # (a page: never sandboxed)
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)

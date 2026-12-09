@@ -7,7 +7,9 @@
 //
 //	Headers(o)      the headers of one response, as name and value pairs (a panic for a value the standard doesn't
 //	                take, so a loose one is never sent: Build says it as an error instead)
-//	CSP(o)          its Content-Security-Policy alone
+//	CSP(o)          its Content-Security-Policy alone (o.Page: a page, never sandboxed; anything else is)
+//	Integrity(path) a file's integrity hash as it's served ("sha384-…"), for the <script src> that loads it:
+//	                every response says Integrity-Policy: blocked-destinations=(script)
 //	Bound(srv)      a server made to hold no connection that isn't sending: a request's head and its body each
 //	                arrive within Patience (a second more for each Rate bytes of a body), an idle connection is
 //	                closed after as long. Capped(listener, Most): no more connections than that at once
@@ -31,9 +33,11 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha1" // #nosec G505 -- (a key's identifier in its certificate, as RFC 5280 says it: nothing is kept secret by it)
+	"crypto/sha512"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -72,33 +76,50 @@ const ReportMax = 16 << 10
 // Version is the library's.
 const Version = 1
 
-// Features is every feature a page could ask the browser for (Permissions-Policy), each off unless the app says it uses it.
-var Features = []string{"accelerometer", "autoplay", "bluetooth", "camera", "clipboard-read", "clipboard-write", "display-capture",
-	"encrypted-media", "fullscreen", "gamepad", "geolocation", "gyroscope", "hid", "idle-detection", "local-fonts",
-	"magnetometer", "microphone", "midi", "payment", "picture-in-picture", "publickey-credentials-create",
-	"publickey-credentials-get", "screen-wake-lock", "serial", "usb", "web-share", "window-management",
-	"xr-spatial-tracking"}
+// Features is every feature a page could ask the browser for (Permissions-Policy), each off unless the app says it uses
+// it: every one on Chromium's own list (document.featurePolicy.features(), Chromium 159) but its client hints (ch-…), and
+// web-share. Not the ad features of Chrome's own build, nor interest-cohort: Chromium doesn't know them, and says so on
+// every page (see secureheaders.py). Chromium alone reads the header; Firefox and Safari ignore it.
+var Features = []string{"accelerometer", "aria-notify", "autoplay", "bluetooth", "camera", "captured-surface-control",
+	"clipboard-read", "clipboard-write", "compute-pressure", "cross-origin-isolated", "deferred-fetch", "deferred-fetch-minimal",
+	"digital-credentials-create", "digital-credentials-get", "display-capture", "encrypted-media", "focus-without-user-activation",
+	"fullscreen", "gamepad", "geolocation", "gyroscope", "hid", "identity-credentials-get", "idle-detection", "keyboard-map",
+	"language-detector", "language-model", "local-fonts", "local-network", "local-network-access", "loopback-network",
+	"magnetometer", "media-playback-while-not-visible", "microphone", "midi", "on-device-speech-recognition", "otp-credentials",
+	"payment", "picture-in-picture", "private-state-token-issuance", "private-state-token-redemption",
+	"publickey-credentials-create", "publickey-credentials-get", "screen-wake-lock", "serial", "speaker-selection",
+	"storage-access", "summarizer", "sync-xhr", "translator", "unload", "usb", "web-app-installation", "web-share",
+	"window-management", "xr-spatial-tracking"}
 
 // Checks is the standard's checks, by the names the page checks know them by (MyStandards' templates/pagechecks).
-var Checks = []string{"headers_basic", "csp_strict", "trusted_types", "isolation", "permissions_policy", "reports_sent"}
+var Checks = []string{"headers_basic", "csp_strict", "trusted_types", "isolation", "permissions_policy", "reports_sent", "integrity_policy", "sandboxed", "headers_retired"}
+
+// IntegrityPolicy is what every response says of scripts: one loaded without an integrity hash (and crossorigin, so
+// it's fetched in cors mode) is refused. Enforced by Chromium 138, Firefox 145 and Safari 26 (partly); style isn't
+// asked, as no engine enforces it yet (MDN's browser-compat-data, read 2026-12-05).
+var IntegrityPolicy = [2]string{"Integrity-Policy", "blocked-destinations=(script)"}
 
 var (
 	basic = [][2]string{{"X-Content-Type-Options", "nosniff"}, {"X-Frame-Options", "DENY"}, {"Referrer-Policy", "no-referrer"},
-		{"Cross-Origin-Resource-Policy", "same-origin"}, {"X-Permitted-Cross-Domain-Policies", "none"}, {"Origin-Agent-Cluster", "?1"}}
-	isolation = [][2]string{{"Cross-Origin-Opener-Policy", "same-origin"}, {"Cross-Origin-Embedder-Policy", "require-corp"}}
-	cacheOK   = []string{"no-store", "no-cache", "private"} // (one of these in every Cache-Control)
-	fetch     = []string{"script-src", "style-src", "img-src", "font-src", "connect-src", "media-src", "manifest-src", "worker-src"}
-	nonceRe   = regexp.MustCompile(`^'nonce-[A-Za-z0-9+/_-]{16,}={0,2}'$`)
-	hashRe    = regexp.MustCompile(`^'sha(256|384|512)-[A-Za-z0-9+/_-]{43,}={0,2}'$`)
-	policyRe  = regexp.MustCompile(`^[A-Za-z0-9#=_/@.%-]+$`)
-	splitRe   = regexp.MustCompile(`[,\s]+`)
+		{"Cross-Origin-Resource-Policy", "same-origin"}, {"X-Permitted-Cross-Domain-Policies", "none"}, {"Origin-Agent-Cluster", "?1"},
+		{"X-DNS-Prefetch-Control", "off"}}
+	integrityRe = regexp.MustCompile(`^\s*blocked-destinations=\(([a-z ]*)\)`)
+	isolation   = [][2]string{{"Cross-Origin-Opener-Policy", "same-origin"}, {"Cross-Origin-Embedder-Policy", "require-corp"}}
+	cacheOK     = []string{"no-store", "no-cache", "private"} // (one of these in every Cache-Control)
+	fetch       = []string{"script-src", "style-src", "img-src", "font-src", "connect-src", "media-src", "manifest-src", "worker-src"}
+	nonceRe     = regexp.MustCompile(`^'nonce-[A-Za-z0-9+/_-]{16,}={0,2}'$`)
+	hashRe      = regexp.MustCompile(`^'sha(256|384|512)-[A-Za-z0-9+/_-]{43,}={0,2}'$`)
+	policyRe    = regexp.MustCompile(`^[A-Za-z0-9#=_/@.%-]+$`)
+	splitRe     = regexp.MustCompile(`[,\s]+`)
 )
 
-// Options is what one response says of itself: Nonce, this response's, for its own script and style tags; each of
-// the rest the sources that kind of thing may come from ('self', a hash; data: for pictures and fonts), none where it
-// isn't said. Form: where a form may be sent ('none', the default, or 'self'). Policies: the Trusted Types policies the
-// page's scripts make (none: no script may hand HTML to the page at all). Cache: its Cache-Control (no-store unless
-// said; no-cache or private with it otherwise). Allow: the browser features the app uses (Permissions-Policy).
+// Options is what one response says of itself: Nonce, this response's, for its own script and style tags and its
+// stylesheet links; each of the rest the sources that kind of thing may come from (for scripts and styles a hash, never
+// 'self'; for the rest 'self', and data: for pictures and fonts), none where it isn't said. Form: where a form may be
+// sent ('none', the default, or 'self'). Policies: the Trusted Types policies the page's scripts make (none: no script
+// may hand HTML to the page at all). Cache: its Cache-Control (no-store unless said; no-cache or private with it
+// otherwise). Allow: the browser features the app uses (Permissions-Policy). Page: the response is a page (HTML);
+// anything else (JSON, a file, a download, an error's line) is sandboxed (a bare sandbox: opened on its own it runs nothing).
 type Options struct {
 	Nonce                                                      string
 	Script, Style, Img, Font, Connect, Media, Manifest, Worker []string
@@ -107,6 +128,7 @@ type Options struct {
 	Cache                                                      string
 	Allow                                                      []string
 	HTTPS                                                      bool // (the request came over HTTPS: the Reporting API is told where reports go too)
+	Page                                                       bool // (the response is a page: never sandboxed)
 }
 
 // Problem is one thing a response's headers get wrong: the check it fails, and what.
@@ -116,21 +138,19 @@ func scripted(directive string) bool { return directive == "script-src" || direc
 func dataToo(directive string) bool  { return directive == "img-src" || directive == "font-src" }
 
 // source is whether a directive may name this source.
+// (scripts and styles by a nonce or a hash alone: never 'self', which runs any file the server serves)
 func source(directive, token string) bool {
-	if token == "'self'" {
-		return true
+	if scripted(directive) {
+		return nonceRe.MatchString(token) || hashRe.MatchString(token)
 	}
-	if scripted(directive) && (nonceRe.MatchString(token) || hashRe.MatchString(token)) {
-		return true
-	}
-	return dataToo(directive) && token == "data:"
+	return token == "'self'" || (dataToo(directive) && token == "data:")
 }
 
 func takes(directive string) string {
-	out := "'self'"
 	if scripted(directive) {
-		out += ", a nonce or a hash"
+		return "a nonce or a hash (never 'self')"
 	}
+	out := "'self'"
 	if dataToo(directive) {
 		out += " or data:"
 	}
@@ -206,6 +226,9 @@ func csp(o Options) (string, error) {
 	if o.HTTPS {
 		parts = append(parts, "report-to "+Endpoint)
 	}
+	if !o.Page {
+		parts = append(parts, "sandbox")
+	}
 	return strings.Join(parts, "; "), nil
 }
 
@@ -252,7 +275,7 @@ func Build(o Options) ([][2]string, error) {
 	out := [][2]string{{"Content-Security-Policy", policy}}
 	out = append(out, basic...)
 	out = append(out, isolation...)
-	out = append(out, [2]string{"Permissions-Policy", features}, [2]string{"Cache-Control", cache})
+	out = append(out, [2]string{"Permissions-Policy", features}, IntegrityPolicy, [2]string{"Cache-Control", cache})
 	if o.HTTPS {
 		out = append(out, [2]string{Endpoints, Endpoint + `="` + Reports + `"`})
 	}
@@ -310,10 +333,163 @@ func saidOr(d map[string][]string, name string) string {
 	return "not said"
 }
 
+// IntegrityOf is what an integrity attribute says of these bytes: "sha384-" and their SHA-384 in base64.
+func IntegrityOf(body []byte) string {
+	sum := sha512.Sum384(body)
+	return "sha384-" + base64.StdEncoding.EncodeToString(sum[:])
+}
+
+type integrityKept struct {
+	size  int64
+	when  time.Time
+	value string
+}
+
+var (
+	integrityMu   sync.Mutex
+	integritySeen = map[string]integrityKept{}
+)
+
+// Integrity is the integrity hash of a file the server serves as it is (IntegrityOf its bytes), for the <script src>
+// that loads it (with crossorigin too, so the browser fetches it in cors mode and checks it: Integrity-Policy refuses a
+// script without both). Read once, and again only when the file changes (its size, or when it was written).
+func Integrity(path string) (string, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	integrityMu.Lock()
+	kept, ok := integritySeen[path]
+	integrityMu.Unlock()
+	if ok && kept.size == st.Size() && kept.when.Equal(st.ModTime()) {
+		return kept.value, nil
+	}
+	body, err := os.ReadFile(path) // #nosec G304 -- (a file of the app's own that it serves: the caller's path, never a request's)
+	if err != nil {
+		return "", err
+	}
+	value := IntegrityOf(body)
+	integrityMu.Lock()
+	integritySeen[path] = integrityKept{st.Size(), st.ModTime(), value}
+	integrityMu.Unlock()
+	return value, nil
+}
+
+// Retired is a header, or a part of one, that no response sends (headers_retired): Part "" for the whole header, else a
+// Content-Security-Policy directive, a Permissions-Policy or Document-Policy feature, or an Accept-CH hint.
+type Retired struct{ Header, Part, Why, Instead string }
+
+// NotSent is what no response sends: headers browsers dropped or MDN's browser-compat-data marks deprecated
+// (http.headers, 8.1.12, read 2026-12-05), and the few left out because they cause trouble for no gain. Server and
+// X-Powered-By aren't here: software_unnamed holds them. The same list as secureheaders.py's NOT_SENT.
+var NotSent = []Retired{
+	{"X-XSS-Protection", "", "the XSS auditor it switched on is gone from every browser (Chromium 78), and its filter could be used to cut a page's own scripts out", "Content-Security-Policy, scripts by nonce or hash"},
+	{"Expect-CT", "", "Certificate Transparency is required of every certificate now, and Chromium dropped the header (107)", "nothing: browsers check Certificate Transparency themselves"},
+	{"Public-Key-Pins", "", "removed from Chromium and Firefox (72): one wrong pin locked a site's visitors out for months", "nothing: Certificate Transparency does the job"},
+	{"Public-Key-Pins-Report-Only", "", "removed with Public-Key-Pins (Chromium and Firefox 72)", "nothing: Certificate Transparency does the job"},
+	{"Feature-Policy", "", "replaced by Permissions-Policy, which has another syntax; a browser that reads both lets Permissions-Policy win", "Permissions-Policy"},
+	{"X-Content-Security-Policy", "", "a prefixed policy from before the standard: browsers ignore it, or an old one applies an old rule set", "Content-Security-Policy"},
+	{"X-WebKit-CSP", "", "a prefixed policy from before the standard: browsers ignore it, or an old one applies an old rule set", "Content-Security-Policy"},
+	{"P3P", "", "a privacy policy in code that only Internet Explorer ever read", "nothing"},
+	{"Access-Control-Allow-Private-Network", "", "Private Network Access's preflight answer: Chromium dropped Private Network Access for Local Network Access, a permission the user grants", "nothing: Local Network Access asks the user (Permissions-Policy local-network-access)"},
+	{"Report-To", "", "the first Reporting API header, deprecated", "Reporting-Endpoints"},
+	{"Warning", "", "deprecated by HTTP caching (RFC 9111): nothing reads it", "nothing"},
+	{"Pragma", "", "HTTP/1.0's no-cache, deprecated by HTTP caching (RFC 9111)", "Cache-Control"},
+	{"Content-DPR", "", "an image's density as a response header: deprecated and gone from Chromium", "srcset or image-set()"},
+	{"Attribution-Reporting-Register-Source", "", "the Attribution Reporting API: deprecated, and Chromium took it out (152)", "nothing"},
+	{"Attribution-Reporting-Register-Trigger", "", "the Attribution Reporting API: deprecated, and Chromium took it out (152)", "nothing"},
+	{"Observe-Browsing-Topics", "", "the Topics API: deprecated", "nothing"},
+	{"Accept-CH", "dpr", "a client hint deprecated for its Sec-CH- name", "Sec-CH-DPR"},
+	{"Accept-CH", "width", "a client hint deprecated for its Sec-CH- name", "Sec-CH-Width"},
+	{"Accept-CH", "viewport-width", "a client hint deprecated for its Sec-CH- name", "Sec-CH-Viewport-Width"},
+	{"Accept-CH", "device-memory", "a client hint deprecated for its Sec-CH- name", "Sec-CH-Device-Memory"},
+	{"Accept-CH", "content-dpr", "a client hint deprecated, and gone from Chromium", "srcset or image-set()"},
+	{"Content-Security-Policy", "block-all-mixed-content", "deprecated: browsers upgrade or block mixed content on their own", "nothing: the standard loads nothing from elsewhere"},
+	{"Content-Security-Policy", "prefetch-src", "never standard, and taken out of the spec", "default-src 'none' covers it"},
+	{"Content-Security-Policy", "plugin-types", "plugins are gone from every browser, and the directive with them", "object-src 'none', or default-src 'none'"},
+	{"Content-Security-Policy", "report-uri", "deprecated for report-to: held over HTTPS only, as over plain HTTP a browser takes no report-to and one named silences report-uri", "report-to csp, with Reporting-Endpoints, beside report-uri"},
+	{"Content-Security-Policy", "webrtc", "no engine enforces it (MDN, read 2026-12-05), and Chromium says so on every page: Unrecognized Content-Security-Policy directive", "nothing: connect-src and Permissions-Policy hold what a page reaches"},
+	{"Document-Policy", "force-load-at-top", "it starts every reload at the top and stops #fragment links scrolling, so a reload loses its place (the page checks' survives_reload)", "nothing"},
+	{"Permissions-Policy", "browsing-topics", "Chromium doesn't know it, and says so on every page (Unrecognized feature); MDN marks it deprecated", "nothing: the feature is gone"},
+	{"Permissions-Policy", "attribution-reporting", "Chromium took the API out (152) and says Unrecognized feature on every page; MDN marks it deprecated", "nothing: the feature is gone"},
+	{"Permissions-Policy", "shared-storage", "Chromium says Unrecognized feature on every page", "nothing"},
+	{"Permissions-Policy", "shared-storage-select-url", "Chromium says Unrecognized feature on every page", "nothing"},
+	{"Permissions-Policy", "join-ad-interest-group", "Chromium says Unrecognized feature on every page", "nothing"},
+	{"Permissions-Policy", "run-ad-auction", "Chromium says Unrecognized feature on every page", "nothing"},
+	{"Permissions-Policy", "interest-cohort", "FLoC, long gone: Chromium says Unrecognized feature on every page", "nothing"},
+}
+
+func retiredParts(header, value string) map[string]bool {
+	out := map[string]bool{}
+	switch header {
+	case "content-security-policy":
+		d, _ := directives(value)
+		for k := range d {
+			out[k] = true
+		}
+	case "permissions-policy", "document-policy":
+		for _, p := range strings.Split(value, ",") {
+			name, _, _ := strings.Cut(strings.TrimSpace(p), "=")
+			if name = strings.ToLower(strings.TrimSpace(name)); name != "" {
+				out[name] = true
+			}
+		}
+	default:
+		for _, p := range strings.Split(value, ",") {
+			if p = strings.ToLower(strings.TrimSpace(p)); p != "" {
+				out[p] = true
+			}
+		}
+	}
+	return out
+}
+
+// RetiredSent is what a response sends that NotSent names, as headers_retired problems. https: it came over HTTPS,
+// where report-uri without report-to is held too.
+func RetiredSent(h http.Header, https bool) []Problem {
+	out := []Problem{}
+	for _, r := range NotSent {
+		values := h.Values(r.Header)
+		if len(values) == 0 {
+			continue
+		}
+		if r.Part == "" {
+			out = append(out, Problem{"headers_retired", fmt.Sprintf("%s sent (%s; instead: %s)", r.Header, r.Why, r.Instead)})
+			continue
+		}
+		parts := map[string]bool{}
+		for _, v := range values {
+			for k := range retiredParts(strings.ToLower(r.Header), strings.TrimSpace(v)) {
+				parts[k] = true
+			}
+		}
+		if !parts[r.Part] {
+			continue
+		}
+		extra := ""
+		if r.Part == "report-uri" {
+			if !https || parts["report-to"] {
+				continue
+			}
+			extra = " without report-to"
+		}
+		out = append(out, Problem{"headers_retired", fmt.Sprintf("%s: %s%s (%s; instead: %s)", r.Header, r.Part, extra, r.Why, r.Instead)})
+	}
+	return out
+}
+
+// ProblemsOver is Problems for a response that came over HTTPS (https true) or not: report-uri alone is held over HTTPS.
+func ProblemsOver(h http.Header, https bool) []Problem {
+	return append(problems(h), RetiredSent(h, https)...)
+}
+
 // Problems is what a response's headers get wrong by the standard; none where they hold to it. A header sent twice is
 // taken as the browser takes it: its values joined (a second Content-Security-Policy could only tighten the first, but
-// says the server sends headers from two places: said).
-func Problems(h http.Header) []Problem {
+// says the server sends headers from two places: said). A response is a page where its Content-Type says HTML; any
+// other, or one that says none, is held to being sandboxed. (Over HTTPS: ProblemsOver.)
+func Problems(h http.Header) []Problem { return ProblemsOver(h, false) }
+
+func problems(h http.Header) []Problem {
 	out := []Problem{}
 	one := func(name string) (string, bool) {
 		values := []string{}
@@ -364,7 +540,7 @@ func Problems(h http.Header) []Problem {
 		for _, directive := range order {
 			sources := d[directive]
 			switch directive {
-			case "default-src", "base-uri", "frame-ancestors", "form-action", "require-trusted-types-for", "trusted-types", "report-uri", "report-to":
+			case "default-src", "base-uri", "frame-ancestors", "form-action", "require-trusted-types-for", "trusted-types", "report-uri", "report-to", "sandbox":
 				continue
 			}
 			if only(sources, "'none'") { // (anything turned off outright is as tight as it gets)
@@ -407,6 +583,31 @@ func Problems(h http.Header) []Problem {
 					saidOr(d, "report-to"), Endpoints, sent(where, sentWhere), Endpoint, Endpoints, Endpoint, Reports)})
 			}
 		}
+		// (a page's own script runs, so it's never sandboxed; what isn't a page is, bare, so opened on its own it runs nothing)
+		ctype, _ := one("Content-Type")
+		page := strings.ToLower(strings.TrimSpace(strings.Split(ctype, ";")[0])) == "text/html"
+		box, boxed := d["sandbox"]
+		said := strings.TrimSpace("sandbox " + strings.Join(box, " "))
+		if page && boxed {
+			out = append(out, Problem{"sandboxed", fmt.Sprintf("Content-Security-Policy: %s on a page (the standard: a page is never sandboxed)", said)})
+		} else if !page && (!boxed || len(box) > 0) {
+			if !boxed {
+				said = "no sandbox"
+			}
+			out = append(out, Problem{"sandboxed", fmt.Sprintf("Content-Security-Policy: %s on a response that isn't a page (the standard: a bare sandbox, so opened on its own it runs nothing)", said)})
+		}
+	}
+
+	want, sentWant := one(IntegrityPolicy[0])
+	blocked := integrityRe.FindStringSubmatch(want)
+	script := false
+	if blocked != nil {
+		for _, dest := range strings.Fields(blocked[1]) {
+			script = script || dest == "script"
+		}
+	}
+	if !script {
+		out = append(out, Problem{"integrity_policy", fmt.Sprintf("%s: %s (the standard: %s)", IntegrityPolicy[0], sent(want, sentWant), IntegrityPolicy[1])})
 	}
 
 	policy, ok := one("Permissions-Policy")

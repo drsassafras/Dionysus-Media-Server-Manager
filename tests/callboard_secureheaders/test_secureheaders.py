@@ -66,7 +66,8 @@ with open(os.path.join(HERE, "template.toml"), "rb") as _fh:
 # The headers that are the library's to send: named in quotes anywhere else, one is being set a second way
 OWNED = ("Content-Security-Policy", "Content-Security-Policy-Report-Only", "X-Frame-Options", "X-Content-Type-Options",
          "Referrer-Policy", "Cross-Origin-Opener-Policy", "Cross-Origin-Embedder-Policy", "Cross-Origin-Resource-Policy",
-         "Permissions-Policy", "X-Permitted-Cross-Domain-Policies", "Origin-Agent-Cluster")
+         "Permissions-Policy", "X-Permitted-Cross-Domain-Policies", "Origin-Agent-Cluster", "Integrity-Policy",
+         "Integrity-Policy-Report-Only", "X-DNS-Prefetch-Control")
 _OWNED = "|".join(map(re.escape, OWNED))
 _NAMED = re.compile(r"""(["'`])(""" + _OWNED + r""")\1|http-equiv\s*=\s*["']?(""" + _OWNED + ")", re.I)
 # What answers a request, by the kind of file: a Python handler, a Go one, a Node one
@@ -423,6 +424,122 @@ def shells_declared(root: str, plan: dict) -> list[str]:
     return out
 
 
+# Where code is made, or an object rebuilt, from data: whatever the data says then runs, so data a sender wrote must
+# never reach one. Python's eval, exec and compile (not re.compile, not ast.literal_eval, not a function of the app's own
+# named so), pickle, marshal, shelve and dill's loading, and yaml's load without the safe loader; JavaScript's eval and
+# new Function. Each is looked for only in the language it's of (name, the kinds of file, its shape): Go has none of
+# them, and a Go func compile, or a call of one, is the app's own.
+_PY = (".py",)
+_SCRIPT = (".js", ".mjs", ".cjs", ".ts", ".html", ".htm")
+_EVALS = [("eval", _PY + _SCRIPT, re.compile(r"(?<![\w$])eval\s*\(")), ("exec", _PY, re.compile(r"(?<![\w.$])exec\s*\(")),
+          ("compile", _PY, re.compile(r"(?<![\w.$])(?<!def )compile\s*\(\s*[^)\s]")),
+          ("pickle", _PY, re.compile(r"\b(?:c?[Pp]ickle|_pickle|dill)\.(?:loads?|Unpickler)\b")), ("marshal", _PY, re.compile(r"\bmarshal\.loads?\s*\(")),
+          ("shelve", _PY, re.compile(r"\bshelve\.open\s*\(")), ("new Function", _SCRIPT, re.compile(r"\bnew\s+Function\s*\("))]
+_YAML = re.compile(r"\byaml\.(?:load|load_all|full_load|full_load_all|unsafe_load|unsafe_load_all)\s*\(")
+_YAML_SAFE = re.compile(r"\b(?:C?Safe|Base)Loader\b")
+
+
+def no_code_from_data(root: str, plan: dict) -> list[str]:
+    """Each file of the app's code that makes code, or rebuilds an object, from data (eval, exec, compile, pickle,
+    marshal, shelve, yaml.load without the safe loader, new Function), and isn't declared with what that data is and
+    why no sender can write it ("evals": {"<path>": "<why>"}): whatever is in the data runs. One declared that does
+    none of it any more is said too."""
+    got = plan.get("evals")
+    said: dict = got if isinstance(got, dict) else {}
+    out = [f"{os.path.relpath(SETTINGS, ROOT)}: \"evals\" {path}: declared with no reason: say what the data is and who writes it" for path, why in said.items() if not (isinstance(why, str) and why.strip())]
+    seen = set()
+    for path, text in _code(root, plan).items():
+        for n, line in enumerate(text.splitlines(), 1):
+            if _COMMENT.match(line):
+                continue
+            how = next((name for name, kinds, shape in _EVALS if path.endswith(kinds) and shape.search(line)), "")
+            if not how and path.endswith(_PY) and _YAML.search(line) and not _YAML_SAFE.search(line):
+                how = "yaml.load without the safe loader"
+            if not how:
+                continue
+            seen.add(path)
+            if path not in said:
+                out.append(f"{path}:{n}: code or an object is made from data here ({how}): read the data as data (json, yaml.safe_load, "
+                           f"ast.literal_eval), or declare the file with what the data is and why no sender writes it (\"evals\" in {os.path.relpath(SETTINGS, ROOT)})")
+    out += [f"{os.path.relpath(SETTINGS, ROOT)}: \"evals\" {path}: nothing is made from data there any more: take it out" for path in said if path not in seen]
+    return out
+
+
+# Browser features better not used (better_not_used), each (name, the kinds of file it's looked for in, its shape, why,
+# use instead). In a page's script and markup: what browsers deprecated, block, or keep only for old pages, and the one
+# way a page leaves a secret where any script can read it.
+_PAGE = (".js", ".mjs", ".ts", ".html", ".htm")
+BETTER_NOT = [
+    ("document.write", _PAGE, re.compile(r"\bdocument\.write(?:ln)?\s*\("),
+     "it writes into the page as it's read: Chromium blocks it on slow connections, and it takes HTML as text, past Trusted Types",
+     "build the elements (createElement, textContent) or set HTML through the page's Trusted Types policy"),
+    ("synchronous XMLHttpRequest", _PAGE, re.compile(r"""\.open\s*\(\s*["'`][A-Za-z]+["'`]\s*,[^,()]*(?:\([^()]*\)[^,()]*)*,\s*false\b"""),
+     "the page freezes until the answer comes, and browsers deprecated it on the main thread (sync-xhr, which the standard turns off)",
+     "fetch(), awaited"),
+    ("the unload event", _PAGE, re.compile(r"""addEventListener\s*\(\s*["'`]unload["'`]|\bonunload\s*=|\bwindow\.onunload\b"""),
+     "Chromium is removing it: it doesn't fire reliably, and a page that listens for it can't be kept for back and forward",
+     "pagehide, or visibilitychange"),
+    ("document.domain", _PAGE, re.compile(r"\bdocument\.domain\s*="),
+     "setting it loosens the same-origin rule; Chromium ignores it now unless the page asks (Origin-Agent-Cluster ?0, never sent here)",
+     "postMessage between the pages"),
+    ("alert, confirm and prompt", (".js", ".mjs", ".ts"), re.compile(r"(?<![\w$.])(?:window\.)?(?:alert|confirm|prompt)\s*\("),
+     "they stop the page and every script in it, can't be styled or translated, and browsers drop them in frames from other sites",
+     "a dialog of the page's own (<dialog>)"),
+    ("document.execCommand", _PAGE, re.compile(r"\bdocument\.execCommand\s*\("),
+     "deprecated, never standardised, and it works differently in each browser",
+     "the Clipboard API (navigator.clipboard) or the Input Events and Selection APIs"),
+    ("showModalDialog", _PAGE, re.compile(r"\bshowModalDialog\s*\("),
+     "removed from every browser", "<dialog>"),
+    ("the application cache", _PAGE, re.compile(r"\bapplicationCache\b|<html\b[^>]*\bmanifest\s*=", re.IGNORECASE),
+     "removed from every browser", "a service worker, if the app must work offline"),
+    ("a secret in localStorage or sessionStorage", _PAGE,
+     re.compile(r"""(?i)\b(?:local|session)Storage\s*(?:\.setItem\s*\(\s*|\[\s*|\.)["'`]?[\w-]*(?:passw(?:or)?d|token|secret|session|auth|jwt|cookie)[\w-]*"""),
+     "any script on the page can read it, so one injected script takes the sign-in with it, and it outlives the session",
+     "an HttpOnly cookie, which no script can read"),
+]
+
+
+def better_not_used(root: str, plan: dict) -> list[str]:
+    """Each line of the app's pages and scripts that uses a browser feature BETTER_NOT names (document.write,
+    synchronous XMLHttpRequest, the unload event, document.domain, alert, confirm and prompt, document.execCommand,
+    showModalDialog, the application cache, a secret kept in localStorage or sessionStorage), with why and what to use
+    instead, but one the project declares it keeps in that file, with why ("better_not": {"<path>": {"<feature, as
+    BETTER_NOT names it>": "<why it stays>"}}): that feature there alone, every other still checked. A declaration with
+    no reason, of a feature BETTER_NOT doesn't name, or of one the file no longer uses, is said too."""
+    got = plan.get("better_not")
+    said: dict = got if isinstance(got, dict) else {}
+    where = os.path.relpath(SETTINGS, ROOT)
+    names = {name for name, *_ in BETTER_NOT}
+    kept: dict[str, dict[str, str]] = {}
+    out = []
+    for path, features in said.items():
+        if not isinstance(features, dict):
+            out.append(f"{where}: \"better_not\" {path}: a table of features, each with why it stays ({{\"document.execCommand\": \"<why>\"}})")
+            continue
+        for name, why in features.items():
+            if name not in names:
+                out.append(f"{where}: \"better_not\" {path}: {name} isn't a feature better_not_used looks for ({', '.join(sorted(names))})")
+            elif not (isinstance(why, str) and why.strip()):
+                out.append(f"{where}: \"better_not\" {path}: {name}: declared with no reason: say why it stays")
+            else:
+                kept.setdefault(path, {})[name] = why
+    used: set[tuple[str, str]] = set()
+    for path, text in _code(root, plan).items():
+        kind = os.path.splitext(path)[1].lower()
+        for n, line in enumerate(text.splitlines(), 1):
+            if _COMMENT.match(line):
+                continue
+            for name, kinds, shape, why, instead in BETTER_NOT:
+                if kind in kinds and shape.search(line):
+                    used.add((path, name))
+                    if name not in kept.get(path, {}):
+                        out.append(f"{path}:{n}: {name} is used here: {why}. Instead: {instead}"
+                                   f" (or, where it must stay, declare it with why: \"better_not\" in {where})")
+    out += [f"{where}: \"better_not\" {path}: {name} isn't used there any more: take it out"
+            for path, features in kept.items() for name in features if (path, name) not in used]
+    return out
+
+
 # Where a server is started: Python's http.server classes made with an address, Go's http.Server and the calls that
 # make one unseen.
 _PY_SERVER = re.compile(r"\b(?:Threading|Forking)?(?:HTTP|TCP|WSGI)Server\s*\)?\s*\(\s*\(")
@@ -669,7 +786,7 @@ def workflows_hardened(root: str, plan: dict) -> list[str]:
 
 
 FOUND_BY = {"runtime_copy": runtime_copy, "only_source": only_source, "every_server": every_server, "allowances_explained": allowances_explained,
-            "policies_listed": policies_listed, "policies_strict": policies_strict, "no_secrets_committed": no_secrets_committed, "shells_declared": shells_declared, "servers_bounded": servers_bounded,
+            "policies_listed": policies_listed, "policies_strict": policies_strict, "no_secrets_committed": no_secrets_committed, "shells_declared": shells_declared, "no_code_from_data": no_code_from_data, "better_not_used": better_not_used, "servers_bounded": servers_bounded,
             "containers_hardened": containers_hardened, "workflows_hardened": workflows_hardened}
 
 
@@ -721,21 +838,37 @@ class LibraryTests(unittest.TestCase):
                     continue
                 sent = lib.headers(**case["options"])
                 self.assertEqual(dict(sent)["Content-Security-Policy"], case["csp"])
-                self.assertEqual(lib.csp(**{k: v for k, v in case["options"].items() if k not in ("cache", "allow")}), case["csp"])
-                self.assertEqual(lib.problems(sent), [])   # (what's built is always held to the standard)
+                self.assertEqual(lib.csp(**{k: v for k, v in case["options"].items() if k not in ("cache", "allow", "page")},
+                                         sandbox=not case["options"].get("page")), case["csp"])
+                typed = [("Content-Type", "text/html; charset=utf-8" if case["options"].get("page") else "application/json")]
+                self.assertEqual(lib.problems(sent + typed), [])   # (what's built is always held to the standard)
                 self.assertEqual(len(sent), len({k.lower() for k, _ in sent}))   # (each header once)
 
     def test_each_case_is_held_as_it_says(self):
-        """Each case's headers get wrong exactly the checks it says."""
+        """Each case's headers get wrong exactly the checks it says: a page's, as the library builds them, with each of
+        the case's changed."""
         self.assertTrue(CASES["held"])
         for case in CASES["held"]:
             with self.subTest(case["name"]):
-                sent = {k: v for k, v in lib.headers()}
+                sent = {k: v for k, v in lib.headers(page=True)} | {"Content-Type": "text/html; charset=utf-8"}
                 for k, v in case["set"].items():
                     sent.pop(k, None)
                     if v is not None:
                         sent[k] = v
-                self.assertEqual(sorted({check for check, _ in lib.problems(sent)}), sorted(case["problems"]), lib.problems(sent))
+                found = lib.problems(sent, https=case.get("https", False))
+                self.assertEqual(sorted({check for check, _ in found}), sorted(case["problems"]), found)
+
+    def test_what_isnt_sent_is_the_cases_list(self):
+        """NOT_SENT is the cases' list (the Go library's NotSent is held to the same), each with why and what instead,
+        and nothing the library builds sends any of it, over HTTP or HTTPS."""
+        self.assertEqual([list(r) for r in lib.NOT_SENT], CASES["not_sent"])
+        for header, _part, why, instead in lib.NOT_SENT:
+            self.assertTrue(header and why.strip() and instead.strip(), header)
+            self.assertNotIn(header.lower(), ("server", "x-powered-by"))   # (software_unnamed's)
+        for https in (False, True):
+            for page in (False, True):
+                sent = lib.headers(page=page, https=https)
+                self.assertEqual(lib.retired(sent, https), [], (page, https))
 
     def test_every_check_is_one_the_cases_try(self):
         """The library's checks are each found by some case, and none is found that it doesn't list."""
@@ -753,6 +886,28 @@ class LibraryTests(unittest.TestCase):
         self.assertIsNone(lib.reported(b'{"csp-report": {"effective-directive": "img-src", "blocked-uri": "' + b"a" * lib.REPORT_MAX + b'"}}'))
         self.assertIsNone(lib.reported(b"\xff\xfe"))
         self.assertIsNone(lib.reported(b"[" * 5000))   # (nested past what JSON reads: no fault)
+
+    def test_a_files_integrity_is_its_bytes_hash_and_follows_the_file(self):
+        """integrity() of each case's file is the hash the cases say (integrity_of its bytes), and a file written again
+        is read again."""
+        self.assertTrue(CASES["integrity"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "a.js")
+            for case in CASES["integrity"]:
+                with self.subTest(case["name"]):
+                    self.assertEqual(lib.integrity_of(case["body"].encode()), case["hash"])
+                    with open(path, "w", encoding="utf-8") as fh:
+                        fh.write(case["body"])
+                    os.utime(path, ns=(1, len(case["body"]) + 1))
+                    self.assertEqual(lib.integrity(path), case["hash"])
+            first, second = CASES["integrity"][0], CASES["integrity"][1]
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(first["body"])
+            self.assertEqual(lib.integrity(path), first["hash"])
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(second["body"])
+            os.utime(path, ns=(2, 10 ** 18))
+            self.assertEqual(lib.integrity(path), second["hash"])
 
     def test_reports_past_the_limit_are_counted_not_logged(self):
         """Reports takes so many in a while; the rest are only counted, and the next one logged says how many."""
@@ -989,7 +1144,7 @@ class LibraryTests(unittest.TestCase):
                     with urllib.request.urlopen(f"https://{host}:{port}/", context=trusting, timeout=5) as got:
                         self.assertEqual(got.read(), b"__Host-session=abc; Path=/; Max-Age=60; HttpOnly; SameSite=Strict; Secure")
                         self.assertEqual(got.headers["Reporting-Endpoints"], 'csp="/csp-report"')
-                        self.assertTrue(got.headers["Content-Security-Policy"].endswith("; report-uri /csp-report; report-to csp"))
+                        self.assertTrue(got.headers["Content-Security-Policy"].endswith("; report-uri /csp-report; report-to csp; sandbox"))   # (not a page: sandboxed)
                         self.assertIsNone(got.headers["Strict-Transport-Security"])   # (never: it would hold for the host's every port)
                 with self.assertRaises(OSError):   # (a browser that wasn't given the authority doesn't trust it)
                     urllib.request.urlopen(f"https://localhost:{port}/", context=ssl.create_default_context(), timeout=5)
@@ -1128,7 +1283,7 @@ class LibraryTests(unittest.TestCase):
             plan["allow"]["policies"]["old"]["takes"] = "only the drawings the page's own script makes"
             self.assertEqual(policies_listed(root, plan), [])
             self.assertEqual(allowances_explained(root, plan), [])   # ("takes" is a policy's to say)
-            plan["allow"]["script"] = {"'self'": {"why": "the page's own scripts", "takes": "anything"}}
+            plan["allow"]["connect"] = {"'self'": {"why": "the page's own server", "takes": "anything"}}
             self.assertEqual(len(allowances_explained(root, plan)), 1)   # (and only a policy's)
 
     def test_the_project_checks_find_what_a_project_gets_wrong(self):
@@ -1258,6 +1413,80 @@ class LibraryTests(unittest.TestCase):
             got = shells_declared(root, said)
             self.assertEqual(sorted(line.split(": a command line")[0].split(": declared")[0].split(": no command line")[0] for line in got),
                              sorted(["app/run.js:3", "app/run.js:4", os.path.relpath(SETTINGS, ROOT) + ': "shells" app/run.go', os.path.relpath(SETTINGS, ROOT) + ': "shells" app/gone.py']))
+
+    def test_code_made_from_data_is_found(self):
+        """no_code_from_data on a project made here: eval, exec, compile, pickle, marshal, shelve, yaml.load without the
+        safe loader and new Function are each found on their line; re.compile, ast.literal_eval, a regex's .exec, a
+        yaml.load with the safe loader, a comment that names one, a function of the app's own named compile (Python's
+        def, Go's func and its call) and Go's regexp.Compile aren't; a file declared with what its data is is passed
+        over, till it makes nothing from data."""
+        with tempfile.TemporaryDirectory() as root:
+            def put(name: str, text: str) -> None:
+                os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+                with open(os.path.join(root, name), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            ev = "ev" + "al"
+            put("app/load.py", f"import re, ast, pickle, yaml\nre.compile('x')\nast.literal_{ev}(s)\n# {ev}(s) was here\n{ev}(s)\nex" + "ec(code)\ncompile(src, 'f', 'exec')\n"
+                               "pick" + "le.loads(b)\nyaml.lo" + "ad(t)\nyaml.lo" + "ad(t, Loader=yaml.SafeLoader)\nmarsh" + "al.load(f)\nshel" + "ve.open(p)\n")
+            put("app/page.js", "const m = /x/.exec(s);\nconst f = new Func" + f"tion('a', body);\nwindow.{ev}(s);\n")
+            put("app/load_test.py", f"{ev}('1')\n")
+            put("app/lang.go", "func compile(patterns []string) ([]*regexp.Regexp, error) {\n\tre, err := regexp.Compile(p)\n}\n"
+                               "func load() { res, err := compile(l.Patterns) }\n")
+            put("app/rules.py", "class Rules:\n    def compile(self, text):\n        return text\n")
+            plan = {"code": ["app/*"]}
+            self.assertEqual(sorted(line.split(": code or")[0] + " (" + line.split("here (")[1].split("): read")[0] + ")" for line in no_code_from_data(root, plan)),
+                             sorted(["app/load.py:5 (eval)", "app/load.py:6 (exec)", "app/load.py:7 (compile)", "app/load.py:8 (pickle)", "app/load.py:9 (yaml.load without the safe loader)",
+                                     "app/load.py:11 (marshal)", "app/load.py:12 (shelve)", "app/page.js:2 (new Function)", "app/page.js:3 (eval)"]))
+            said = dict(plan, evals={"app/load.py": "the project's own cache, written and read by the app alone", "app/page.js": " ", "app/gone.py": "was an eval once"})
+            got = no_code_from_data(root, said)
+            self.assertEqual(sorted(line.split(": code or")[0].split(": declared")[0].split(": nothing is made")[0] for line in got),
+                             sorted([os.path.relpath(SETTINGS, ROOT) + ': "evals" app/page.js', os.path.relpath(SETTINGS, ROOT) + ': "evals" app/gone.py']))
+
+    def test_features_better_not_used_are_found(self):
+        """better_not_used on a project made here: each feature BETTER_NOT names is found on its line in a page's script
+        or markup, with why and what instead; the same words in Python, in a comment, in a word of the page's own (an
+        alertBox, a token not kept in storage) and the asynchronous XMLHttpRequest aren't."""
+        with tempfile.TemporaryDirectory() as root:
+            def put(name: str, text: str) -> None:
+                os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+                with open(os.path.join(root, name), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            put("app/page.js", "document.write('<p>');\nx.open('GET', u, false);\nwindow.addEventListener('unload', f);\ndocument.domain = 'a.b';\n"
+                               "if (confirm('sure?')) go();\ndocument.execCommand('copy');\nshowModalDialog(u);\nwindow.applicationCache.update();\n"
+                               "localStorage.setItem('authToken', t);\n// alert('x') was here\nshowAlertBox('x');\nx.open('GET', u, true);\n"
+                               "const token = sessionStorage.getItem('theme');\naddEventListener('pagehide', f);\n")
+            put("app/index.html", '<html lang="en" manifest="app.appcache">\n')
+            put("app/tool.py", "answer = prompt('x')\nalert(1)\n")
+            got = better_not_used(root, {"code": ["app/*"]})
+            self.assertEqual(sorted(line.split(" is used here")[0] for line in got),
+                             sorted(["app/page.js:1: document.write", "app/page.js:2: synchronous XMLHttpRequest", "app/page.js:3: the unload event",
+                                     "app/page.js:4: document.domain", "app/page.js:5: alert, confirm and prompt", "app/page.js:6: document.execCommand",
+                                     "app/page.js:7: showModalDialog", "app/page.js:8: the application cache",
+                                     "app/page.js:9: a secret in localStorage or sessionStorage", "app/index.html:1: the application cache"]))
+            self.assertTrue(all(". Instead: " in line for line in got))
+            # (one kept on purpose, declared with why, in that file alone: that feature passed over there, every other
+            # still found; a declaration with no reason, of a feature it doesn't look for, or of one no longer used, said)
+            put("app/other.js", "document.execCommand('copy');\n")
+            said = {"code": ["app/*"], "better_not": {"app/page.js": {"document.execCommand": "the copy button's fallback over plain HTTP"},
+                                                      "app/index.html": {"the application cache": " "},
+                                                      "app/tool.py": {"eval": "not one of them"},
+                                                      "app/gone.js": {"document.write": "was used once"},
+                                                      "app/odd.js": "not a table"}}
+            got = better_not_used(root, said)
+            self.assertEqual(sorted(line.split(" is used here")[0] for line in got if " is used here" in line),
+                             sorted(["app/page.js:1: document.write", "app/page.js:2: synchronous XMLHttpRequest", "app/page.js:3: the unload event",
+                                     "app/page.js:4: document.domain", "app/page.js:5: alert, confirm and prompt",
+                                     "app/page.js:7: showModalDialog", "app/page.js:8: the application cache",
+                                     "app/page.js:9: a secret in localStorage or sessionStorage", "app/index.html:1: the application cache",
+                                     "app/other.js:1: document.execCommand"]))
+            where = os.path.relpath(SETTINGS, ROOT)
+            told = [line[len(where) + 2:] for line in got if line.startswith(where + ":")]
+            self.assertEqual(sorted(t.split(":")[0] for t in told),
+                             sorted(['"better_not" app/index.html', '"better_not" app/tool.py', '"better_not" app/gone.js', '"better_not" app/odd.js']))
+            self.assertTrue(any("the application cache: declared with no reason" in t for t in told))
+            self.assertTrue(any("eval isn't a feature better_not_used looks for" in t for t in told))
+            self.assertTrue(any("document.write isn't used there any more" in t for t in told))
+            self.assertTrue(any("app/odd.js: a table of features" in t for t in told))
 
     def test_a_server_started_without_bounds_is_found(self):
         """servers_bounded on a project made here: a http.server class made bare, a Go server never bounded, one

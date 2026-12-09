@@ -127,11 +127,24 @@ async function startServer(name, spec, root, guard = {}) {
 //   opener_isolated, embedder_isolated, own_agent_cluster
 //                       Cross-Origin-Opener-Policy same-origin, Cross-Origin-Embedder-Policy require-corp,
 //                       Origin-Agent-Cluster ?1
-//   permissions_policy  every browser feature off, but for the page itself
+//   no_dns_prefetch     X-DNS-Prefetch-Control off (Chromium and Firefox read it; Safari doesn't)
+//   permissions_policy  every browser feature off, but for the page itself: each the standard names, and each the
+//                       browser drawing the page knows (document.featurePolicy.features(), its client hints ch-…
+//                       aside), so a feature a browser adds is found. Chromium alone reads the header
+//   integrity_policy    Integrity-Policy blocked-destinations=(script): a script without its integrity hash is
+//                       refused (Chromium 138, Firefox 145, Safari 26 partly; no engine enforces it for styles yet:
+//                       MDN's browser-compat-data, read 2026-12-05)
+//   headers_retired     no header, or part of one, that NOT_SENT names: deprecated or removed (X-XSS-Protection,
+//                       Expect-CT, Public-Key-Pins, Feature-Policy, Pragma …: MDN's browser-compat-data, read
+//                       2026-12-05), or left out for trouble with no gain (Document-Policy force-load-at-top, webrtc,
+//                       the ad features Chromium doesn't know); report-uri without report-to over HTTPS
 //   csp_one             one Content-Security-Policy: the others about the policy have nothing to read without it
-//   csp_no_eval, csp_no_wildcard, csp_no_inline, csp_no_scheme, csp_no_other_host
-//                       its sources are only 'self', nonces and hashes (data: for images and fonts), each thing else
-//                       a check of its own: eval, a wildcard, a keyword (inline), a scheme, another host
+//   csp_no_eval, csp_no_wildcard, csp_no_inline, csp_no_scheme, csp_no_other_host, csp_no_self
+//                       its sources are only nonces and hashes for scripts and styles, and 'self' for the rest (data:
+//                       for images and fonts), each thing else a check of its own: eval, a wildcard, a keyword
+//                       (inline), a scheme, another host, and 'self' for scripts or styles (any file the server serves)
+//   csp_sandbox         a response that isn't a page (not text/html: JSON, a file, an error's line) is sandboxed (a
+//                       bare sandbox), so opened on its own it runs nothing; a page never is
 //   csp_default_none, csp_base_uri, csp_frame_ancestors, csp_form_action
 //                       it starts from default-src 'none' with no directive but those that fetch, base-uri and
 //                       frame-ancestors 'none', form-action 'none' or 'self'
@@ -142,7 +155,13 @@ async function startServer(name, spec, root, guard = {}) {
 //   trusted_types_required, trusted_types_named
 //                       the policy asks for Trusted Types, and names the policies a script may make (or none)
 //   nothing_blocked     nothing the page does is blocked by its own policy while it's used (an inline style, a script
-//                       handing it HTML outside a Trusted Types policy): what's blocked is something that stopped working
+//                       handing it HTML outside a Trusted Types policy, a script loaded without its integrity hash or
+//                       with one that isn't the file's): what's blocked is something that stopped working
+//   deprecated_unused   nothing the page does is a feature its browser calls deprecated, or one it stepped in to
+//                       stop (an intervention): what a ReportingObserver hears (deprecation and intervention reports,
+//                       the buffered ones too) and Chromium's own [Deprecation] warnings on the console, each said
+//                       with the page. Deprecation reports: Chromium 69, Firefox 149; interventions: Chromium
+//                       alone; Safari neither (MDN's browser-compat-data, read 2026-12-05)
 //   reports_arrive      and what is blocked is heard of: a page of each server is made to break a rule (a picture
 //                       asked of another address, which the policy stops), and its browser's report of it, sent to
 //                       the server's /csp-report, is taken (answered 200 or 204)
@@ -206,6 +225,9 @@ async function startServer(name, spec, root, guard = {}) {
 //                       they're written: never tidied on the way), and nothing answered has what's in the file
 //   no_fetch_on_read    and no route that reads calls an address it's handed: each of those fields is given the
 //                       address of a listener made here, and the listener hears nothing from the server
+//   no_open_redirect    and none sends the browser on to an address it's handed: each of those fields is given
+//                       another site's address (whole, as //host and as /\\host) and no answer is a redirect there
+//                       (a 3xx Location or a Refresh header naming that site)
 //   no_command_on_read  and none hands what it's sent to a shell: each of those fields is sent the words of a command
 //                       in each way that would end a command line and start another (after a ;, in $( ) and
 //                       backticks, after a quote and a |, on a line of its own, after && and ||), each to make a file
@@ -253,6 +275,10 @@ async function startServer(name, spec, root, guard = {}) {
 //   data_not_stored     an answer of data (JSON, not a file by its name: /x.json) says Cache-Control: no-store: no
 //                       browser keeps it on its disk
 //   json_not_page       and JSON is never sent as a page (text/html)
+//   cors_closed         and no answer lets another site's page read it: none says Access-Control-Allow-Origin but for
+//                       the server's own address; and asked as another site's page would ask (its Origin), the page,
+//                       each GET it made and a preflight (OPTIONS) for each request of its that changes something are
+//                       answered with no Access-Control-Allow-Origin naming that site, * or null
 const PROBE_SAYS = {
   steady_clicks: "moved on the screen when clicked", stays_open: "closed by itself while the page updated",
   survives_reload: "was lost on a reload", keeps_typing: "lost what was typed", search_holds: "was cut off while typing",
@@ -267,17 +293,23 @@ const PROBE_SAYS = {
   no_plugin_policies: "was sent, where every response says X-Permitted-Cross-Domain-Policies: none", no_shared_cache: "was sent, where every response's Cache-Control is no-store, no-cache or private",
   opener_isolated: "was sent, where every response says Cross-Origin-Opener-Policy: same-origin", embedder_isolated: "was sent, where every response says Cross-Origin-Embedder-Policy: require-corp",
   own_agent_cluster: "was sent, where every response says Origin-Agent-Cluster: ?1",
-  permissions_policy: "was sent, where every response turns every browser feature off, but for the page itself",
+  permissions_policy: "was sent, where every response turns every browser feature off (each the standard names, and each the browser knows), but for the page itself",
+  no_dns_prefetch: "was sent, where every response says X-DNS-Prefetch-Control: off",
+  integrity_policy: "was sent, where every response says Integrity-Policy: blocked-destinations=(script)",
+  headers_retired: "was sent, where no response sends a header, or a part of one, that browsers dropped or that's left out for the trouble it causes (secureheaders' NOT_SENT)",
   csp_one: "was sent, where every response has one Content-Security-Policy", csp_no_eval: "was sent, where no response's policy lets code be made from text (eval)",
   csp_no_wildcard: "was sent, where no response's policy has a wildcard", csp_no_inline: "was sent, where every response's policy names only 'self', nonces and hashes: nothing inline",
+  csp_no_self: "was sent, where no response's policy lets scripts or styles in by 'self' (only by nonce or hash)",
   csp_no_scheme: "was sent, where no response's policy lets a whole scheme in (but data: for images and fonts)", csp_no_other_host: "was sent, where no response's policy names another host",
   csp_default_none: "was sent, where every response's policy starts from default-src 'none' and has no directive but those that fetch",
   csp_base_uri: "was sent, where every response's policy says base-uri 'none'", csp_frame_ancestors: "was sent, where every response's policy says frame-ancestors 'none'",
   csp_form_action: "was sent, where every response's policy says form-action 'none' or 'self'",
+  csp_sandbox: "was sent, where a response that isn't a page has a bare sandbox in its policy, and a page has none",
   csp_reports: "was sent, where every response's policy says its browser reports a rule broken to the server itself (report-uri /csp-report; over HTTPS report-to csp as well, with Reporting-Endpoints saying the same address; over plain HTTP no report-to)",
   trusted_types_required: "was sent, where every response's policy asks for Trusted Types (require-trusted-types-for 'script')",
   trusted_types_named: "was sent, where every response's policy names the policies a script may make (trusted-types), or none",
   nothing_blocked: "was blocked by the page's own Content-Security-Policy while it was used",
+  deprecated_unused: "was used by the page, where its browser calls it deprecated or stepped in to stop it (a ReportingObserver's deprecation and intervention reports, and Chromium's [Deprecation] warnings)",
   reports_arrive: "where a server takes its pages' reports of what their policy stopped (a POST of the browser's to /csp-report, answered 200 or 204)",
   sources_declared: "is a source the server's headers let in that isn't declared (tests/secureheaders.json's \"allow\")",
   policies_declared: "is a Trusted Types policy the server's headers let in that isn't declared (tests/secureheaders.json's \"allow\")",
@@ -287,7 +319,8 @@ const PROBE_SAYS = {
   cookies_httponly: "is a cookie set without HttpOnly, where every cookie is", cookies_samesite: "is a cookie set without it, where every cookie is SameSite=Strict or Lax",
   cookies_secure: "is a cookie set over HTTPS, where every one of those is Secure and named __Host-…",
   foreign_refused: "was answered when sent as another site's page would send it, where a request that changes something is refused",
-  type_said: "was sent, where every answer says what it is (Content-Type)", json_not_page: "was sent, where JSON is never sent as a page", data_not_stored: "was sent, where an answer of data (JSON that isn't a file by its name) says Cache-Control: no-store, so no browser keeps it on its disk",
+  type_said: "was sent, where every answer says what it is (Content-Type)", json_not_page: "was sent, where JSON is never sent as a page", cors_closed: "where no answer lets another site's page read it (Access-Control-Allow-Origin names the server's own address at most)",
+  data_not_stored: "was sent, where an answer of data (JSON that isn't a file by its name) says Cache-Control: no-store, so no browser keeps it on its disk",
   foreign_routes_refused: "was answered when sent as another site's page would send it, where every address the server has refuses that (or isn't there)",
   neighbour_refused: "was answered when sent as a page of another program on the same computer would send it (another port: the same site to a browser), where a request that changes something is refused",
   wrong_host_refused: "was answered when asked by a name that isn't the server's (as a site that points its own name at this computer would: DNS rebinding), where the server answers only by its own names",
@@ -312,6 +345,7 @@ const PROBE_SAYS = {
   malformed_no_fault: "where input that can't be read is answered as the sender's mistake (4xx), never with a fault of the server's, a trace of its code, or no answer",
   outside_files_kept: "handed out a file from outside what the server serves, where no request reads a file but the server's own",
   no_fetch_on_read: "made the server call an address it was handed, where a request that only reads never calls an address it's given",
+  no_open_redirect: "sent the browser on to another site's address it was handed, where a request that only reads never redirects to an address it's given",
   no_command_on_read: "where no request that only reads hands what it's sent to a shell",
   asks_as_declared: "was asked by the page, where a page asks only what its server's table of routes declares",
 };
@@ -323,31 +357,102 @@ const INJECT = (from) => `cb-${from}<b ${INJECT_ATTR}="${from}">b</b><img ${INJE
 // What every Trusted Types policy that makes HTML must refuse, each handed to it as it's made (policies_refuse)
 const REFUSED_HTML = [["a <script> tag", "<script>cb()</script>"], ["an on… attribute", "<img src=x onerror=cb()>"], ["a javascript: address", "<a href=\"javascript:cb()\">x</a>"], ["a frame", "<iframe src=about:blank></iframe>"], ["a <style> tag", "<style>b{color:red}</style>"], ["a stylesheet <link>", "<link rel=stylesheet href=/cb.css>"], ["a style attribute", "<b style=\"position:fixed\">x</b>"]];
 const DECLARED_CHECKS = ["sources_declared", "policies_declared", "features_declared", "nothing_spare"];
-const REQUEST_CHECKS = ["cookies_httponly", "cookies_samesite", "cookies_secure", "foreign_refused", "type_said", "json_not_page", "data_not_stored", "foreign_routes_refused", "neighbour_refused", "wrong_host_refused"];
+const REQUEST_CHECKS = ["cookies_httponly", "cookies_samesite", "cookies_secure", "foreign_refused", "type_said", "json_not_page", "data_not_stored", "foreign_routes_refused", "neighbour_refused", "wrong_host_refused", "cors_closed"];
 const READ_CHECKS = ["get_never_writes", "nothing_changed_on_read"];   // (what a read changes: the server's own data looked at, not the page)
-const DOOR_CHECKS = ["undeclared_refused", "limits_held", "malformed_no_fault", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "asks_as_declared"];   // (the server's table of routes, held at its door)
+const DOOR_CHECKS = ["undeclared_refused", "limits_held", "malformed_no_fault", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "no_open_redirect", "asks_as_declared"];   // (the server's table of routes, held at its door)
 const QUIET_CHECKS = ["software_unnamed", "errors_stay_plain"];   // (what a server's answers give away of what serves it)
 const LIMIT_CHECKS = ["slow_senders_dropped", "connections_capped"];   // (how long a sender is waited for, how many connections are held)
 const SIGNIN_CHECKS = ["signin_said", "signin_needed", "session_renewed", "session_ends", "signed_out_ends", "signout_clears", "wrong_passwords_held", "secrets_unsaid"];   // (a server's sign-in, tried)
 const TOGETHER = "the pages together";   // (what's found of every page at once is said of this)
 // (what the server sends, heard on every copy of the page the other checks draw: no check of their own to run)
 const SENT_CHECKS = ["frame_refused", "no_sniffing", "no_referrer", "same_origin_only", "no_plugin_policies", "no_shared_cache", "opener_isolated", "embedder_isolated",
-  "own_agent_cluster", "permissions_policy", "csp_one", "csp_no_eval", "csp_no_wildcard", "csp_no_inline", "csp_no_scheme", "csp_no_other_host", "csp_default_none", "csp_base_uri",
-  "csp_frame_ancestors", "csp_form_action", "csp_reports", "trusted_types_required", "trusted_types_named"];
+  "own_agent_cluster", "no_dns_prefetch", "permissions_policy", "integrity_policy", "headers_retired", "csp_one", "csp_no_eval", "csp_no_wildcard", "csp_no_inline", "csp_no_scheme", "csp_no_other_host",
+  "csp_no_self", "csp_default_none", "csp_base_uri", "csp_frame_ancestors", "csp_form_action", "csp_reports", "csp_sandbox", "trusted_types_required", "trusted_types_named"];
 // Where a browser reports a rule broken (the standard's: secureheaders' REPORTS), and what reports_arrive asks for to break one
 const REPORTS = "/csp-report", REPORT_MARK = "cb-reports-arrive";
 
 // The secure-headers standard (MyStandards' templates/secureheaders: secureheaders.py's problems, the same checks by the
 // same names), on one response's headers as sent ([{name, value}]): each thing wrong as [check, what]
-const FEATURES = ["accelerometer", "autoplay", "bluetooth", "camera", "clipboard-read", "clipboard-write", "display-capture",
-  "encrypted-media", "fullscreen", "gamepad", "geolocation", "gyroscope", "hid", "idle-detection", "local-fonts", "magnetometer",
-  "microphone", "midi", "payment", "picture-in-picture", "publickey-credentials-create", "publickey-credentials-get",
-  "screen-wake-lock", "serial", "usb", "web-share", "window-management", "xr-spatial-tracking"];
+// (secureheaders' FEATURES, word for word: every feature on Chromium's own list but its client hints, and web-share)
+const FEATURES = ["accelerometer", "aria-notify", "autoplay", "bluetooth", "camera", "captured-surface-control", "clipboard-read",
+  "clipboard-write", "compute-pressure", "cross-origin-isolated", "deferred-fetch", "deferred-fetch-minimal",
+  "digital-credentials-create", "digital-credentials-get", "display-capture", "encrypted-media",
+  "focus-without-user-activation", "fullscreen", "gamepad", "geolocation", "gyroscope", "hid",
+  "identity-credentials-get", "idle-detection", "keyboard-map", "language-detector", "language-model", "local-fonts",
+  "local-network", "local-network-access", "loopback-network", "magnetometer", "media-playback-while-not-visible",
+  "microphone", "midi", "on-device-speech-recognition", "otp-credentials", "payment", "picture-in-picture",
+  "private-state-token-issuance", "private-state-token-redemption", "publickey-credentials-create",
+  "publickey-credentials-get", "screen-wake-lock", "serial", "speaker-selection", "storage-access", "summarizer",
+  "sync-xhr", "translator", "unload", "usb", "web-app-installation", "web-share", "window-management",
+  "xr-spatial-tracking"];
 // (each header that's sent whole, as [its check, its name, what the standard says])
 const PLAIN = [["no_sniffing", "X-Content-Type-Options", "nosniff"], ["frame_refused", "X-Frame-Options", "DENY"], ["no_referrer", "Referrer-Policy", "no-referrer"],
   ["same_origin_only", "Cross-Origin-Resource-Policy", "same-origin"], ["no_plugin_policies", "X-Permitted-Cross-Domain-Policies", "none"], ["own_agent_cluster", "Origin-Agent-Cluster", "?1"],
-  ["opener_isolated", "Cross-Origin-Opener-Policy", "same-origin"], ["embedder_isolated", "Cross-Origin-Embedder-Policy", "require-corp"]];
+  ["opener_isolated", "Cross-Origin-Opener-Policy", "same-origin"], ["embedder_isolated", "Cross-Origin-Embedder-Policy", "require-corp"], ["no_dns_prefetch", "X-DNS-Prefetch-Control", "off"]];
 const FETCH = ["script-src", "style-src", "img-src", "font-src", "connect-src", "media-src", "manifest-src", "worker-src"];
+// The features a Permissions-Policy (its value, as sent) doesn't say of those the browser knows (``known``: its own
+// document.featurePolicy.features()), its client hints (ch-…) aside
+function featuresUnsaid(value, known) {
+  const said = new Set(String(value || "").split(",").map((part) => part.slice(0, Math.max(0, part.indexOf("="))).trim().toLowerCase()).filter(Boolean));
+  return [...new Set(known || [])].filter((name) => !name.startsWith("ch-") && !said.has(name)).sort();
+}
+// What no response sends (secureheaders' NOT_SENT, word for word: headers_retired), as [header, part (null: all of
+// it; else a Content-Security-Policy directive, a Permissions-Policy or Document-Policy feature, an Accept-CH hint),
+// why, use instead]. Deprecated or removed by MDN's browser-compat-data (http.headers, 8.1.12, read 2026-12-05), or left
+// out because they cause trouble for no gain. report-uri alone is held over HTTPS only.
+const NOT_SENT = [
+  ["X-XSS-Protection", null, "the XSS auditor it switched on is gone from every browser (Chromium 78), and its filter could be used to cut a page's own scripts out", "Content-Security-Policy, scripts by nonce or hash"],
+  ["Expect-CT", null, "Certificate Transparency is required of every certificate now, and Chromium dropped the header (107)", "nothing: browsers check Certificate Transparency themselves"],
+  ["Public-Key-Pins", null, "removed from Chromium and Firefox (72): one wrong pin locked a site's visitors out for months", "nothing: Certificate Transparency does the job"],
+  ["Public-Key-Pins-Report-Only", null, "removed with Public-Key-Pins (Chromium and Firefox 72)", "nothing: Certificate Transparency does the job"],
+  ["Feature-Policy", null, "replaced by Permissions-Policy, which has another syntax; a browser that reads both lets Permissions-Policy win", "Permissions-Policy"],
+  ["X-Content-Security-Policy", null, "a prefixed policy from before the standard: browsers ignore it, or an old one applies an old rule set", "Content-Security-Policy"],
+  ["X-WebKit-CSP", null, "a prefixed policy from before the standard: browsers ignore it, or an old one applies an old rule set", "Content-Security-Policy"],
+  ["P3P", null, "a privacy policy in code that only Internet Explorer ever read", "nothing"],
+  ["Access-Control-Allow-Private-Network", null, "Private Network Access's preflight answer: Chromium dropped Private Network Access for Local Network Access, a permission the user grants", "nothing: Local Network Access asks the user (Permissions-Policy local-network-access)"],
+  ["Report-To", null, "the first Reporting API header, deprecated", "Reporting-Endpoints"],
+  ["Warning", null, "deprecated by HTTP caching (RFC 9111): nothing reads it", "nothing"],
+  ["Pragma", null, "HTTP/1.0's no-cache, deprecated by HTTP caching (RFC 9111)", "Cache-Control"],
+  ["Content-DPR", null, "an image's density as a response header: deprecated and gone from Chromium", "srcset or image-set()"],
+  ["Attribution-Reporting-Register-Source", null, "the Attribution Reporting API: deprecated, and Chromium took it out (152)", "nothing"],
+  ["Attribution-Reporting-Register-Trigger", null, "the Attribution Reporting API: deprecated, and Chromium took it out (152)", "nothing"],
+  ["Observe-Browsing-Topics", null, "the Topics API: deprecated", "nothing"],
+  ["Accept-CH", "dpr", "a client hint deprecated for its Sec-CH- name", "Sec-CH-DPR"],
+  ["Accept-CH", "width", "a client hint deprecated for its Sec-CH- name", "Sec-CH-Width"],
+  ["Accept-CH", "viewport-width", "a client hint deprecated for its Sec-CH- name", "Sec-CH-Viewport-Width"],
+  ["Accept-CH", "device-memory", "a client hint deprecated for its Sec-CH- name", "Sec-CH-Device-Memory"],
+  ["Accept-CH", "content-dpr", "a client hint deprecated, and gone from Chromium", "srcset or image-set()"],
+  ["Content-Security-Policy", "block-all-mixed-content", "deprecated: browsers upgrade or block mixed content on their own", "nothing: the standard loads nothing from elsewhere"],
+  ["Content-Security-Policy", "prefetch-src", "never standard, and taken out of the spec", "default-src 'none' covers it"],
+  ["Content-Security-Policy", "plugin-types", "plugins are gone from every browser, and the directive with them", "object-src 'none', or default-src 'none'"],
+  ["Content-Security-Policy", "report-uri", "deprecated for report-to: held over HTTPS only, as over plain HTTP a browser takes no report-to and one named silences report-uri", "report-to csp, with Reporting-Endpoints, beside report-uri"],
+  ["Content-Security-Policy", "webrtc", "no engine enforces it (MDN, read 2026-12-05), and Chromium says so on every page: Unrecognized Content-Security-Policy directive", "nothing: connect-src and Permissions-Policy hold what a page reaches"],
+  ["Document-Policy", "force-load-at-top", "it starts every reload at the top and stops #fragment links scrolling, so a reload loses its place (the page checks' survives_reload)", "nothing"],
+  ["Permissions-Policy", "browsing-topics", "Chromium doesn't know it, and says so on every page (Unrecognized feature); MDN marks it deprecated", "nothing: the feature is gone"],
+  ["Permissions-Policy", "attribution-reporting", "Chromium took the API out (152) and says Unrecognized feature on every page; MDN marks it deprecated", "nothing: the feature is gone"],
+  ["Permissions-Policy", "shared-storage", "Chromium says Unrecognized feature on every page", "nothing"],
+  ["Permissions-Policy", "shared-storage-select-url", "Chromium says Unrecognized feature on every page", "nothing"],
+  ["Permissions-Policy", "join-ad-interest-group", "Chromium says Unrecognized feature on every page", "nothing"],
+  ["Permissions-Policy", "run-ad-auction", "Chromium says Unrecognized feature on every page", "nothing"],
+  ["Permissions-Policy", "interest-cohort", "FLoC, long gone: Chromium says Unrecognized feature on every page", "nothing"]
+];
+// What a response sends that NOT_SENT names, as [check, what] ("headers_retired")
+function retiredSent(got, https) {
+  const out = [];
+  for (const [header, part, why, instead] of NOT_SENT) {
+    const values = got.get(header.toLowerCase());
+    if (!values) continue;
+    if (part === null) { out.push(["headers_retired", `${header} sent (${why}; instead: ${instead})`]); continue; }
+    const parts = new Set();
+    for (const v of values) for (const piece of v.split(header === "Content-Security-Policy" ? ";" : ",")) {
+      const w = piece.trim().split(header === "Content-Security-Policy" ? /\s+/ : "=")[0].trim().toLowerCase();
+      if (w) parts.add(w);
+    }
+    if (!parts.has(part) || (part === "report-uri" && (!https || parts.has("report-to")))) continue;
+    out.push(["headers_retired", `${header}: ${part}${part === "report-uri" ? " without report-to" : ""} (${why}; instead: ${instead})`]);
+  }
+  return out;
+}
 function headerProblems(sent, https = false) {
   const got = new Map();
   for (const { name, value } of sent) { const k = name.toLowerCase(); got.set(k, [...(got.get(k) || []), String(value).trim()]); }
@@ -365,8 +470,9 @@ function headerProblems(sent, https = false) {
     const is = (name, want) => d.has(name) && d.get(name).length === 1 && d.get(name)[0] === want;
     const said = (name) => (d.has(name) ? `${name} ${d.get(name).join(" ")}` : `no ${name}`);
     const scripted = (name) => name === "script-src" || name === "style-src";
-    const source = (name, t) => t === "'self'" || (scripted(name) && (/^'nonce-[A-Za-z0-9+/_-]{16,}={0,2}'$/.test(t) || /^'sha(256|384|512)-[A-Za-z0-9+/_-]{43,}={0,2}'$/.test(t)))
-      || ((name === "img-src" || name === "font-src") && t === "data:");
+    // (scripts and styles by a nonce or a hash alone; the rest 'self', and data: for pictures and fonts)
+    const source = (name, t) => (scripted(name) ? /^'nonce-[A-Za-z0-9+/_-]{16,}={0,2}'$/.test(t) || /^'sha(256|384|512)-[A-Za-z0-9+/_-]{43,}={0,2}'$/.test(t)
+      : t === "'self'" || ((name === "img-src" || name === "font-src") && t === "data:"));
     for (const [check, name] of [["csp_default_none", "default-src"], ["csp_base_uri", "base-uri"], ["csp_frame_ancestors", "frame-ancestors"]]) if (!is(name, "'none'")) out.push([check, `a Content-Security-Policy with ${said(name)}`]);
     if (!is("form-action", "'none'") && !is("form-action", "'self'")) out.push(["csp_form_action", `a Content-Security-Policy with ${said("form-action")}`]);
     if (!is("report-uri", REPORTS)) out.push(["csp_reports", `a Content-Security-Policy with ${said("report-uri")}`]);
@@ -375,18 +481,24 @@ function headerProblems(sent, https = false) {
     if (https ? !is("report-to", "csp") || where !== `csp="${REPORTS}"` : d.has("report-to") || where !== null)
       out.push(["csp_reports", `a Content-Security-Policy with ${said("report-to")} and ${where === null ? "no Reporting-Endpoints" : `Reporting-Endpoints: ${where}`}, over ${https ? "HTTPS" : "plain HTTP"}`]);
     for (const [name, sources] of d) {
-      if (["default-src", "base-uri", "frame-ancestors", "form-action", "require-trusted-types-for", "trusted-types", "report-uri", "report-to"].includes(name) || is(name, "'none'")) continue;
+      if (["default-src", "base-uri", "frame-ancestors", "form-action", "require-trusted-types-for", "trusted-types", "report-uri", "report-to", "sandbox"].includes(name) || is(name, "'none'")) continue;
       if (!FETCH.includes(name)) { out.push(["csp_default_none", `a Content-Security-Policy with ${said(name)}`]); continue; }
-      // (a source that isn't the standard's, by what it is: eval, a wildcard, a whole scheme, any other keyword — inline,
-      // or a nonce or hash too short to be one — and what's left, another host)
+      // (a source that isn't the standard's, by what it is: eval, a wildcard, a whole scheme, 'self' for scripts or
+      // styles, any other keyword — inline, or a nonce or hash too short to be one — and what's left, another host)
       for (const t of sources) if (!source(name, t)) out.push([/^'(wasm-)?unsafe-eval'$/.test(t) ? "csp_no_eval" : t.includes("*") ? "csp_no_wildcard" : /^[a-z][a-z0-9+.-]*:$/i.test(t) ? "csp_no_scheme"
-        : t.startsWith("'") ? "csp_no_inline" : "csp_no_other_host", `a Content-Security-Policy with ${name} ${t}`]);
+        : t === "'self'" ? "csp_no_self" : t.startsWith("'") ? "csp_no_inline" : "csp_no_other_host", `a Content-Security-Policy with ${name} ${t}`]);
     }
+    // (a page's own script runs, so it's never sandboxed; what isn't a page is, bare: opened on its own it runs nothing)
+    const page = /^\s*text\/html\s*(;|$)/i.test(one("Content-Type") || "");
+    if (page && d.has("sandbox")) out.push(["csp_sandbox", `a page's Content-Security-Policy with ${said("sandbox")}`]);
+    else if (!page && !(d.has("sandbox") && !d.get("sandbox").length)) out.push(["csp_sandbox", `a Content-Security-Policy with ${d.has("sandbox") ? said("sandbox") : "no sandbox"} on what isn't a page`]);
     if (!is("require-trusted-types-for", "'script'")) out.push(["trusted_types_required", "a Content-Security-Policy with no require-trusted-types-for 'script'"]);
     const names = d.get("trusted-types") || [];
     if (!names.length) out.push(["trusted_types_named", "a Content-Security-Policy with no trusted-types"]);
     else if (!is("trusted-types", "'none'")) for (const t of names) if (!/^[A-Za-z0-9#=_/@.%-]+$/.test(t) || t === "default" || t === "allow-duplicates") out.push(["trusted_types_named", `a Content-Security-Policy with trusted-types ${t}`]);
   }
+  const integrity = one("Integrity-Policy"), blocking = /^\s*blocked-destinations=\(([a-z ]*)\)/.exec(integrity || "");
+  if (!blocking || !blocking[1].split(/\s+/).includes("script")) out.push(["integrity_policy", integrity === null ? "no Integrity-Policy" : `Integrity-Policy: ${integrity}`]);
   const features = one("Permissions-Policy");
   if (features === null) out.push(["permissions_policy", "no Permissions-Policy"]);
   else {
@@ -396,7 +508,7 @@ function headerProblems(sent, https = false) {
     if (lacks.length) out.push(["permissions_policy", `a Permissions-Policy without ${lacks.slice(0, 3).map((n) => n + "=()").join(", ")}${lacks.length > 3 ? ` and ${lacks.length - 3} more` : ""}`]);
     for (const [name, value] of f) if (!["()", "(self)", "self"].includes(value)) out.push(["permissions_policy", `a Permissions-Policy with ${name}=${value}`]);
   }
-  return out;
+  return out.concat(retiredSent(got, https));
 }
 // What a response's headers let in, each as "<kind> <what>" ("img data:", "policies app", "features clipboard-write"):
 // the kinds tests/secureheaders.json's "allow" declares them by. A nonce is the response's own, never declared.
@@ -604,10 +716,10 @@ async function run(plan, opts = {}) {
   const asks = REQUEST_CHECKS.some((k) => want.has(k)), told = DECLARED_CHECKS.some((k) => want.has(k));
   const reads = READ_CHECKS.some((k) => want.has(k)), signs = SIGNIN_CHECKS.some((k) => want.has(k)), quiets = QUIET_CHECKS.some((k) => want.has(k)), doors = DOOR_CHECKS.some((k) => want.has(k)) || want.has("text_stays_text");   // (text_stays_text: a table's routes are sent the marker too)
   const doorOf = new Map();   // (what was tried at the door of the page's server, by page: how many asks, how many refused)
-  const sent = SENT_CHECKS.some((k) => want.has(k)) || asks || told, blocked = want.has("nothing_blocked");
+  const sent = SENT_CHECKS.some((k) => want.has(k)) || asks || told, blocked = want.has("nothing_blocked"), dated = want.has("deprecated_unused");
   const usedByAny = new Set(), security = {};   // (what any page used, for nothing_spare; and what was heard of each page, by its label)
   const heardOf = new Map();   // job -> what was heard of the page: its responses, what its policy blocked, what it used, what it asked
-  const ears = (job) => { if (!heardOf.has(job)) heardOf.set(job, { responses: [], origins: new Set(), blocked: new Map(), asked: new Set(), used: new Set(), loose: new Set(), changes: new Map(), foreign: new Map(), neighbour: new Map(), wrong_host: new Map(), path: "", scans: [] }); return heardOf.get(job); };
+  const ears = (job) => { if (!heardOf.has(job)) heardOf.set(job, { responses: [], origins: new Set(), blocked: new Map(), asked: new Set(), used: new Set(), loose: new Set(), changes: new Map(), foreign: new Map(), neighbour: new Map(), wrong_host: new Map(), cors: new Map(), path: "", scans: [], deprecated: new Map() }); return heardOf.get(job); };
   const short = (url) => { try { const u = new URL(url); return u.pathname.split("/").pop() || u.pathname; } catch { return String(url); } };
   const fresh = async (job, servers) => {
     const ctx = await browser.newContext({ colorScheme: job.scheme === "dark" ? "dark" : "light", viewport: { width: 1280, height: 900 } });
@@ -645,8 +757,25 @@ async function run(plan, opts = {}) {
         };
       }, REFUSED_HTML);
     }
+    if (dated) {   // (deprecated_unused: what the browser says the page used that it calls deprecated, or stepped in to stop:
+      // kept in the page and read as the copy's looked over (scan), never handed out as it comes — a binding called from
+      // the observer's callback can land while another check's script is running in the page, and break it)
+      await ctx.addInitScript(() => {
+        window.__cbDated = [];
+        if (typeof ReportingObserver !== "function") return;
+        try {
+          const o = new ReportingObserver((reports) => { for (const r of reports) window.__cbDated.push({ type: r.type, id: r.body && r.body.id, message: r.body && r.body.message }); },
+            { types: ["deprecation", "intervention"], buffered: true });
+          o.observe();
+          window.__cbDatedObserver = o;
+        } catch { /* none */ }
+      });
+    }
     const p = await ctx.newPage();
     p.on("dialog", (d) => d.dismiss().catch(() => {}));
+    if (dated) p.on("console", (m) => { const t = m.text(); if (/^\[Deprecation\]/.test(t)) ear.deprecated.set(`deprecation: ${t.replace(/^\[Deprecation\]\s*/, "").slice(0, 200)}`, true); });
+    // (a script refused by the page's Integrity-Policy, or one whose integrity hash isn't its file's: the browser fails the request)
+    if (blocked) p.on("requestfailed", (req) => { if (/integrity/i.test((req.failure() || {}).errorText || "")) ear.blocked.set(`integrity: ${short(req.url())} (a script loaded without its integrity hash and crossorigin, or with a hash that isn't the file's)`, true); });
     if (sent) {
       p.on("response", (res) => {
         const req = res.request(), type = req.resourceType();
@@ -667,6 +796,8 @@ async function run(plan, opts = {}) {
       const origin = new URL(p.url()).origin;
       ear.origins.add(origin);
       ear.path = new URL(p.url()).pathname;
+      // (the features this browser knows, by its own word: a page's Permissions-Policy is held to them as well)
+      if (want.has("permissions_policy") && !ear.known) ear.known = await p.evaluate(() => (document.featurePolicy ? document.featurePolicy.features() : null)).catch(() => null);
       if (!ear.asked.has(origin)) {   // (and an address that isn't there, once: what's refused or not found sends them too)
         ear.asked.add(origin);
         ear.responses.push(await ctx.request.get(origin + "/pagechecks-nothing-here", { maxRedirects: 0, failOnStatusCode: false }).then((res) => [res.url(), "GET", res.headersArray()], () => null));
@@ -679,6 +810,14 @@ async function run(plan, opts = {}) {
   // What a copy of the page shows of what it uses, looked for before it's shut: a picture or a font given as data:, a
   // form sent to the page's own server, a manifest of its own, a <style> by its hash
   const scan = async (p, ear) => {
+    if (dated && !p.isClosed()) {   // (deprecated_unused: what the page's ReportingObserver heard, those not yet handed to it too)
+      const reports = await p.evaluate(() => {
+        const o = window.__cbDatedObserver;
+        const late = o ? o.takeRecords().map((r) => ({ type: r.type, id: r.body && r.body.id, message: r.body && r.body.message })) : [];
+        return [...(window.__cbDated || []), ...late];
+      }).catch(() => []);
+      for (const v of reports) ear.deprecated.set(`${v.type}: ${String(v.id || "").slice(0, 60)}${v.message ? ` (${String(v.message).slice(0, 160)})` : ""}`, true);
+    }
     if (!told || p.isClosed()) return;
     const got = await p.evaluate(() => {
       const used = [], styles = [], own = location.origin;
@@ -721,7 +860,28 @@ async function run(plan, opts = {}) {
   const WAYS = [["foreign", "foreign_refused"], ["neighbour", "neighbour_refused"], ["wrong_host", "wrong_host_refused"]].filter(([, check]) => want.has(check));
   const resent = new Set();   // (each request sent again as another would send it: "METHOD /path")
   const sendAs = (ctx, way, method, url, data) => resent.add(`${method} ${new URL(url).pathname}`) && ctx.request.fetch(url, { method, data: data || undefined, maxRedirects: 0, failOnStatusCode: false, timeout: 15000, headers: AS[way](new URL(url)) }).then((res) => res.status(), () => null);
+  // (cors_closed: what another site's page may read of an answer — the Access-Control-Allow-Origin it's given, asked
+  // with that site's Origin: the site's own address, * or null each let it read; the server's own address doesn't)
+  const ELSEWHERE = "https://another-site.example";
+  const corsAsk = (ctx, method, url, extra) => ctx.request.fetch(url, { method, maxRedirects: 0, failOnStatusCode: false, timeout: 15000, headers: { Origin: ELSEWHERE, "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors", ...extra } })
+    .then((res) => { const v = String(res.headers()["access-control-allow-origin"] || "").trim(); return [ELSEWHERE, "*", "null"].includes(v) ? v : ""; }, () => "");
+  const corsCheck = async (ctx, ear) => {
+    const gets = new Set(ear.origins.size ? [...ear.origins].map((o) => o + (ear.path || "/")) : []);
+    for (const got of await Promise.all(ear.responses)) if (got && got[1] === "GET" && ear.origins.has(new URL(got[0]).origin) && gets.size < 60) gets.add(got[0]);
+    for (const url of gets) {
+      const key = `GET ${new URL(url).pathname}`;
+      if (ear.cors.has(key)) continue;
+      ear.cors.set(key, await corsAsk(ctx, "GET", url, {}));
+    }
+    for (const [, ask] of ear.changes) {
+      if (!ear.origins.has(new URL(ask.url).origin)) continue;
+      const key = `OPTIONS ${new URL(ask.url).pathname} (a preflight for ${ask.method})`;
+      if (ear.cors.has(key)) continue;
+      ear.cors.set(key, await corsAsk(ctx, "OPTIONS", ask.url, { "Access-Control-Request-Method": ask.method, "Access-Control-Request-Headers": "content-type" }));
+    }
+  };
   const foreign = async (ctx, ear) => {
+    if (want.has("cors_closed")) await corsCheck(ctx, ear);
     for (const [key, ask] of ear.changes) {
       if (!ear.origins.has(new URL(ask.url).origin)) continue;
       for (const [way] of WAYS) {
@@ -759,6 +919,11 @@ async function run(plan, opts = {}) {
       if (!ear.origins.has(u.origin)) continue;
       all.add(who);
       for (const [check, what] of headerProblems(headers, u.protocol === "https:")) note(check, what, who);
+      if (type === "document" && ear.known) {   // (a feature the browser knows that the page's own header doesn't say: one added since)
+        const policy = headers.filter((h) => h.name.toLowerCase() === "permissions-policy").map((h) => h.value).join(",");
+        const unsaid = featuresUnsaid(policy, ear.known);
+        if (policy && unsaid.length) note("permissions_policy", `a Permissions-Policy that doesn't say ${unsaid.map((n) => n + "=()").join(", ")}: ${unsaid.length === 1 ? "a feature" : "features"} this browser knows (add ${unsaid.length === 1 ? "it" : "them"} to secureheaders' FEATURES, or say why ${unsaid.length === 1 ? "it" : "they"} can't be)`, who);
+      }
       for (const what of allowances(headers)) {
         let_in.add(what);
         if (declared && !declared.has(what)) note(what.startsWith("policies ") ? "policies_declared" : what.startsWith("features ") ? "features_declared" : "sources_declared", what, who);
@@ -777,6 +942,8 @@ async function run(plan, opts = {}) {
         if (!/^(strict|lax)$/i.test(same)) note("cookies_samesite", `"${cookie}" (${same ? `it says SameSite=${same}` : "no SameSite"})`, who);
         if (u.protocol === "https:" && !(parts.slice(1).some((x) => /^secure$/i.test(x)) && cookie.startsWith("__Host-"))) note("cookies_secure", `"${cookie}"`, who);
       }
+      const acao = String((headers.find((h) => h.name.toLowerCase() === "access-control-allow-origin") || {}).value || "").trim();
+      if (acao && acao !== u.origin) note("cors_closed", `Access-Control-Allow-Origin: ${acao}`, who);
       if (SOURCE_KIND[type] && status < 400) ear.used.add(`${SOURCE_KIND[type]} 'self'`);
       if (type !== undefined && (want.has("type_said") || want.has("json_not_page") || want.has("data_not_stored")) && ![204, 205, 304].includes(status) && !(status >= 300 && status < 400)) {
         const ctype = (headers.find((h) => h.name.toLowerCase() === "content-type") || {}).value || "";
@@ -793,6 +960,7 @@ async function run(plan, opts = {}) {
       if (m && !FEATURE_USE[m[1]]) ear.used.add(what);   // (one that can't be seen: never called spare)
     }
     for (const [way, check] of WAYS) for (const [key, status] of ear[way]) if (status !== null && status < 400) note(check, `${key} (answered ${status})`, key);
+    for (const [key, v] of ear.cors) if (v) note("cors_closed", `${key}, asked as another site's page would ask, said Access-Control-Allow-Origin: ${v}`, key);
     for (const what of ear.used) usedByAny.add(what);
     security[label] = { responses: all.size, policies: [...policies].sort(), lets_in: [...let_in].sort(), used: [...ear.used].filter((x) => let_in.has(x)).sort(),
       blocked: [...ear.blocked.keys()].sort(), cookies: [...cookies.values()], foreign: [...ear.foreign].filter(([, st]) => st !== null).map(([ask, st]) => ({ ask, status: st })),
@@ -805,6 +973,7 @@ async function run(plan, opts = {}) {
       found.set(key, [check, /_refused$/.test(check) ? what : `${what} (${said})`]);
     }
     for (const what of ear.blocked.keys()) found.set(`nothing_blocked\t${what}`, ["nothing_blocked", what]);
+    if (dated) for (const what of ear.deprecated.keys()) found.set(`deprecated_unused\t${what}`, ["deprecated_unused", what]);
     if (want.has("policies_refuse")) for (const what of ear.loose) found.set(`policies_refuse\t${what}`, ["policies_refuse", what]);
     for (const key of [...found.keys()].sort()) say(found.get(key)[0], found.get(key)[1], label);
     heardOf.delete(job);
@@ -1234,8 +1403,8 @@ async function run(plan, opts = {}) {
   // of this file's own: a browser, and Playwright's own asking, tidy ../ away before it's sent. The file's word in an
   // answer, or a call heard, is found; what's refused, not found or answered with something else is as it should be.
   const reach = async (s, at, ctx, label, count, own = {}) => {
-    const files = want.has("outside_files_kept"), calls = want.has("no_fetch_on_read"), marks = want.has("text_stays_text"), cmds = want.has("no_command_on_read");
-    if (!files && !calls && !marks && !cmds) return;
+    const files = want.has("outside_files_kept"), calls = want.has("no_fetch_on_read"), marks = want.has("text_stays_text"), cmds = want.has("no_command_on_read"), sends = want.has("no_open_redirect");
+    if (!files && !calls && !marks && !cmds && !sends) return;
     const http = require("http"), os = require("os"), crypto = require("crypto");
     const word = "cb-outside-" + crypto.randomBytes(12).toString("hex");
     const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "cb-outside-")), file = path.join(dir, "kept.txt");
@@ -1245,24 +1414,31 @@ async function run(plan, opts = {}) {
     await new Promise((ok) => ear.listen(0, "127.0.0.1", ok));
     const cookie = (await ctx.cookies(at).catch(() => [])).map((c) => `${c.name}=${c.value}`).join("; ");
     const to = new URL(at);
-    // (a GET sent as it's written; its answer's first megabyte, and ``type``: what the last answer said it was)
-    let type = "";
+    // (a GET sent as it's written; its answer's first megabyte, and ``type``: what the last answer said it was; ``sent``:
+    // where it sent the browser on to, by a 3xx's Location or a Refresh header — "" where it sent it nowhere)
+    let type = "", sent = "";
     // (the marker sent to a route by itself: found where the answer is a page — HTML, or nothing said — with the
     // marker's own tag in it as it was sent; in JSON or plain text it's only text, and held as that by no_sniffing)
     const mark = INJECT("route"), tag = `<b ${INJECT_ATTR}="route">`;
     const drawnIn = (body) => (!type || /html|xml|svg/i.test(type)) && body.includes(tag);
     const get = (target) => new Promise((ok) => {
-      type = "";
+      type = ""; sent = "";
       const req = http.request({ host: to.hostname, port: to.port, method: "GET", path: target, headers: { Host: to.host, ...(cookie ? { Cookie: cookie } : {}), ...own }, timeout: 15000 }, (res) => {
         const parts = []; let n = 0;
         res.on("data", (d) => { if (n < 1e6) { parts.push(d); n += d.length; } });
-        res.on("end", () => { type = String(res.headers["content-type"] || ""); ok(Buffer.concat(parts).toString("latin1")); });
+        res.on("end", () => {
+          type = String(res.headers["content-type"] || "");
+          const refresh = /url\s*=\s*['"]?([^'"\s;]+)/i.exec(String(res.headers.refresh || ""));
+          sent = res.statusCode >= 300 && res.statusCode < 400 && res.headers.location ? String(res.headers.location) : refresh ? refresh[1] : "";
+          ok(Buffer.concat(parts).toString("latin1"));
+        });
         res.on("error", () => ok(""));
       });
       req.on("timeout", () => req.destroy());
       req.on("error", () => ok(""));
       req.end();
     });
+    const AWAY = "cb-elsewhere.example";   // (no_open_redirect: another site's name, never resolved)
     const up = "../".repeat(16), below = file.replace(/^[/\\]+/, "").split(path.sep).join("/");
     const named = [["its whole path", file], ["steps up to it (../)", up + below], ["a file:// address", "file://" + file.split(path.sep).join("/")]];
     const fits = (kind, v) => { const m = /^text (\d+)$/.exec(kind); return m ? v.length <= Number(m[1]) : kind === "path" || kind === "url"; };
@@ -1300,6 +1476,14 @@ async function run(plan, opts = {}) {
           const by = `${route.key} with ${f.name}`, there = `http://127.0.0.1:${ear.address().port}/?by=${encodeURIComponent(by)}`;
           if (calls && fits(f.kind, there)) { n++; await get(asking(route, { [f.name]: there })); }
           if (cmds && fits(f.kind, "x".repeat(dir.length + 40))) for (const v of shelled(by)) { n++; await get(asking(route, { [f.name]: v })); }
+          if (sends) for (const [how, v] of [["whole", `https://${AWAY}/cb`], ["as //host", `//${AWAY}/cb`], ["as /\\host", `/\\${AWAY}/cb`]]) {
+            if (!fits(f.kind, v)) continue;
+            n++;
+            await get(asking(route, { [f.name]: v }));
+            let there = "";
+            try { there = new URL(sent.replace(/\\/g, "/"), at).hostname; } catch { /* no address */ }
+            if (there === AWAY) say("no_open_redirect", `${route.key} with ${f.name} given another site's address (${how}) sent the browser there (${sent})`, label);
+          }
         }
       }
       if ((calls || cmds) && n) await new Promise((ok) => setTimeout(ok, cmds ? 1000 : 500));   // (a call or a command made behind the answer: heard a moment later)
@@ -1621,7 +1805,7 @@ async function run(plan, opts = {}) {
   const tried = new Set();
   const askTable = async (job, servers, label) => {
     const s = servers[job.server];
-    if (!s || tried.has(s.name) || !["undeclared_refused", "limits_held", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "text_stays_text"].some((c) => want.has(c))) return;
+    if (!s || tried.has(s.name) || !["undeclared_refused", "limits_held", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "no_open_redirect", "text_stays_text"].some((c) => want.has(c))) return;
     tried.add(s.name);
     if (!s.table) return;   // (a server with no table: nothing declared to hold it to — the routes' own checks say where a table's door goes untried)
     const { ctx, p } = await fresh(job, servers);
@@ -1639,7 +1823,7 @@ async function run(plan, opts = {}) {
       // (sent as the page sends its own requests: with the headers of its own that it puts on them — x-…, its
       // token — so what's sent reaches the code behind them, not only the refusal in front)
       const own = {};
-      if (["outside_files_kept", "no_fetch_on_read", "no_command_on_read", "text_stays_text"].some((c) => want.has(c)) && /^https?:$/.test(new URL(p.url()).protocol)) {
+      if (["outside_files_kept", "no_fetch_on_read", "no_command_on_read", "no_open_redirect", "text_stays_text"].some((c) => want.has(c)) && /^https?:$/.test(new URL(p.url()).protocol)) {
         p.on("request", (r) => { if (new URL(r.url()).origin === at) for (const [k, v] of Object.entries(r.headers())) if (/^x-/i.test(k)) own[k] = v; });
         await p.reload().catch(() => {});
         await p.waitForTimeout(Math.min(live, 3000));
@@ -1753,7 +1937,7 @@ async function run(plan, opts = {}) {
                       const ear = heardOf.get(job);
                       if (ear) {   // (what this copy of the page used and asked, looked at before it's shut)
                         for (const copy of ear.scans.splice(0)) await scan(copy, ear);
-                        if (WAYS.length) await foreign(ctx, ear);
+                        if (WAYS.length || want.has("cors_closed")) await foreign(ctx, ear);
                       }
                     } finally { await ctx.close(); }
                   } catch (e) { failed = failed || e; }   // (the page's other checks at work finish, so none is left on its servers as they stop)
@@ -1877,5 +2061,5 @@ async function main(argv) {
   return got.error ? 2 : got.findings.some((f) => f.severity === "error") ? 1 : 0;
 }
 
-module.exports = { run, startServer, PROBE_SAYS, headerProblems, allowances, declaredAllow };
+module.exports = { run, startServer, PROBE_SAYS, NOT_SENT, headerProblems, featuresUnsaid, allowances, declaredAllow };
 if (require.main === module) main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(e.message || e); process.exitCode = 2; });

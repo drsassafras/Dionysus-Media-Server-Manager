@@ -8,6 +8,7 @@ import logging
 import mimetypes
 import os
 import re
+import secrets
 import threading
 import time
 import urllib.parse
@@ -37,27 +38,58 @@ HEALTH_WAIT = 120  # seconds a library's first Library Health answer is waited f
 # The refusal page's own look (_refuse): a page that may not load the stylesheet, so its one <style>, allowed by its hash
 REFUSED_CSS = "p{font:16px system-ui;margin:3em auto;max-width:36em}"
 # What every response sends is the shared standard's (secureheaders: MyStandards' library, the app's copy), with what this
-# app is: only its own files run or load, nothing else at all (default-src 'none'). style-src takes no 'unsafe-inline'
-# (F-1-2026-058): the pages' looks are app.css's, what a script works out is set through the CSSOM (app.js setHtml), and
-# the one <style> is allowed by its hash. A script hands the page HTML or another script's address only through a Trusted
-# Types policy named here (i18n.js: dionysus, which app.js uses too; decor.js: dionysus-decor; theme.js: dionysus-theme). The one browser feature the pages use is copying a command (clipboard-write).
-SOURCES = {"script": ("'self'",),
-           "style": ("'self'", "'sha256-" + base64.b64encode(hashlib.sha256(REFUSED_CSS.encode()).digest()).decode() + "'"),
+# app is: only its own files run or load, nothing else at all (default-src 'none'). A script or stylesheet runs only from
+# a tag that carries its page's nonce (tagged: each page's own, never 'self'), and each <script src> carries its file's
+# integrity hash too (Integrity-Policy). style-src takes no 'unsafe-inline' (F-1-2026-058): the pages' looks are app.css's,
+# what a script works out is set through the CSSOM (app.js setHtml), and the one <style> is allowed by its hash. A script
+# hands the page HTML or another script's address only through a Trusted Types policy named here (i18n.js: dionysus, which
+# app.js uses too; decor.js: dionysus-decor; theme.js: dionysus-theme). The one browser feature the pages use is copying a
+# command (clipboard-write).
+SOURCES = {"style": ("'sha256-" + base64.b64encode(hashlib.sha256(REFUSED_CSS.encode()).digest()).decode() + "'",),
            "img": ("'self'", "data:"), "font": ("'self'",), "connect": ("'self'",), "manifest": ("'self'",), "form": "'self'",
            "policies": ("dionysus", "dionysus-decor", "dionysus-theme")}
 ALLOW = ("clipboard-write",)
-CSP = secureheaders.csp(**SOURCES)
+CSP = secureheaders.csp(**SOURCES, sandbox=True)   # (what every answer that isn't a page says: sandboxed)
+
+
+def page_csp(nonce: str = "") -> str:
+    """What a page says: its own nonce for its script and styles, never sandboxed."""
+    return secureheaders.csp(nonce, **SOURCES)
 MOST_BYTES = 10 ** 15  # the most a request's count of bytes is taken as (the routes' table says the same): a number with no end is no fault
 REPORTS = secureheaders.Reports()  # what the pages' browsers report of that policy: a few a minute noted, the rest counted
-_SENT: dict[tuple[str, bool], list[tuple[str, str]]] = {}
+_SENT: dict[tuple[str, bool, bool], list[tuple[str, str]]] = {}
 
 
-def sent(cache: str = "no-store", https: bool = False) -> list[tuple[str, str]]:
+def sent(cache: str = "no-store", https: bool = False, page: bool = False, nonce: str = "") -> list[tuple[str, str]]:
     """What every response sends (secureheaders), with its Cache-Control: built once for each. ``https``: the request
-    came over HTTPS (the app's own, or a reverse proxy's), where the Reporting API is told where reports go too."""
-    if (cache, https) not in _SENT:
-        _SENT[cache, https] = secureheaders.headers(cache=cache, allow=ALLOW, https=https, **SOURCES)
-    return _SENT[cache, https]
+    came over HTTPS (the app's own, or a reverse proxy's), where the Reporting API is told where reports go too.
+    ``page``: it's a page (HTML), never sandboxed, with ``nonce``, its own, for its script and style tags (built for it
+    alone)."""
+    if nonce:
+        return secureheaders.headers(nonce, cache=cache, allow=ALLOW, https=https, page=True, **SOURCES)
+    if (cache, https, page) not in _SENT:
+        _SENT[cache, https, page] = secureheaders.headers(cache=cache, allow=ALLOW, https=https, page=page, **SOURCES)
+    return _SENT[cache, https, page]
+
+
+# A page's own tags: each <script> and stylesheet <link> given the response's nonce, and each <script src> its file's
+# integrity hash with crossorigin (the page's Integrity-Policy refuses a script without both). ``served(path)`` is what
+# the server serves at a script's path (its integrity hash), or None for one it serves nothing at.
+_SCRIPT_TAG = re.compile(r'<script(?=[\s>])([^>]*)>')
+_SRC = re.compile(r'\ssrc="(/[^"?#]*)[^"]*"')
+
+
+def tagged(page: str, nonce: str, served) -> str:
+    """``page`` with ``nonce`` on its script tags and stylesheet links, and each script file's integrity hash."""
+    def script(m: re.Match) -> str:
+        attrs = m.group(1)
+        src = _SRC.search(attrs)
+        if src:
+            hashed = served(src.group(1))
+            if hashed:
+                attrs += f' integrity="{hashed}" crossorigin="anonymous"'
+        return f'<script nonce="{nonce}"{attrs}>'
+    return _SCRIPT_TAG.sub(script, page).replace('<link rel="stylesheet"', f'<link rel="stylesheet" nonce="{nonce}"')
 
 
 def over_https(connection, headers, address: str) -> bool:
@@ -221,14 +253,16 @@ def make_handler(app):
             """Whether this request came over HTTPS (over_https): what its cookie is called and its headers say."""
             return over_https(self.connection, self.headers, self.client_address[0])
 
-        def _send(self, status: int, body: bytes, ctype: str, extra: dict | None = None):
+        def _send(self, status: int, body: bytes, ctype: str, extra: dict | None = None, nonce: str = ""):
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             # Only this app's own files may run or load; nothing may frame the page (clickjacking), no other site's
             # window keeps a hold on it; never kept by a shared cache (no-store, unless the response says its own).
+            # A page's script and styles run by its own nonce; what isn't a page is sandboxed.
             extra = dict(extra or {})
-            for k, v in sent(extra.pop("Cache-Control", "no-store"), self._https()):
+            page = ctype.split(";")[0].strip().lower() == "text/html"
+            for k, v in sent(extra.pop("Cache-Control", "no-store"), self._https(), page, nonce):
                 self.send_header(k, v)
             for k, v in extra.items():
                 self.send_header(k, v)
@@ -251,7 +285,11 @@ def make_handler(app):
                 return self._error("not found", 404)
             ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
             if ctype == "text/html":
-                body = _ASSET.sub(lambda m: f'{m.group(1)}?v={BUILD}"', body.decode("utf-8")).encode("utf-8")
+                # (a page: its tags given this response's nonce and their files' hashes, so it's never kept: a copy
+                # kept would carry a nonce no later response says)
+                nonce = secrets.token_urlsafe(18)
+                body = tagged(_ASSET.sub(lambda m: f'{m.group(1)}?v={BUILD}"', body.decode("utf-8")), nonce, self._integrity).encode("utf-8")
+                return self._send(200, body, "text/html; charset=utf-8", {"Cache-Control": "no-store"}, nonce)
             if ctype.startswith("text/") or ctype in ("application/javascript",):
                 ctype += "; charset=utf-8"
             # Always checked with the server; unchanged files are answered with a short 304.
@@ -259,6 +297,27 @@ def make_handler(app):
             if etag in (self.headers.get("If-None-Match") or ""):
                 return self._send(304, b"", ctype, {"Cache-Control": "no-cache", "ETag": etag})
             self._send(200, body, ctype, {"Cache-Control": "no-cache", "ETag": etag})
+
+        def _theme_js(self) -> str:
+            """The theme's script as it's served now: the settings' look, the build, and the hash of each file it loads."""
+            # (each __SRI_<name>__ put in here, not by themes.py: the style sample's Before runs this server with the
+            # approved themes.py, whose script() is all it may ask of it)
+            text = themes.script(app.settings.section("themes")).replace("?v=__BUILD__", "?v=" + BUILD)
+            for name in themes.ASSETS:
+                text = text.replace(f"__SRI_{name}__", secureheaders.integrity(os.path.join(WEB_DIR, name)))
+            return text
+
+        def _integrity(self, path: str) -> str | None:
+            """The integrity hash of the script served at ``path``: a file of the app's own, or the theme's script."""
+            if path == "/theme.js":
+                return secureheaders.integrity_of(self._theme_js().encode("utf-8"))
+            name = path[len("/static/"):] if path.startswith("/static/") else ""
+            if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.js", name):
+                return None
+            try:
+                return secureheaders.integrity(os.path.join(SETTINGSLIB_DIR if name == "settings.js" else WEB_DIR, name))
+            except OSError:
+                return None
 
         def _back(self) -> str:
             """Where the plex.tv sign-in window comes back to, to close itself (app.js): this app, at the address the
@@ -391,7 +450,7 @@ def make_handler(app):
             if path in ("/theme.css", "/theme.js"):
                 # the themes' colours, and which one shows (themes.py): asked for again on every page load, never kept
                 ts = app.settings.section("themes")
-                body, ctype = (themes.css(ts), "text/css") if path == "/theme.css" else (themes.script(ts).replace("?v=__BUILD__", "?v=" + BUILD), "application/javascript")
+                body, ctype = (themes.css(ts), "text/css") if path == "/theme.css" else (self._theme_js(), "application/javascript")
                 return self._send(200, body.encode("utf-8"), ctype + "; charset=utf-8", {"Cache-Control": "no-store"})
             if path == "/api/themes/download":
                 # a theme as a file (System → Themes): a built-in one as a copy to rename and change

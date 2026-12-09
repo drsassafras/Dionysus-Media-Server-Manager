@@ -9,12 +9,13 @@
    "secureheaders.py"
   ]
  },
+ "better_not": {
+  "plexcache/web/app.js": {
+   "document.execCommand": "Copy buttons fall back to document.execCommand('copy') because the Clipboard API isn't available over plain HTTP on the LAN."
+  }
+ },
  "allow": {
-  "script": {
-   "'self'": "the app's own scripts (plexcache/web), and nothing inline"
-  },
   "style": {
-   "'self'": "the app's own stylesheets (app.css, the theme's)",
    "'sha256-apgtxjPTXjoJ2Xjc38nZKfFYkVo6QA95iPF4sZ+pKIM='": {
     "why": "the one <style> of the page a browser is refused with (server.py REFUSED_CSS)",
     "used": "the refused page: a browser the app turns away, which the page checks never are"

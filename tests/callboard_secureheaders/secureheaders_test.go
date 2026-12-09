@@ -40,20 +40,28 @@ type cases struct {
 			Cache    string   `json:"cache"`
 			Allow    []string `json:"allow"`
 			HTTPS    bool     `json:"https"`
+			Page     bool     `json:"page"`
 		} `json:"options"`
 		CSP   string `json:"csp"`
 		Error bool   `json:"error"`
 	} `json:"built"`
 	Held []struct {
 		Name     string             `json:"name"`
+		HTTPS    bool               `json:"https"`
 		Set      map[string]*string `json:"set"`
 		Problems []string           `json:"problems"`
 	} `json:"held"`
+	NotSent  [][4]*string `json:"not_sent"`
 	Reported []struct {
 		Name string  `json:"name"`
 		Body string  `json:"body"`
 		Line *string `json:"line"`
 	} `json:"reported"`
+	Integrity []struct {
+		Name string `json:"name"`
+		Body string `json:"body"`
+		Hash string `json:"hash"`
+	} `json:"integrity"`
 }
 
 func read(t *testing.T) cases {
@@ -76,7 +84,7 @@ func TestWhatIsBuiltIsWhatTheCasesSay(t *testing.T) {
 	for _, c := range read(t).Built {
 		o := c.Options
 		opts := Options{Nonce: o.Nonce, Script: o.Script, Style: o.Style, Img: o.Img, Font: o.Font, Connect: o.Connect, Media: o.Media,
-			Manifest: o.Manifest, Worker: o.Worker, Form: o.Form, Policies: o.Policies, Cache: o.Cache, Allow: o.Allow, HTTPS: o.HTTPS}
+			Manifest: o.Manifest, Worker: o.Worker, Form: o.Form, Policies: o.Policies, Cache: o.Cache, Allow: o.Allow, HTTPS: o.HTTPS, Page: o.Page}
 		got, err := Build(opts)
 		if c.Error {
 			if err == nil {
@@ -92,6 +100,11 @@ func TestWhatIsBuiltIsWhatTheCasesSay(t *testing.T) {
 		for _, kv := range got {
 			h.Add(kv[0], kv[1])
 		}
+		if o.Page { // (what it's sent with: a page's type, or an answer's)
+			h.Set("Content-Type", "text/html; charset=utf-8")
+		} else {
+			h.Set("Content-Type", "application/json")
+		}
 		if h.Get("Content-Security-Policy") != c.CSP {
 			t.Errorf("%s: Content-Security-Policy\n got %s\nwant %s", c.Name, h.Get("Content-Security-Policy"), c.CSP)
 		}
@@ -106,8 +119,9 @@ func TestWhatIsBuiltIsWhatTheCasesSay(t *testing.T) {
 
 func TestEachCaseIsHeldAsItSays(t *testing.T) {
 	for _, c := range read(t).Held {
-		h := http.Header{}
-		Set(h, Options{})
+		h := http.Header{} // (a page's headers, as the library builds them)
+		Set(h, Options{Page: true})
+		h.Set("Content-Type", "text/html; charset=utf-8")
 		for k, v := range c.Set {
 			h.Del(k)
 			if v != nil {
@@ -115,7 +129,7 @@ func TestEachCaseIsHeldAsItSays(t *testing.T) {
 			}
 		}
 		seen := map[string]bool{}
-		for _, p := range Problems(h) {
+		for _, p := range ProblemsOver(h, c.HTTPS) {
 			seen[p.Check] = true
 		}
 		got := []string{}
@@ -128,6 +142,32 @@ func TestEachCaseIsHeldAsItSays(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: found %v, the case says %v (%v)", c.Name, got, want, Problems(h))
 		}
+	}
+}
+
+func TestAFilesIntegrityIsItsBytesHashAndFollowsTheFile(t *testing.T) {
+	c := read(t)
+	if len(c.Integrity) < 2 {
+		t.Fatal("cases.json: no integrity cases")
+	}
+	path := filepath.Join(t.TempDir(), "a.js")
+	for i, k := range c.Integrity {
+		if got := IntegrityOf([]byte(k.Body)); got != k.Hash {
+			t.Errorf("%s: %s, the case says %s", k.Name, got, k.Hash)
+		}
+		if err := os.WriteFile(path, []byte(k.Body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		when := time.Unix(int64(1000+i), 0) // (each written at a time of its own: a file written again is read again)
+		if err := os.Chtimes(path, when, when); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Integrity(path); err != nil || got != k.Hash {
+			t.Errorf("%s: Integrity %s (%v), the case says %s", k.Name, got, err, k.Hash)
+		}
+	}
+	if _, err := Integrity(filepath.Join(t.TempDir(), "none.js")); err == nil {
+		t.Error("a file that isn't there has an integrity hash")
 	}
 }
 
@@ -148,7 +188,7 @@ func TestAHeaderSentTwiceIsSaid(t *testing.T) {
 	if len(found) != 1 || found[0].Check != "csp_strict" {
 		t.Errorf("a second Content-Security-Policy: %v", found)
 	}
-	if len(Checks) != 6 {
+	if len(Checks) != 9 {
 		t.Errorf("Checks: %v", Checks)
 	}
 }
@@ -385,7 +425,7 @@ func TestAnHTTPSServerSendsPlainHTTPOn(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if string(body) != "__Host-session=abc; Path=/; Max-Age=60; HttpOnly; SameSite=Strict; Secure" || resp.Header.Get(Endpoints) != `csp="/csp-report"` ||
-			!strings.HasSuffix(resp.Header.Get("Content-Security-Policy"), "; report-uri /csp-report; report-to csp") || resp.Header.Get("Strict-Transport-Security") != "" {
+			!strings.HasSuffix(resp.Header.Get("Content-Security-Policy"), "; report-uri /csp-report; report-to csp; sandbox") || resp.Header.Get("Strict-Transport-Security") != "" {
 			t.Errorf("%s: %s, %v", host, body, resp.Header)
 		}
 	}
@@ -449,5 +489,33 @@ func TestHTTPSIsTheConnectionsOwnOrATrustedProxysWord(t *testing.T) {
 			}()
 			Cookie(bad[0], bad[1], 60, true)
 		}()
+	}
+}
+
+func TestWhatIsntSentIsTheCasesList(t *testing.T) {
+	want := read(t).NotSent
+	if len(NotSent) != len(want) {
+		t.Fatalf("NotSent has %d, the cases' list %d", len(NotSent), len(want))
+	}
+	for i, r := range NotSent {
+		c := want[i]
+		part := ""
+		if c[1] != nil {
+			part = *c[1]
+		}
+		if c[0] == nil || c[2] == nil || c[3] == nil || r != (Retired{*c[0], part, *c[2], *c[3]}) {
+			t.Errorf("NotSent[%d] is %v, not the cases' entry", i, r)
+		}
+	}
+	for _, https := range []bool{false, true} {
+		for _, page := range []bool{false, true} {
+			h := http.Header{}
+			for _, kv := range Headers(Options{Page: page, HTTPS: https}) {
+				h.Add(kv[0], kv[1])
+			}
+			if found := RetiredSent(h, https); len(found) != 0 {
+				t.Errorf("what's built (page %v, https %v) sends what isn't sent: %v", page, https, found)
+			}
+		}
 	}
 }

@@ -2,22 +2,35 @@
 built in one place, and the standard it's held to, checked in one place. The strictest a browser takes:
 
     Content-Security-Policy        default-src 'none', and only what's named after it: scripts and styles by this
-                                   response's nonce, a hash, or the server's own files ('self'); never 'unsafe-inline',
-                                   'unsafe-eval', a wildcard, a scheme or another host. No <base>, no form sent anywhere
-                                   but here, never framed, and Trusted Types: a script hands HTML to the page only
-                                   through a policy the header names (none named: none at all). And what a page
-                                   does that the policy stops, its browser reports to the server itself (report-uri
-                                   REPORTS): a rule broken is heard of, not only stopped
+                                   response's nonce or a hash alone, never 'self' (a file of the server's own runs
+                                   only from a tag that carries the nonce); never 'unsafe-inline', 'unsafe-eval', a
+                                   wildcard, a scheme or another host. No <base>, no form sent anywhere but here, never
+                                   framed, and Trusted Types: a script hands HTML to the page only through a policy
+                                   the header names (none named: none at all). And what a page does that the policy
+                                   stops, its browser reports to the server itself (report-uri REPORTS): a rule broken
+                                   is heard of, not only stopped. A response that isn't a page (JSON, a file, a
+                                   download, an error's line) is sandboxed too (a bare sandbox): opened as a document of
+                                   its own it runs nothing and has no origin (every engine: Chromium 25, Firefox 50,
+                                   Safari 7, by MDN's browser-compat-data, read 2026-12-05)
     Cross-Origin-Opener-Policy     same-origin: no other site's window keeps a hold on the page, nor it on theirs
     Cross-Origin-Embedder-Policy   require-corp: nothing loaded from elsewhere that doesn't say it may be
     Cross-Origin-Resource-Policy   same-origin: no other site loads what's served
     Permissions-Policy             every feature a page could ask the browser for, off (camera, microphone, location …),
-                                   but the ones the app says it uses, for itself only
+                                   but the ones the app says it uses, for itself only. Chromium alone reads it today:
+                                   Firefox and Safari ignore the header (MDN's browser-compat-data, read 2026-12-05)
+    Integrity-Policy               blocked-destinations=(script): a script loaded without an integrity hash (and
+                                   crossorigin, so it's fetched in cors mode) is refused, so a file changed on the
+                                   server or on the way never runs. Enforced for scripts by Chromium 138, Firefox 145
+                                   and Safari 26 (partly); style isn't asked, as no engine enforces it yet (Firefox
+                                   only behind a flag) — MDN's browser-compat-data, read 2026-12-05
     X-Content-Type-Options         nosniff
     X-Frame-Options                DENY (for a browser that doesn't read frame-ancestors)
     Referrer-Policy                no-referrer
     X-Permitted-Cross-Domain-Policies   none
     Origin-Agent-Cluster           ?1
+    X-DNS-Prefetch-Control         off: no name the page holds is looked up before it's asked for (Chromium and Firefox
+                                   read it; Safari doesn't, and no standard says it: MDN's browser-compat-data, read
+                                   2026-12-05)
     Cache-Control                  no-store, unless the response says otherwise (no-cache or private: never a shared cache)
 
 Over HTTPS (``https=True``: the app's own HTTPS, or a reverse proxy's it trusts), a rule broken is reported by the
@@ -25,10 +38,15 @@ Reporting API too (report-to, and Reporting-Endpoints naming REPORTS), which a b
 Never sent: Strict-Transport-Security. It holds for a host's every port, so a server that shares its host's name
 with others still on HTTP (a NAS's own page, a media server) would lock a browser out of them; a reverse proxy with a
 name of its own is the place to say it. Nor upgrade-insecure-requests: nothing is loaded from anywhere but the
-server itself.
+server itself. Nor anything NOT_SENT names (headers_retired): headers and parts of them that browsers have dropped or
+MDN's browser-compat-data marks deprecated (read 2026-12-05), and the few this standard leaves out because they cause
+trouble for no gain. Each says why, and what to use instead.
 
     headers(nonce, script=…, …)    the headers of one response, as (name, value) pairs; a ValueError for a value the
-                                   standard doesn't take, so a loose one is never sent
+                                   standard doesn't take, so a loose one is never sent. ``page``: the response is a
+                                   page (HTML), which isn't sandboxed; anything else is
+    integrity(path)                a file's integrity hash as it's served ('sha384-…': what the integrity attribute of
+                                   the <script src> that loads it says), read from its bytes, again only once it changes
     csp(nonce, script=…, …)        its Content-Security-Policy alone
     @quiet(name)                   a Python handler class (http.server's) made to give nothing away: its Server header
                                    the app's bare ``name`` (no software, no version), its errors one plain line — never
@@ -62,7 +80,9 @@ here."""
 
 from __future__ import annotations
 
+import base64
 import collections
+import hashlib
 import io
 import ipaddress
 import json
@@ -79,30 +99,90 @@ from collections.abc import Callable, Iterable, Mapping
 
 VERSION = 1
 
-# Every feature a page could ask the browser for (Permissions-Policy), each off unless the app says it uses it
-FEATURES = ("accelerometer", "autoplay", "bluetooth", "camera", "clipboard-read", "clipboard-write", "display-capture",
-            "encrypted-media", "fullscreen", "gamepad", "geolocation", "gyroscope", "hid", "idle-detection", "local-fonts",
-            "magnetometer", "microphone", "midi", "payment", "picture-in-picture", "publickey-credentials-create",
-            "publickey-credentials-get", "screen-wake-lock", "serial", "usb", "web-share", "window-management",
+# Every feature a page could ask the browser for (Permissions-Policy), each off unless the app says it uses it: every one
+# on Chromium's own list (document.featurePolicy.features(), Chromium 159) but its client hints (ch-…), and web-share
+# (Chrome's on Windows, ChromeOS and Android). The page checks hold a page's header to its browser's own list, so one a
+# browser adds is found (permissions_policy). Not here: the ad features of Chrome's own build (browsing-topics,
+# attribution-reporting, shared-storage, shared-storage-select-url, join-ad-interest-group, run-ad-auction) and
+# interest-cohort: Chromium doesn't know them, and says so on every page ("Unrecognized feature").
+FEATURES = ("accelerometer", "aria-notify", "autoplay", "bluetooth", "camera", "captured-surface-control", "clipboard-read",
+            "clipboard-write", "compute-pressure", "cross-origin-isolated", "deferred-fetch", "deferred-fetch-minimal",
+            "digital-credentials-create", "digital-credentials-get", "display-capture", "encrypted-media",
+            "focus-without-user-activation", "fullscreen", "gamepad", "geolocation", "gyroscope", "hid",
+            "identity-credentials-get", "idle-detection", "keyboard-map", "language-detector", "language-model", "local-fonts",
+            "local-network", "local-network-access", "loopback-network", "magnetometer", "media-playback-while-not-visible",
+            "microphone", "midi", "on-device-speech-recognition", "otp-credentials", "payment", "picture-in-picture",
+            "private-state-token-issuance", "private-state-token-redemption", "publickey-credentials-create",
+            "publickey-credentials-get", "screen-wake-lock", "serial", "speaker-selection", "storage-access", "summarizer",
+            "sync-xhr", "translator", "unload", "usb", "web-app-installation", "web-share", "window-management",
             "xr-spatial-tracking")
 
 # The standard's checks, by the names the page checks know them by (MyStandards' templates/pagechecks)
 CHECKS = {
-    "headers_basic": "Every response says nosniff, no-referrer, never framed, same-origin only, and never a shared cache.",
-    "csp_strict": "Every response's Content-Security-Policy starts from default-src 'none' and names only the server's own files, nonces and hashes: nothing unsafe, no wildcard, scheme or other host.",
+    "headers_basic": "Every response says nosniff, no-referrer, never framed, same-origin only, no DNS prefetching (Chromium and Firefox; Safari ignores it), and never a shared cache.",
+    "csp_strict": "Every response's Content-Security-Policy starts from default-src 'none'; its scripts and styles run by nonce or hash alone (never 'self'), and the rest is the server's own files: nothing unsafe, no wildcard, scheme or other host.",
     "trusted_types": "Every response's Content-Security-Policy asks for Trusted Types, and names the policies a script may make (or none).",
     "isolation": "Every response keeps other sites' windows and files apart: Cross-Origin-Opener-Policy same-origin, Cross-Origin-Embedder-Policy require-corp.",
-    "permissions_policy": "Every response turns off every browser feature, but the ones the app uses, for itself only.",
+    "permissions_policy": "Every response turns off every browser feature, but the ones the app uses, for itself only (Chromium alone reads it; Firefox and Safari ignore it).",
+    "integrity_policy": "Every response says Integrity-Policy: blocked-destinations=(script), so a script without an integrity hash is refused (Chromium 138, Firefox 145, Safari 26 partly; style isn't asked, as no engine enforces it yet: MDN's browser-compat-data, read 2026-12-05).",
+    "sandboxed": "Every response that isn't a page (JSON, a file, a download) has a bare sandbox in its Content-Security-Policy, so opened on its own it runs nothing; a page has none.",
     "reports_sent": "Every response's Content-Security-Policy says where its browser reports a rule broken: to the server itself (report-uri /csp-report), and nowhere else.",
+    "headers_retired": "No response sends a header, or a part of one, that NOT_SENT names: ones browsers dropped or MDN marks deprecated, and ones left out because they cause trouble for no gain.",
 }
 
+# What no response sends (headers_retired): (header, part, why, use instead). ``part`` is None for the whole header;
+# else a Content-Security-Policy directive, a Permissions-Policy or Document-Policy feature, or an Accept-CH hint.
+# Server and X-Powered-By aren't here: quiet() and software_unnamed hold them. Deprecated or removed: by MDN's
+# browser-compat-data (http.headers, 8.1.12, read 2026-12-05), and the ones gone from it altogether.
+NOT_SENT = (
+    ("X-XSS-Protection", None, "the XSS auditor it switched on is gone from every browser (Chromium 78), and its filter could be used to cut a page's own scripts out", "Content-Security-Policy, scripts by nonce or hash"),
+    ("Expect-CT", None, "Certificate Transparency is required of every certificate now, and Chromium dropped the header (107)", "nothing: browsers check Certificate Transparency themselves"),
+    ("Public-Key-Pins", None, "removed from Chromium and Firefox (72): one wrong pin locked a site's visitors out for months", "nothing: Certificate Transparency does the job"),
+    ("Public-Key-Pins-Report-Only", None, "removed with Public-Key-Pins (Chromium and Firefox 72)", "nothing: Certificate Transparency does the job"),
+    ("Feature-Policy", None, "replaced by Permissions-Policy, which has another syntax; a browser that reads both lets Permissions-Policy win", "Permissions-Policy"),
+    ("X-Content-Security-Policy", None, "a prefixed policy from before the standard: browsers ignore it, or an old one applies an old rule set", "Content-Security-Policy"),
+    ("X-WebKit-CSP", None, "a prefixed policy from before the standard: browsers ignore it, or an old one applies an old rule set", "Content-Security-Policy"),
+    ("P3P", None, "a privacy policy in code that only Internet Explorer ever read", "nothing"),
+    ("Access-Control-Allow-Private-Network", None, "Private Network Access's preflight answer: Chromium dropped Private Network Access for Local Network Access, a permission the user grants", "nothing: Local Network Access asks the user (Permissions-Policy local-network-access)"),
+    ("Report-To", None, "the first Reporting API header, deprecated", "Reporting-Endpoints"),
+    ("Warning", None, "deprecated by HTTP caching (RFC 9111): nothing reads it", "nothing"),
+    ("Pragma", None, "HTTP/1.0's no-cache, deprecated by HTTP caching (RFC 9111)", "Cache-Control"),
+    ("Content-DPR", None, "an image's density as a response header: deprecated and gone from Chromium", "srcset or image-set()"),
+    ("Attribution-Reporting-Register-Source", None, "the Attribution Reporting API: deprecated, and Chromium took it out (152)", "nothing"),
+    ("Attribution-Reporting-Register-Trigger", None, "the Attribution Reporting API: deprecated, and Chromium took it out (152)", "nothing"),
+    ("Observe-Browsing-Topics", None, "the Topics API: deprecated", "nothing"),
+    ("Accept-CH", "dpr", "a client hint deprecated for its Sec-CH- name", "Sec-CH-DPR"),
+    ("Accept-CH", "width", "a client hint deprecated for its Sec-CH- name", "Sec-CH-Width"),
+    ("Accept-CH", "viewport-width", "a client hint deprecated for its Sec-CH- name", "Sec-CH-Viewport-Width"),
+    ("Accept-CH", "device-memory", "a client hint deprecated for its Sec-CH- name", "Sec-CH-Device-Memory"),
+    ("Accept-CH", "content-dpr", "a client hint deprecated, and gone from Chromium", "srcset or image-set()"),
+    ("Content-Security-Policy", "block-all-mixed-content", "deprecated: browsers upgrade or block mixed content on their own", "nothing: the standard loads nothing from elsewhere"),
+    ("Content-Security-Policy", "prefetch-src", "never standard, and taken out of the spec", "default-src 'none' covers it"),
+    ("Content-Security-Policy", "plugin-types", "plugins are gone from every browser, and the directive with them", "object-src 'none', or default-src 'none'"),
+    ("Content-Security-Policy", "report-uri", "deprecated for report-to: held over HTTPS only, as over plain HTTP a browser takes no report-to and one named silences report-uri", "report-to csp, with Reporting-Endpoints, beside report-uri"),
+    # Left out on purpose: trouble for no gain
+    ("Content-Security-Policy", "webrtc", "no engine enforces it (MDN, read 2026-12-05), and Chromium says so on every page: Unrecognized Content-Security-Policy directive", "nothing: connect-src and Permissions-Policy hold what a page reaches"),
+    ("Document-Policy", "force-load-at-top", "it starts every reload at the top and stops #fragment links scrolling, so a reload loses its place (the page checks' survives_reload)", "nothing"),
+    ("Permissions-Policy", "browsing-topics", "Chromium doesn't know it, and says so on every page (Unrecognized feature); MDN marks it deprecated", "nothing: the feature is gone"),
+    ("Permissions-Policy", "attribution-reporting", "Chromium took the API out (152) and says Unrecognized feature on every page; MDN marks it deprecated", "nothing: the feature is gone"),
+    ("Permissions-Policy", "shared-storage", "Chromium says Unrecognized feature on every page", "nothing"),
+    ("Permissions-Policy", "shared-storage-select-url", "Chromium says Unrecognized feature on every page", "nothing"),
+    ("Permissions-Policy", "join-ad-interest-group", "Chromium says Unrecognized feature on every page", "nothing"),
+    ("Permissions-Policy", "run-ad-auction", "Chromium says Unrecognized feature on every page", "nothing"),
+    ("Permissions-Policy", "interest-cohort", "FLoC, long gone: Chromium says Unrecognized feature on every page", "nothing"),
+)
+
 BASIC = (("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"), ("Referrer-Policy", "no-referrer"),
-         ("Cross-Origin-Resource-Policy", "same-origin"), ("X-Permitted-Cross-Domain-Policies", "none"), ("Origin-Agent-Cluster", "?1"))
+         ("Cross-Origin-Resource-Policy", "same-origin"), ("X-Permitted-Cross-Domain-Policies", "none"), ("Origin-Agent-Cluster", "?1"),
+         ("X-DNS-Prefetch-Control", "off"))
+INTEGRITY = ("Integrity-Policy", "blocked-destinations=(script)")   # (style left out: no engine enforces it yet)
 ISOLATION = (("Cross-Origin-Opener-Policy", "same-origin"), ("Cross-Origin-Embedder-Policy", "require-corp"))
 CACHE = ("no-store", "no-cache", "private")   # (one of these in every Cache-Control)
 
-# What a Content-Security-Policy may name, by directive: 'self', and for scripts and styles a nonce or a hash; pictures
-# and fonts data: too (a tab icon, a font put in the stylesheet). Never anything else.
+# What a Content-Security-Policy may name, by directive: for scripts and styles a nonce or a hash alone (a file of the
+# server's own runs from a tag with the response's nonce on it: never 'self', which runs any file the server serves,
+# one it was got to serve too); for the rest 'self', and for pictures and fonts data: too (a tab icon, a font put in the
+# stylesheet). Never anything else.
 FETCH = ("script-src", "style-src", "img-src", "font-src", "connect-src", "media-src", "manifest-src", "worker-src")
 DATA_TOO = ("img-src", "font-src")
 _NONCE = re.compile(r"'nonce-[A-Za-z0-9+/_-]{16,}={0,2}'")
@@ -121,21 +201,29 @@ REPORT_MAX = 16 << 10    # (bytes: the most a report's body may be — its route
 
 def _source(directive: str, word: str) -> bool:
     """Whether a directive may name this source."""
-    if word == "'self'":
-        return True
-    if directive in ("script-src", "style-src") and (_NONCE.fullmatch(word) or _HASH.fullmatch(word)):
-        return True
-    return directive in DATA_TOO and word == "data:"
+    if directive in ("script-src", "style-src"):
+        return bool(_NONCE.fullmatch(word) or _HASH.fullmatch(word))
+    return word == "'self'" or (directive in DATA_TOO and word == "data:")
+
+
+def _takes(directive: str) -> str:
+    """What a directive may name, as it's said of one that names something else."""
+    if directive in ("script-src", "style-src"):
+        return "a nonce or a hash (never 'self')"
+    return "'self'" + (" or data:" if directive in DATA_TOO else "")
 
 
 def csp(nonce: str = "", *, script: Iterable[str] = (), style: Iterable[str] = (), img: Iterable[str] = (),
         font: Iterable[str] = (), connect: Iterable[str] = (), media: Iterable[str] = (), manifest: Iterable[str] = (),
-        worker: Iterable[str] = (), form: str = "'none'", policies: Iterable[str] = (), https: bool = False) -> str:
+        worker: Iterable[str] = (), form: str = "'none'", policies: Iterable[str] = (), https: bool = False,
+        sandbox: bool = False) -> str:
     """One response's Content-Security-Policy: nothing but what's named. ``nonce``: this response's, for its own
-    script and style tags; each of the rest the sources that kind of thing may come from ('self', a hash; data: for
-    pictures and fonts), none where it isn't said. ``form``: where a form may be sent ('none', 'self'). ``policies``:
-    the Trusted Types policies the page's scripts make (none: no script may hand HTML to the page at all). ``https``: the
-    page is reached over HTTPS, so its browser takes the Reporting API's word too (report-to)."""
+    script and style tags and its stylesheet links; each of the rest the sources that kind of thing may come from (for
+    scripts and styles a hash; for the rest 'self', and data: for pictures and fonts), none where it isn't said.
+    ``form``: where a form may be sent ('none', 'self'). ``policies``: the Trusted Types policies the page's scripts make
+    (none: no script may hand HTML to the page at all). ``https``: the page is reached over HTTPS, so its browser takes
+    the Reporting API's word too (report-to). ``sandbox``: the response isn't a page, so it's sandboxed (a bare sandbox:
+    opened on its own, it runs nothing and has no origin)."""
     own = (f"'nonce-{nonce}'",) if nonce else ()
     said = {"script-src": (*own, *script), "style-src": (*own, *style), "img-src": tuple(img), "font-src": tuple(font),
             "connect-src": tuple(connect), "media-src": tuple(media), "manifest-src": tuple(manifest), "worker-src": tuple(worker)}
@@ -144,9 +232,7 @@ def csp(nonce: str = "", *, script: Iterable[str] = (), style: Iterable[str] = (
         sources = said[directive]
         for word in sources:
             if not _source(directive, word):
-                raise ValueError(f"{directive} {word}: the standard takes 'self'"
-                                 + (", a nonce or a hash" if directive in ("script-src", "style-src") else "")
-                                 + (" or data:" if directive in DATA_TOO else "") + " there")
+                raise ValueError(f"{directive} {word}: the standard takes {_takes(directive)} there")
         if sources or directive in ("script-src", "style-src"):   # (scripts and styles always said, as none where there are none)
             parts.append(f"{directive} {' '.join(dict.fromkeys(sources)) or "'none'"}")
     if form not in ("'none'", "'self'"):
@@ -159,6 +245,8 @@ def csp(nonce: str = "", *, script: Iterable[str] = (), style: Iterable[str] = (
               f"trusted-types {' '.join(names) or "'none'"}", f"report-uri {REPORTS}"]
     if https:
         parts.append(f"report-to {ENDPOINT}")
+    if sandbox:
+        parts.append("sandbox")
     return "; ".join(parts)
 
 
@@ -171,15 +259,45 @@ def permissions(allow: Iterable[str] = ()) -> str:
     return ", ".join(f"{name}=({'self' if name in allow else ''})" for name in FEATURES)
 
 
-def headers(nonce: str = "", *, cache: str = "no-store", allow: Iterable[str] = (), https: bool = False, **sources) -> list[tuple[str, str]]:
+def headers(nonce: str = "", *, cache: str = "no-store", allow: Iterable[str] = (), https: bool = False, page: bool = False,
+            **sources) -> list[tuple[str, str]]:
     """What one response sends, as (name, value) pairs: its Content-Security-Policy (``nonce`` and ``sources`` as csp
     takes them), the rest of the standard, and its Cache-Control (``cache``: no-store unless said; no-cache or private
     with it otherwise). ``allow``: the browser features the app uses (Permissions-Policy). ``https``: the request came
-    over HTTPS (https(…)), so the Reporting API is told where reports go too."""
+    over HTTPS (https(…)), so the Reporting API is told where reports go too. ``page``: the response is a page (HTML);
+    anything else (JSON, a file, a download, an error's line) is sandboxed."""
     if not any(word in CACHE for word in re.split(r"[,\s]+", cache.lower())):
         raise ValueError(f"Cache-Control {cache}: no-store, no-cache or private (never a shared cache)")
-    return [("Content-Security-Policy", csp(nonce, https=https, **sources)), *BASIC, *ISOLATION, ("Permissions-Policy", permissions(allow)),
-            ("Cache-Control", cache), *(((ENDPOINTS, f'{ENDPOINT}="{REPORTS}"'),) if https else ())]
+    return [("Content-Security-Policy", csp(nonce, https=https, sandbox=not page, **sources)), *BASIC, *ISOLATION,
+            ("Permissions-Policy", permissions(allow)), INTEGRITY, ("Cache-Control", cache),
+            *(((ENDPOINTS, f'{ENDPOINT}="{REPORTS}"'),) if https else ())]
+
+
+_INTEGRITY: dict[str, tuple[tuple[int, int], str]] = {}   # (each file's: (its size, when it was written), its hash)
+_INTEGRITY_LOCK = threading.Lock()
+
+
+def integrity_of(body: bytes) -> str:
+    """What an integrity attribute says of these bytes: 'sha384-' and their SHA-384 in base64."""
+    return "sha384-" + base64.b64encode(hashlib.sha384(body).digest()).decode("ascii")
+
+
+def integrity(path: str) -> str:
+    """The integrity hash of a file the server serves as it is (integrity_of its bytes), for the <script src> that loads
+    it (with crossorigin too, so the browser fetches it in cors mode and checks it: Integrity-Policy refuses a script
+    without both). Read once, and again only when the file changes (its size, or when it was written). An OSError where
+    it can't be read."""
+    st = os.stat(path)
+    key = (st.st_size, st.st_mtime_ns)
+    with _INTEGRITY_LOCK:
+        kept = _INTEGRITY.get(path)
+    if kept and kept[0] == key:
+        return kept[1]
+    with open(path, "rb") as fh:
+        said = integrity_of(fh.read())
+    with _INTEGRITY_LOCK:
+        _INTEGRITY[path] = (key, said)
+    return said
 
 
 # What every Trusted Types policy of mine that hands the page HTML (createHTML) is: this function, word for word, in the
@@ -697,10 +815,44 @@ def _directives(policy: str) -> dict[str, list[str]]:
     return out
 
 
-def problems(sent: Mapping[str, str] | Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+def _parts(header: str, value: str) -> set[str]:
+    """The parts of a header NOT_SENT names them by, lowercased: a policy's directives or features, Accept-CH's hints."""
+    if header == "content-security-policy":
+        return set(_directives(value))
+    if header in ("permissions-policy", "document-policy"):
+        return {p.strip().partition("=")[0].strip().lower() for p in value.split(",") if p.strip()}
+    return {p.strip().lower() for p in value.split(",") if p.strip()}
+
+
+def retired(sent: Mapping[str, str] | Iterable[tuple[str, str]], https: bool = False) -> list[tuple[str, str]]:
+    """What a response sends that NOT_SENT names, as ("headers_retired", what) pairs. ``https``: it came over HTTPS,
+    where report-uri without report-to is held too."""
+    got: dict[str, list[str]] = {}
+    for k, v in (sent.items() if isinstance(sent, Mapping) else sent):
+        got.setdefault(str(k).lower(), []).append(str(v).strip())
+    out = []
+    for header, part, why, instead in NOT_SENT:
+        values = got.get(header.lower())
+        if not values:
+            continue
+        if part is None:
+            out.append(("headers_retired", f"{header} sent ({why}; instead: {instead})"))
+            continue
+        parts = set().union(*(_parts(header.lower(), v) for v in values))
+        if part not in parts:
+            continue
+        if part == "report-uri" and (not https or "report-to" in parts):
+            continue
+        out.append(("headers_retired", f"{header}: {part}{' without report-to' if part == 'report-uri' else ''} ({why}; instead: {instead})"))
+    return out
+
+
+def problems(sent: Mapping[str, str] | Iterable[tuple[str, str]], https: bool = False) -> list[tuple[str, str]]:
     """What a response's headers get wrong by the standard, as (check, what) pairs; none where they hold to it. A header
     sent twice is taken as the browser takes it: its values joined (a second Content-Security-Policy could only
-    tighten the first, but says the server sends headers from two places: said)."""
+    tighten the first, but says the server sends headers from two places: said). A response is a page where its
+    Content-Type says HTML; any other, or one that says none, is held to being sandboxed. ``https``: the response came
+    over HTTPS (retired: report-uri alone is held there)."""
     got: dict[str, list[str]] = {}
     for k, v in (sent.items() if isinstance(sent, Mapping) else sent):
         got.setdefault(str(k).lower(), []).append(str(v).strip())
@@ -737,7 +889,7 @@ def problems(sent: Mapping[str, str] | Iterable[tuple[str, str]]) -> list[tuple[
         if d.get("form-action") not in (["'none'"], ["'self'"]):
             out.append(("csp_strict", f"Content-Security-Policy: form-action {' '.join(d['form-action']) if 'form-action' in d else 'not said'} (the standard: 'none' or 'self')"))
         for directive, sources in d.items():
-            if directive in ("default-src", "base-uri", "frame-ancestors", "form-action", "require-trusted-types-for", "trusted-types", "report-uri", "report-to"):
+            if directive in ("default-src", "base-uri", "frame-ancestors", "form-action", "require-trusted-types-for", "trusted-types", "report-uri", "report-to", "sandbox"):
                 continue
             if sources == ["'none'"]:   # (anything turned off outright is as tight as it gets)
                 continue
@@ -746,9 +898,7 @@ def problems(sent: Mapping[str, str] | Iterable[tuple[str, str]]) -> list[tuple[
                 continue
             for word in sources:
                 if not _source(directive, word):
-                    out.append(("csp_strict", f"Content-Security-Policy: {directive} {word} (the standard: 'self'"
-                                + (", a nonce or a hash" if directive in ("script-src", "style-src") else "")
-                                + (" or data:" if directive in DATA_TOO else "") + ")"))
+                    out.append(("csp_strict", f"Content-Security-Policy: {directive} {word} (the standard: {_takes(directive)})"))
         if d.get("require-trusted-types-for") != ["'script'"]:
             out.append(("trusted_types", "Content-Security-Policy: require-trusted-types-for 'script' not said"))
         names = d.get("trusted-types")
@@ -767,6 +917,18 @@ def problems(sent: Mapping[str, str] | Iterable[tuple[str, str]]) -> list[tuple[
                 out.append(("reports_sent", f"Content-Security-Policy: report-to {' '.join(d.get('report-to') or ['not said'])}, {ENDPOINTS}: "
                                             f"{where if where is not None else 'not sent'} (over HTTPS, the standard: report-to {ENDPOINT} and "
                                             f"{ENDPOINTS}: {ENDPOINT}=\"{REPORTS}\"; over HTTP neither, as report-to silences report-uri there)"))
+        # (a page's own script runs, so it's never sandboxed; what isn't a page is, bare, so opened on its own it runs nothing)
+        page = (one("Content-Type") or "").split(";")[0].strip().lower() == "text/html"
+        if page and "sandbox" in d:
+            out.append(("sandboxed", f"Content-Security-Policy: {' '.join(['sandbox', *d['sandbox']])} on a page (the standard: a page is never sandboxed)"))
+        elif not page and d.get("sandbox") != []:
+            out.append(("sandboxed", (f"Content-Security-Policy: {' '.join(['sandbox', *d['sandbox']]) if 'sandbox' in d else 'no sandbox'} on a "
+                                      "response that isn't a page (the standard: a bare sandbox, so opened on its own it runs nothing)")))
+
+    want = one(INTEGRITY[0])
+    blocked = re.match(r"\s*blocked-destinations=\(([a-z ]*)\)", want or "")
+    if not blocked or "script" not in blocked.group(1).split():
+        out.append(("integrity_policy", f"{INTEGRITY[0]}: {want if want is not None else 'not sent'} (the standard: {INTEGRITY[1]})"))
 
     policy = one("Permissions-Policy")
     if policy is None:
@@ -783,4 +945,4 @@ def problems(sent: Mapping[str, str] | Iterable[tuple[str, str]]) -> list[tuple[
         for name, value in said.items():
             if value not in ("()", "(self)", "self"):
                 out.append(("permissions_policy", f"Permissions-Policy: {name}={value} (the standard: () or (self))"))
-    return out
+    return out + retired(sent, https)

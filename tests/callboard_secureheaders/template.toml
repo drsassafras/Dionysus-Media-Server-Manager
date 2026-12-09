@@ -4,7 +4,7 @@
 #     [templates.secureheaders.checks]   <check> = "why that check doesn't apply here"
 
 title = "Secure headers"
-version = 16
+version = 18
 about = "What every response of every server sends, built by one library and held to one standard: the strictest Content-Security-Policy a browser takes (nothing inline, Trusted Types), other sites kept apart, every browser feature off."
 folder = "tests/callboard_secureheaders"         # (where the copy goes in a project; the app's own copy is checked against it: runtime_copy)
 files = ["secureheaders.py", "secureheaders.go", "test_secureheaders.py", "secureheaders_test.go", "cases.json", "template.toml"]
@@ -26,6 +26,8 @@ policies_listed = "Every Trusted Types policy the code makes is declared (\"allo
 policies_strict = "Every Trusted Types policy that hands the page HTML does it through the library's one createHTML (strictHTML), which refuses HTML that could run a script: a script or frame tag, an on… attribute, a javascript: address."
 no_secrets_committed = "No file the project keeps holds a secret: a private key, a service's token, a password in an address, a long value given to a name that says it's one. One that guards nothing (a key made for a test) is declared with why (\"secrets\")."
 shells_declared = "Every file of the app's that hands a command line to a shell (shell=True, os.system, sh -c, execSync) is declared with what that line's text is made of (\"shells\"): a shell runs whatever its text says, so no request's words may reach it."
+no_code_from_data = "No file of the app's makes code, or rebuilds an object, from data (eval, exec, compile, pickle, marshal, shelve, yaml.load without the safe loader, new Function), but one declared with what that data is and why no sender writes it (\"evals\"): whatever is in the data runs."
+better_not_used = "No page or script of the app's uses a browser feature better not used: document.write, synchronous XMLHttpRequest, the unload event, document.domain, alert, confirm and prompt, document.execCommand, showModalDialog, the application cache, or a password or session token kept in localStorage or sessionStorage, but one declared in that file with why it stays (\"better_not\"). Each says why, and what to use instead."
 servers_bounded = "Every server the app starts is the library's bounded one (bounded(…); Go: Bound and Capped): a sender that sends nothing, or a byte at a time, is dropped, and no more connections than its most are held at once."
 containers_hardened = "Every container of the project's is closed down: a Dockerfile builds on images named by digest and its image doesn't run as root; a compose service names a user that isn't root, is read-only, drops every capability, may gain no privileges, and isn't privileged, on the host's network or holding the Docker socket. One that's meant is declared with why (\"containers\")."
 workflows_hardened = "Every workflow the code host runs is closed down: each action is named by its commit, never a tag or a branch alone; the workflow says what its token may do, and that isn't everything; none runs on pull_request_target; and no text anyone can write (a title, a branch's name) is put into a command line. One that's meant is declared with why (\"workflows\")."

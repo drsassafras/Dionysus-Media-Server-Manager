@@ -3781,11 +3781,16 @@ class ThemeTests(unittest.TestCase):
         from plexcache.server import BUILD
         self.assertIn('s.src=SRC("/static/"+f+"?v=' + BUILD + '")', body)   # (its address through the script's Trusted Types policy)
         self.assertIn("if(NONCE)s.nonce=NONCE", body)
+        # (and its integrity hash, the file's as it's served: the page's Integrity-Policy refuses a script without one)
+        from plexcache import secureheaders
+        self.assertIn('const INTEGRITY={"decor.js":"' + secureheaders.integrity_of(self.req("GET", "/static/decor.js")[1]) + '"};', body)
+        self.assertIn('s.integrity=INTEGRITY[f];s.crossOrigin="anonymous";', body)
         self.assertEqual(self.req("GET", "/static/decor.js")[0], 200)
         page = devui.page()
         # (callboard's copy of the script, which it wears as its own project: Classic in auto mode its default —
         # callboard/themekit.py DEFAULT — where the app's is Dionysus, light; nothing else of it different)
         own = re.sub(r'SEL=\{"theme":"[^"]*","mode":"[^"]*"\}', 'SEL={"theme":"classic","mode":"auto"}', themes.script(None), count=1)
+        own = own.replace("__SRI_decor.js__", secureheaders.integrity(devui.files()["static/decor.js"]))   # (its copy's hash, which callboard puts in)
         self.assertIn(own, page)
         self.assertNotIn("decor.js\"", page.replace(own, ""))
         served = devui.files()
@@ -13232,10 +13237,15 @@ class LoginTests(unittest.TestCase):
             status, _, sent = self.req(method, path, body, headers=headers)
             seen.add(status)
             self.assertEqual(secureheaders.problems(sent.items()), [], f"{method} {path} ({status})")
-            self.assertEqual(sent["Content-Security-Policy"], srv.CSP, path)
+            # (a page by its own nonce; anything else sandboxed)
+            nonce = re.search(r"script-src 'nonce-([^']+)'", sent["Content-Security-Policy"])
+            self.assertEqual(sent["Content-Security-Policy"], srv.page_csp(nonce.group(1)) if nonce else srv.CSP, path)
+            self.assertEqual(bool(nonce), sent["Content-Type"].startswith("text/html"), path)
         self.assertLessEqual({200, 304, 401, 404}, seen)   # (each kind of answer was one of them)
         self.assertEqual(secureheaders.problems(dict(srv.sent())), [])
-        self.assertTrue(srv.CSP.startswith("default-src 'none'; script-src 'self'; style-src 'self' 'sha256-"), srv.CSP)
+        self.assertTrue(srv.CSP.startswith("default-src 'none'; script-src 'none'; style-src 'sha256-"), srv.CSP)
+        self.assertTrue(srv.CSP.endswith("; sandbox"), srv.CSP)
+        self.assertTrue(srv.page_csp("n" * 24).startswith(f"default-src 'none'; script-src 'nonce-{'n' * 24}'; style-src 'nonce-{'n' * 24}' 'sha256-"))
         self.assertIn("require-trusted-types-for 'script'; trusted-types dionysus dionysus-decor dionysus-theme", srv.CSP)
         sent = dict(srv.sent())
         self.assertEqual((sent["Cross-Origin-Opener-Policy"], sent["Cross-Origin-Embedder-Policy"]), ("same-origin", "require-corp"))
@@ -13304,7 +13314,8 @@ class LoginTests(unittest.TestCase):
     def test_security_headers_and_host(self):
         _, body, headers = self.req("GET", "/")
         csp = headers["Content-Security-Policy"]
-        self.assertIn("script-src 'self'", csp)
+        self.assertRegex(csp, r"script-src 'nonce-[^']+';")   # (the page's own scripts by its nonce alone)
+        self.assertNotIn("'self'", csp.split("img-src")[0])
         self.assertIn("frame-ancestors 'none'", csp)
         self.assertEqual(headers["X-Frame-Options"], "DENY")
         self.assertNotIn(b"<script>", body)  # the sign-in page has no inline script (the policy would block it)
@@ -17310,16 +17321,12 @@ class StyleGuideTests(unittest.TestCase):
             self.assertNotIn("{", slider.split("</div></div>")[0])
             self.assertNotIn("Classic light-a.png", page.split('<details class="same">')[0])   # (no picture of what's alike)
             self.assertIn("css .l0", page.split('<details class="same">')[1])
-        # a look seen on whole pages is judged against its own file where it can be
-        self.assertEqual(s.judged_by("theme dionysus/dark wine", []), {"only": ["/theme.css", "/theme.js"]})
-        self.assertEqual(s.judged_by("file plexcache/web/theatre.svg", []), {"only": ["/static/theatre.svg"]})
-        self.assertEqual(s.judged_by("mark decor.js draws | x", ["plexcache/web/logo.svg"]), {"except": ["/static/logo.svg", *s.WORDS]})
-        # the Before's words are today's (a reworded title isn't a difference): a stylesheet's rule is judged on today's
-        # pages; a look written in a page or script comes with its own words, the whole Before
-        self.assertEqual(s.cropped_by("css .card h2"), {"except": s.WORDS})
-        self.assertIsNone(s.cropped_by("css .s-mt4", new=True))   # (a new rule: what the approved app drew there, its markup and all)
-        self.assertIsNone(s.cropped_by("svg <svg class=\"x\">…</svg>"))
-        self.assertTrue({"document", "/static/app.js", "/static/i18n/"} <= set(s.WORDS))
+        # the Before is the approving commit, run whole: every approved look file there as the guide has it
+        files = s.load_guide()["files"]
+        commit = s.approved_commit(files)
+        self.assertIsNotNone(commit, "no commit has every approved look file as the guide has it")
+        self.assertEqual({rel: subprocess.run(["git", "-C", ROOT, "rev-parse", f"{commit}:{rel}"], capture_output=True, text=True,
+                                              check=True).stdout.strip() for rel in files}, files)
         # a new image's Before is the one it's a variant of
         self.assertEqual(s.stands_in("plexcache/web/theatre-light.svg", ROOT), "plexcache/web/theatre.svg")
         self.assertIsNone(s.stands_in("plexcache/web/brand-new.svg", ROOT))
