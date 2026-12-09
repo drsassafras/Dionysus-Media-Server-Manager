@@ -22,6 +22,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 0   # (the whole history: the style guide's Before is the approving commit, found in git's history)
       # the dev tools (their own project: github.com/drsassafras/Callboard), fetched beside the code and named to it
       # (CALLBOARD_HOME: dev/__init__.py finds the install by that; its bin on the PATH, for `callboard gate`, `callboard tool`)
       - name: The dev tools
