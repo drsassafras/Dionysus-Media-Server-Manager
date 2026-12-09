@@ -56,7 +56,8 @@ DEFAULTS: dict = {
     # verify_tls: full certificate verification (a real certificate); pin_tls: the certificate pinned on first use
     # (tlspin.py) — the default for every keyed service, and only off while verify_tls is on (a key is never sent
     # unverified; the pins themselves are in the "tls" section below, written by the app, never by the page)
-    "truenas": {"url": "", "api_key": "", "verify_tls": CATALOGUED, "pin_tls": True},
+    # keep_atime: "Keep access times" — no Health warning about atime=on on a media dataset (checks.atime_cell)
+    "truenas": {"url": "", "api_key": "", "verify_tls": CATALOGUED, "pin_tls": True, "keep_atime": CATALOGUED},
     # The folder sync on this server, read through its API (syncthing.py: System → Syncthing). "throttle": while people watch and
     # the media pool's disks are busier than "throttle_busy" %, the devices the mirrored folders are shared with are held to
     # "throttle_kbps" (Syncthing's per-device rate limits), until the disks are calmer than "throttle_calm" % or nobody plays.

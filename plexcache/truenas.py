@@ -177,10 +177,10 @@ class TrueNASClient:
         pools = self.call("pool.query", [[["name", "=", name]]])
         return pools[0] if pools else None
 
-    CACHE_PROPS = ("primarycache", "secondarycache", "recordsize", "compression")
+    CACHE_PROPS = ("primarycache", "secondarycache", "recordsize", "compression", "atime")
 
     def dataset_cache_props(self, dataset: str) -> dict | None:
-        """primarycache / secondarycache / recordsize / compression for one dataset.
+        """primarycache / secondarycache / recordsize / compression / atime for one dataset.
 
         pool.dataset.query doesn't always include these, so first ask ZFS for
         them by name (zfs.dataset.query with extra.properties), then fall back.
@@ -214,7 +214,8 @@ class TrueNASClient:
             return None
         rs = found.get("recordsize")
         return {"primarycache": _norm(found.get("primarycache")), "secondarycache": _norm(found.get("secondarycache")),
-                "recordsize": parse_size(rs) if rs is not None else None, "compression": _norm(found.get("compression"))}
+                "recordsize": parse_size(rs) if rs is not None else None, "compression": _norm(found.get("compression")),
+                "atime": _norm(found.get("atime"))}
 
     def apps(self, config: bool = False) -> list[dict]:
         """Every app, with its containers and their states (active_workloads.container_details);

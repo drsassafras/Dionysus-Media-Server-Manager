@@ -233,6 +233,7 @@ def _plex2_call(app, path: str, body: dict) -> dict:
         mirrors.forget(str(body.get("server") or ""))
     else:
         mirrors.refresh()
+    app.run_checks_async()  # (Health follows the mirrors as they are now: nothing left about a server that's no longer one)
     return mirrors.snapshot()
 
 
@@ -766,6 +767,18 @@ def make_handler(app):
                 app.cachelog.save(force=True)
                 app.activity.event("settings", M("“How Long Cached Data Lasts” started again"))
                 return self._json({"reset": True})
+            if path == "/api/optimize/adopt":
+                # a library's optimizer choices made the same as another Dionysus's that shares its folders (its marker: peers.py)
+                key, inst = body.get("library"), body.get("instance")
+                if not isinstance(key, str) or not app.library_info(key) or not isinstance(inst, str) or not inst:
+                    raise SettingsError(M("library and instance are needed"))
+                from . import peers
+                got = peers.adopt_choices(app, key, inst)
+                if got["changed"]:
+                    app.activity.event("settings", M("{library}: the optimizer’s choices are now {name}’s", library=(app.library_info(key) or {}).get("title") or key, name=got["name"]))
+                    threading.Thread(target=app.publish_peers, name="peers", daemon=True).start()  # (the other side hears of it; Health and the Optimizer page follow)
+                    app.run_checks_async()
+                return self._json({"changed": got["changed"], "settings": app.settings.public()})
             if path == "/api/optimize/library":
                 key = body.get("library")
                 if not isinstance(key, str) or not app.library_info(key):

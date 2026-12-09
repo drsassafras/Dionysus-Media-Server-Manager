@@ -356,7 +356,8 @@ class TrueNASTests(unittest.TestCase):
         self.assertEqual(info["l2_total"], 960 * 10 ** 9)
         self.assertEqual(info["l2_online"], 2)
         self.assertEqual(info["data_disks"], 4)
-        self.assertEqual(props, {"primarycache": "metadata", "secondarycache": "all", "recordsize": 131072, "compression": "lz4"})
+        self.assertEqual(props, {"primarycache": "metadata", "secondarycache": "all", "recordsize": 131072, "compression": "lz4",
+                                 "atime": "on"})
 
     def test_probe(self):
         from plexcache.truenas import probe
@@ -1878,6 +1879,10 @@ class AppTests(unittest.TestCase):
         self.assertEqual(self.post("/api/optimize/library", {"library": "999"})[0], 400)
         key = app.libraries[0]["key"]
         self.assertEqual(self.post("/api/optimize/library", {"library": key, "mode": "x"})[0], 400)
+        # another Dionysus's choices copied here: a known library and a system sharing its folders only
+        self.assertEqual(self.post("/api/optimize/adopt", {"library": "999", "instance": "x"})[0], 400)
+        self.assertEqual(self.post("/api/optimize/adopt", {"library": key})[0], 400)
+        self.assertEqual(self.post("/api/optimize/adopt", {"library": key, "instance": "nobody"})[0], 400)
         # optimizing follows the same formula as the file tools: a backup plan first (the preference's), then it may start
         self.assertEqual(self.post("/api/optimize/library", {"library": key}), (200, {"started": False, "queued": False}))
         self.assertEqual(self.post("/api/optimizer/check", {})[0], 200)
@@ -9189,14 +9194,39 @@ class OptimizerTests(unittest.TestCase):
         claims.mark(d, "system-b", dict(other, sync={"mode": "compare", "source": "mirror"}))
         self.assertIsNone(peers.sync_conflict(app, "1"))
         app.settings.update({"tools": {"sync": {"1": {"source": "this"}}}})
-        # optimizer choices that change the bytes must agree
+        # optimizer choices that change the bytes: Optimize MKV files on one side only fights nothing (the other never remuxes)
         self.assertIsNone(peers.optimizer_conflict(app, "1"))
-        claims.mark(d, "system-b", dict(other, optimizer=dict(mine["optimizer"], images="remove" if mine["optimizer"]["images"] != "remove" else "compress")))
-        self.assertIn("other choices (images)", en(peers.optimizer_conflict(app, "1")))
-        summary = peers.summary(app)
+        claims.mark(d, "system-b", dict(other, optimizer={"mkv": True, "images": "remove", "tags": "strip"}))
+        self.assertIsNone(peers.optimizer_conflict(app, "1"))
+        self.assertEqual([x["setting"] for x in peers.optimizer_differences(app, "1")[0]["differ"]], ["mkv"])  # (cover art and tags: only where both remux)
+        self.assertFalse(peers.optimizer_differences(app, "1")[0]["fights"])
+        self.assertFalse(any("Optimizer choices differ" in en(i["title"]) for i in checks._peer_items(app)))
+        # both optimize MKV files, with other cover art and tags: each setting said, with whose value is whose
+        app.settings.update({"optimizer": {"libraries": {"1": {"mkv": True, "images": "compress", "tags": "keep"}}}})
+        why = en(peers.optimizer_conflict(app, "1"))
+        self.assertIn("Cover art: Keep it, compressed on Here, Strip it on There; Tags: Keep tags on Here, Strip tags on There", why)
+        self.assertIn("Use There’s Choices", why)
+        summary = app.peers_summary = peers.summary(app)
         self.assertEqual((summary["systems"][0]["name"], list(summary["optimizer_conflicts"]), summary["publishing"]), ("There", ["1"], True))
-        titles = [en(i["title"]) for i in checks._peer_items(app)]
-        self.assertTrue(any("shares these folders: There" in t for t in titles) and any("Optimizer choices differ" in t for t in titles), titles)
+        self.assertEqual([x["setting"] for x in summary["optimizer_differences"]["1"][0]["differ"]], ["images", "tags"])
+        items = checks._peer_items(app)
+        titles = [en(i["title"]) for i in items]
+        self.assertTrue(any("shares these folders: There" in t for t in titles), titles)
+        self.assertEqual(sum("Optimizer choices differ" in t for t in titles), 1, titles)                 # (once for the other side, its libraries named)
+        item = next(i for i in items if "Optimizer choices differ" in en(i["title"]))
+        self.assertIn("Tags: Keep tags on Here, Strip tags on There", en(item["detail"]))
+        # Use There's Choices: its cover art and tags copied here, and nothing differs
+        got = peers.adopt_choices(app, "1", "system-b")
+        self.assertEqual(got, {"changed": ["images", "tags"], "name": "There"})
+        self.assertEqual((op.options("1")["images"], op.options("1")["tags"], op.options("1")["mkv"]), ("remove", "strip", True))
+        self.assertEqual(peers.optimizer_differences(app, "1"), [])
+        self.assertIsNone(peers.optimizer_conflict(app, "1"))
+        with self.assertRaises(ValueError):
+            peers.adopt_choices(app, "1", "nobody")                                                # (no such system sharing the folder)
+        claims.mark(d, "system-b", dict(other, optimizer={"mkv": True, "images": "bogus", "tags": "strip"}))
+        with self.assertRaises(ValueError):
+            peers.adopt_choices(app, "1", "system-b")                                              # (the other side's word, checked as any setting is)
+        self.assertEqual(op.options("1")["images"], "remove")
         # a file tool just run there: ours waits; Merge (no files) doesn't
         claims.mark(d, "system-b", dict(other, tools={"versions": time.time() - 600}))
         self.assertIn("ran versions", en(peers.tool_conflict(app, "1", "folders")))
@@ -12858,6 +12888,23 @@ class HealthBranchTests(unittest.TestCase):
         self.assertEqual([some(compression_cell(v))["status"] for v in ("zstd-19", "zstd-6", "zstd-2", "zstd-fast-1", "lz4", "gzip", "off")],
                          ["pass", "pass", "warn", "warn", "warn", "warn", "warn"])
         self.assertEqual(en(some(compression_cell("zstd-19"))["text"]), "Marginally smaller files than ZSTD-3, more CPU when writing")
+        # access times: off passes; on (as TrueNAS sets new datasets) warns with the command, unless "Keep access times" is ticked
+        self.assertEqual((r["atime"]["status"], r["atime"]["text"]), ("info", "Not checked"))  # (TrueNAS didn't say)
+        on = {"primarycache": "all", "secondarycache": "all", "recordsize": 1048576, "atime": "on"}
+        r = self.row(self.ds(props=on))
+        self.assertEqual((r["atime"]["status"], r["atime"]["badge"], en(r["atime"]["text"])), ("warn", "on", "Turn off: nothing uses it"))
+        (fix,) = r["fixes"]
+        self.assertEqual((fix["status"], en(fix["title"]), fix["fix_cmd"]), ("warn", "Access times on tank/x", "sudo zfs set atime=off tank/x"))
+        self.assertIn("[System → TrueNAS](/system#truenas)", en(fix["fix"]))
+        r = self.row(self.ds(props=dict(on, atime="off")))
+        self.assertEqual((r["atime"]["status"], r["atime"]["badge"], en(r["atime"]["text"]), r["fixes"]), ("pass", "off", "Recommended", []))
+        self.app.settings.update({"truenas": {"keep_atime": True}})
+        try:
+            r = self.row(self.ds(props=on))
+            self.assertEqual((r["atime"]["status"], en(r["atime"]["text"]), r["fixes"]), ("pass", "Kept on, as you chose", []))
+        finally:
+            self.app.settings.update({"truenas": {"keep_atime": False}})
+        self.assertEqual(self.row(self.ds(props=on), tn_ok=False)["atime"]["status"], "info")  # no TrueNAS API: never guessed
         r = self.row(self.ds(dataset=None, fstype="nfs"))
         self.assertEqual(r["cache"]["text"], "Not ZFS (nfs)")
         self.assertIn("not on ZFS here", r["fixes"][0]["title"])
@@ -21810,6 +21857,70 @@ class PeerLinkEdgeTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertTrue(b.mirror_link.talking())
         return a, ua, b, ub
+
+    def test_a_mirror_on_the_relay_is_tried_where_its_dionysus_answers(self):
+        """A mirror's Plex that only Plex's relay reached: tried at the hosts its site's Dionysus is reached or advertised at
+        (as its plex.direct names, so its token goes nowhere else), on its listed ports and Plex's own — while the link
+        talks, at most every RECONNECT_EVERY; and Health is checked again when a mirror is chosen or forgotten."""
+        from plexcache import plex as plexmod
+        from plexcache import plex2 as plex2mod
+        from plexcache.server import _plex2_call
+        a, _ua = self._side("plexA", "plexB")
+        link = a.mirror_link
+        relay = "https://45-79-146-139.d07f.plex.direct:8443"
+        entry = {"id": "plexB", "name": "Starlit", "token": "srv",
+                 "connections": [{"uri": relay, "relay": True}, {"uri": "https://93-184-216-34.d07f.plex.direct:32401", "relay": False}]}
+        a.settings.update({"plex2": {"servers": {"plexB": {"name": "Starlit", "url": relay, "token": "srv", "relay": True}}, "account_token": "acct"}})
+        self.assertTrue(a.mirrors.on_relay("plexB"))
+        # the hosts: where the link reaches it, then what its marker says it's reached at — loopback and the like left out
+        link.paired = {"url": "http://10.8.0.2:8642", "instance": "x", "public": link.public(), "name": "Starlit"}
+        with mock.patch.object(link, "_markers", return_value={"i": {"peer": {"addresses": ["192.168.7.20", "10.8.0.2", 5, "localhost"]}}}):
+            self.assertEqual(link.site_hosts(), ["10.8.0.2", "192.168.7.20"])
+            got = a.mirrors.with_site(entry)
+        self.assertEqual([c["uri"] for c in got["connections"][2:]],
+                         ["https://10-8-0-2.d07f.plex.direct:32401", "https://10-8-0-2.d07f.plex.direct:32400",
+                          "https://192-168-7-20.d07f.plex.direct:32401", "https://192-168-7-20.d07f.plex.direct:32400"])
+        self.assertEqual(entry["connections"][1:], [{"uri": "https://93-184-216-34.d07f.plex.direct:32401", "relay": False}])  # (plex.tv's entry left as it was)
+        # a name: its addresses; none without a plex.direct name to check the certificate against, nor without hosts
+        self.assertEqual([c["uri"] for c in plexmod.at_site(entry, ["nas.example"], resolve=lambda h: ["10.1.1.1"])["connections"][2:]],
+                         ["https://10-1-1-1.d07f.plex.direct:32401", "https://10-1-1-1.d07f.plex.direct:32400"])
+        self.assertEqual(plexmod.at_site({"id": "x", "connections": [{"uri": "http://10.0.0.1:32400"}]}, ["10.8.0.2"])["connections"], [{"uri": "http://10.0.0.1:32400"}])
+        self.assertIs(plexmod.at_site(entry, []), entry)
+        self.assertEqual(plexmod._resolve("no-such-host.invalid"), [])
+        # talking: tried off the relay — reached at the VPN address its Dionysus answers on, the certificate checked for its name
+        tried = []
+
+        def ident(client):
+            tried.append(client.url)
+            if client.url == "https://10.8.0.2:32401":
+                return {"machine_id": "plexB"}
+            raise plexmod.PlexError("no")
+        a.mirrors._reconnected = {}
+        with mock.patch.object(plex2mod, "servers", return_value=[entry]), mock.patch.object(plexmod.PlexClient, "identity", ident), \
+                mock.patch.object(link, "_markers", return_value={}), mock.patch.object(link, "request", return_value={"time": time.time()}):
+            self.assertTrue(link.talk())
+        self.assertEqual(tried[0], "https://10.8.0.2:32401")
+        sv = a.mirrors.servers()["plexB"]
+        self.assertEqual((sv["url"], sv["relay"], sv["direct"]), ("https://10.8.0.2:32401", False, "10-8-0-2.d07f.plex.direct"))
+        self.assertFalse(a.mirrors.on_relay("plexB"))
+        with mock.patch.object(a.mirrors, "reconnect", side_effect=AssertionError("not on the relay: not tried")), \
+                mock.patch.object(link, "request", return_value={"time": time.time()}):
+            self.assertTrue(link.talk())
+        # on the relay again, a failure to reach plex.tv doesn't stop the link talking
+        a.settings.update({"plex2": {"servers": {"plexB": {"name": "Starlit", "url": relay, "token": "srv", "relay": True}}}})
+        with mock.patch.object(a.mirrors, "reconnect", side_effect=RuntimeError("plex.tv away")), mock.patch.object(link, "request", return_value={"time": time.time()}):
+            self.assertTrue(link.talk())
+        # no link to ask: plex.tv's list as it is
+        bare = types.SimpleNamespace(app=types.SimpleNamespace())
+        self.assertIs(plex2mod.Mirrors.with_site(bare, entry), entry)  # type: ignore[arg-type]
+        with mock.patch.object(a.peerlinks, "link", side_effect=RuntimeError("no")):
+            self.assertIs(a.mirrors.with_site(entry), entry)
+        # Health is checked again whenever the mirrors change, so nothing is said of a server that's no longer one
+        runs = []
+        with mock.patch.object(a, "run_checks_async", lambda *x, **kw: runs.append(1)), mock.patch.object(a.mirrors, "forget"), mock.patch.object(a.mirrors, "refresh"):
+            _plex2_call(a, "/api/plex2/forget", {"server": "plexB"})
+            _plex2_call(a, "/api/plex2/refresh", {})
+        self.assertEqual(len(runs), 2)
 
     def test_addresses_ports_and_candidates(self):
         from plexcache import peerlink as pl

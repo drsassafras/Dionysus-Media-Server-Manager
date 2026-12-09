@@ -132,8 +132,8 @@ def _dataset_row(app, d: dict, pools: dict, tn_ok: bool) -> dict:
     l2_wanted = not s["general"]["no_l2arc"]  # caching is planned around an L2ARC unless switched off
     name = d["dataset"] or d["mountpoint"]
     row = {"dataset": name, "mountpoint": d["mountpoint"], "pool": d["pool"], "libraries": d["libraries"],
-           "off": d["off"], "keys": d["keys"], "in_use": None, "cache": None, "recordsize": None, "file_rs": None, "compression": None, "l2arc": None,
-           "fixes": []}
+           "off": d["off"], "keys": d["keys"], "in_use": None, "cache": None, "recordsize": None, "file_rs": None, "compression": None, "atime": None,
+           "l2arc": None, "fixes": []}
     fixes = row["fixes"]
 
     # --- what uses it
@@ -251,6 +251,21 @@ def _dataset_row(app, d: dict, pools: dict, tn_ok: bool) -> dict:
     # --- compression: always the same advice (ZSTD-3), whatever is on the dataset
     comp = (props or {}).get("compression") if tn_ok else None
     row["compression"] = compression_cell(comp)
+
+    # --- access times: off advised. TrueNAS turns atime on for a new dataset, so it's taken to be on by
+    # mistake: ZFS then writes to the disks whenever a file is read, only to note when, and nothing here
+    # or in Plex reads that. "Keep access times" (System → TrueNAS) is the override for someone who wants it.
+    keep = bool(s["truenas"].get("keep_atime"))
+    row["atime"] = atime_cell((props or {}).get("atime") if tn_ok else None, keep)
+    if row["atime"]["status"] == "warn":
+        fixes.append(item("warn", M("Access times on {dataset}", dataset=ds),
+                          M("atime=on: ZFS writes to the disks each time a file on {dataset} is read, only to note when. "
+                            "Neither Plex nor Dionysus uses it, so it’s most likely on only because TrueNAS turns it on for new datasets. "
+                            "Turning it off rewrites nothing: the files stay as they are, and only when each was last read stops being noted.",
+                            dataset=ds),
+                          M("Run in the TrueNAS shell (or edit the dataset in TrueNAS: Advanced Options → Atime → Off). "
+                            "If you do want access times, tick “Keep access times” in [System → TrueNAS](/system#truenas)."),
+                          f"sudo zfs set atime=off {ds}"))
 
     # --- L2ARC on this dataset's pool
     if not cached:
@@ -422,6 +437,18 @@ def compression_cell(comp: str | None) -> dict | None:
     if g == "low":
         return cell("warn", M("Use ZSTD-3: compresses more, and no slower in practice"), badge=comp)
     return cell("warn", M("Use ZSTD-3"), badge=comp)
+
+
+def atime_cell(atime: str | None, keep: bool = False) -> dict:
+    """The dataset's access times: off passes; on warns, unless "Keep access times" is ticked.
+    The badge is the setting itself."""
+    if atime not in ("on", "off"):
+        return cell("info", M("Not checked"))
+    if atime == "off":
+        return cell("pass", M("Recommended"), badge=atime)
+    if keep:
+        return cell("pass", M("Kept on, as you chose"), badge=atime)
+    return cell("warn", M("Turn off: nothing uses it"), badge=atime)
 
 
 def _blocks_check(ds: str, recordsize: int | None, blocks: dict | None, libs: str = "") -> str:
@@ -750,9 +777,21 @@ def _peer_items(app) -> list[dict]:
     for key, why in (summary.get("sync_conflicts") or {}).items():
         out.append(dict(item("fail", M("Sync Libraries would go back and forth: {library}", library=names.get(key, key)), why,
                              M("Its Apply is refused for this library until it’s settled.")), link={"href": "/sync", "text": M("Open Sync Libraries")}))
-    for key, why in (summary.get("optimizer_conflicts") or {}).items():
-        out.append(dict(item("fail", M("Optimizer choices differ between the two sides: {library}", library=names.get(key, key)), why,
-                             M("Optimize Now is refused for this library until they match.")), link={"href": "/optimizer", "text": M("Open the Optimizer page")}))
+    # optimizer choices that fight: one item for each other system, every library and every choice in it, with whose each is
+    fights: dict = {}
+    for key, diffs in (summary.get("optimizer_differences") or {}).items():
+        for d in diffs:
+            if d.get("fights"):
+                fights.setdefault(d["instance"], []).append((key, d))
+    for rows in fights.values():
+        name = rows[0][1]["name"]
+        out.append(dict(item("fail", M("Optimizer choices differ from {name}’s: {libraries}", name=name, libraries=[names.get(k, k) for k, _ in rows]),
+                             M("{differences}. Both sides optimize MKV files in {libraries}, so {why}.",
+                               differences=peers.semicolons([M("{library} — {settings}", library=names.get(k, k), settings=peers.difference_text(app, d)) for k, d in rows]),
+                               libraries=[names.get(k, k) for k, _ in rows], why=peers.fight_why([x for _, d in rows for x in d["differ"]])),
+                             M("Optimize Now is refused there until the choices match. On the Optimizer page, Use {name}’s Choices copies them here; "
+                               "or turn Optimize MKV files off on one side — with it on one side only, nothing fights.", name=name)),
+                        link={"href": "/optimizer", "text": M("Open the Optimizer page")}))
     return out
 
 
@@ -1016,7 +1055,7 @@ def run_all(app) -> dict:
                 if (row.get(key) or {}).get("status") == "warn":
                     counts["warn"] += 1
         for row in g.get("datasets", []):
-            for key in ("in_use", "cache", "recordsize", "file_rs", "compression", "l2arc"):
+            for key in ("in_use", "cache", "recordsize", "file_rs", "compression", "atime", "l2arc"):
                 if row[key]:
                     counts[row[key]["status"]] = counts.get(row[key]["status"], 0) + 1
     # (the counts are in the tiles right under it: the summary doesn't repeat them)

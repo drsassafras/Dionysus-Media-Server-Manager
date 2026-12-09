@@ -2,7 +2,7 @@
 # dev/upkeep.py moves it to the tag's newest at each look, which is how patch releases arrive). The tag is an argument so
 # Callboard's Previews (callboard tool previews) build the same image on the next Python (--build-arg PYTHON_TAG=3.16-rc-slim-trixie, digest and all).
 # Debian, because MKVToolNix's own repository (mkvtoolnix.download) builds for it: each release there within days.
-ARG PYTHON_TAG=3.15-slim-trixie@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
+ARG PYTHON_TAG=3.15-slim-trixie@sha256:61aca6f3a67d6b3f77996c9fc0e370163fa6402857657f6de7f014ec681a66e9
 # The Debian that jpegtran and ffmpeg are built on (the stages below): the Python image's own, without Python — neither
 # uses it, so a new Python (the Previews' alpha, or the image refreshed upstream) doesn't build ffmpeg again (minutes).
 # Moved with PYTHON_TAG's Debian (the suite checks the two agree).

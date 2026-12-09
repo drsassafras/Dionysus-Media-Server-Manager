@@ -184,6 +184,18 @@ default = false
 does = "Checks TrueNAS's certificate against the certificate authorities your system trusts, instead of pinning the self-signed certificate TrueNAS answered with the first time."
 when = "Turn it on when TrueNAS has a real certificate, such as one from Let's Encrypt. Leave it off for TrueNAS's own self-signed one, which is pinned on first use instead."
 
+[settings.truenas_keep_atime]
+label = "Keep access times"
+summary = "No Health warning when atime is on"
+kind = "switch"
+group = "truenas"
+saved = { file = "settings", key = "truenas.keep_atime" }
+default = false
+
+[settings.truenas_keep_atime.info]
+does = "Stops Health warning that access times (atime) are on for a media dataset. With atime on, ZFS writes to the disks each time a file is read, only to note when; neither Plex nor Dionysus uses it."
+when = "Tick it only when something else needs to know when each media file was last read. Otherwise leave it unticked and turn atime off on the media datasets, which rewrites nothing."
+
 [settings.general_lan_only]
 label = "Local network only"
 summary = "Devices outside your network are refused"
@@ -399,12 +411,14 @@ config = "Kilobytes a second, from 50 to 1000000. Without your upload speed, thi
 label = "Hold receiving too (my ISP pools upload and download)"
 summary = "For a connection whose two directions share one limit"
 kind = "switch"
-under = "syncthing_giveway"
+group = "syncthing"
 saved = { file = "settings", key = "syncthing.giveway_both" }
 default = false
+shown_when = { setting = "syncthing_giveway", is = true }
 
 [settings.syncthing_giveway_both.info]
 does = "Holds what Syncthing receives as well as what it sends while it gives way, for an internet connection whose upload and download share one limit."
+when = "Turn it on when your provider counts upload and download against one shared cap, so a season arriving still slows remote viewers. Leave it off for an ordinary line, where downloading doesn't take from the upload."
 
 [settings.general_page_size]
 label = "Entries per Library page"

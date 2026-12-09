@@ -22,7 +22,7 @@ Health lists all of it. Without the optimizer service nothing is published, and 
 import os
 import time
 
-from .i18n import M
+from .i18n import M, join
 from .optimize.claims import PEER_DAYS, read_synced
 
 PUBLISH_EVERY = 30 * 60
@@ -167,19 +167,98 @@ def sync_conflict(app, key: str, found: dict | None = None) -> M | None:
     return None
 
 
-def optimizer_conflict(app, key: str, found: dict | None = None) -> M | None:
-    """Why optimizing library ``key`` here would fight the other side, or None."""
+SETTING_NAMES = {"mkv": M("Optimize MKV files"), "images": M("Cover art"), "tags": M("Tags")}  # (the Optimizer page's names for them)
+VALUE_NAMES = {"images": {"unmatched": M("Plex poster, unmatched items only"), "remove": M("Strip it"), "compress": M("Keep it, compressed"),
+                          "plex": M("Plex poster, every item")},
+               "tags": {"keep": M("Keep tags"), "excessive": M("Strip excessive tags"), "strip": M("Strip tags")}}
+
+
+def _shown(setting: str, value) -> M:
+    """A choice's value as the Optimizer page names it."""
+    names = VALUE_NAMES.get(setting)
+    if names is not None:
+        return names[value] if value in names else M("{value}", value=str(value))
+    return M("on") if value else M("off")
+
+
+def optimizer_differences(app, key: str, found: dict | None = None) -> list[dict]:
+    """Each other system whose optimizer choices for library ``key`` aren't ours: [{"instance", "name", "differ":
+    [{"setting", "title", "mine", "theirs", "mine_text", "theirs_text"}], "fights"}]. Cover art and tags matter only
+    where both sides optimize MKV files: with it off on one side, that side never remuxes a file, so only the other's
+    choices reach the files (the folder sync brings its results) — nothing fights ("fights": False)."""
     mine = app.optimizing.options(key)
-    for inst, e in (found if found is not None else read(app)).items():
+    out = []
+    for inst, e in sorted((found if found is not None else read(app)).items()):
         marker = e.get("by_library", {}).get(str(key))
         if not marker:
             continue
         theirs = marker.get("optimizer") or {}
-        differ = [k for k in CONTENT if k in theirs and theirs[k] != mine.get(k)]
+        both = bool(mine.get("mkv")) and bool(theirs.get("mkv"))
+        differ = [k for k in CONTENT if k in theirs and theirs[k] != mine.get(k) and (k == "mkv" or both)]
         if differ:
-            return M("{name} optimizes this library with other choices ({which}): each side would rewrite the other’s files, over and over. Make the choices the same on both sides first.",
-                     name=marker.get("name") or inst, which=", ".join(differ))
+            out.append({"instance": inst, "name": marker.get("name") or inst, "fights": both,
+                        "differ": [{"setting": k, "title": SETTING_NAMES[k], "mine": mine.get(k), "theirs": theirs[k],
+                                    "mine_text": _shown(k, mine.get(k)), "theirs_text": _shown(k, theirs[k])} for k in differ]})
+    return out
+
+
+def difference_text(app, d: dict) -> M:
+    """One system's differing choices, each with whose it is: "Tags: Strip tags on Mars, Keep tags on Starlit"."""
+    here = getattr(app, "plex_name", "") or M("this server")
+    return semicolons([M("{setting}: {mine} on {here}, {theirs} on {there}", setting=x["title"], mine=x["mine_text"], here=here,
+                         theirs=x["theirs_text"], there=d["name"]) for x in d["differ"]])
+
+
+def semicolons(parts: list) -> M:
+    """"a; b; c" (each part may hold commas of its own)."""
+    out = parts[0] if parts else M("")
+    for x in parts[1:]:
+        out = M("{a}; {b}", a=out, b=x)
+    return out
+
+
+def fight_why(differ: list[dict]) -> M:
+    """What two sides that both optimize MKV files with these different choices would do to each other's files."""
+    keys = {x["setting"] for x in differ}
+    why = []
+    if "tags" in keys:
+        why.append(M("the side whose tag choice strips more remuxes each file the other optimized a second time, and it’s sent across the sites twice"))
+    if "images" in keys:
+        why.append(M("which cover art a file ends up with depends on which side optimizes it first"))
+    out = join(why)
+    return out if isinstance(out, M) else M("")
+
+
+def optimizer_conflict(app, key: str, found: dict | None = None) -> M | None:
+    """Why optimizing library ``key`` here would fight the other side, or None: both sides optimize its MKV files, with
+    other cover art or tag choices. Optimize MKV files on one side only doesn't: the other never remuxes a file."""
+    for d in optimizer_differences(app, key, found):
+        if d["fights"]:
+            return M("{name} optimizes MKV files in this library too, with other choices — {settings}. With both sides remuxing them, {why}. "
+                     "Use the same choices on both sides (Use {name}’s Choices on the Optimizer page copies them here), or turn Optimize MKV files off on one side.",
+                     name=d["name"], settings=difference_text(app, d), why=fight_why(d["differ"]))
     return None
+
+
+def adopt_choices(app, key: str, instance: str) -> dict:
+    """Library ``key``'s optimizer choices here made the same as another system's (its marker): Optimize MKV files, cover
+    art and tags (TrueNAS compression & record size is each side's own: its dataset). What was copied: {"changed": [...]}."""
+    from .config import SettingsError
+    marker = (read(app).get(str(instance)) or {}).get("by_library", {}).get(str(key))
+    if not marker:
+        raise SettingsError(M("That server doesn’t share this library’s folders, or hasn’t said its choices lately"))
+    theirs = marker.get("optimizer") or {}
+    libs = dict(app.settings.section("optimizer")["libraries"] or {})
+    row = dict(libs.get(str(key)) or {})
+    mine = app.optimizing.options(key)
+    changed = [k for k in CONTENT if k in theirs and theirs[k] != mine.get(k)]
+    for k in CONTENT:
+        if k in theirs:
+            row[k] = theirs[k]
+    libs[str(key)] = row
+    if changed:
+        app.settings.update({"optimizer": {"libraries": libs}})  # (checked as any change is: a marker is the other side's word)
+    return {"changed": changed, "name": marker.get("name") or instance}
 
 
 def tool_conflict(app, key: str, tool: str, found: dict | None = None) -> M | None:
@@ -203,11 +282,15 @@ def tool_conflict(app, key: str, tool: str, found: dict | None = None) -> M | No
 def summary(app) -> dict:
     """For Health and the state: the other systems, and what fights."""
     found = read(app)
-    out = {"systems": [{"instance": i, "name": e["marker"].get("name") or i, "version": e["marker"].get("version"), "libraries": e["libraries"],
+    out = {"name": getattr(app, "plex_name", "") or "",  # (this side, as the Optimizer page names it beside the other)
+           "systems": [{"instance": i, "name": e["marker"].get("name") or i, "version": e["marker"].get("version"), "libraries": e["libraries"],
                         "sync": e["marker"].get("sync"), "tools": e["marker"].get("tools") or {}, "at": e["marker"].get("at")} for i, e in found.items()],
            "publishing": bool(getattr(getattr(app, "optimizing", None), "client", None) and app.optimizing.client.configured),
-           "sync_conflicts": {}, "optimizer_conflicts": {}}
+           "sync_conflicts": {}, "optimizer_conflicts": {}, "optimizer_differences": {}}
     for lib in getattr(app, "libraries", []) or []:
+        diffs = optimizer_differences(app, str(lib["key"]), found)
+        if diffs:  # (every difference, for the Optimizer page's Use … Choices: a fight or not)
+            out["optimizer_differences"][str(lib["key"])] = diffs
         why = optimizer_conflict(app, str(lib["key"]), found)
         if why:
             out["optimizer_conflicts"][str(lib["key"])] = why

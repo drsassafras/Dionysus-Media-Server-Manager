@@ -342,6 +342,7 @@ class Sync:
         for sv in servers(self.app.settings.section("general")["client_id"], token):
             if sv["id"] == mine_id:
                 continue
+            sv = self.app.mirrors.with_site(sv)  # (its Plex also where its site's Dionysus is reached: plex2.with_site)
             url = reachable(sv)
             cand = {"id": sv["id"], "name": sv["name"], "url": url or "", "libraries": [], "rate": None}
             if url:

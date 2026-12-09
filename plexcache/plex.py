@@ -825,6 +825,57 @@ def rank_connections(connections: list[dict]) -> list[dict]:
     return sorted(connections, key=key)
 
 
+def at_site(server: dict, hosts: list[str], resolve: Callable[[str], list[str]] | None = None) -> dict:
+    """plex.tv's entry for a server with more addresses to try: its Plex at ``hosts`` known by other means to be at its
+    site (where the Dionysus there answers, or what it says it's reached at: peerlink.PeerLink.site_hosts), on the ports
+    plex.tv lists for it and Plex's own — so a site this NAS already reaches directly isn't left to Plex's relay. Only as
+    the server's plex.direct names (the hash its listed addresses carry, a name resolved to its addresses): its certificate
+    is checked for that name, so its token only ever goes to that server. As given when it lists no plex.direct name."""
+    import ipaddress
+    conns = list(server.get("connections") or [])
+    names = [(urllib.parse.urlsplit(c.get("uri") or "").hostname or "").lower() for c in conns]
+    hashes = [n.split(".")[1] for n in names if direct_address(n)]
+    if not hashes or not hosts:
+        return server
+    from .config import PLEX_DEFAULT_PORT
+    ports: list[int] = []
+    for c in conns:
+        port = urllib.parse.urlsplit(c.get("uri") or "").port
+        if port and not c.get("relay") and port not in ports:
+            ports.append(port)
+    if PLEX_DEFAULT_PORT not in ports:
+        ports.append(PLEX_DEFAULT_PORT)
+    have = {c.get("uri") for c in conns}
+    for h in hosts:
+        try:
+            ips = [str(ipaddress.ip_address(h))]
+        except ValueError:
+            ips = (resolve or _resolve)(h)
+        for ip in ips:
+            for port in ports:
+                uri = f"https://{ip.replace('.', '-').replace(':', '-')}.{hashes[0]}.plex.direct:{port}"
+                if uri not in have:
+                    have.add(uri)
+                    conns.append({"uri": uri, "local": local_ip(ip), "relay": False, "address": ip, "protocol": "https", "ipv6": ":" in ip, "site": True})
+    return {**server, "connections": conns}
+
+
+def _resolve(host: str) -> list[str]:
+    """A name's addresses, IPv4 first ([] when it doesn't resolve)."""
+    import socket
+    try:
+        got = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError):
+        return []
+    out: list[str] = []
+    for fam in (socket.AF_INET, socket.AF_INET6):
+        for g in got:
+            ip = str(g[4][0]).split("%")[0]
+            if g[0] == fam and ip not in out:
+                out.append(ip)
+    return out[:4]
+
+
 def reachable(server: dict, timeout: float = 6) -> str | None:
     """The first of a server's addresses, in rank_connections' order, that answers as that server — a plex.direct name
     tried, and kept, as the address it stands for (the relay's name as it is: the relay routes by it)."""

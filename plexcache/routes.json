@@ -335,6 +335,13 @@
    },
    "changes": "queues a library's files to optimize, or its covers"
   },
+  "POST /api/optimize/adopt": {
+   "body": {
+    "library!": "text 64",
+    "instance!": "text 128"
+   },
+   "changes": "makes a library's optimizer choices the same as another Dionysus's that shares its folders"
+  },
   "POST /api/plex/lan": {
    "body": {},
    "changes": "adds this NAS's networks to Plex's LAN Networks"

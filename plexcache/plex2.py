@@ -14,7 +14,9 @@ Cache at that site is paired with directly (peerlink.py). This is how the mirror
   library: two libraries may be mirrored by two servers.
 * A server is reached when a library of it is chosen: its addresses are tried, direct ones first, and the first that
   answers as that server is kept with that server's own token (settings plex2.servers) — tried again at another address
-  when it stops answering (reconnect). Its libraries are read when something asks (LIBS_TTL), never taken as "none"
+  when it stops answering (reconnect). Its addresses are plex.tv's list and the hosts its site's Dionysus is reached or
+  advertised at (with_site): a site this NAS reaches directly isn't left to Plex's relay, and a server kept at the relay
+  is tried again directly while the link to that Dionysus talks (peerlink.PeerLink.talk). Its libraries are read when something asks (LIBS_TTL), never taken as "none"
   while they couldn't be.
 * A file's path there: its place within its library folder here, under each of that library's folders there — the one
   Plex there has is it. The mirror library's files are read (paged, as here) and kept a few minutes, with how many of
@@ -29,7 +31,7 @@ from dataclasses import dataclass
 
 from . import plexbackup
 from .i18n import M
-from .plex import Library, PlexClient, PlexError, direct_uri, is_relay, reachable, servers
+from .plex import Library, PlexClient, PlexError, at_site, direct_uri, is_relay, reachable, servers
 
 RECONNECT_EVERY = 300  # seconds between tries at reaching a server by another of its addresses
 
@@ -244,6 +246,7 @@ class Mirrors:
             return False
         if not found:
             return False
+        found = self.with_site(found)
         url = reachable(found)
         if not url:
             return False
@@ -252,6 +255,22 @@ class Mirrors:
             self.remember(found, url)
             self.app.activity.event("sync", M("{name} is reached at {url} now", name=s.get("name") or found["name"], url=url))
         return True
+
+    def with_site(self, server: dict) -> dict:
+        """plex.tv's entry for a server with its Plex also tried where its site's Dionysus is reached or advertised at
+        (plex.at_site): how a site the link already reaches directly is reached without Plex's relay."""
+        links = getattr(self.app, "peerlinks", None)
+        if links is None or not server.get("id"):
+            return server
+        try:
+            hosts = links.link(server["id"]).site_hosts()
+        except Exception:  # noqa: BLE001 — nothing known of the link: plex.tv's list as it is
+            return server
+        return at_site(server, hosts)
+
+    def on_relay(self, server: str) -> bool:
+        """Whether a server is kept at Plex's relay (reached through it only, when last tried)."""
+        return bool((self.servers().get(server) or {}).get("relay"))
 
     def remember(self, server: dict, url: str) -> None:
         """A server reached (plex.tv's entry and the address that answered): kept in the settings — with whether that
@@ -296,6 +315,7 @@ class Mirrors:
                 entry = next((x for x in self.found if x["id"] == server), None)
         if entry is None:
             raise ValueError(M("That server isn’t among your account’s: look again."))
+        entry = self.with_site(entry)
         url = reachable(entry)
         if not url:
             raise ValueError(M("None of {name}’s addresses answer from here ({n} tried). If it’s at another site, it needs Remote Access on in its Plex settings, or a VPN between the sites — or enter an address this NAS can reach.",

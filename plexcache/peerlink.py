@@ -861,6 +861,22 @@ class PeerLink:
                 out.append(h)
         return out
 
+    def site_hosts(self) -> list[str]:
+        """The hosts the Dionysus at the mirror's site is reached at from here (the one talking first: paired with, found,
+        set by hand), then the ones it says it's reached at (its marker's advert): where that site's Plex is tried too,
+        before Plex's relay (plex2.Mirrors.with_site). Its Plex usually shares the NAS, or the network, it runs on."""
+        with self.lock:
+            urls = [(self.paired or {}).get("url") or "", (self.found or {}).get("url") or ""]
+        out: list[str] = []
+        for h in [_host_of(base_url(u)) for u in [*urls, self.url_setting()]]:
+            if h and _local_host(h) and h not in out:
+                out.append(h)
+        for m in self._markers().values():
+            for h in (m.get("peer") or {}).get("addresses") or []:
+                if isinstance(h, str) and _local_host(h) and h not in out:
+                    out.append(h)
+        return out[:6]
+
     def _markers(self) -> dict:
         """The markers of the other systems whose Plex is this mirror: {instance: marker}."""
         return {i: m for i, m in self.links._markers().items() if m.get("plex") == self.server}
@@ -1330,6 +1346,7 @@ class PeerLink:
             if st.get("name") and self.paired and st["name"] != self.paired.get("name"):
                 self.paired["name"] = st["name"]
         self._offer_update(st)
+        self._off_the_relay()
         if not self.carried and time.time() - self.carry_tried > CARRY_RETRY:  # (talking, nothing carried yet: our marker there now, not at the next half hour)
             self.carry_tried = time.time()
             from . import peers
@@ -1338,6 +1355,17 @@ class PeerLink:
             except Exception:
                 log.debug("marker not carried to %s", self.server, exc_info=True)
         return True
+
+    def _off_the_relay(self) -> None:
+        """The mirror's Plex, kept at Plex's relay, tried again directly while this link talks: where its Dionysus answers,
+        its Plex most likely does too (plex2.Mirrors.with_site). At most every plex2.RECONNECT_EVERY (Mirrors.reconnect)."""
+        mirrors = self.app.mirrors
+        if not mirrors.on_relay(self.server):
+            return
+        try:
+            mirrors.reconnect(self.server)
+        except Exception:  # noqa: BLE001 — plex.tv or the addresses away: the relay kept, tried again later
+            log.debug("the mirror %s not reached off the relay", self.server, exc_info=True)
 
     # ------------------------------------------------------------ the other side's commands
     def commands_there(self, st: dict | None = None) -> dict:

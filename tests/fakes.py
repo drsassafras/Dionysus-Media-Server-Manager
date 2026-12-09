@@ -546,7 +546,7 @@ class FakeTrueNAS:
                 elif req["method"] == "pool.dataset.query":
                     ds = req["params"][0][0][2]
                     # Like a real system: common fields only, no primarycache/secondarycache.
-                    result = [{"id": ds, "name": ds, "compression": {"value": "LZ4", "rawvalue": "lz4"},
+                    result = [{"id": ds, "name": ds, "compression": {"value": "LZ4", "rawvalue": "lz4"}, "atime": {"value": "ON", "rawvalue": "on"},
                                "recordsize": {"value": self.recordsize, "rawvalue": str(self.recordsize_bytes)}}]
                 elif req["method"] == "zfs.dataset.query":
                     ds = req["params"][0][0][2]

@@ -404,7 +404,7 @@ PCI18N.ready.then(function () {
           DS_COLUMNS.map(function (col) { return '<th scope="col">' + col[0] + info(col[1], col[0]) + "</th>"; }).join("") + "</tr></thead><tbody>";
         g.datasets.forEach(function (r) {
           const cell = function (x) { return x ? badge(x.status, x.badge || STATUS_TEXT[x.status] || x.status) + (x.text ? '<div class="det">' + esc(x.text) + "</div>" : "") : '<span class="muted">—</span>'; };
-          out += '<tr><td class="mono nw">' + esc(r.dataset) + (r.mountpoint !== r.dataset ? '<div class="det">' + H("at {path}", { path: r.mountpoint }) + "</div>" : "") + "</td><td>" + cell(r.in_use) + "</td><td>" + cell(r.cache) + "</td><td>" + dsRecordCell(r) + "</td><td>" + cell(r.file_rs) + "</td><td>" + cell(r.compression) + "</td><td>" + cell(r.l2arc) + "</td></tr>";
+          out += '<tr><td class="mono nw">' + esc(r.dataset) + (r.mountpoint !== r.dataset ? '<div class="det">' + H("at {path}", { path: r.mountpoint }) + "</div>" : "") + "</td><td>" + cell(r.in_use) + "</td><td>" + cell(r.cache) + "</td><td>" + dsRecordCell(r) + "</td><td>" + cell(r.file_rs) + "</td><td>" + cell(r.compression) + "</td><td>" + cell(r.atime) + "</td><td>" + cell(r.l2arc) + "</td></tr>";
         });
         out += "</tbody></table></div>";
         g.datasets.forEach(function (r) { r.fixes.forEach(function (it) { out += itemRow(it); }); });
@@ -444,6 +444,11 @@ PCI18N.ready.then(function () {
     "<strong>Warning</strong>: ZSTD-1 and 2 (slightly less compression, and no faster in practice), LZ4 and ZSTD-FAST (less compression), and anything else (off, GZIP — also slower to read —, ZLE, LZJB).<br><br>" +
     "<strong>To fix a warning</strong>: in TrueNAS, Datasets → the dataset → Edit → Advanced Options → <strong>Compression Level</strong>: ZSTD. " +
     "Files keep the compression they were written with; on the Optimizer page, <strong>TrueNAS compression &amp; record size</strong> writes them again. Files already written with ZSTD 3 to 19 are never written again just because the level changed.");
+  const ATIME_HELP = H("<strong>What it checks</strong>: whether ZFS notes when each file was last read (atime). With it on, every read of a film or an episode " +
+    "also writes to the disks, only to note the time. Neither Plex nor Dionysus uses it, and TrueNAS turns it on for new datasets, so it’s taken to be on by mistake.<br><br>" +
+    "<strong>Pass</strong>: off. <strong>Warning</strong>: on — unless <strong>Keep access times</strong> is ticked in <a href=\"/system#truenas\" data-nav>System → TrueNAS</a>, for when something else needs it.<br><br>" +
+    "<strong>To fix a warning</strong>: in TrueNAS, Datasets → the dataset → Edit → Advanced Options → <strong>Atime</strong>: Off, or run <code>sudo zfs set atime=off</code> and the dataset’s name in the TrueNAS shell. " +
+    "Nothing is rewritten: the files stay as they are, and only when each was last read stops being noted.");
   function recordCell(record) {
     if (!record || !record.best) return '<span class="muted">—</span>';
     const badges = { ideal: badge("pass", T("Ideal")), pass: badge("pass", T("Pass")), warn: badge("warn", T("Warning")), info: badge("info", T("Not checked")) };
@@ -470,6 +475,7 @@ PCI18N.ready.then(function () {
     [H("Dataset record size"), DS_RS_HELP],
     [H("File record size"), FILE_RS_HELP],
     [H("Compression"), COMP_HELP],
+    [H("Access times"), ATIME_HELP],
     ["L2ARC", H("The SSD cache devices on the dataset’s pool, and how much they hold. Only warm-up and Prefetch’s L2ARC-only choices need an L2ARC; " +
       "Now Playing Cache and Prefetch work from RAM.")]
   ];
@@ -1341,6 +1347,24 @@ PCI18N.ready.then(function () {
       right: [{ kind: "keep", label: T("File after optimizing"), poster: f.poster, what: esc(f.title), lines: ['<span class="mono">' + esc(f.name) + "</span>"], checks: after }],
       notes: notes, files: [f.path] };
   }
+  // another Dionysus sharing this library's folders whose optimizer choices aren't these (peers.py): each choice, whose value
+  // is whose, and Use … Choices to copy its own here. Orange where both optimize MKV files (Optimize Now is refused); grey where
+  // only one does (nothing fights: shown so the two can be made the same all the same)
+  function optPeers(key) {
+    const pe = ST.peers || {}, here = pe.name || T("This server");
+    return (((pe.optimizer_differences || {})[key]) || []).map(function (d) {
+      const there = esc(d.name);
+      const rows = d.differ.map(function (x) {
+        return "<tr><td>" + esc(msg(x.title)) + "</td><td>" + esc(msg(x.mine_text)) + "</td><td>" + esc(msg(x.theirs_text)) + "</td></tr>";
+      }).join("");
+      return '<div class="note ' + (d.fights ? "warnbox" : "greybox") + '"><div>' +
+        (d.fights ? H("{name} optimizes this library’s MKV files too, with other choices: Optimize Now is refused here until they match.", { name: d.name })
+          : H("{name} has other optimizer choices for this library. Nothing fights — only one side optimizes MKV files — but they can be made the same.", { name: d.name })) +
+        '</div><table class="tbl compact"><thead><tr><th>' + H("Choice") + "</th><th>" + esc(here) + "</th><th>" + there + "</th></tr></thead><tbody>" + rows + "</tbody></table>" +
+        '<div><button class="btn sm" type="button" data-act="opt-adopt" data-key="' + esc(key) + '" data-instance="' + esc(d.instance) + '">' +
+        H("Use {name}’s Choices", { name: d.name }) + "</button></div></div>";
+    }).join("");
+  }
   // a library's choices, drawn as every tool's options are (toolOptions): each with its ⓘ and its ↺ back to the default —
   // what to do, then for MKV files the cover art and tags; under them its dataset, as set up for the best result
   function optOptions(l, key, c, sm) {
@@ -1449,7 +1473,7 @@ PCI18N.ready.then(function () {
     const key = String(TOOL.optimizer.key), l = libs.filter(function (x) { return String(x.key) === key; })[0], c = optChoices(key), cnt = countOf("optimizer", key);
     const sm = countDone(cnt) ? sums[key] : null;  // (what the scan found, once the library's count is done: until then the placeholder)
     const some = sm && (c.sync || c.mkv), nf = sm ? sm.files || 0 : null, conf = sm ? (sm.conflicts || []).length : 0;
-    out += toolTop({ tabs: tabs, options: optOptions(l, key, c, sm), scan: optScanBar(op, optCovers(key, c, sm, op)),
+    out += toolTop({ tabs: tabs, options: optOptions(l, key, c, sm) + optPeers(key), scan: optScanBar(op, optCovers(key, c, sm, op)),
       stats: sm && { last: !!op.surveying, read: nf, readText: P(nf, "{n} file read", "{n} files read", { n: fmtNum(nf) }), issues: some ? sm.todo || 0 : null,
         passNow: some ? nf - (sm.todo || 0) : null, passAll: sm.clean_all,
         extra: conf ? [statChip("grey", P(conf, "{n} Syncthing conflict copy", "{n} Syncthing conflict copies", { n: fmtNum(conf) }), T("Copies the folder sync made when two systems wrote a file at once: optimizing the whole library (All) deletes the ones the optimizer made that are the same as the file."))] : [] } });
@@ -3990,7 +4014,7 @@ PCI18N.ready.then(function () {
         "<li>" + H("Paste it above.") + "</li></ol>",
         !!(S.syncthing || {}).url && !(lt.key && lt.key.status === "ok")) +
       '<div class="s-mt12">' + setRow("syncthing_verify_tls") + "</div>" +   // (shown for an https:// address alone: settings.toml's shown_when)
-      '<div class="s-mt12">' + setRow("syncthing_throttle") + setRow("syncthing_giveway") + "</div>" +   // (each with its own under it: syncthing_throttle_kbps…, syncthing_giveway_up_mbps…)
+      '<div class="s-mt12">' + setRow("syncthing_throttle") + setRow("syncthing_giveway") + setRow("syncthing_giveway_both") + "</div>" +   // (each with its own under it: syncthing_throttle_kbps…, syncthing_giveway_up_mbps…; Hold Receiving Too a switch of its own, with its own ⓘ, shown while giving way is on)
       '<div class="acts"><button class="btn' + (testing ? " spinning" : "") + '" type="button" data-act="syncthing-test"' + (testing ? " disabled" : "") + ">" + (testing ? H("Testing…") : H("Test Again")) + "</button></div>";
     return out + "</section>";
   }
@@ -4028,9 +4052,9 @@ PCI18N.ready.then(function () {
       // (reached through Plex's relay only — a Plex-run proxy, slow, limited and apt to drop: said, with the way out)
       const relayHint = T("Only Plex’s relay reaches {name} from here: slow, limited, and it drops. Give this NAS a direct way to it — Remote Access on in its Plex settings, a VPN between the sites, or enter an address this NAS can reach, below.", { name: sv.name });
       if (!sv.reached) out += light("fail", T("{name} isn’t reached", { name: sv.name }), T("None of its addresses answered from here. Choose its library again, or enter an address this NAS can reach, below."));
-      else if (sv.error && !sv.known) out += light("fail", sv.relay ? T("Plex’s relay to {name} isn’t answering", { name: sv.name }) : T("{name} isn’t answering", { name: sv.name }), sv.error + (sv.relay ? " " + relayHint : ""));
+      else if (sv.error && !sv.known) out += light("fail", sv.relay ? T("Plex’s relay to {name} isn’t answering", { name: sv.name }) : T("{name} isn’t answering", { name: sv.name }), sv.error);  // (a relay's failure says its way out already: plex2._said)
       else if (!sv.known) out += light("testing", T("{name}: reading its libraries…", { name: sv.name }), sv.url);
-      else if (sv.relay) out += light("warn", sv.error ? T("{name} answered through Plex’s relay, then stopped", { name: sv.name }) : T("{name} answers through Plex’s relay", { name: sv.name }), (sv.error ? sv.error : T("{url} · {n} libraries", { url: sv.url, n: fmtNum((sv.libraries || []).length) })) + " " + relayHint);
+      else if (sv.relay) out += light("warn", sv.error ? T("{name} answered through Plex’s relay, then stopped", { name: sv.name }) : T("{name} answers through Plex’s relay", { name: sv.name }), sv.error ? sv.error : T("{url} · {n} libraries", { url: sv.url, n: fmtNum((sv.libraries || []).length) }) + " " + relayHint);
       else out += light(sv.error ? "warn" : "ok", sv.error ? T("{name} answered, then stopped", { name: sv.name }) : T("{name} answers", { name: sv.name }), sv.error ? sv.error : T("{url} · {n} libraries", { url: sv.url, n: fmtNum((sv.libraries || []).length) }));
       if (sv.tls && sv.tls.changed) out += certChanged("plex2:" + sv.id, sv.name, sv.tls.changed);  // (its pinned certificate changed: refused until trusted here)
       const lk = peerLinks[sv.id], lt = (lk || {}).lights || {};
@@ -4292,7 +4316,7 @@ PCI18N.ready.then(function () {
       '<div class="grid">' +
       setRow("truenas_url") +
       setRow("truenas_api_key") + "</div>" +
-      '<div class="s-mt12">' + setRow("truenas_verify_tls") + "</div>" +
+      '<div class="s-mt12">' + setRow("truenas_verify_tls") + setRow("truenas_keep_atime") + "</div>" +
       details("apikey", H("How to create an API key"),
         "<ol class=\"s-m8-0-0_pl20\"><li>" + H("In TrueNAS, open your user menu (top right) → <strong>API Keys</strong>.") + "</li>" +
         "<li>" + H("Choose <strong>Add</strong>, name it “plex-cache”, and save.") + "</li>" +
@@ -6032,23 +6056,26 @@ PCI18N.ready.then(function () {
     placeInfo(b);
   }
   const hoverable = window.matchMedia && window.matchMedia("(hover: hover)").matches;
+  // (only the page's own ⓘ, data-info: a setting's ⓘ, data-set-info, opens the settings drawer's bubble, never this one —
+  // opened for one, this bubble came up empty under it, a white dot, and stayed, since it had nothing to close by)
+  const ownInfo = function (t) { return t && t.closest ? t.closest(".info[data-info]") : null; };
   document.addEventListener("mouseover", /** @param {On<MouseEvent>} e */ function (e) {
     if (!hoverable || popPinned) return;
-    const b = e.target.closest && e.target.closest(".info");
+    const b = ownInfo(e.target);
     if (b) showInfo(b, false);
   });
   document.addEventListener("mouseout", /** @param {On<MouseEvent>} e */ function (e) {
     if (!hoverable || popPinned) return;
-    const b = e.target.closest && e.target.closest(".info");
+    const b = ownInfo(e.target);
     if (b && !(e.relatedTarget && b.contains(e.relatedTarget))) hideInfo();
   });
   document.addEventListener("focusin", /** @param {On<FocusEvent>} e */ function (e) {
-    const b = e.target.closest && e.target.closest(".info");
+    const b = ownInfo(e.target);
     if (b && !popPinned) showInfo(b, false);
   });
   document.addEventListener("focusout", /** @param {On<FocusEvent>} e */ function (e) {
-    const b = e.target.closest && e.target.closest(".info");
-    if (b && !popPinned && !(e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest(".info") === b)) hideInfo();
+    const b = ownInfo(e.target);
+    if (b && !popPinned && !(e.relatedTarget && ownInfo(e.relatedTarget) === b)) hideInfo();
   });
   document.addEventListener("keydown", /** @param {On<KeyboardEvent>} e */ function (e) {
     if (e.key === "Escape") hideInfo();
@@ -6098,7 +6125,7 @@ PCI18N.ready.then(function () {
       render();
       return;
     }
-    const ib = e.target.closest(".info");
+    const ib = ownInfo(e.target);
     if (ib) {
       e.preventDefault();  // inside a <label>, don't also toggle its checkbox
       if (popFor === ib.dataset.info && popPinned) hideInfo(); else showInfo(ib, true);
@@ -6212,6 +6239,14 @@ PCI18N.ready.then(function () {
       OPT_CONFIRM = null; render();
     }
     else if (act === "optimizer-survey") { el.disabled = true; api("/api/optimizer/survey", {}).then(function () { ST.optimizer.surveying = true; render(); setTimeout(load, 1500); }).catch(function (e) { toast(e.message, true); }); }
+    else if (act === "opt-adopt") {  // another Dionysus's optimizer choices copied to this library here (peers.adopt_choices)
+      el.disabled = true;
+      api("/api/optimize/adopt", { library: el.dataset.key, instance: el.dataset.instance }).then(function (r) {
+        S = r.settings; if (ST) ST.settings = S;
+        toast(r.changed.length ? T("The choices are the same as the other side’s now") : T("Already the same"));
+        return load();
+      }).catch(function (e) { toast(e.message, true); render(); });
+    }
     else if (act === "opt-retry") { const ro = optState(el.dataset.key); ro.error = null; ro.asked = null; render(); }
     else if (act === "opt-page-go") { optState(el.dataset.key).offset = Number(el.dataset.offset) || 0; render(); }
     else if (act === "optimize-cancel") { OPT_CONFIRM = null; render(); }
