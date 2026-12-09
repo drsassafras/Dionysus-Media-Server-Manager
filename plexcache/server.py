@@ -227,6 +227,9 @@ def _plex2_call(app, path: str, body: dict) -> dict:
         return {"servers": mirrors.list_servers()}
     if path == "/api/plex2/choose":
         app.activity.event("settings", mirrors.choose(str(body.get("key") or ""), str(body.get("state") or ""), str(body.get("server") or ""), str(body.get("their_key") or "")))
+        sy = getattr(app, "syncthing", None)
+        if sy is not None:  # (which Syncthing folder covers each mirrored library: looked at now, not at its next pass, REFRESH later)
+            sy.tick_async(force=True)
     elif path == "/api/plex2/address":
         mirrors.set_address(str(body.get("server") or ""), str(body.get("url") or ""))
     elif path == "/api/plex2/forget":

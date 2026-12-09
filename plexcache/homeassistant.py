@@ -18,13 +18,16 @@ from typing import Any
 from . import CHANNEL, REPO_URL, __version__, prefetch
 from .config import SettingsError
 from .i18n import M, msg, render
-from .mqttclient import MQTTClient, MQTTError, topic_matches
+from .mqttclient import VERSION_NAMES, MQTTClient, MQTTError, topic_matches
 
 log = logging.getLogger("plexcache")
 GB = 1e9
 
 STEPS = ["broker", "tls", "login", "publish"]
 RETRY_FIRST, RETRY_MAX = 5, 60  # seconds between attempts: 5, 10, 20, 40, then every minute
+# MQTT 5.0: the broker holds the last will this long after the connection drops, and keeps the session a little longer,
+# so a reconnect within it (a network blip, the first retries) doesn't blink every entity unavailable in Home Assistant
+WILL_DELAY, SESSION_EXPIRY = 30, 60
 PERIOD_NAME = {"today": M("today"), "week": M("7 days"), "month": M("30 days")}
 WARMUP_STATES = ["off", "idle", "preparing", "running", "paused"]
 HEALTH_STATES = ["ok", "warning", "problem", "checking"]
@@ -810,7 +813,8 @@ class HomeAssistantBridge:
         node = "plexcache_" + (self.app.settings.section("general")["client_id"] or "x").replace("-", "")[:12]
         ctx = self.app.tls_context("mqtt", cfg) if cfg["tls"] else None
         c = MQTTClient(cfg["host"], cfg["port"], client_id=mqtt_client_id(node), username=cfg["username"], password=cfg["password"],
-                       tls=cfg["tls"], verify_tls=cfg["verify_tls"], will=(avail, "offline", True), tls_context=ctx, allow_plain=cfg["allow_plain"])
+                       tls=cfg["tls"], verify_tls=cfg["verify_tls"], will=(avail, "offline", True), tls_context=ctx, allow_plain=cfg["allow_plain"],
+                       will_delay=WILL_DELAY, session_expiry=SESSION_EXPIRY)
         self.status.update(state="connecting", error=None, steps=self._steps("testing"))
         if not cfg["tls"]:
             self._step("tls", "off", M("Not used — the connection isn’t encrypted."))
@@ -825,7 +829,11 @@ class HomeAssistantBridge:
             self.app.tls_ok("mqtt", ctx)
             self._step("tls", "ok", M("Encrypted") if cfg["verify_tls"] else M("Encrypted (certificate pinned)"))
         c.login()
-        self._step("login", "ok", M("Signed in as {user}", user=cfg["username"]) if cfg["username"] else M("Connected without a login"))
+        version = VERSION_NAMES.get(c.version or 4, "3.1.1")
+        self._step("login", "ok", M("Signed in as {user} · MQTT {version}", user=cfg["username"], version=version) if cfg["username"]
+                   else M("Connected without a login · MQTT {version}", version=version))
+        if c.fell_back:
+            self.app.activity.event("mqtt", M("MQTT: the broker doesn’t support MQTT 5.0, so MQTT 3.1.1 is used"))
         self._client = c
         self.status.update(state="connected", error=None, since=time.time())
         self.app.activity.event("mqtt", M("MQTT: connected to {host}:{port}", host=cfg["host"], port=str(cfg["port"])))
@@ -839,6 +847,7 @@ class HomeAssistantBridge:
             self.status["entities"] = 0
         snapshot = json.dumps(cfg, sort_keys=True)
         next_pub, discovery_sig = 0.0, None
+        refused: list = []
         while not self.stop.is_set():
             now_cfg = self.app.settings.section("mqtt")
             if json.dumps(now_cfg, sort_keys=True) != snapshot:
@@ -857,14 +866,26 @@ class HomeAssistantBridge:
                 c.publish(state_topic, json.dumps(state, default=str), retain=True)
                 c.publish(f"{base}/update", json.dumps(state["update"]), retain=True)
                 self.status["last_publish"] = time.time()
-                self._step("publish", "ok", M("{topic} · {n} Home Assistant entities", topic=state_topic, n=self.status["entities"])
-                           if cfg["discovery"] else state_topic)
+                published = (M("{topic} · {n} Home Assistant entities", topic=state_topic, n=self.status["entities"])
+                             if cfg["discovery"] else state_topic)
+                if refused:  # (a subscription the broker refused: publishing works, but what it would have brought doesn't)
+                    self._step("publish", "warn", M("{published}. The broker refused the subscription to {topic}: {why}",
+                                                    published=published, topic=refused[0][0], why=refused[0][1]))
+                else:
+                    self._step("publish", "ok", published)
                 next_pub = time.monotonic() + cfg["interval"]
             if self.retry_now.is_set():  # "Reconnect now" while connected: start afresh
                 self.retry_now.clear()
                 self._disconnect()
                 return
-            for topic, payload in c.poll(1.0):
+            got = c.poll(1.0)
+            if c.refused:  # the broker's SUBACK refused a subscription: said once, and on the publish light
+                for topic, why in c.refused:
+                    self.app.activity.event("mqtt", M("MQTT: the broker refused the subscription to {topic}: {why}", topic=topic, why=why), "warn")
+                refused += c.refused
+                c.refused = []
+                self.wake.set()
+            for topic, payload in got:
                 if topic == f"{cfg['discovery_prefix']}/status" and payload == b"online":
                     self.status["ha_seen"] = time.time()
                     discovery_sig = None  # Home Assistant restarted: announce everything again

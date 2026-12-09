@@ -719,12 +719,28 @@ def make_sys(root: str, params: dict) -> str:
 
 
 # ------------------------------------------------------------------ MQTT broker
-class FakeMQTTBroker:
-    """A tiny MQTT 3.1.1 broker: one login, retained messages, subscriptions, last wills."""
+class _MQTTConn(list):
+    """One connection to the fake broker: [sock, [patterns], will] (as the tests unpack it), and what it said in CONNECT."""
+    version = 4
+    cid = ""
+    will_delay = 0
+    session_expiry = 0
 
-    def __init__(self, username="ha", password="secret", tls_dir=None):
+
+class FakeMQTTBroker:
+    """A tiny MQTT broker: one login, retained messages, subscriptions, last wills. ``versions``: the protocol versions it
+    speaks, 4 (3.1.1) and 5 (5.0); one that speaks only 3.1.1 answers a 5.0 CONNECT as ``refuse5`` says: "connack" (a
+    3.1.1 CONNACK refusing the version, 0x01 [MQTT-3.1.2-2]), "connack5" (5.0's 0x84 Unsupported Protocol Version
+    [MQTT5-3.1.2-2]) or "hangup" (closes without a word). In 5.0 it keeps sessions for their Session Expiry Interval and
+    holds a last will for its Will Delay Interval: a new connection to the session within it and the will isn't sent
+    [MQTT5-3.1.3-9]; a new session (Clean Start) ends the old one, will and all. ``refuse_subs``: topic filters it refuses
+    (SUBACK 0x87 in 5.0, 0x80 in 3.1.1); ``connack_props``: 5.0 properties added to CONNACK (raw bytes, after the length).
+    ``packets``: (connection number, version, first byte, body) for everything clients sent, in arrival order."""
+
+    def __init__(self, username="ha", password="secret", tls_dir=None, versions=(4, 5), refuse5="connack"):
         import socket as _s
         self.username, self.password = username, password
+        self.versions, self.refuse5 = tuple(versions), refuse5
         self.tls = None
         if tls_dir:  # TLS on, with a self-signed certificate
             cert, key = self_signed_cert(tls_dir)
@@ -733,8 +749,15 @@ class FakeMQTTBroker:
         self.retained: dict = {}
         self.published: list = []  # (topic, payload, retain) in arrival order
         self.connects: list = []  # (client_id, username, accepted)
-        self.clients: list = []  # [sock, [patterns], will]
+        self.protocols: list = []  # the protocol version of each CONNECT, in order
+        self.packets: list = []  # (connection number, version, first byte, body)
+        self.clients: list = []  # [sock, [patterns], will] (_MQTTConn)
+        self.sessions: dict = {}  # 5.0 client ID -> when its session expires (inf while connected)
+        self.pending_wills: dict = {}  # 5.0 client ID -> (timer, will): a will waiting out its delay
+        self.refuse_subs: set = set()
+        self.connack_props = b""
         self.active = 0  # connections still being served (including ones winding down)
+        self._n = 0
         self.lock = threading.Lock()
         self.srv = _s.socket()
         self.srv.setsockopt(_s.SOL_SOCKET, _s.SO_REUSEADDR, 1)
@@ -753,19 +776,57 @@ class FakeMQTTBroker:
                     c[0].close()
                 except OSError:
                     pass
+            for timer, _ in self.pending_wills.values():
+                timer.cancel()
+            self.pending_wills.clear()
+
+    def _gone(self, conn, will):
+        """A connection ended without a clean goodbye: its will now, or (5.0, with a delay) once the delay has passed."""
+        if not will:
+            return
+        if conn.version == 5 and conn.will_delay:
+            def fire(cid=conn.cid):
+                with self.lock:
+                    got = self.pending_wills.pop(cid, None)
+                if got:
+                    self._route(*got[1])
+            timer = threading.Timer(min(conn.will_delay, conn.session_expiry or conn.will_delay), fire)
+            timer.daemon = True
+            with self.lock:
+                old = self.pending_wills.pop(conn.cid, None)
+                self.pending_wills[conn.cid] = (timer, will)
+            if old:
+                old[0].cancel()
+            timer.start()
+        else:
+            self._route(*will)
 
     def drop_clients(self):
         """Cut every connection without a goodbye (as if the network failed)."""
         with self.lock:
             clients, self.clients = self.clients, []
-        for sock, _, will in clients:
+        for conn in clients:
+            sock, _, will = conn
             try:
                 sock.shutdown(2)
                 sock.close()
             except OSError:
                 pass
-            if will:
-                self._route(*will)
+            if conn.version == 5:
+                with self.lock:
+                    self.sessions[conn.cid] = time.time() + conn.session_expiry
+            self._gone(conn, will)
+
+    def kick(self, code, reason=""):
+        """End every 5.0 connection with a DISCONNECT carrying ``code`` (and a Reason String), as a broker may."""
+        with self.lock:
+            clients = [c for c in self.clients if c.version == 5]
+        for conn in clients:
+            props = (b"\x1f" + struct.pack("!H", len(reason.encode())) + reason.encode()) if reason else b""
+            try:
+                conn[0].sendall(self._packet(0xE0, bytes([code, len(props)]) + props))
+            except OSError:
+                pass
 
     def reset(self, timeout=10.0):
         """Cut every connection, wait until they've all finished, then forget everything."""
@@ -775,9 +836,17 @@ class FakeMQTTBroker:
         while self.active and _t.time() < end:
             _t.sleep(0.02)
         with self.lock:
+            for timer, _ in self.pending_wills.values():
+                timer.cancel()
+            self.pending_wills.clear()
+            self.sessions.clear()
             self.retained.clear()
             self.published.clear()
             self.connects.clear()
+            self.protocols.clear()
+            self.packets.clear()
+            self.refuse_subs.clear()
+            self.connack_props = b""
 
     def inject(self, topic, payload):
         """Publish as if another client (Home Assistant) sent it."""
@@ -797,6 +866,32 @@ class FakeMQTTBroker:
     def _str(data, i):
         n = struct.unpack("!H", data[i:i + 2])[0]
         return data[i + 2:i + 2 + n], i + 2 + n
+
+    @staticmethod
+    def _vbi(data, i):
+        value, mult = 0, 1
+        while True:
+            b = data[i]
+            value += (b & 0x7F) * mult
+            mult *= 128
+            i += 1
+            if not b & 0x80:
+                return value, i
+
+    @classmethod
+    def _props(cls, data, i):
+        """5.0 properties at data[i]: {identifier: value} for the four-byte ones the client sends, and where they end."""
+        n, i = cls._vbi(data, i)
+        end, out = i + n, {}
+        while i < end:
+            pid = data[i]
+            if pid in (0x11, 0x18, 0x27, 0x02):
+                out[pid] = struct.unpack("!I", data[i + 1:i + 5])[0]
+                i += 5
+            else:  # (nothing else is expected from this client: stop reading)
+                out[pid] = None
+                i = end
+        return out, end
 
     @staticmethod
     def _packet(kind, body):
@@ -836,6 +931,10 @@ class FakeMQTTBroker:
                 break
         return kind, self._recv(sock, length) if length else b""
 
+    def _send_publish(self, conn, kind, topic, payload):
+        props = b"\x00" if conn.version == 5 else b""
+        conn[0].sendall(self._packet(kind, struct.pack("!H", len(topic.encode())) + topic.encode() + props + payload))
+
     def _route(self, topic, payload, retain):
         from plexcache.mqttclient import topic_matches
         with self.lock:
@@ -845,19 +944,21 @@ class FakeMQTTBroker:
                     self.retained[topic] = payload
                 else:
                     self.retained.pop(topic, None)
-            targets = [c[0] for c in self.clients if any(topic_matches(p, topic) for p in c[1])]
-        body = struct.pack("!H", len(topic.encode())) + topic.encode() + payload
-        for s in targets:
+            targets = [c for c in self.clients if any(topic_matches(p, topic) for p in c[1])]
+        for c in targets:
             try:
-                s.sendall(self._packet(0x30, body))
+                self._send_publish(c, 0x30, topic, payload)
             except OSError:
                 pass
 
     def _serve(self, sock):
         from plexcache.mqttclient import topic_matches
         entry = None
+        clean_end = False
         with self.lock:
             self.active += 1
+            self._n += 1
+            number = self._n
         try:
             if self.tls:
                 sock = self.tls.wrap_socket(sock, server_side=True)
@@ -865,11 +966,28 @@ class FakeMQTTBroker:
             if kind != 0x10:
                 return
             _, i = self._str(data, 0)
-            flags = data[i + 1]
+            version, flags = data[i], data[i + 1]
+            self.protocols.append(version)
+            self.packets.append((number, version, kind, data))
             i += 4
+            if version not in self.versions:
+                if version == 5 and self.refuse5 == "connack":
+                    sock.sendall(self._packet(0x20, bytes([0, 1])))
+                elif version == 5 and self.refuse5 == "connack5":
+                    sock.sendall(self._packet(0x20, bytes([0, 0x84, 0])))
+                return
+            conn = _MQTTConn([sock, [], None])
+            conn.version = version
+            if version == 5:
+                p, i = self._props(data, i)
+                conn.session_expiry = p.get(0x11) or 0
             cid, i = self._str(data, i)
+            conn.cid = cid.decode()
             will = None
             if flags & 0x04:
+                if version == 5:
+                    wp, i = self._props(data, i)
+                    conn.will_delay = wp.get(0x18) or 0
                 wt, i = self._str(data, i)
                 wm, i = self._str(data, i)
                 will = (wt.decode(), wm, bool(flags & 0x20))
@@ -880,35 +998,62 @@ class FakeMQTTBroker:
                 pw, i = self._str(data, i)
             ok = user.decode() == self.username and pw.decode() == self.password
             self.connects.append((cid.decode(), user.decode(), ok))
-            sock.sendall(self._packet(0x20, bytes([0, 0 if ok else 5])))
+            if version == 5:
+                present = 0
+                with self.lock:
+                    pending = self.pending_wills.pop(conn.cid, None)
+                    had = self.sessions.get(conn.cid, 0) > time.time()
+                if pending:
+                    pending[0].cancel()
+                if ok and not flags & 0x02 and had:
+                    present = 1  # the session resumed: its will isn't sent [MQTT5-3.1.3-9]
+                elif pending:
+                    self._route(*pending[1])  # a new session ends the old one, and its will goes now
+                code = 0 if ok else 0x87  # (Not authorized: as the 3.1.1 answer, 5)
+                sock.sendall(self._packet(0x20, bytes([present if ok else 0, code]) + bytes([len(self.connack_props)]) + self.connack_props))
+            else:
+                sock.sendall(self._packet(0x20, bytes([0, 0 if ok else 5])))
             if not ok:
                 return
-            entry = [sock, [], will]
+            conn[2] = will
+            entry = conn
             with self.lock:
                 self.clients.append(entry)
+                if version == 5:
+                    self.sessions[conn.cid] = float("inf")
             while True:
                 kind, data = self._read(sock)
+                self.packets.append((number, version, kind, data))
                 t = kind & 0xF0
                 if t == 0x30:
                     n = struct.unpack("!H", data[:2])[0]
-                    self._route(data[2:2 + n].decode(), data[2 + n:], bool(kind & 1))
+                    j = 2 + n
+                    if version == 5:
+                        _, j = self._props(data, j)
+                    self._route(data[2:2 + n].decode(), data[j:], bool(kind & 1))
                 elif t == 0x80:
                     pid, j, topics = data[:2], 2, []
+                    if version == 5:
+                        _, j = self._props(data, j)
                     while j < len(data):
                         tp, j = self._str(data, j)
                         j += 1
                         topics.append(tp.decode())
-                    entry[1].extend(topics)
-                    sock.sendall(self._packet(0x90, pid + bytes([0] * len(topics))))
+                    granted = [tp for tp in topics if tp not in self.refuse_subs]
+                    entry[1].extend(granted)
+                    codes = bytes([0 if tp in granted else (0x87 if version == 5 else 0x80) for tp in topics])
+                    sock.sendall(self._packet(0x90, pid + (b"\x00" if version == 5 else b"") + codes))
                     with self.lock:
                         matches = [(tp, v) for tp, v in self.retained.items()
-                                   for p in topics if topic_matches(p, tp)]
+                                   for p in granted if topic_matches(p, tp)]
                     for tp, v in matches:
-                        sock.sendall(self._packet(0x31, struct.pack("!H", len(tp.encode())) + tp.encode() + v))
+                        self._send_publish(entry, 0x31, tp, v)
                 elif t == 0xC0:
                     sock.sendall(self._packet(0xD0, b""))
                 elif t == 0xE0:
-                    entry[2] = None  # a clean goodbye: no last will
+                    if not data or data[0] != 0x04:  # a clean goodbye: no last will (5.0's 0x04 asks for it)
+                        entry[2] = None
+                    clean_end = True
                     return
         except (ConnectionError, OSError, IndexError, struct.error, ssl.SSLError):
             pass
@@ -917,8 +1062,13 @@ class FakeMQTTBroker:
                 gone = entry in self.clients
                 if gone:
                     self.clients.remove(entry)
+                if entry is not None and gone and entry.version == 5:
+                    self.sessions[entry.cid] = time.time() + entry.session_expiry
             if entry and gone and entry[2]:
-                self._route(*entry[2])
+                if clean_end:
+                    self._route(*entry[2])
+                else:
+                    self._gone(entry, entry[2])
             try:
                 sock.close()
             except OSError:

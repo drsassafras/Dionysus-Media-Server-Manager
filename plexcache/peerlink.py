@@ -82,12 +82,12 @@ API = 1                   # the link's language: a side with another number isn'
 # sends no table at all is taken to have none beyond the handshake. A command's version moves when its request or its
 # answer changes shape — API_SHAPES names each one's fields, tests/peer_api.json records them, and
 # test_the_link_api_is_versioned fails a change without a bump (dev/peer_api.py records a bump).
-COMMANDS = {"hello": 2, "pair": 3, "status": 2, "files": 1, "unpair": 1, "carry": 1, "update": 1, "reach": 1}  # (pair 3: the proof keyed by the shared key, F-1-2026-040)
+COMMANDS = {"hello": 2, "pair": 3, "status": 3, "files": 1, "unpair": 1, "carry": 1, "update": 1, "reach": 1}  # (pair 3: the proof keyed by the shared key, F-1-2026-040)
 API_SHAPES = {  # each command's request fields (its body, or its query) and its answer's, sorted
     "hello": {"request": [], "answer": ["api", "app", "commands", "identity", "instance", "name", "plex", "public", "time", "version"]},
     "pair": {"request": ["addresses", "identity", "instance", "manual", "name", "plex", "port", "proof", "public", "window"], "answer": ["paired", "proof", "public", "why"]},
     "status": {"request": [], "answer": ["api", "channel", "commands", "commit", "identity", "instance", "libraries", "migration", "name", "platform", "publishing", "time", "truenas_api", "version"],
-               "libraries": ["converting", "first", "folders", "holding", "published", "seen", "title"]},
+               "libraries": ["converting", "first", "folders", "holding", "mirror", "published", "seen", "title"]},
     "files": {"request": ["library"], "answer": ["at", "files", "ready"]},
     "unpair": {"request": [], "answer": ["ok"]},
     "carry": {"request": ["claims", "library", "marker", "mirrors"], "answer": ["carried", "claims", "why"]},
@@ -512,8 +512,9 @@ class PeerLinks:
         fp = fingerprint(self.public())
         return {"id": fp, "short": fp, "source": "own", "name": getattr(self.app, "plex_name", "") or ""}
 
-    def local_status(self) -> dict:
-        """Our side, for the other: version and clock, and per library the marker we publish and the ones we see."""
+    def local_status(self, asker: str = "") -> dict:
+        """Our side, for the other: version and clock, and per library the marker we publish and the ones we see, and
+        whether it's mirrored here by the asking side's server (``asker``, its machine id: mirror_by)."""
         from . import peers
         found = {}
         try:
@@ -530,11 +531,21 @@ class PeerLinks:
                 m = (e.get("by_library") or {}).get(key)
                 if m:
                     seen[inst] = float(m.get("at") or 0)
-            libs[key] = dict({"title": lib.get("title") or "", "published": published.get(key), "first": first.get(key), "seen": seen}, **own_library(self.app, key))
+            libs[key] = dict({"title": lib.get("title") or "", "published": published.get(key), "first": first.get(key), "seen": seen,
+                              "mirror": self.mirror_by(key, asker)}, **own_library(self.app, key))
         return dict({"instance": self.instance(), "name": getattr(self.app, "plex_name", "") or "", "version": self.app.version, "api": API,
                      "commands": dict(COMMANDS), "channel": CHANNEL, "commit": COMMIT[:7], "identity": self.identity(),
                      "time": time.time(), "publishing": bool(getattr(getattr(self.app, "optimizing", None), "client", None) and self.app.optimizing.client.configured),
                      "libraries": libs}, **own_facts(self.app))
+
+    def mirror_by(self, key: str, asker: str) -> str:
+        """Whether library ``key`` here is mirrored by the asking side's server: "you", "other" (by another server), "none"
+        (no mirror) or "unset" (not chosen) — so the other side can say why this one doesn't hold its file jobs there."""
+        mirrors = self.app.mirrors
+        state = mirrors.state_of(key)
+        if state != "mirror":
+            return state
+        return "you" if asker and mirrors.server_of(key) == asker else "other"
 
     def local_files(self, key: str) -> dict:
         """A library's files on disk here (Plex's or not), by their place in the library folder: what Mirror Checks compare."""
@@ -628,7 +639,7 @@ class PeerLinks:
             # status, not a file list, and never a write, an update or a probe (F-1-2026-021, 039)
             return 403, {"error": "this pairing isn’t proven: press Pair Now on both sides and enter the code one side shows into the other"}
         if path == "/peer/v1/status" and method == "GET":
-            return 200, self.local_status()
+            return 200, self.local_status(link.server)
         if path == "/peer/v1/files" and method == "GET":
             return 200, self.local_files(str(query.get("library") or ""))
         if path in ("/peer/v1/carry", "/peer/v1/update") and method == "POST":
@@ -1259,7 +1270,8 @@ class PeerLink:
         for key, there in self._pairs().items():
             t = theirs.get(str(there.key))
             if t is not None:
-                libs[str(key)] = {"key": str(there.key), "folders": t.get("folders"), "converting": t.get("converting"), "holding": t.get("holding")}
+                libs[str(key)] = {"key": str(there.key), "folders": t.get("folders"), "converting": t.get("converting"), "holding": t.get("holding"),
+                                  "mirror": t.get("mirror")}
         return {"via": "link", "at": self.last_ok, "name": st.get("name") or (self.paired or {}).get("name") or "", "version": st.get("version"),
                 "platform": st.get("platform"), "truenas_api": st.get("truenas_api"), "migration": st.get("migration"), "libraries": libs}
 

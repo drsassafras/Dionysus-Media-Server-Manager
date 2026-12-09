@@ -102,6 +102,12 @@ kind = "websecurity"
 cmd = "callboard tool websecurity"
 follows = ["unit"]   # (it reads what the tests' page checks drew: run with them, it starts once they've ended)
 
+[integrations.mqtt]
+title = "MQTT Conformance"
+kind = "mqtt"
+cmd = "callboard tool mqtt"
+follows = ["unit"]
+
 [unit]
 workers = "auto"
 
@@ -312,3 +318,15 @@ not_held = "fail"
 no_reason = "fail"
 spare = "warn"
 not_run = "warn"
+
+[mqtt.dev]
+failing = "fail"
+untested = "info"
+no_reason = "warn"
+unknown = "warn"
+fallback = "warn"
+news = "info"
+
+[mqtt.release]
+untested = "warn"
+fallback = "fail"

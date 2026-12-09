@@ -12300,6 +12300,15 @@ class MirrorMigrationTests(unittest.TestCase):
         self.assertNotIn("aren’t talking", en(c["detail"]))                                           # (the link is up: never said to be down)
         self.assertEqual(checks._migration_items(app)[0]["status"], "fail")
         self.assertEqual({x["id"] for x in mig.blocking("aside")}, {"mirror_holding"})
+        # it says why it doesn't: its library not mirrored by this server — red at once, with the way out (no wait)
+        for theirs, said in (("none", "Cabin doesn’t have its Books set up as mirrored by this server"), ("unset", "Cabin doesn’t have its Books set up as mirrored by this server"),
+                             ("other", "Cabin has its Books mirrored by another server, not this one")):
+            self.facts["v"] = self._facts(folders=[{"name": "Books", "state": "dataset", "rs": 512 * self.K}], holding=False, mirror=theirs)
+            c = self._by_id(mig.refresh())["mirror_holding"]
+            self.assertEqual((c["level"], c["ok"]), ("error", False), theirs)
+            self.assertIn(said, en(c["detail"]))
+            self.assertIn("On its own Mirror page, choose this server’s Books as its mirror, then press Check Again.", en(c["detail"]))
+        self.assertEqual({x["id"] for x in mig.blocking("aside")}, {"mirror_holding"})
         # the last pass's compare not there (it runs by itself when the copy ends): waited for, then red
         saved = some(mig.state).pop("compare")
         c = self._by_id(mig.refresh())["compare"]
@@ -14412,8 +14421,10 @@ class MQTTTests(unittest.TestCase):
 
     def setUp(self):
         # Start every test from the defaults, so one failure can't knock over the next.
+        from plexcache import mqttclient
         self.app.settings.update({"mqtt": dict(config.DEFAULTS["mqtt"])})
         self.broker.reset()
+        mqttclient.forget_versions()
 
     def tearDown(self):
         self.app.ha.close()
@@ -15230,15 +15241,57 @@ class MQTTTests(unittest.TestCase):
         n = len(self.broker.published)
         self.broker.inject("homeassistant/status", "online")
         self.assertTrue(wait_for(lambda: sum(t.endswith("/config") for t, _, _ in self.broker.published[n:]) > 60))
-        # The connection drops: the broker publishes our last will, and we come back
+        # The connection drops: in MQTT 5.0 the broker holds our last will for its delay, and we're back within it, so
+        # Home Assistant never sees the entities go unavailable [MQTT5-3.1.3-9]
+        self.assertEqual(some(self.app.ha._client).version, 5)
         n = len(self.broker.published)
         self.broker.drop_clients()
-        self.assertIn(("nas/plexcache/availability", b"offline", True), self.broker.published[n:])
-        self.assertTrue(wait_for(lambda: self.broker.state("nas/plexcache/availability") == b"online", timeout=15))
+        self.assertTrue(wait_for(lambda: self.app.ha.status["state"] == "connected" and self.broker.clients, timeout=15))
+        self.assertTrue(some(self.app.ha._client).session_resumed)
+        self.assertNotIn(("nas/plexcache/availability", b"offline", True), self.broker.published[n:])
+        self.assertEqual(self.broker.state("nas/plexcache/availability"), b"online")
         # Shutting down says goodbye
         self.app.ha.close()
         self.assertTrue(wait_for(lambda: self.broker.state("nas/plexcache/availability") == b"offline", timeout=10))
         self.app.settings.update({"mqtt": {"base_topic": "plexcache"}})
+
+    def test_on_a_3_1_1_broker(self):
+        """A broker that speaks only MQTT 3.1.1: the bridge falls back, says so (the login light, the activity log), and
+        does everything as over 5.0. Its last will has no delay there: a dropped connection is offline at once."""
+        old = fakes.FakeMQTTBroker(versions=(4,))
+        try:
+            self.enable(port=old.port)
+            self.assertTrue(wait_for(lambda: old.state("plexcache/state") is not None))
+            self.assertEqual(self.app.ha.status["steps"]["login"]["text"], "Signed in as ha · MQTT 3.1.1")
+            self.assertTrue(any("doesn’t support MQTT 5.0, so MQTT 3.1.1 is used" in str(e["message"]) for e in self.app.activity.snapshot()["events"]))
+            self.assertTrue(wait_for(lambda: any(t.endswith("/health/config") for t in old.retained_now())))
+            self.assertEqual(set(old.protocols), {5, 4})
+            n = len(old.published)
+            old.drop_clients()
+            self.assertIn(("plexcache/availability", b"offline", True), old.published[n:])
+            self.assertTrue(wait_for(lambda: old.state("plexcache/availability") == b"online", timeout=15))
+            self.assertEqual(old.protocols[-1], 4)  # (remembered: straight to 3.1.1 the second time)
+            self.assertEqual(old.protocols.count(5), 1)
+        finally:
+            self.app.ha.close()
+            old.close()
+
+    def test_broker_reasons_on_the_lights(self):
+        """MQTT 5.0's reasons on the lights: the login light says the version; a subscription the broker refuses turns the
+        publish light yellow, naming the topic and why (and the activity log says it once); a broker that ends the
+        connection says why on the publish light."""
+        self.broker.refuse_subs.add("plexcache/set/#")
+        self.enable()
+        self.assertTrue(wait_for(lambda: self.app.ha.status["steps"]["publish"]["status"] == "warn"))
+        self.assertEqual(self.app.ha.status["steps"]["login"]["text"], "Signed in as ha · MQTT 5.0")
+        text = str(self.app.ha.status["steps"]["publish"]["text"])
+        self.assertIn("The broker refused the subscription to plexcache/set/#: not authorized for this login", text)
+        events = [str(e["message"]) for e in self.app.activity.snapshot()["events"]]
+        self.assertEqual(sum("refused the subscription to plexcache/set/#" in e for e in events), 1)
+        self.broker.kick(0x98, "maintenance")
+        self.assertTrue(wait_for(lambda: self.app.ha.status["steps"]["publish"]["status"] == "fail"))
+        self.assertEqual(str(self.app.ha.status["steps"]["publish"]["text"]),
+                         "the broker ended the connection: its administrator ended it (the broker says: maintenance)")
 
 
 class CacheModeTests(unittest.TestCase):
@@ -15315,10 +15368,12 @@ class CacheModeTests(unittest.TestCase):
 
 class MQTTStandardsTests(unittest.TestCase):
     """The MQTT client follows the client rules of the OASIS MQTT 3.1.1 standard
-    (https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html): the [MQTT-x.x.x-x] numbers."""
+    (https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html) when it speaks 3.1.1: the [MQTT-x.x.x-x] numbers.
+    (5.0's: MQTT5StandardsTests; the fallback from one to the other: MQTTFallbackTests.)"""
 
     def pair(self, **kw):
         from plexcache.mqttclient import MQTTClient
+        kw.setdefault("protocol", 4)
         a, b = socket.socketpair()
         self.addCleanup(a.close)
         self.addCleanup(b.close)
@@ -15464,6 +15519,350 @@ class MQTTStandardsTests(unittest.TestCase):
         # Remaining Length: 1 to 4 bytes, 7 bits each
         for n, size in ((0, 1), (127, 1), (128, 2), (16383, 2), (16384, 3), (2097151, 3), (2097152, 4)):
             self.assertEqual(len(_packet(0x30, b"x" * n)) - 1 - n, size, n)
+
+
+class MQTT5StandardsTests(unittest.TestCase):
+    """The MQTT client follows the client rules of the OASIS MQTT 5.0 standard
+    (https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html) when it speaks 5.0: the [MQTT5-x.x.x-x] numbers
+    (5.0's own [MQTT-x.x.x-x], written MQTT5 here since 3.1.1 uses the same numbers for other rules)."""
+
+    def setUp(self):
+        from plexcache import mqttclient
+        mqttclient.forget_versions()
+        self.addCleanup(mqttclient.forget_versions)
+
+    def pair(self, **kw):
+        from plexcache.mqttclient import MQTTClient
+        a, b = socket.socketpair()
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        kw.setdefault("protocol", 5)
+        c = MQTTClient("broker", **kw)
+        c.sock = a
+        b.settimeout(2)
+        return c, b
+
+    def spoken(self, **kw):
+        """A client that has logged in over 5.0 (the broker's CONNACK plain: Success, no properties)."""
+        c, b = self.pair(**kw)
+        b.sendall(bytes([0x20, 3, 0, 0, 0]))
+        c.login()
+        MQTTStandardsTests.read(b)  # (its CONNECT)
+        return c, b
+
+    read = staticmethod(MQTTStandardsTests.read)
+
+    def test_connect(self):
+        """CONNECT first: "MQTT" [MQTT5-3.1.2-1], version 5 [MQTT5-3.1.2-2], the reserved flag 0 [MQTT5-3.1.2-3], Clean Start
+        with no session held [MQTT5-3.1.2-4]; its properties (Session Expiry Interval, Maximum Packet Size
+        [MQTT5-3.1.2-24], no Topic Alias Maximum: no aliases come [MQTT5-3.1.2-27]); the client ID first in the payload
+        [MQTT5-3.1.3-3], then the will's properties (Will Delay Interval), topic and message, username, password
+        [MQTT5-3.1.3-1], each flag saying what's there [MQTT5-3.1.2-16, -17, -18, -19], the will retained [MQTT5-3.1.2-15]."""
+        from plexcache.mqttclient import read_props
+        c, b = self.pair(client_id="plexcache1a2b", username="ha", password="pw", will=("pc/availability", "offline", True), keepalive=60,
+                         will_delay=30, session_expiry=60)
+        b.sendall(bytes([0x20, 3, 0, 0, 0]))
+        c.login()
+        self.assertEqual(c.version, 5)
+        kind, body = self.read(b)
+        self.assertEqual(kind, 0x10)
+        self.assertEqual(body[:7], b"\x00\x04MQTT\x05")
+        flags = body[7]
+        self.assertEqual(flags, 0x80 | 0x40 | 0x20 | 0x04 | 0x02)                       # user, password, will retain, will, Clean Start
+        self.assertEqual(flags & 0x01, 0)                                                 # reserved [MQTT5-3.1.2-3]
+        self.assertEqual(flags & 0x18, 0)                                                 # will QoS 0
+        self.assertEqual(struct.unpack("!H", body[8:10])[0], 60)
+        got, i = read_props(body, 10)
+        self.assertEqual(got, {0x11: 60, 0x27: 1024 * 1024})                             # Session Expiry, Maximum Packet Size; no 0x22
+        self.assertEqual(MQTTStandardsTests.fields(body, i, 1), ["plexcache1a2b"])
+        will_props, j = read_props(body, i + 2 + len("plexcache1a2b"))
+        self.assertEqual(will_props, {0x18: 30})                                          # Will Delay Interval
+        self.assertEqual(MQTTStandardsTests.fields(body, j, 4), ["pc/availability", "offline", "ha", "pw"])
+        # No will: its QoS and retain bits 0 [MQTT5-3.1.2-11, -13]; no properties: a Property Length of 0 [MQTT5-2.2.2-1]
+        c, b = self.pair(client_id="x")
+        b.sendall(bytes([0x20, 3, 0, 0, 0]))
+        c.login()
+        kind, body = self.read(b)
+        self.assertEqual(body[7], 0x02)
+        self.assertEqual(body[10:], b"\x05\x27\x00\x10\x00\x00" + b"\x00\x01x")          # (Maximum Packet Size only), then the ID
+
+    def test_connack(self):
+        """The broker's CONNACK: its Server Keep Alive replaces the client's [MQTT5-3.2.2-21]; Retain Available 0 and nothing
+        goes out retained [MQTT5-3.2.2-14]; its Maximum Packet Size and nothing bigger goes out [MQTT5-3.2.2-15]; reserved
+        flag bits set [MQTT5-3.2.2-1] or a session this client doesn't hold [MQTT5-3.2.2-4]: the connection is closed."""
+        from plexcache.mqttclient import MQTTError
+        c, b = self.pair(keepalive=60)
+        props = b"\x13\x00\x0a" + b"\x25\x00" + b"\x27\x00\x00\x00\x40"
+        b.sendall(bytes([0x20, 3 + len(props), 0, 0, len(props)]) + props)
+        c.login()
+        self.read(b)
+        self.assertEqual((c.keepalive, c.retain_ok, c.max_send), (10, False, 64))
+        c.publish("pc/state", b"{}", retain=True)
+        self.assertEqual(self.read(b), (0x30, b"\x00\x08pc/state\x00{}"))                # not retained
+        with self.assertRaises(MQTTError):
+            c.publish("pc/state", b"x" * 100)                                             # more than 64 bytes
+        for flags in (0x02, 0x01):  # a reserved bit; Session Present with no session held (Clean Start was 1)
+            c, b = self.pair()
+            b.sendall(bytes([0x20, 3, flags, 0, 0]))
+            with self.assertRaises(MQTTError):
+                c.login()
+            self.assertIsNone(c.sock)
+
+    def test_refusals_say_why(self):
+        """A Reason Code of 0x80 or more refuses the connection [MQTT5-3.2.2-7], one of CONNACK's [MQTT5-3.2.2-8]: each said
+        plainly, at the step it belongs to, with the broker's Reason String (one line, no link marks) and, for another
+        broker, its Server Reference. 0x84 (Unsupported Protocol Version [MQTT5-3.1.2-2]) is the one a fallback starts from."""
+        from plexcache.mqttclient import MQTTError
+        cases = [(0x86, b"", "login", "wrong username or password"),
+                 (0x87, b"", "login", "not authorized"),
+                 (0x8A, b"", "login", "banned"),
+                 (0x89, b"", "broker", "too busy"),
+                 (0x9F, b"", "broker", "refuses connections this often"),
+                 (0x87, b"\x1f\x00\x10no [acl](/x)\n ok", "login", "(the broker says: no (acl)(/x)  ok)"),
+                 (0x9C, b"\x1c\x00\x0bmqtt2.local", "broker", "use another broker: mqtt2.local"),
+                 (0xEE, b"", "login", "refused the connection (0xEE)")]
+        for code, props, step, text in cases:
+            c, b = self.pair()
+            b.sendall(bytes([0x20, 3 + len(props), 0, code, len(props)]) + props)
+            with self.assertRaises(MQTTError, msg=hex(code)) as got:
+                c.login()
+            self.assertEqual(got.exception.step, step, hex(code))
+            self.assertIn(text, str(got.exception), hex(code))
+            self.assertIsNone(c.sock)
+        c, b = self.pair()  # (5.0 only: 0x84 is said, not fallen back from)
+        b.sendall(bytes([0x20, 3, 0, 0x84, 0]))
+        with self.assertRaises(MQTTError) as got:
+            c.login()
+        self.assertIn("doesn’t support MQTT 5.0", str(got.exception))
+
+    def test_session_and_will_delay(self):
+        """Clean Start only when no session is held: within the Session Expiry Interval a reconnect asks to resume it
+        [MQTT5-3.1.2-4, MQTT5-3.1.2-23], so the will waits out its delay and isn't sent [MQTT5-3.1.3-9]; Session Present
+        then is accepted [MQTT5-3.2.2-4]. Against the fake broker: a dropped connection's will waits; a reconnect within the
+        delay cancels it; one after it, the will is sent; a new session (as after a restart) ends the old one, will and all."""
+        from plexcache import mqttclient
+        from plexcache.mqttclient import MQTTClient
+        broker = fakes.FakeMQTTBroker()
+        self.addCleanup(broker.close)
+        kw = {"username": "ha", "password": "secret", "client_id": "pc1", "will": ("pc/availability", "offline", True)}
+
+        def client(delay, expiry):
+            c = MQTTClient("127.0.0.1", broker.port, will_delay=delay, session_expiry=expiry, **kw)
+            self.addCleanup(c._drop)
+            return c
+        c = client(2, 4)
+        c.connect()
+        self.assertEqual((c.version, c.session_resumed), (5, False))
+        broker.drop_clients()
+        time.sleep(0.3)
+        self.assertNotIn(("pc/availability", b"offline", True), broker.published)            # not yet: the delay
+        c = client(2, 4)
+        c.connect()                                                                            # within it: the session resumes
+        self.assertTrue(c.session_resumed)
+        self.assertEqual(broker.packets[-1][3][7] & 0x02, 0)                                  # (no Clean Start)
+        time.sleep(2.5)
+        self.assertNotIn(("pc/availability", b"offline", True), broker.published)            # and the will never went
+        broker.drop_clients()
+        self.assertTrue(wait_for(lambda: ("pc/availability", b"offline", True) in broker.published, timeout=5))  # after the delay, it goes
+        broker.published.clear()
+        c = client(30, 60)
+        c.connect()
+        broker.drop_clients()
+        mqttclient.forget_versions()                                                           # (a restart: no session held here)
+        c = client(30, 60)
+        c.connect()
+        self.assertFalse(c.session_resumed)
+        self.assertIn(("pc/availability", b"offline", True), broker.published)                # the old session's will, at once
+        c.close()
+
+    def test_publish_and_subscribe(self):
+        """PUBLISH at QoS 0: no packet identifier [MQTT5-2.2.1-2], DUP 0 [MQTT5-3.3.1-2], a Property Length of 0
+        [MQTT5-2.2.2-1]. SUBSCRIBE: flags 0010 [MQTT5-3.8.1-1], a non-zero identifier [MQTT5-2.2.1-3], at least one filter
+        [MQTT5-3.8.3-2], no properties, each filter's options No Local [MQTT5-3.8.3-3], QoS 0, the reserved bits 0 [MQTT5-3.8.3-5]."""
+        c, b = self.spoken()
+        c.publish("pc/state", b"{}", retain=True)
+        self.assertEqual(self.read(b), (0x31, b"\x00\x08pc/state\x00{}"))
+        c._pid = 65535
+        c.subscribe(["pc/set/#", "homeassistant/status"])
+        kind, body = self.read(b)
+        self.assertEqual(kind, 0x82)
+        self.assertEqual(struct.unpack("!H", body[:2])[0], 1)
+        self.assertEqual(body[2:], b"\x00" + b"\x00\x08pc/set/#\x04" + b"\x00\x14homeassistant/status\x04")
+        for options in (body[13], body[-1]):
+            self.assertEqual(options & 0xC0, 0)
+            self.assertEqual(options & 0x03, 0)
+        with self.assertRaises(ValueError):
+            c.subscribe([])
+
+    def test_suback_reason_codes(self):
+        """SUBACK: a Reason Code for each filter, in the SUBSCRIBE's order [MQTT5-3.9.3-1, -2]; one of 0x80 or more is a
+        refusal, kept with its reason (and the broker's Reason String) for the publish light. In 3.1.1, 0x80 [MQTT-3.9.3-2]."""
+        from plexcache.mqttclient import _packet
+        c, b = self.spoken()
+        c.subscribe(["pc/set/#", "homeassistant/status"])
+        pid = self.read(b)[1][:2]
+        b.sendall(_packet(0x90, pid + b"\x08\x1f\x00\x05nope!" + b"\x87\x00"))
+        self.assertEqual(c.poll(0.3), [])
+        self.assertEqual([(t, str(w)) for t, w in c.refused], [("pc/set/#", "not authorized for this login (the broker says: nope!)")])
+        c, b = self.pair(protocol=4)
+        c.subscribe(["a", "b"])
+        pid = self.read(b)[1][:2]
+        b.sendall(_packet(0x90, pid + b"\x00\x80"))
+        c.poll(0.3)
+        self.assertEqual([(t, str(w)) for t, w in c.refused], [("b", "refused")])
+
+    def test_incoming_messages(self):
+        """A PUBLISH from the broker: its properties read past; QoS 1 answered with PUBACK, the identifier alone (Remaining
+        Length 2: Success) [MQTT5-3.3.4-1]; a Topic Alias, never asked for [MQTT5-3.1.2-27], malformed properties, both QoS
+        bits [MQTT5-3.3.1-4], ill-formed UTF-8 [MQTT5-1.5.4-1] or U+0000 [MQTT5-1.5.4-2]: the connection is closed."""
+        from plexcache.mqttclient import MQTTError, _packet
+        c, b = self.spoken()
+        b.sendall(_packet(0x30, b"\x00\x01t" + b"\x02\x01\x01" + b"one") + _packet(0x32, b"\x00\x01t\x00\x07" + b"\x00" + b"two"))
+        self.assertEqual(c.poll(0.5), [("t", b"one"), ("t", b"two")])
+        self.assertEqual(self.read(b), (0x40, b"\x00\x07"))
+        for bad in (_packet(0x30, b"\x00\x01t\x03\x23\x00\x01x"), _packet(0x30, b"\x00\x01t\x05\x01"), _packet(0x36, b"\x00\x01t\x00\x01\x00x"),
+                    _packet(0x30, b"\x00\x02\xff\xfe\x00x"), _packet(0x30, b"\x00\x02a\x00\x00x"), _packet(0x30, b"\x00\x00\x00x")):
+            c, b = self.spoken()
+            b.sendall(bad)
+            with self.assertRaises(MQTTError, msg=bad):
+                c.poll(0.5)
+            self.assertIsNone(c.sock)
+
+    def test_disconnect(self):
+        """The client's DISCONNECT: Normal disconnection (no Reason Code: 0x00) [MQTT5-3.14.2-1], so the will is dropped
+        [MQTT5-3.14.4-3], then nothing more and the connection closed [MQTT5-3.14.4-1, -2]. The broker's: its reason said."""
+        from plexcache.mqttclient import MQTTError, _packet
+        c, b = self.spoken()
+        c.close()
+        self.assertEqual(self.read(b), (0xE0, b""))
+        self.assertEqual(b.recv(10), b"")
+        self.assertIsNone(c.sock)
+        c, b = self.spoken()
+        b.sendall(_packet(0xE0, b"\x8b\x0b\x1f\x00\x08upgrades"))
+        with self.assertRaises(MQTTError) as got:
+            c.poll(0.5)
+        self.assertEqual(str(got.exception), "the broker ended the connection: it’s shutting down (the broker says: upgrades)")
+        self.assertIsNone(c.sock)
+
+    def test_keep_alive(self):
+        """A PINGREQ well within the keep alive when nothing else was sent [MQTT5-3.1.2-20]."""
+        c, b = self.spoken(keepalive=60)
+        c._last_send = time.monotonic() - 31
+        c.ping_if_due()
+        self.assertEqual(self.read(b), (0xC0, b""))
+
+    def test_variable_byte_integers(self):
+        """Lengths in as few bytes as they take [MQTT5-1.5.5-1]; one longer than four bytes, or past the packet, is refused."""
+        from plexcache.mqttclient import read_vbi, vbi
+        for n, size in ((0, 1), (127, 1), (128, 2), (16383, 2), (16384, 3), (2097151, 3), (2097152, 4), (268435455, 4)):
+            self.assertEqual(len(vbi(n)), size, n)
+            self.assertEqual(read_vbi(vbi(n), 0), (n, size))
+        for bad in (b"\x80\x80\x80\x80\x01", b"\x80"):
+            with self.assertRaises(ValueError):
+                read_vbi(bad, 0)
+
+
+class MQTTFallbackTests(unittest.TestCase):
+    """MQTT 5.0 first, 3.1.1 for a broker that refuses it: the refusal recognised, the retry over a new connection, only
+    3.1.1 from then on, and the version remembered per broker. Each against a fake broker that speaks only 3.1.1
+    (as one refusing 5.0 may: a 3.1.1 CONNACK refusing the version [MQTT-3.1.2-2], 5.0's 0x84 [MQTT5-3.1.2-2], or hanging up)."""
+
+    def setUp(self):
+        from plexcache import mqttclient
+        mqttclient.forget_versions()
+        self.addCleanup(mqttclient.forget_versions)
+
+    def broker(self, **kw):
+        b = fakes.FakeMQTTBroker(**kw)
+        self.addCleanup(b.close)
+        return b
+
+    def client(self, broker, **kw):
+        from plexcache.mqttclient import MQTTClient
+        c = MQTTClient("127.0.0.1", broker.port, username="ha", password="secret", timeout=3, will=("pc/availability", "offline", True), **kw)
+        self.addCleanup(c.close)
+        return c
+
+    # mqtt: fallback refusal
+    def test_a_refusal_of_5_is_recognised(self):
+        """Each way a broker refuses 5.0 is taken as that, and the connection goes on in 3.1.1; a refusal that isn't about
+        the version (a wrong password, a broker that doesn't answer) is said as it is, never fallen back from."""
+        from plexcache.mqttclient import MQTTError
+        for how in ("connack", "connack5", "hangup"):
+            broker = self.broker(versions=(4,), refuse5=how)
+            c = self.client(broker)
+            c.connect()
+            self.assertEqual((c.version, c.fell_back, broker.protocols), (4, True, [5, 4]), how)
+        broker = self.broker()  # (speaks 5.0: no fallback)
+        c = self.client(broker)
+        c.connect()
+        self.assertEqual((c.version, c.fell_back, broker.protocols), (5, False, [5]))
+        c = self.client(self.broker(password="other"))
+        with self.assertRaises(MQTTError) as got:
+            c.connect()
+        self.assertEqual(got.exception.step, "login")
+        self.assertIn("not authorized", str(got.exception))
+        self.assertFalse(c.fell_back)
+
+    # mqtt: fallback new-connection
+    def test_the_retry_uses_a_new_connection(self):
+        """The 3.1.1 CONNECT goes over a new connection, never the one the broker refused 5.0 on (which it closes
+        [MQTT5-3.1.2-2]); a first CONNECT on each [MQTT-3.1.0-1]."""
+        broker = self.broker(versions=(4,), refuse5="connack")
+        c = self.client(broker)
+        c.connect()
+        connects = [(n, v) for n, v, kind, _ in broker.packets if kind == 0x10]
+        self.assertEqual([v for _, v in connects], [5, 4])
+        self.assertNotEqual(connects[0][0], connects[1][0])
+        self.assertEqual(broker.packets[0][2], 0x10)
+        self.assertEqual(next(p for p in broker.packets if p[0] == connects[1][0])[2], 0x10)
+
+    # mqtt: fallback older-only
+    def test_only_3_1_1_after_the_fallback(self):
+        """After the fallback only 3.1.1 goes to that broker: on this connection (PUBLISH without properties, SUBSCRIBE with
+        QoS 0 options and no properties, PINGREQ, DISCONNECT), and on the next one, which starts in 3.1.1 straight away."""
+        broker = self.broker(versions=(4,), refuse5="hangup")
+        c = self.client(broker)
+        c.connect()
+        number = broker.packets[-1][0]
+        c.publish("pc/state", b"{}", retain=True)
+        c.subscribe(["pc/set/#"])
+        c._last_send = 0
+        c.ping_if_due()
+        c.poll(0.3)
+        c.close()
+        self.assertTrue(wait_for(lambda: broker.packets[-1][2] == 0xE0, timeout=3))
+        after = [p for p in broker.packets if p[0] >= number]
+        self.assertEqual({v for _, v, _, _ in after}, {4})
+        self.assertEqual([k for _, _, k, _ in after], [0x10, 0x31, 0x82, 0xC0, 0xE0])
+        self.assertEqual(after[1][3], b"\x00\x08pc/state{}")
+        self.assertEqual(after[2][3][2:], b"\x00\x08pc/set/#\x00")
+        self.assertEqual(after[4][3], b"")
+        c2 = self.client(broker)
+        c2.connect()
+        self.assertEqual(broker.protocols, [5, 4, 4])
+        self.assertFalse(c2.fell_back)
+
+    def test_remembered_per_broker(self):
+        """Each broker's version is its own: a 3.1.1-only broker doesn't make another start in 3.1.1; a broker remembered as
+        5.0 that refuses it later is fallen back from too; a client set to one version speaks only that one."""
+        from plexcache.mqttclient import MQTTError, known_version
+        old, new = self.broker(versions=(4,)), self.broker()
+        self.client(old).connect()
+        self.client(new).connect()
+        self.assertEqual((known_version("127.0.0.1", old.port, False), known_version("127.0.0.1", new.port, False)), (4, 5))
+        self.assertEqual((old.protocols, new.protocols), ([5, 4], [5]))
+        new.versions = (4,)  # (the broker went back to 3.1.1)
+        c = self.client(new)
+        c.connect()
+        self.assertEqual((c.version, new.protocols, known_version("127.0.0.1", new.port, False)), (4, [5, 5, 4], 4))
+        c = self.client(self.broker(versions=(4,)), protocol=5)
+        with self.assertRaises(MQTTError) as got:
+            c.connect()
+        self.assertIn("doesn’t support MQTT 5.0", str(got.exception))
+        broker = self.broker()
+        self.client(broker, protocol=4).connect()
+        self.assertEqual(broker.protocols, [4])
 
 
 class SyncthingTests(unittest.TestCase):
@@ -22053,8 +22452,10 @@ class ServerRouteTests(unittest.TestCase):
             self.assertEqual(self.req("POST", "/api/plex2/servers", {})[1], {"servers": [{"id": "x"}]})
             self.assertEqual(self.req("POST", "/api/plex2/address", {"server": "x", "url": "http://10.0.0.2:32400"})[0], 400)  # (the login off: F-1-2026-052)
             sa.assert_not_called()
-            self.assertEqual(self.req("POST", "/api/plex2/choose", {"key": "1", "state": "mirror", "server": "x", "their_key": "7"})[1], {"snap": 1})
+            with mock.patch.object(self.app.syncthing, "tick_async") as st:
+                self.assertEqual(self.req("POST", "/api/plex2/choose", {"key": "1", "state": "mirror", "server": "x", "their_key": "7"})[1], {"snap": 1})
             ch.assert_called_once_with("1", "mirror", "x", "7")
+            st.assert_called_once_with(force=True)                                                   # (which Syncthing folder covers it: looked at now)
             self.assertEqual(self.req("POST", "/api/plex2/forget", {"server": "x"})[1], {"snap": 1})
             self.assertEqual(self.req("POST", "/api/plex2/refresh", {})[1], {"snap": 1})
             fg.assert_called_once_with("x")
@@ -22795,6 +23196,21 @@ class PeerLinkEdgeTests(unittest.TestCase):
             self.assertEqual(asked, ["/peer/v1/update"])
             link._offer_update(dict(st, version=a.version))                                          # (the same build: not asked)
             self.assertEqual(asked, ["/peer/v1/update"])
+
+    def test_the_status_says_whether_each_library_is_mirrored_by_the_asker(self):
+        """Each library in the status says whether it's mirrored here by the asking side's server — "you", "other", "none" or
+        "unset" — and the asking side keeps it with the facts: what says why a hold isn't taken up."""
+        a, ua, b, ub = self._paired()
+        there = types.SimpleNamespace(key="7", title="Films", locations=["/m"], server="plexB")
+        b.libraries = [{"key": "7", "title": "Films", "kind": "movie", "locations": ["/m"]}]
+        for state, server, want in (("mirror", "plexA", "you"), ("mirror", "plexC", "other"), ("none", "", "none"), ("unset", "", "unset")):
+            with mock.patch.object(b.mirrors, "state_of", return_value=state), mock.patch.object(b.mirrors, "server_of", return_value=server):
+                self.assertEqual(b.peerlinks.local_status("plexA")["libraries"]["7"]["mirror"], want, state + server)
+        with mock.patch.object(b.mirrors, "state_of", return_value="none"):
+            self.assertTrue(a.mirror_link.talk())
+        a.mirror_link._facts = None
+        with mock.patch.object(a.mirrors, "pairs", return_value={"1": there}):
+            self.assertEqual(some(a.mirror_link.facts())["libraries"]["1"]["mirror"], "none")
 
     def test_the_link_looks_faster_when_it_matters(self):
         """Every five minutes as a rule; every pass while Pair Now is open here or a conversion is under way on either side;

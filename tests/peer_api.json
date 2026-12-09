@@ -95,12 +95,13 @@
         "first",
         "folders",
         "holding",
+        "mirror",
         "published",
         "seen",
         "title"
       ],
       "request": [],
-      "version": 2
+      "version": 3
     },
     "unpair": {
       "answer": [

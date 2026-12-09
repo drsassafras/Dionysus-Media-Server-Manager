@@ -4086,7 +4086,10 @@ PCI18N.ready.then(function () {
     const pick = '<select data-stfolder="' + esc(key) + '" aria-label="' + esc(T("The Syncthing folder of {library}", { library: key })) + '"><option value=""' + (chosen ? "" : " selected") + ">" + H("found by itself") + "</option>" +
       (sy.folders || []).map(function (x) { return '<option value="' + esc(x.id) + '"' + (chosen === x.id ? " selected" : "") + ">" + esc(x.label) + " (" + esc(x.path) + ")</option>"; }).join("") + "</select>" +
       (chosen ? ' <button type="button" class="revert" data-stfolder-revert="' + esc(key) + '" title="' + H("Back to the default ({value})", { value: T("found by itself") }) + '">↺</button>' : "");
-    if (!f) return '<div class="det bad">' + H("Syncthing: no folder covers this library.") + " " + pick + "</div>";
+    if (!f) {  // (none of its folders holds the library's folder: named, with the two ways out)
+      const where = (ST.locations || []).filter(function (l) { return String(l.key) === String(key) && l.local_path; }).map(function (l) { return l.local_path; }).join(", ");
+      return '<div class="det bad">' + H("Syncthing: none of its folders holds this library’s folder ({folder}). Share that folder with the other site in Syncthing, or, if Syncthing has it under another name, pick it here:", { folder: where || "?" }) + " " + pick + "</div>";
+    }
     const how = f.paused ? T("paused") : f.need_n ? T("{n} files on their way here", { n: fmtNum(f.need_n) }) : f.out_n ? T("{n} files still to send", { n: fmtNum(f.out_n) }) : f.state === "syncing" || f.state === "scanning" ? T(f.state) : T("up to date");
     return '<div class="det muted">' + esc(T("Syncthing: “{label}” · {how}", { label: f.label, how: how })) + (cover[0].how === "chosen" ? " · " + esc(T("chosen by hand")) : "") + " " + pick + "</div>";
   }

@@ -759,7 +759,8 @@ class Syncthing:
         covers = (st.get("libraries") or {}).get(key) or []
         if not covers:
             finding(ITEM, M("Syncthing"), "mirror_syncthing_no_folder",
-                    M("No folder in Syncthing covers this library’s folder, so nothing carries it to the other site. Its folders: {folders}.",
+                    M("No folder in Syncthing covers this library’s folder, so nothing carries it to the other site. Its folders: {folders}. Share the library’s "
+                      "folder with the other site in Syncthing, or choose its Syncthing folder on the [Mirror page](/mirrors).",
                       folders=", ".join(f"{f['label']} ({f['path']})" for f in st.get("folders") or []) or M("none")))
             return out
         seen = set()

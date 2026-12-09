@@ -838,8 +838,16 @@ class Migration:
         elif step == "switch" and not st.get("old_path"):
             check("mirror_partial", not partly, M("No conversion of {library} left partway on {name}", library=title, name=name),
                   partial_text if partly else "", level="error" if partly else "", gate="aside")
-            holding = lib.get("holding")
-            if f and f.get("via") == "link" and holding is not None:
+            holding, theirs = lib.get("holding"), lib.get("mirror")
+            if f and f.get("via") == "link" and holding is False and theirs in ("none", "unset", "other"):
+                # it says why it doesn't hold them: it doesn't mirror this library with this server — no wait, the way out at once
+                check("mirror_holding", False, M("{name} holds its file jobs on {library}", name=name, library=title),
+                      (M("{name} has its {library} mirrored by another server, not this one, so it doesn’t hold its file jobs there. On its own "
+                         "Mirror page, choose this server’s {library} as its mirror, then press Check Again.", name=name, library=title) if theirs == "other" else
+                       M("{name} doesn’t have its {library} set up as mirrored by this server, so it doesn’t hold its file jobs there. On its own "
+                         "Mirror page, choose this server’s {library} as its mirror, then press Check Again.", name=name, library=title)),
+                      level="error", gate="aside")
+            elif f and f.get("via") == "link" and holding is not None:
                 check("mirror_holding", bool(holding), M("{name} holds its file jobs on {library}", name=name, library=title),
                       "" if holding else M("Normally completes automatically: {name} takes this up within a minute.", name=name),
                       level="waiting", doing=M("Waiting"), within=HOLD_WAIT, gate="aside",
