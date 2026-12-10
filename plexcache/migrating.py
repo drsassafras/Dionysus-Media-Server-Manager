@@ -61,6 +61,7 @@ RESTART_WAIT = 300  # seconds a restart asked for here normally takes: the optim
 SEES_WAIT = 90      # a dataset showing up in the optimizer's media volume, with propagation
 HOLD_WAIT = 180     # the other side holding its file jobs once this one switches (its link tick is 30 seconds meanwhile)
 COMPARE_WAIT = 120  # the last pass's compare, run by itself when the copy is done
+PLEX_RESTART_WAIT = 300  # Plex's app restarted through TrueNAS (app.redeploy): new containers, running
 FILES_WAIT = 600    # the other side reading its files for Verify
 
 STEPS = ("create", "copy", "switch", "verify", "done")
@@ -373,6 +374,10 @@ class Migration:
         if step in UNDER_WAY:
             self._check_mirror(st, check, force)  # (the mirror first: chosen, or not, decides what the folder sync is asked)
             self._check_sync(st, check)
+        if step == "verify":  # (the folder sync resumed before the files are compared with the mirror's: it's what brings them in step)
+            ids = [c["id"] for c in checks]
+            if "sync_resumed" in ids and "mirror_files" in ids and ids.index("mirror_files") < ids.index("sync_resumed"):
+                checks.insert(ids.index("mirror_files"), checks.pop(ids.index("sync_resumed")))
         if step == "switch" and not st.get("copying") and not st.get("old_path"):
             # last, after the checks that gate step 3's button: Next points at what's in the way, not at a button that won't press
             check("renamed", False, M("The old folder set aside"),
@@ -619,6 +624,105 @@ class Migration:
             detail = M("{first} {then}", first=detail, then=part)
         check("files", True, M("Every file there"), detail)
 
+    def _plex_app(self) -> dict:
+        """Plex's app as TrueNAS sees it (app.query): {"name", "ids" (its containers, new ones each time it's restarted),
+        "running"}; or {"why"}: why it can't be (not on TrueNAS, no API key, a key not allowed to see apps, no app or
+        more than one that runs Plex). Never raises: the restart step falls back to you restarting it and saying so."""
+        try:
+            with self.app.truenas() as tn:
+                apps = tn.apps()
+        except Exception as e:  # noqa: BLE001 — not on TrueNAS, no key, not allowed: you restart it
+            return {"why": M("TrueNAS didn’t answer: {why}", why=str(e) or type(e).__name__)}
+        me = (zfs.own_container_id() or "")[:12]
+        ranked: list[tuple[int, dict]] = []
+        for a in apps or []:
+            if not isinstance(a, dict):
+                continue
+            wl = a.get("active_workloads") or {}
+            conts = [c for c in wl.get("container_details") or [] if isinstance(c, dict)]
+            if me and any(str(c.get("id") or "").startswith(me) for c in conts):
+                continue  # (this app)
+            name = str(a.get("name") or a.get("id") or "")
+            images = [str(i) for i in wl.get("images") or []] + [str(c.get("image") or "") for c in conts]
+            words = [name, str((a.get("metadata") or {}).get("name") or "")] + images
+            text = " ".join(words).lower()
+            if "plex" not in text or any(x in text for x in ("plex-cache", "plexcache", "dionysus")):
+                continue
+            # the app named plex first, then one running Plex's own image, then one only named for it (Plex Auto Languages…)
+            rank = 0 if name.lower() == "plex" else 1 if any("pms-docker" in i or i.split(":")[0].endswith("/plex") for i in images) else 2
+            ranked.append((rank, {"name": name, "ids": sorted(str(c.get("id") or "") for c in conts),
+                                  "running": str(a.get("state") or "").upper() == "RUNNING"}))
+        if not ranked:
+            return {"why": M("none of TrueNAS’s apps runs Plex")}
+        best = min(r for r, _ in ranked)
+        top = [a for r, a in ranked if r == best]
+        if len(top) > 1:
+            return {"why": M("more than one of TrueNAS’s apps runs Plex: {names}", names=", ".join(a["name"] for a in top))}
+        return top[0]
+
+    def _check_plex_restart(self, st: dict, check) -> None:
+        """Plex restarted: until it is, it keeps the old folder open where the dataset now is, and can fail to play from it.
+        Through TrueNAS when it can be (plex_restart: app.redeploy; seen done once its app runs new containers, which a
+        restart in TrueNAS's own page makes too); otherwise, or if that doesn't work, you restart it and say so
+        (plex_restarted)."""
+        title = M("Plex restarted, so it plays from the dataset")
+        library = st.get("title") or os.path.basename(st.get("folder") or "")
+        if st.get("plex_restarted"):
+            check("plex_restarted", True, title, M("Play something from {library} to be sure.", library=library))
+            return
+        why = M("Until it restarts, Plex keeps the old folder open where the dataset now is, and can fail to play from it.")
+        plex = self._plex_app()
+        if plex.get("why"):
+            st.pop("plex_restart_asked", None)
+            check("plex_restarted", False, title,
+                  M("{first} {then}", first=why, then=M("Dionysus can’t restart it through TrueNAS ({reason}). Restart it yourself (in TrueNAS: Apps → "
+                                                         "Plex → Restart), play something from {library} to test it, then press I’ve Restarted Plex.",
+                                                         reason=plex["why"], library=library)),
+                  action="plex_restarted")
+            return
+        base = st.setdefault("plex_ids", plex["ids"])  # (its containers when this step was first looked at)
+        if plex["running"] and plex["ids"] and plex["ids"] != base:
+            st["plex_restarted"] = time.time()
+            st.pop("plex_restart_asked", None)
+            check("plex_restarted", True, title, M("TrueNAS restarted {app}. Play something from {library} to be sure.", app=plex["name"], library=library))
+            return
+        if st.get("plex_restart_asked"):
+            check("plex_restarted", False, title, M("TrueNAS is restarting {app}: this step sees it back by itself.", app=plex["name"]),
+                  action="plex_restart", level="waiting", doing=M("Restarting"), within=PLEX_RESTART_WAIT,
+                  late=lambda waited: M("TrueNAS hasn’t shown {app} running again after {waited}. Look at Apps → {app} in TrueNAS: once it runs "
+                                        "and something plays, press I’ve Restarted Plex.", app=plex["name"], waited=waited))
+            return
+        check("plex_restarted", False, title,
+              M("{first} {then}", first=why, then=M("Restart Plex Now has TrueNAS restart {app}, and this step sees it come back by itself. If that "
+                                                     "doesn’t work, restart it in TrueNAS (Apps → {app} → Restart), then press I’ve Restarted Plex.",
+                                                     app=plex["name"])),
+              action="plex_restart")
+
+    def restart_plex(self) -> dict:
+        """Plex restarted through TrueNAS (app.redeploy), once the dataset is in place; the verify step sees it back."""
+        st = self.state
+        if not st or st.get("step") != "verify":
+            raise ValueError("Plex is restarted once the dataset is in place")
+        plex = self._plex_app()
+        if plex.get("why"):
+            raise ValueError(M("Dionysus can’t restart Plex through TrueNAS ({reason}). Restart it there (Apps → Plex → Restart), then press "
+                               "I’ve Restarted Plex.", reason=plex["why"]))
+        with self.lock:
+            st.setdefault("plex_ids", plex["ids"])
+            st["plex_restart_asked"] = time.time()
+            self.waits.pop("plex_restarted", None)
+        self._save()
+        try:
+            with self.app.truenas() as tn:
+                tn.call("app.redeploy", [plex["name"]])
+        except Exception as e:  # noqa: BLE001 — a key not allowed to manage apps, or an older TrueNAS
+            with self.lock:
+                st.pop("plex_restart_asked", None)
+            self._save()
+            raise ValueError(M("TrueNAS didn’t restart {app}: {why}. Restart it there (Apps → {app} → Restart), then press I’ve Restarted Plex.",
+                               app=plex["name"], why=str(e))) from None
+        return self.refresh()
+
     def _check_verify(self, st: dict, check) -> None:
         props = self._props(st["child"])
         f = self._folder("probe", path=st["folder"])
@@ -627,14 +731,7 @@ class Migration:
         if isinstance(props, dict):
             check("settings", props.get("recordsize") in (st.get("rs"), st.get("alt")) and zfslog.grade(props.get("compression")) == zfslog.GOOD,
                   M("Record size {size}, compression {value}", size=_rs(props.get("recordsize")), value=props.get("compression")))
-        # Plex restarted: until it is, it keeps reading the old folder where the dataset now is, and can fail to play from it.
-        # Nothing here sees Plex restart (its API doesn't say when it started): you say so, once something plays (plex_restarted)
-        restarted = bool(st.get("plex_restarted"))
-        check("plex_restarted", restarted, M("Plex restarted, and something plays"),
-              "" if restarted else M("Until it restarts, Plex keeps the old folder open where the dataset now is, and can fail to play from it. Restart it "
-                                     "(in TrueNAS: Apps → Plex → Restart), play something from {library} to test it, then press I’ve Restarted Plex.",
-                                     library=st.get("title") or os.path.basename(st.get("folder") or "")),
-              action="" if restarted else "plex_restarted")
+        self._check_plex_restart(st, check)
         if st.get("old_path"):
             self._check_files(st, check)
         now_count = self._plex_count(st["library"])
@@ -966,7 +1063,9 @@ class Migration:
             bad = got["missing"] + got["different"] + got["extra"]
             check("mirror_files", not bad, title,
                   M("{files} files, the same as there.", files=got["files"]) if not bad else
-                  M("Different: {list}. Let the folder sync finish (resume it here), then check again.", list=", ".join(bad[:5])))
+                  M("{count} files aren’t the same as on {name}: {list}. That’s expected until the folder sync has caught up: once it’s resumed "
+                    "(the step before this one) and Syncthing shows the folder up to date on both servers, this step compares them again by itself.",
+                    count=len(bad), name=name, list=", ".join(bad[:5]) + (" …" if len(bad) > 5 else "")))
 
     def _compare_with_mirror(self, st: dict, lib: dict) -> dict:
         from .mirrorhealth import _norm

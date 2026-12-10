@@ -1596,6 +1596,8 @@ PCI18N.ready.then(function () {
     };
     const row = function (html) { return '<div class="s-mt6">' + html + "</div>"; };
     if (c.action === "restart") return row(b("restart", H("Restart Now"), true));
+    // Plex restarted through TrueNAS, or by you when that doesn't work
+    if (c.action === "plex_restart") return row((c.level === "waiting" ? "" : b("plex_restart", H("Restart Plex Now"), true)) + b("plex_restarted", H("I’ve Restarted Plex"), false));
     // what you've done where Dionysus can't see it
     if (c.action === "sync_paused") return row(b("sync_paused", H("I’ve Paused the Folder Sync Here"), true));
     if (c.action === "sync_resumed") return row(b("sync_resumed", H("I’ve Resumed the Folder Sync Here"), true));

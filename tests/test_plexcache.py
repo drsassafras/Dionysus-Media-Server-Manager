@@ -11792,6 +11792,79 @@ class MigrateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"Put it back first \(Undo, in step 2 on \[the Child Dataset page\]\(/dataset#guide-now\)\)"):
             mig.cancel()                                                           # undo the rename first
 
+    def test_plex_restarted_through_truenas(self):
+        """The verify step's Plex restart: through TrueNAS's API when it can be (app.redeploy, seen back once its app runs new
+        containers); you restart it and say so when it can't (no TrueNAS, a key not allowed, no app or two that run Plex),
+        or when TrueNAS didn't do it."""
+        from plexcache import migrating, zfs
+        app = _new_app()
+        mig = migrating.Migration(app)
+        mig.state = {"folder": "/media/Books", "title": "Books", "library": "9", "step": "verify", "child": "tank/media/Books"}
+        apps = [{"name": "plex-cache", "state": "RUNNING", "active_workloads": {"container_details": [{"id": "me" * 32, "image": "x/plex-cache"}]}},
+                {"name": "plex", "state": "RUNNING", "active_workloads": {"container_details": [{"id": "a1", "image": "plexinc/pms-docker:latest"}]}},
+                {"name": "plex-auto-languages", "state": "RUNNING", "active_workloads": {"container_details": [{"id": "b1", "image": "remirigal/plex-auto-languages"}]}}]
+        calls = []
+
+        class TN:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def apps(self):
+                return apps
+
+            def call(self, method, params=None):
+                calls.append((method, params))
+                if fail:
+                    raise RuntimeError("not allowed")
+        fail = False
+        self.enterContext(mock.patch.object(zfs, "own_container_id", lambda: "me" * 32))
+        self.enterContext(mock.patch.object(app, "truenas", lambda: TN()))
+        self.enterContext(mock.patch.object(mig, "_save", lambda: None))
+        self.enterContext(mock.patch.object(mig, "refresh", lambda force=False: mig.snapshot()))
+
+        def look():
+            out = []
+            mig._check_plex_restart(mig.state, mig._checker(out))
+            return out[0]
+        c = look()
+        self.assertEqual((c["ok"], c["action"]), (False, "plex_restart"))           # the app named plex, not this one nor Plex Auto Languages
+        self.assertIn("Restart Plex Now has TrueNAS restart plex", en(c["detail"]))
+        self.assertEqual(mig.state["plex_ids"], ["a1"])
+        fail = True
+        with self.assertRaisesRegex(ValueError, "TrueNAS didn’t restart plex: not allowed"):
+            mig.restart_plex()                                                       # not done: you restart it, and say so
+        self.assertNotIn("plex_restart_asked", mig.state)
+        fail = False
+        mig.restart_plex()
+        self.assertEqual(calls[-1], ("app.redeploy", ["plex"]))
+        apps[1]["state"] = "DEPLOYING"
+        c = look()
+        self.assertEqual((c["ok"], c["level"], c["action"]), (False, "waiting", "plex_restart"))
+        apps[1]["state"], apps[1]["active_workloads"]["container_details"][0]["id"] = "RUNNING", "a2"
+        c = look()                                                                   # back, with new containers: done by itself
+        self.assertTrue(c["ok"])
+        self.assertIn("TrueNAS restarted plex", en(c["detail"]))
+        self.assertTrue(mig.state["plex_restarted"])
+        # the fallbacks: you restart it and say so
+        for found, why in ((lambda: (_ for _ in ()).throw(RuntimeError("no API key")), "TrueNAS didn’t answer: no API key"),
+                           (lambda: TN(), "none of TrueNAS’s apps runs Plex")):
+            mig.state = {"folder": "/media/Books", "title": "Books", "library": "9", "step": "verify", "child": "tank/media/Books"}
+            apps[1:] = [] if "none" in why else apps[1:]
+            self.enterContext(mock.patch.object(app, "truenas", found))
+            c = look()
+            self.assertEqual((c["ok"], c["action"]), (False, "plex_restarted"))
+            self.assertIn(why, en(c["detail"]))
+            self.assertIn("then press I’ve Restarted Plex", en(c["detail"]))
+            with self.assertRaisesRegex(ValueError, "can’t restart Plex through TrueNAS"):
+                mig.restart_plex()
+        apps[1:] = [{"name": "plex", "active_workloads": {}}, {"name": "plex-2", "active_workloads": {"images": ["plexinc/pms-docker"]}}]
+        apps[1]["name"] = "plex-1"
+        apps[1]["active_workloads"] = {"images": ["lscr.io/linuxserver/plex"]}
+        self.assertIn("more than one of TrueNAS’s apps runs Plex: plex-1, plex-2", en(mig._plex_app()["why"]))
+
     def test_steps(self):
         """The wizard: nothing is copied until the dataset's record size and compression are right."""
         from types import SimpleNamespace
@@ -12585,7 +12658,13 @@ class MirrorMigrationTests(unittest.TestCase):
         check = mig._checker(out)
         mig._check_mirror_files(st, check, {"via": "link"}, "Cabin", lib, True)
         self.assertEqual((out[0]["id"], out[0]["ok"]), ("mirror_files", False))
-        self.assertIn("b.m4b", en(out[0]["detail"]))
+        self.assertIn("3 files aren’t the same as on Cabin: b.m4b, a.m4b, c.m4b. That’s expected until the folder sync has caught up", en(out[0]["detail"]))
+        # the folder sync resumed comes first: it's what brings the files in step (not a step after the one waiting on it)
+        mig.state = dict(st, child="tank/media/Books")
+        for name, cid in (("_check_verify", "dataset"), ("_check_mirror", "mirror_files"), ("_check_sync", "sync_resumed")):
+            self.enterContext(mock.patch.object(mig, name, lambda st, check, *a, cid=cid: check(cid, cid == "dataset", cid)))
+        self.enterContext(mock.patch.object(mig, "_reconcile", lambda st: None))
+        self.assertEqual([c["id"] for c in mig.refresh(force=True)["checks"]], ["dataset", "sync_resumed", "mirror_files"])
         out.clear()
         mig._check_mirror_files(st, check, {"via": "marker"}, "Cabin", lib, True)
         self.assertEqual((out[0]["ok"], out[0]["level"]), (False, "warn"))

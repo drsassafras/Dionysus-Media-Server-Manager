@@ -920,6 +920,8 @@ def make_handler(app):
                         return self._json(jsonable(mig.delete_old()))
                     if action == "restart":
                         return self._json(jsonable(mig.restart()))
+                    if action == "plex_restart":  # Plex restarted through TrueNAS
+                        return self._json(jsonable(mig.restart_plex()))
                     if action == "cancel":  # what was cancelled, for the page to say (None: a finished one closed)
                         return self._json(jsonable({"cancelled": mig.cancel()}))
                     if action == "dismiss":  # the note that a conversion was cancelled, closed
