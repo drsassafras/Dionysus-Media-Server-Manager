@@ -309,7 +309,7 @@ class Migration:
         a finished conversion closed (step done) is just forgotten. Returns what was cancelled (None: nothing was)."""
         st = self.state
         if st and st.get("step") in ("switch", "verify") and st.get("old_path"):
-            raise ValueError("the folder has been renamed already: undo that first")
+            raise ValueError(M("Not now: the old folder is set aside. Put it back first (Undo, in step 2 on [the Child Dataset page](/dataset#guide-now)), then cancel."))
         if st and st.get("queued"):
             self.app.jobs.remove(kind="copy", args={"folder": st["folder"], "mirror": bool(st.get("mirror"))})
         job = self.app.jobs.job
@@ -365,7 +365,7 @@ class Migration:
         if step == "switch" and not st.get("copying") and not st.get("old_path"):
             # last, after the checks that gate step 3's button: Next points at what's in the way, not at a button that won't press
             check("renamed", False, M("The old folder set aside"),
-                  M("Waiting for you: Compare, Then Set the Old Folder Aside (step 3, below). It opens once every check above is done."))
+                  M("Waiting for you: Compare, Then Set the Old Folder Aside, step 2 on [the Child Dataset page](/dataset#guide-now). Its button turns on once everything before it is done."))
         with self.lock:
             self.checks = checks
             self.checked_at = time.time()
@@ -405,7 +405,7 @@ class Migration:
                   M("It’s how the new dataset’s record size and compression are checked: [System → TrueNAS](/system#truenas)."))
             return
         if not check("dataset", props is not None, M("The new dataset {name} is there", name=st["temp"]),
-                     "" if props else M("Create it as below, then check again.")) or not isinstance(props, dict):
+                     "" if props else M("Create it in TrueNAS: the commands are on [the Child Dataset page](/dataset#guide-now).")) or not isinstance(props, dict):
             return
         rs = props.get("recordsize")
         good = rs in (st.get("rs"), st.get("alt"))
@@ -448,25 +448,33 @@ class Migration:
                                         "Dionysus (both its containers, a minute or so); if it still isn’t seen, the dataset has to be inside the folder "
                                         "mounted there.", path=path, waited=waited))
             return False
+        swap = None
         if since and since > seen:
             detail = M("The optimizer was started after the dataset appeared, yet doesn’t see it at {path}: the dataset has to be inside the folder mounted there.",
                        path=path)
         else:
             action = "restart"
             detail = M("The optimizer was started before the dataset appeared, so it needs a restart to see it. Restart Now restarts Dionysus "
-                       "(both its containers, a minute or so); anything running picks up where it was. To never need this again, make the "
-                       "optimizer’s media volume read like this in Apps → {app} → Edit:", app=self._app_name() or "plex-cache")
-            if root:
-                snippet = (f"      - type: bind\n        source: {zfs.host_path(root, zfs.mounts()) or root}\n        target: {root}\n"
-                           "        bind:\n          propagation: rslave")
-        check("sees", False, M("The optimizer sees the new dataset"), detail, snippet, action)
+                       "(both its containers, a minute or so); anything running picks up where it was. That’s all this step needs.")
+            if root:  # (optional: the media volume's entry in the YAML, as it is and as it would read, so a new dataset is seen without a restart)
+                info = self._optimizer_info()
+                opt = info.get("optimizer") or {}
+                swap = {"app": info.get("app") or "plex-cache", "service": opt.get("service_name") or "", "target": root,
+                        "before": (opt.get("entries") or {}).get(root) or "",
+                        "after": (f"      - type: bind\n        source: {zfs.host_path(root, zfs.mounts()) or root}\n        target: {root}\n"
+                                  "        bind:\n          propagation: rslave")}
+        check("sees", False, M("The optimizer sees the new dataset"), detail, snippet, action, swap=swap)
         return False
 
-    def _app_name(self) -> str | None:
+    def _optimizer_info(self) -> dict:
+        """This app's containers as TrueNAS sees them (optimizing._containers): {} when it can't be asked."""
         try:
-            return (self.app.optimizing._containers() or {}).get("app")
-        except Exception:  # noqa: BLE001 — not connected: unnamed
-            return None
+            return self.app.optimizing._containers() or {}
+        except Exception:  # noqa: BLE001 — not connected: nothing known
+            return {}
+
+    def _app_name(self) -> str | None:
+        return self._optimizer_info().get("app")
 
     def restart(self) -> dict:
         """Restart Dionysus (both containers) through TrueNAS, so the optimizer sees a dataset made
@@ -554,7 +562,7 @@ class Migration:
         f = self._folder("probe", path=st["folder"])
         named = isinstance(props, dict) and bool(f.get("is_mount"))
         check("dataset", isinstance(props, dict), M("The dataset is now {name}, at the folder’s path", name=st["child"]),
-              "" if isinstance(props, dict) else M("Rename it in TrueNAS, as below."))
+              "" if isinstance(props, dict) else M("Rename it in TrueNAS: the command is in step 3 on [the Child Dataset page](/dataset#guide-now)."))
         if isinstance(props, dict) and not named:
             st.setdefault("renamed", time.time())
             self._sees(st, check, self.client.status(fresh=True), False, st["folder"], st["renamed"])
@@ -617,7 +625,7 @@ class Migration:
         it has taken longer: the check turns red with the way out; "warn" said but stopping nothing; "error" something wrong
         that stops the step (red). gate: what it stops besides the step's own button ("aside": setting the old folder aside).
         A waiting check's ``since`` is when it was first seen waiting (self.waits), kept while it's not done."""
-        def check(cid, ok, title, detail="", cmd="", action="", level="", gate="", doing=None, within=0, late=None):
+        def check(cid, ok, title, detail="", cmd="", action="", level="", gate="", doing=None, within=0, late=None, swap=None):
             since = None
             if level == "waiting" and not ok:
                 since = self.waits.setdefault(cid, time.time())
@@ -626,7 +634,7 @@ class Migration:
                     if late is not None:
                         detail = late(_waited(time.time() - since))
             into.append({"id": cid, "ok": ok, "title": title, "detail": detail, "cmd": cmd, "action": action, "level": level, "gate": gate,
-                         "doing": doing or "", "since": since})
+                         "doing": doing or "", "since": since, "swap": swap})
             return ok
         return check
 
@@ -1043,8 +1051,8 @@ class Migration:
             self.refresh()
             if self.blocking():
                 raise ValueError("the checks above aren't all done")
-        if st.get("old_path"):
-            raise ValueError("the folder has been renamed already")
+        if st.get("old_path"):  # (pressed from a page drawn before: what's done, and what's next)
+            raise ValueError(M("Already done: the old folder is set aside, so there’s nothing more to copy. What’s next is step 3, renaming the new dataset in TrueNAS, on [the Child Dataset page](/dataset#guide-now)."))
         with self.lock:
             st.update(step="copy" if st["step"] == "create" else st["step"], copying=True, mirror=mirror, copy_started=time.time())
             st.pop("compare", None)
@@ -1057,7 +1065,7 @@ class Migration:
                                  title=st.get("title"), folder=st["folder"], child=st.get("child")) is None:
             st.update(copying=False, queued=False)
             self._save()
-            raise ValueError("it's queued or copying already")
+            raise ValueError(M("Already under way: the copy is running or queued. Its progress is on [the Child Dataset page](/dataset#child-dataset)."))
         return self.snapshot()
 
     def pass_then_move(self) -> dict:
@@ -1065,7 +1073,7 @@ class Migration:
         are then the same: what changed since the last check is copied first."""
         st = self._moving()
         if st.get("old_path"):
-            raise ValueError("the folder has been moved already")
+            raise ValueError(M("Already done: the old folder is set aside as {name}. What’s next is step 3, renaming the new dataset in TrueNAS, on [the Child Dataset page](/dataset#guide-now).", name=os.path.basename(st["old_path"])))
         self.refresh()
         stop = self.blocking("aside")
         if stop:
@@ -1112,7 +1120,7 @@ class Migration:
         """The switch undone: the old folder given its name back."""
         st = self._moving()
         if not st.get("old_path") or st.get("step") != "switch":
-            raise ValueError("nothing to undo")
+            raise ValueError(M("There’s nothing to put back: the old folder isn’t set aside. What’s next is on [the Child Dataset page](/dataset#guide-now)."))
         r = self._folder("rename", path=st["old_path"], name=os.path.basename(st["folder"]))
         if r.get("error"):
             raise ValueError(r["error"])

@@ -585,11 +585,6 @@ h2 .mode-ic{vertical-align:-3px}
 .optds{margin:-2px 0 10px}
 .optacts{display:inline-flex;align-items:center;gap:6px}
 /* Convert Folder to Child Dataset, the switch: each step's button first, what it does after */
-.migsteps{margin:10px 0 0;padding-left:22px}
-.migsteps>li{margin:0 0 12px}
-.migstep{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:flex-start}
-.migbtns{flex:none;display:flex;flex-wrap:wrap;gap:6px}
-.migtext{flex:1 1 320px;min-width:0;font-size:14px}
 .migprog{margin:8px 0;padding:10px 12px;border:1px solid var(--line);border-radius:8px}
 .optkinds{display:block;margin:0 0 4px 24px}
 /* Library Health: the always-cached blocks compared — the rows' names once, Streamed and Cached side by side;
@@ -788,6 +783,17 @@ button.mgarrow:hover{border-color:var(--accent);color:var(--accent)}
    framed red, what stays framed green, the arrow between in its box: a button where the side kept can be chosen, the same
    box fixed where it can't; the row's boxes (red: what stops it; grey: worth knowing) and its files across the card */
 .cmprow>.note{grid-column:1/-1;margin:0}
+/* a guided process's steps (guideSteps): done (a tick, greyed), the one to do now (boxed), not yet (faded) */
+.gsteps{list-style:none;margin:14px 0 0;padding:0}
+.gstep{display:flex;gap:12px;align-items:flex-start;padding:10px 0}
+.gstep+.gstep{border-top:1px solid var(--line)}
+.gnum{flex:none;width:28px;height:28px;margin-top:2px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;border:2px solid var(--line);color:var(--soft)}
+.gbody{flex:1;min-width:0}
+.gstep.done .gnum{background:var(--ok-bg);color:var(--ok);border-color:var(--ok)}
+.gstep.done>.gbody,.gstep.later>.gbody{color:var(--soft)}
+.gstep.later .gnum{border-style:dashed}
+.gstep.now .gnum{background:var(--note-ink);color:var(--note-bg);border-color:var(--note-ink)}
+.gstep.now>.note{flex:1;min-width:0;margin-top:0;border:2px solid var(--note-ink)}
 .cmprow>.ssfilelist{grid-column:1/-1}
 .ssarrow.mgarrow.fixed{border:1px solid var(--line);border-radius:8px;padding:6px 8px;cursor:default}
 .note.greybox{background:var(--line2);color:var(--soft);border:1px solid var(--line)}

@@ -75,6 +75,27 @@ def not_set_up(error) -> bool:
     return any(x in str(error).lower() for x in NOT_THERE)
 
 
+
+def volume_yaml(v) -> str:
+    """A service's volume as one entry of its YAML's volumes: list, indented as under a service in the app's YAML: the
+    short form (``- /mnt/x:/data``) or the long one, a key a line."""
+    if not isinstance(v, dict):
+        return f"      - {v}"
+    lines = []
+    for k, val in v.items():
+        lead = "        " if lines else "      - "
+        if isinstance(val, dict):
+            lines.append(f"{lead}{k}:")
+            lines += [f"          {k2}: {str(v2).lower() if isinstance(v2, bool) else v2}" for k2, v2 in val.items()]
+        else:
+            lines.append(f"{lead}{k}: {str(val).lower() if isinstance(val, bool) else val}")
+    return "\n".join(lines)
+
+# The optimizer's setup, in the order diagnose() checks it: each step's id, and its title once it passes (the page shows
+# the ones after the first that doesn't as not yet)
+SETUP_STEPS = [("yaml", M("In the app’s YAML")), ("running", M("Running")), ("answers", M("Answering")),
+               ("token", M("Has the app’s token")), ("tools", M("Has its tools")), ("media", M("Can write your media"))]
+
 class ServiceError(urllib.error.HTTPError):
     """The service's HTTP error as closed_error makes it: the response read and closed, its body kept."""
     body: bytes = b""
@@ -285,7 +306,9 @@ class Optimizing:
                 svc = ((a.get("config") or {}).get("services") or {}).get(opt.get("service_name")) or {}
                 vols = [str(v.get("target") if isinstance(v, dict) else str(v).split(":")[1] if ":" in str(v) else v)
                         for v in svc.get("volumes") or []]
-                opt = dict(opt, targets=vols, healthcheck=bool(svc.get("healthcheck")), has_config="config" in a)
+                # each volume's entry as the YAML has it (only the volumes: a step shows one as it is, and as it should read)
+                entries = {t: volume_yaml(v) for t, v in zip(vols, svc.get("volumes") or [], strict=True)}
+                opt = dict(opt, targets=vols, entries=entries, healthcheck=bool(svc.get("healthcheck")), has_config="config" in a)
             return {"app": a.get("name"), "me": mine.get("service_name"), "optimizer": opt}
         return None
 
@@ -424,9 +447,17 @@ class Optimizing:
         return self._done(steps)
 
     def _done(self, steps: list) -> dict:
+        """The setup as checked: and, after the first step that doesn't pass, the ones still to come ("later": their titles,
+        for the page to show as not yet)."""
+        seen = {x["id"] for x in steps}
+        stuck = next((x["id"] for x in steps if not x["ok"]), None)
+        after = [i for i, s in enumerate(SETUP_STEPS) if s[0] == stuck]  # (stuck on "health": after "answers", in its place)
+        if stuck == "health":
+            after = [i for i, s in enumerate(SETUP_STEPS) if s[0] == "answers"]
+        later = [s[1] for s in SETUP_STEPS[after[0] + 1:] if s[0] not in seen] if after else []
         with self.lock:
             self.setup = {"ready": bool(steps) and all(x["ok"] for x in steps) and steps[-1]["id"] == "media",
-                          "steps": steps, "at": time.time()}
+                          "steps": steps, "later": later, "at": time.time()}
             return dict(self.setup)
 
     def diagnose_soon(self, max_age: float = 60) -> None:

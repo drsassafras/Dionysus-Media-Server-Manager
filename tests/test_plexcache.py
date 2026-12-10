@@ -11787,16 +11787,16 @@ class MigrateTests(unittest.TestCase):
             mig.state["old_path"] = folder + "-old"
             with self.assertRaises(ValueError):
                 mig.undo_rename()
-        with self.assertRaises(ValueError):
-            mig.start_copy()                                                       # renamed already
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, r"Already done: .* What’s next is step 3, .*\[the Child Dataset page\]\(/dataset#guide-now\)"):
+            mig.start_copy()                                                       # renamed already: what's next, and a link to it
+        with self.assertRaisesRegex(ValueError, r"Put it back first \(Undo, in step 2 on \[the Child Dataset page\]\(/dataset#guide-now\)\)"):
             mig.cancel()                                                           # undo the rename first
 
     def test_steps(self):
         """The wizard: nothing is copied until the dataset's record size and compression are right."""
         from types import SimpleNamespace
 
-        from plexcache import checks, migrating
+        from plexcache import checks, migrating, optimizing
         from plexcache.optimize import migrate
         d = tempfile.mkdtemp(dir=TMP)
         folder = os.path.join(d, "Books")
@@ -11895,7 +11895,16 @@ class MigrateTests(unittest.TestCase):
             opt["prop"] = False
             (c,) = [x for x in mig.refresh()["checks"] if not x["ok"]]
             self.assertEqual((c["id"], c["action"]), ("sees", "restart"))
-            self.assertIn("propagation: rslave", c["cmd"])
+            self.assertIn("That’s all this step needs.", en(c["detail"]))                 # (Restart Now; the YAML's change optional, after it)
+            self.assertIn("propagation: rslave", c["swap"]["after"])
+            self.assertEqual((c["cmd"], c["swap"]["before"]), ("", ""))                    # (TrueNAS not asked: the entry isn't known, said by its target)
+            entry = {"type": "bind", "source": "/mnt/tank/media", "target": d, "read_only": False}
+            info = {"app": "plex-cache-dev", "optimizer": {"service_name": "plex-cache-optimizer", "entries": {d: optimizing.volume_yaml(entry)}}}
+            with mock.patch.object(app.optimizing, "_containers", lambda: info):
+                (c,) = [x for x in mig.refresh()["checks"] if not x["ok"]]
+            self.assertEqual({k: c["swap"][k] for k in ("app", "service", "target")}, {"app": "plex-cache-dev", "service": "plex-cache-optimizer", "target": d})
+            self.assertEqual(c["swap"]["before"], f"      - type: bind\n        source: /mnt/tank/media\n        target: {d}\n        read_only: false")  # (as the YAML has it)
+            self.assertEqual(optimizing.volume_yaml("/mnt/tank/media:" + d), "      - /mnt/tank/media:" + d)
             with mock.patch.object(app.optimizing, "_containers", lambda: {"app": "plex-cache"}):
                 mig.restart()
             self.assertEqual(calls, [("app.redeploy", ["plex-cache"])])
@@ -12552,6 +12561,77 @@ class MirrorMigrationTests(unittest.TestCase):
         theirs["ready"] = False
         self.assertEqual(mig._compare_with_mirror(st, lib), {"pending": True})
 
+    def test_guided_processes_draw_their_steps_one_way(self):
+        """Every guided process draws its steps with guideSteps (app.js), one way: a step done ticked and greyed, with what it
+        did and no button; the one to do now boxed, with its command and buttons (one box, id guide-now, which messages link
+        to); those not yet faded, saying which step they wait for. The Child Dataset's steps (each phase) and Set Up the
+        Optimizer's; no "Next:" box pointing elsewhere ("as below")."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        js = _read(os.path.join(root, "plexcache", "web", "app.js"), encoding="utf-8")
+        self.assertEqual(js.count("\n  function guideSteps(steps) {"), 1)
+        for fn in ("migrationCard", "optimizerSetup"):
+            body = some(re.search(r"\n  function " + fn + r"\(\w*\) \{\n(.*?)\n  \}\n", js, re.S)).group(1)
+            self.assertIn("guideSteps(", body, f"{fn} draws its steps without guideSteps")
+        self.assertNotIn('H("Next:")', js)
+        app, mig, d, folder, mounted, props = self._setup()
+        self._ready_dataset(folder, mounted, props)
+        self.facts["v"] = self._facts()
+        app.zfs = {"datasets": [{"dataset": "tank/media", "pool": "tank", "keys": ["9"]}], "pools": {}}
+        mig.plan("9", folder)
+        st = some(mig.state)
+        draw = lambda: PageStructureTests()._render(app.state(), "dataset")["html"]
+        steps = lambda html: re.findall(r'<li class="gstep (done|now|later)"', html)
+        # the switch, the last pass done: step 2 to do now, its button in the box; step 1 ticked, without its button
+        st.update(step="switch", compare={"same": True, "files": 3, "bytes": 3e9}, compare_at=time.time(), last_pass={"copied": 0, "removed": 0}, sync_paused=True)
+        mig.refresh(force=True)
+        html = draw()
+        self.assertEqual(steps(html), ["done", "now", "later"])
+        self.assertEqual(html.count('id="guide-now"'), 1)
+        self.assertNotIn('data-mig="catchup"', html)                                       # (done: nothing to press again)
+        self.assertIn("Step 2’s button runs it again first", html)
+        now = html[html.index('id="guide-now"'):]
+        now = now[:now.index("</li>")]
+        self.assertIn("Do this now", now)
+        self.assertIn('data-mig="pass_then_move"', now)
+        self.assertRegex(html, r'<li class="gstep later">.*Not yet</span> 3\. Rename the new dataset')
+        self.assertNotIn("as below", html)
+        # the old folder set aside: steps 1 and 2 done (Undo with step 2), step 3 to do now with the rename's command and Check Again
+        os.rename(folder, os.path.join(d, ".Books.plexcache-old"))
+        st["old_path"] = os.path.join(d, ".Books.plexcache-old")
+        mig.refresh(force=True)
+        html = draw()
+        self.assertEqual(steps(html), ["done", "done", "now"])
+        self.assertNotIn('data-mig="catchup"', html)
+        self.assertNotIn('data-mig="pass_then_move"', html)
+        self.assertIn("Not run again: the old folder is set aside", html)
+        self.assertIn('data-mig="undo_rename">Undo: Put the Old Folder Back', html)
+        now = html[html.index('id="guide-now"'):]
+        self.assertIn("sudo zfs rename", now)
+        self.assertIn('data-mig="check"', now)
+        self.assertNotRegex(html, r'class="row"><span class="badge b-pass">Done</span><div class="grow"><div class="what">The folder sync paused')  # (no second list)
+        # create: the first check not done is the box (the new dataset, with its commands), Start Copying not yet
+        st.pop("old_path")
+        os.rename(os.path.join(d, ".Books.plexcache-old"), folder)
+        st.update(step="create")
+        props.pop("tank/media/Books-new")
+        mig.refresh(force=True)
+        html = draw()
+        self.assertEqual(steps(html)[-1], "later")
+        now = html[html.index('id="guide-now"'):]
+        now = now[:now.index("</li>")]
+        self.assertIn("sudo zfs create", now)
+        self.assertRegex(html, r'<li class="gstep later">.*Start copying')
+        # Set Up the Optimizer: what passed done, the first that didn't to do now, the steps after it not yet
+        app.optimizing.setup = {"ready": False, "at": time.time(), "later": [M("Has its tools")],
+                                "steps": [{"id": "yaml", "ok": True, "title": M("In the app’s YAML"), "detail": "", "fix": "", "cmd": ""},
+                                          {"id": "token", "ok": False, "title": M("The optimizer doesn’t have the app’s token"), "detail": "", "fix": M("Add it:"), "cmd": "- x:/y:ro"}]}
+        with mock.patch.object(app.optimizing, "diagnose_soon", lambda *a, **k: None):
+            html = PageStructureTests()._render(app.state(), "optimizer")["html"]
+        card = html[html.index("Set Up the Optimizer"):]
+        self.assertEqual(steps(card)[:3], ["done", "now", "later"])
+        self.assertIn("- x:/y:ro", card[card.index('id="guide-now"'):])
+        self.assertIn('data-act="optimizer-check"', card[card.index('id="guide-now"'):])
+
     def test_the_page_draws_it(self):
         """The Child Dataset page: an error red, a warning as one, the scope's button, the Mirror column with each folder as
         it is there, and a folder left partway picked up."""
@@ -12684,6 +12764,7 @@ class OptimizerSetupTests(unittest.TestCase):
                 mock.patch.object(checks, "optimizer_code_mount", lambda: "/mnt/ssd/AppConfigs/plex-cache-dev/src/plexcache"):
             # 1. TrueNAS sees the app, without an optimizer service: paste it (with the test copy's code mount)
             self.assertEqual(ids(), [("yaml", False)])
+            self.assertEqual([en(t) for t in op.setup["later"]], ["Running", "Answering", "Has the app’s token", "Has its tools", "Can write your media"])  # (the page: not yet)
             step = op.setup["steps"][0]
             self.assertIn("plex-cache-dev has no optimizer service", en(step["detail"]))
             self.assertIn("- /mnt/ssd/AppConfigs/plex-cache-dev/src/plexcache:/app/plexcache:ro", step["cmd"])
@@ -12714,6 +12795,7 @@ class OptimizerSetupTests(unittest.TestCase):
             containers["optimizer"] = {"service_name": "optimizer", "state": "running"}
             hz = {"error": "timed out"}
             self.assertEqual(ids(), [("yaml", True), ("running", True), ("answers", False)])
+            self.assertEqual([en(t) for t in op.setup["later"]], ["Has the app’s token", "Has its tools", "Can write your media"])
             self.assertEqual(op.client.url, "http://optimizer:8643")         # a renamed service is followed
             # 4. answering, without the token: the settings folder isn't mounted
             hz = {"service": "optimizer", "version": 1, "token": False, "token_problem": "missing", "token_file": "/config/optimizer/token"}
@@ -12733,6 +12815,7 @@ class OptimizerSetupTests(unittest.TestCase):
             st = {"missing": [], "roots": ["/data"]}
             self.assertEqual(ids(), [(x, True) for x in ("yaml", "running", "answers", "token", "tools", "media")])
             self.assertTrue(op.setup["ready"])
+            self.assertEqual(op.setup["later"], [])
             # without TrueNAS it can't tell "not in the YAML" from "stopped": it says both
             containers = None
             hz = {"error": "Name does not resolve"}
@@ -24090,8 +24173,8 @@ class MigratingEdgeTests(unittest.TestCase):
         with mock.patch.object(app.peerlinks, "for_library", return_value=quiet):
             self.assertIsNone(mig._mirror())
         mig.state = {"step": "switch", "folder": "/m/A", "old_path": "/m/.A.plexcache-old", "library": "1"}
-        with self.assertRaisesRegex(ValueError, "moved already"):
-            mig.pass_then_move()
+        with self.assertRaisesRegex(ValueError, r"Already done: the old folder is set aside as \.A\.plexcache-old\. What’s next is step 3, .*\(/dataset#guide-now\)"):
+            mig.pass_then_move()                                                   # (said what's done, and where to go next)
         mig.state = {"step": "switch", "folder": "/m/A", "library": "1"}
         with mock.patch.object(mig, "_not_while_optimizing"), self.assertRaisesRegex(ValueError, "compare both copies first"):
             mig.rename_old()
@@ -24871,7 +24954,7 @@ class MigratingEdgeTests3(unittest.TestCase):
         self.assertEqual(mig.state["move_error"], "not now")
         mig.state = {"step": "switch", "folder": "/m/A", "library": "1", "temp_folder": "/m/A-new", "child": "c"}
         with mock.patch.object(mig, "_save"), mock.patch.object(mig, "_plex_count", return_value=0), mock.patch.object(app.jobs, "enqueue", return_value=None), \
-                self.assertRaisesRegex(ValueError, "queued or copying already"):
+                self.assertRaisesRegex(ValueError, "Already under way: the copy is running or queued"):
             mig.start_copy(mirror=True)
         mig.state = {"step": "switch", "folder": "/m/A", "library": "1", "compare": {"same": True}, "compare_at": time.time()}
         with mock.patch.object(mig, "_check_gate"), mock.patch.object(mig, "blocking", return_value=[]), mock.patch.object(mig, "_folder", return_value={"error": "busy"}), \

@@ -839,13 +839,61 @@
    "sample": "88a6eae1da8361551071f82eded0cdf2c9b61294435e2ea6c35f6e8ac30de4c2",
    "looks": 1,
    "on": "review page"
+  },
+  {
+   "date": "2026-12-09",
+   "sample": "94c46aa6b2f5d3348012c4ae0ae870137a27967a7e776b8a402cca4ea5a3df3f",
+   "looks": 5,
+   "on": "review page"
+  },
+  {
+   "date": "2026-12-09",
+   "sample": "1b237b24bf396bcca784bbcabe044c46e2fff507229af7a987bb71b090220c5e",
+   "looks": 1,
+   "on": "review page"
+  },
+  {
+   "date": "2026-12-09",
+   "sample": "97e2adfa8a25ac47aa7f821d932dbffaa3358d945bae74e134c79441ef37ed57",
+   "looks": 1,
+   "on": "review page"
+  },
+  {
+   "date": "2026-12-09",
+   "sample": "b8c41d4d13da078f4908f97e60a8dcdda61d557554d13af4ac0e0e9df07c5c1c",
+   "looks": 1,
+   "on": "review page"
+  },
+  {
+   "date": "2026-12-09",
+   "sample": "82c52b6484f311f71d6f47c80e7ef72a05779f2f6d33fee15a4eb28b43076973",
+   "looks": 1,
+   "on": "review page"
+  },
+  {
+   "date": "2026-12-09",
+   "sample": "ab9ce7684f33bd5bb738508fede8a12a751603a5efb5d8bb5ad5c7ff45f5b5ee",
+   "looks": 1,
+   "on": "review page"
+  },
+  {
+   "date": "2026-12-09",
+   "sample": "d56fc4c7025115081b206b34e8197171b925465c2013dc2ad115f7b85b2fdcc3",
+   "looks": 1,
+   "on": "review page"
+  },
+  {
+   "date": "2026-12-09",
+   "sample": "daaa43ca54c535ac12a0885b65598e574fbd64b80ec9015366b6950e86f11a0f",
+   "looks": 4,
+   "on": "review page"
   }
  ],
- "seal": "a21e85972a763a60072d5211242819b71508effe03289bdac9db46e1167d7c1a",
+ "seal": "70fb4c6ecc144ee0d1f074877e31a9a46ff5cb573a502707ea7667e7e8e427d5",
  "files": {
   "plexcache/themes.py": "5e7bc0a1bee22bed48beca2579c5ffd28625083f",
-  "plexcache/web/app.css": "71d352ac1528c4f9e85097e92e81293c432e1bea",
-  "plexcache/web/app.js": "00fe767959f5b0812470079d09ca94a171290a79",
+  "plexcache/web/app.css": "2e158d11ea00842bfccd7c9ab4f69aeb215b13de",
+  "plexcache/web/app.js": "36694440d77c44c978a5852c8181982f1d1979b0",
   "plexcache/web/apple-touch-icon.png": "5c81853ad26b960043b08ce08002ba01fc43e8c1",
   "plexcache/web/decor.js": "37a8d7847fe7a09d2f4efcf0cfceb03f6c3dc566",
   "plexcache/web/favicon.ico": "e42931ec410a8ef8cc1a2499eae89962913f4b2c",
@@ -1070,8 +1118,18 @@
   "css .fslider input": "flex:1",
   "css .fslider label": "font-size:14px;color:var(--soft);white-space:nowrap",
   "css .fslider strong": "min-width:80px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums",
+  "css .gbody": "flex:1;min-width:0",
+  "css .gnum": "flex:none;width:28px;height:28px;margin-top:2px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;border:2px solid var(--line);color:var(--soft)",
   "css .good": "color:var(--ok)",
   "css .grid": "display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:18px 28px;margin-top:20px",
+  "css .gstep": "display:flex;gap:12px;align-items:flex-start;padding:10px 0",
+  "css .gstep+.gstep": "border-top:1px solid var(--line)",
+  "css .gstep.done .gnum": "background:var(--ok-bg);color:var(--ok);border-color:var(--ok)",
+  "css .gstep.done>.gbody,.gstep.later>.gbody": "color:var(--soft)",
+  "css .gstep.later .gnum": "border-style:dashed",
+  "css .gstep.now .gnum": "background:var(--note-ink);color:var(--note-bg);border-color:var(--note-ink)",
+  "css .gstep.now>.note": "flex:1;min-width:0;margin-top:0;border:2px solid var(--note-ink)",
+  "css .gsteps": "list-style:none;margin:14px 0 0;padding:0",
   "css .guide": "margin-top:16px;background:var(--guide-bg);border:1px solid var(--guide-line);border-radius:10px;padding:16px 18px;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:18px;font-size:14px",
   "css .guide h3": "font-size:12px;text-transform:uppercase;letter-spacing:.6px;color:var(--accent);margin:0 0 6px",
   "css .guide p": "margin:0",
@@ -1312,12 +1370,7 @@
   "css .mgdroplbl": "position:absolute;top:-11px;left:10px;z-index:1;background:var(--panel);border:2px solid var(--lost);border-radius:999px;padding:1px 9px;font-size:11px;line-height:14px;font-weight:600;color:var(--lost);text-transform:uppercase;letter-spacing:.4px;--edge:var(--lost)",
   "css .mgkeep": "position:relative;border:2px solid var(--accent);border-radius:10px;padding:4px;--edge:var(--accent)",
   "css .mgkeeplbl": "position:absolute;top:-11px;left:10px;background:var(--panel);border:2px solid var(--accent);border-radius:999px;padding:1px 9px;font-size:11px;line-height:14px;font-weight:600;color:var(--ink);text-transform:uppercase;letter-spacing:.4px;--edge:var(--accent)",
-  "css .migbtns": "flex:none;display:flex;flex-wrap:wrap;gap:6px",
   "css .migprog": "margin:8px 0;padding:10px 12px;border:1px solid var(--line);border-radius:8px",
-  "css .migstep": "display:flex;flex-wrap:wrap;gap:6px 14px;align-items:flex-start",
-  "css .migsteps": "margin:10px 0 0;padding-left:22px",
-  "css .migsteps>li": "margin:0 0 12px",
-  "css .migtext": "flex:1 1 320px;min-width:0;font-size:14px",
   "css .mode-ic": "display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;margin-left:6px;border-radius:5px;vertical-align:-4px;flex:none",
   "css .mode-ic.mk-ram-def": "color:#2F7A55;background:#E5F2EA",
   "css .mode-ic.mk-ssd-def": "color:#2F5FA8;background:#E8EFFA",

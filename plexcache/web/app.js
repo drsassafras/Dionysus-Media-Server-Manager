@@ -513,6 +513,31 @@ PCI18N.ready.then(function () {
     return out + (extra || "") + "</div></div>";
   }
 
+  // A guided process, one step at a time. Every one in the app draws its steps with this (the Child Dataset's, Set Up the
+  // Optimizer's: test_guided_processes_draw_their_steps_one_way): a step done (✓, greyed, a line on what it did), the one
+  // to do now (boxed: what to do, its commands and buttons — or what's happening by itself, its chip saying so), and those
+  // not done yet (faded, saying which step they wait for). steps: [{state: "done" | "now" | "later", title, sum (done:
+  // what it did), body (now: what to do), chip (in place of Done or Do this now), why (later)}], each text HTML already
+  // made. The box is id="guide-now", for a message to link to ([…](/page#guide-now)).
+  function guideSteps(steps) {
+    let boxed = false;
+    return '<ol class="gsteps">' + steps.map(function (s, i) {
+      const n = i + 1;
+      if (s.state === "done") return '<li class="gstep done"><span class="gnum" aria-hidden="true">✓</span><div class="gbody"><div class="what">' + (s.chip || badge("pass", T("Done"))) + " " +
+        n + ". " + s.title + "</div>" + (s.sum ? '<div class="det">' + s.sum + "</div>" : "") + "</div></li>";
+      if (s.state === "later" || boxed) return '<li class="gstep later"><span class="gnum" aria-hidden="true">' + n + '</span><div class="gbody"><div class="what">' + badge("info", T("Not yet")) + " " +
+        n + ". " + s.title + '</div><div class="det">' + (s.why || H("Not yet: after step {n}.", { n: n - 1 })) + "</div></div></li>";
+      boxed = true;
+      return '<li class="gstep now" id="guide-now"><span class="gnum" aria-hidden="true">' + n + '</span><div class="note"><div class="what">' + (s.chip || badge("warn", T("Do this now"))) + " <strong>" +
+        n + ". " + s.title + "</strong></div>" + (s.body ? '<div class="s-mt6">' + s.body + "</div>" : "") + "</div></li>";
+    }).join("") + "</ol>";
+  }
+  // The last step of a guided process, its button: to do now once every step before it is done, else not yet
+  function guideLast(steps, title, body) {
+    const open = !steps.some(function (s) { return s.state !== "done"; });
+    return { state: open ? "now" : "later", title: title, body: body, why: H("Not yet: after step {n}.", { n: steps.length }) };
+  }
+
   function tile(n, label, color) {
     return '<div class="card tile"><div class="big" data-css="color:' + color + '">' + esc(n || 0) + '</div><div class="det s-m0">' + esc(label) + "</div></div>";
   }
@@ -1132,26 +1157,25 @@ PCI18N.ready.then(function () {
     "Those compress very well, and sitting together at the very end of the file, the record that holds them is very likely to be compressed: ZSTD-3 often halves them.<br><br>" +
     "The index is needed before a file can start playing, so it’s cached along with the start of every file. ZFS caches it as it’s stored on disk, compressed — " +
     "so the smaller it is, the more files fit in the same cache and the longer they stay there.");
-  // Setting the optimizer up: each thing that has to be true, checked in order (optimizing.py
-  // diagnose()); what passes in one line, then the first that doesn't, with what to do about it.
+  // Setting the optimizer up: each thing that has to be true, checked in order (optimizing.py diagnose()), as guided
+  // steps (guideSteps): what passes done, the first that doesn't to do now, with what to do about it, and those after it
+  // not yet (setup.later: they can't be checked before it)
   function optimizerSetup(op) {
     const su = op.setup || {}, steps = su.steps || [];
     if (su.ready || (op.configured && !su.at)) return "";  // (answering, its steps not checked yet: nothing to set up that's known)
-    let out = '<section class="card">' + heading(esc(T("Set Up the Optimizer")),
+    const out = '<section class="card">' + heading(esc(T("Set Up the Optimizer")),
       H("Optional: a second service in this app, and the only part of Dionysus that can change your media. Until it’s running, the choices below wait."));
     if (!su.at) return out + '<p class="muted">' + H("Checking…") + "</p></section>";
-    const done = steps.filter(function (x) { return x.ok; }), next = steps.filter(function (x) { return !x.ok; })[0];
-    if (done.length) out += '<div class="det">' + done.map(function (x) { return "✓ " + esc(x.title); }).join(" · ") + "</div>";
-    if (next) {
-      const cmd = next.cmd || "";
-      out += '<div class="row">' + badge("warn", T("To do")) + '<div class="grow"><div class="what">' + esc(next.title) + "</div>" +
-        (next.detail ? '<div class="det">' + esc(next.detail) + "</div>" : "") +
-        (next.fix || cmd ? '<div class="fix">' + esc(next.fix || "") + (cmd ? '<div class="cmd"><code class="s-wspre">' + esc(cmd) +
-          '</code><button class="btn" data-copy="' + esc(cmd) + '">' + H("Copy") + "</button></div>" : "") + "</div>" : "") + "</div></div>";
-    }
-    out += '<div class="s-mt10"><button class="btn" type="button" data-act="optimizer-check">' + H("Check Again") + "</button> " +
+    const check = '<div class="s-mt10"><button class="btn" type="button" data-act="optimizer-check">' + H("Check Again") + "</button> " +
       '<span class="muted">' + H("checked {when}", { when: ago(su.at) }) + "</span></div>";
-    return out + "</section>";
+    const drawn = steps.map(function (x) {
+      if (x.ok) return { state: "done", title: esc(x.title), sum: x.detail ? esc(x.detail) : "" };
+      return { state: "now", title: esc(x.title), body: (x.detail ? '<div class="det">' + esc(x.detail) + "</div>" : "") +
+        (x.fix || x.cmd ? '<div class="fix">' + esc(x.fix || "") + (x.cmd ? cmdBox(x.cmd) : "") + "</div>" : "") + check };
+    });
+    const at = drawn.length;
+    (su.later || []).forEach(function (t) { drawn.push({ state: "later", title: esc(t), why: H("Not yet: after step {n}.", { n: at }) }); });
+    return out + guideSteps(drawn) + (steps.some(function (x) { return !x.ok; }) ? "" : check) + "</section>";
   }
   let OPT_CONFIRM = null;  // the library whose Optimize Selected is waiting for "Optimize Anyway" (ZFS settings off)
   const ZFS_CFG_HELP = H("Whether the library’s dataset is set up for the best result: its record size (see <a href=\"/health#media\" data-nav>Health → Libraries</a>) and its compression. " +
@@ -1521,23 +1545,47 @@ PCI18N.ready.then(function () {
   // done, or only a warning: what lets the step go ahead (migrating.py: blocking)
   function migClear(c) { return c.ok || c.level === "warn"; }
   function migChecks(checks) {
-    // each one's button with it, but for the one on Next, above (shown for every step but the copy)
-    const next = (((ST.migration || {}).state) || {}).step === "copy" ? null : (checks || []).filter(function (c) { return !migClear(c); })[0];
     return (checks || []).map(function (c) {
       return '<div class="row">' + migBadge(c) + '<div class="grow"><div class="what">' + esc(c.title) + "</div>" +
-        (c.detail ? '<div class="det">' + links(c.detail) + "</div>" : "") + (c.cmd ? cmdBox(c.cmd) : "") +
-        (c !== next && (c.action === "scope" || !migClear(c)) ? migAction(c) : "") + "</div></div>";
+        (c.action === "scope" || !migClear(c) ? migFix(c) : (c.detail ? '<div class="det">' + links(c.detail) + "</div>" : "") + (c.cmd ? cmdBox(c.cmd) : "")) + "</div></div>";
     }).join("");
   }
-  // What to do now: the first thing still to do (the list below it says the rest). Checked again by itself.
-  function migNext(checks) {
-    const first = (checks || []).filter(function (c) { return !migClear(c); })[0];
-    if (!first) return checks && checks.length ? '<div class="note">' + H("<strong>Ready.</strong> Everything below is done.") + "</div>" : "";
-    const at = (ST.migration || {}).checked_at;
-    return '<div class="note"><strong>' + H("Next:") + "</strong> " + esc(first.title) + (first.detail ? '<div class="det">' + links(first.detail) + "</div>" : "") +
-      (first.cmd ? cmdBox(first.cmd) : "") + migAction(first) +
-      '<div class="det muted">' + (MIG_CHECKING ? H("Checking again…") : at ? H("Looked at {when}: not done yet. Dionysus looks again by itself every 30 seconds, and this moves on once it is.", { when: ago(at) })
-        : H("Dionysus looks by itself every 30 seconds, and this moves on once it’s done.")) + "</div></div>";
+  // What a check not done says to do: its detail, its command, its button, and a change to make in a file (swapBox)
+  function migFix(c) {
+    return (c.detail ? '<div class="det">' + links(c.detail) + "</div>" : "") + (c.cmd ? cmdBox(c.cmd) : "") + migAction(c) + (c.swap && !c.ok ? swapBox(c.swap) : "");
+  }
+  // A change to make in a file, one entry of it (a check's swap: the optimizer's media volume in the app's YAML): where it is,
+  // step by step, the entry as it is now (Before, as TrueNAS has it, where it could be read) and as it should read (After,
+  // to copy). Never the whole file: the app's YAML holds the web UI's password too.
+  function swapBox(w) {
+    return '<div class="fix"><strong>' + H("Optional: so this is never needed again") + '</strong><ol class="s-m4-0-0-18">' +
+      "<li>" + H("In TrueNAS: Apps → {app} → Edit.", { app: w.app }) + "</li>" +
+      "<li>" + (w.service ? H("Find the optimizer’s service, {service}:, and its volumes: list.", { service: w.service }) : H("Find the optimizer’s service and its volumes: list.")) + "</li>" +
+      "<li>" + (w.before ? H("In that list, find the entry under Before, and replace it with the lines under After: the first one starts where its dash was. Leave the other volumes as they are.")
+        : H("In that list, find the entry for {target} (it ends in :{target}, or has target: {target}), and replace it with the lines under After: the first one starts where its dash was. Leave the other volumes as they are.", { target: w.target })) + "</li>" +
+      "<li>" + H("Save. TrueNAS restarts the app, which does this step too.") + "</li></ol>" +
+      (w.before ? "<strong>" + H("Before") + '</strong><div class="cmd"><code class="s-wspre">' + esc(w.before) + "</code></div>" : "") +
+      "<strong>" + H("After") + "</strong>" + cmdBox(w.after) + "</div>";
+  }
+  // A check's chip in the box of the step to do now: one completing by itself (what it's doing), or an error; otherwise
+  // the box's own "Do this now"
+  function migChip(c) {
+    if (c.ok || !c.level || c.level === "warn") return "";
+    return c.level === "error" ? badge("fail", T("Error"), MIG_CHECKING) : badge("info", c.doing || T("Waiting"), true);
+  }
+  // The step's checks as guided steps (guideSteps), in order: those done, the first not done to do now (its detail, command
+  // and button; ``own(check)``: the box's text where the page has more to say, its commands), the rest not yet. ``tail``
+  // ends the box (when it was looked at, Check Again).
+  function migSteps(checks, own, tail) {
+    let now = 0;
+    return (checks || []).map(function (c, i) {
+      if (migClear(c)) return { state: "done", title: esc(c.title), sum: (c.detail ? links(c.detail) : "") + (c.action === "scope" ? migAction(c) : ""), chip: c.ok ? "" : badge("warn", T("Warning"), MIG_CHECKING) };
+      if (now) return { state: "later", title: esc(c.title), why: H("Not yet: after step {n}.", { n: now }) };
+      now = i + 1;
+      const mine = own ? own(c) : null;
+      return { state: "now", title: esc(c.title), chip: migChip(c),
+        body: (mine || migFix(c)) + (tail || "") };
+    });
   }
   // a check the app can put right itself: its button
   function migAction(c) {
@@ -1722,7 +1770,6 @@ PCI18N.ready.then(function () {
       return (i < at ? "✓ " : i === at ? "▶ " : "") + (i === at ? "<strong>" + esc(s[1]) + "</strong>" : esc(s[1]));
     }).join(" &nbsp;→&nbsp; ") + "</div>";
     if (st.corrected) out += '<div class="note">' + esc(st.corrected) + "</div>";
-    if (st.step !== "copy") out += migNext(checks);
     const optBusy = !!((ST.job || {}).running);  // one file job at a time
     const btn = function (act, label, pri, disabled, spinning) {
       const optBlocked = optBusy && ["copy", "catchup", "pass_then_move", "rename_old", "undo_rename", "delete_old", "ask_delete"].indexOf(act) >= 0;
@@ -1731,24 +1778,27 @@ PCI18N.ready.then(function () {
     // Check Again: Checking…, its border turning, until the answer is in
     const checkBtn = function () { return MIG_CHECKING ? btn("check", H("Checking…"), false, true, true) : btn("check", H("Check Again")); };
     const temp = st.temp, rs = rsOr(st.rs), owner = st.owner || {};
-    const made = checks.some(function (c) { return c.id === "dataset" && c.ok; });
-    if (st.step === "create" && made) {  // created: what's left is in Next and the list
-      out += '<p class="help">' + H("✓ The dataset {name} is created.", { name: temp }) + "</p>";
-      out += migChecks(checks);
-      const ready0 = checks.length && checks.every(migClear);
-      const gateM = readinessPanel(String(st.library), 0, "dataset", T("the old folder itself: set aside once the copy is checked, deleted only when you say"), 0);
-      out += gateM.html + '<div class="s-mt10">' + checkBtn() + btn("copy", H("Start Copying"), true, !ready0 || !gateM.ready) + btn("cancel", H("Cancel")) + "</div>";
-    } else if (st.step === "create") {
-      out += '<p class="help">' + H("Create the new dataset next to the folder, with these settings. It’s checked before anything is copied.") + "</p>";
-      out += '<div class="fix"><strong>' + H("In the TrueNAS shell") + "</strong>" + cmdBox("sudo zfs create -o recordsize=" + rs + " -o compression=zstd " + shq(temp) + "\n" +
-        "sudo chown " + (owner.uid != null ? Number(owner.uid) + ":" + Number(owner.gid) : "568:568") + " " + shq(st.temp_host)) + "</div>";
-      out += '<div class="fix"><strong>' + H("Or in the TrueNAS web UI") + "</strong><ol class=\"s-m4-0-0-18\">" +
+    const lookedAt = (ST.migration || {}).checked_at;
+    // in the box of the step to do now: when it was last looked at (it moves on by itself), Check Again, and the step's own buttons
+    const looked = function (more) {
+      return '<div class="det muted s-mt6">' + (MIG_CHECKING ? H("Checking again…") : lookedAt ? H("Looked at {when}: not done yet. Dionysus looks again by itself every 30 seconds, and moves on once it’s done.", { when: ago(lookedAt) })
+        : H("Dionysus looks by itself every 30 seconds, and moves on once it’s done.")) + "</div>" + '<div class="s-mt10">' + checkBtn() + (more || "") + "</div>";
+    };
+    if (st.step === "create") {
+      // the checks in order (the new dataset made by you, with the commands for it), then Start Copying
+      const made = checks.some(function (c) { return c.id === "dataset" && c.ok; });
+      const ready = checks.length && checks.every(migClear);
+      const gateM = made ? readinessPanel(String(st.library), 0, "dataset", T("the old folder itself: set aside once the copy is checked, deleted only when you say"), 0) : { html: "", ready: true };
+      const create = H("Create it next to the folder, with these settings. It’s checked before anything is copied.") +
+        '<div class="fix"><strong>' + H("In the TrueNAS shell") + "</strong>" + cmdBox("sudo zfs create -o recordsize=" + rs + " -o compression=zstd " + shq(temp) + "\n" +
+          "sudo chown " + (owner.uid != null ? Number(owner.uid) + ":" + Number(owner.gid) : "568:568") + " " + shq(st.temp_host)) + "</div>" +
+        '<div class="fix"><strong>' + H("Or in the TrueNAS web UI") + "</strong><ol class=\"s-m4-0-0-18\">" +
         "<li>" + H("Datasets → select {parent} → Add Dataset.", { parent: st.dataset }) + "</li>" +
         "<li>" + H("Name: {name}. Under Advanced Options: Record Size {size}, Compression Level ZSTD. Save.", { name: temp.split("/").pop(), size: rs }) + "</li>" +
         "<li>" + H("Select it → Edit Permissions: owner {uid}, group {gid} (the folder’s). Save.", { uid: owner.uid != null ? owner.uid : 568, gid: owner.gid != null ? owner.gid : 568 }) + "</li></ol></div>";
-      out += migChecks(checks);
-      const ready = checks.length && checks.every(migClear);
-      out += '<div class="s-mt10">' + checkBtn() + btn("copy", H("Start Copying"), true, !ready) + btn("cancel", H("Cancel")) + "</div>";
+      const plan = migSteps(checks, function (c) { return c.id === "dataset" && !c.ok ? create : null; }, looked(btn("cancel", H("Cancel"))));
+      plan.push(guideLast(plan, H("Start copying"), gateM.html + '<div class="s-mt10">' + btn("copy", H("Start Copying"), true, !ready || !gateM.ready) + btn("cancel", H("Cancel")) + "</div>"));
+      out += guideSteps(plan);
     } else if (st.step === "copy" || (st.step === "switch" && st.copying)) {
       // the copy runs as the file job: its progress, Pause and Cancel are in the card above
       if (st.copying && st.queued) out += '<p class="help">' + H("Waiting in the queue: it starts when the file jobs before it are done.") + "</p>" +
@@ -1760,39 +1810,55 @@ PCI18N.ready.then(function () {
           : H("Stopped: {why}", { why: (st.copy || {}).reason || (st.copy || {}).result || "" })) + "</div>" +
         '<div class="s-mt10">' + btn("copy", H("Carry On Copying"), true) + btn("cancel", H("Cancel")) + "</div>";
     } else if (st.step === "switch") {
-      // the last pass ran by itself after the copy; it runs again, always, just before the old folder is set aside
+      // three steps: the last pass (ran by itself after the copy), the old folder set aside (its own checks with it), the
+      // new dataset renamed (by you, in TrueNAS) — the step's other checks in the box of the one to do now
       const cmp = st.compare, lp = st.last_pass || {}, cat = st.compare_at || (st.copy || {}).finished;
-      const aside = "." + (st.folder || "").split("/").pop() + ".plexcache-old";
-      const passLine = st.copying ? migProgress()
-        : !cmp && st.copy && st.copy.result && st.copy.result !== "copied" ? '<div class="det">' + (st.copy.result === "stopped" ? H("The last pass was stopped: Copy Changes &amp; Compare runs it again.")
-          : H("The last pass stopped: {why}. Copy Changes &amp; Compare runs it again.", { why: st.copy.reason || st.copy.result })) + "</div>"
-        : !cmp ? '<div class="det">' + H("It runs by itself once the copy is done.") + "</div>"
-        : '<div class="det">' + (cmp.same ? badge("pass", T("Both the same")) + " " + H("{files} files, {size}, compared {when}. {copied} copied by the pass (changed since the copy), {removed} removed.",
-            { files: fmtNum(cmp.files || 0), size: fmtGB(cmp.bytes || 0), when: ago(cat), copied: fmtNum(lp.copied || 0), removed: fmtNum(lp.removed || 0) })
-          : badge("warn", T("Different")) + " " + H("Compared {when}: {list}", { when: ago(cat), list: (cmp.missing || []).concat(cmp.different || [], cmp.extra || []).slice(0, 5).join(", ") })) + "</div>";
-      const stepRow = function (btns, text) { return '<li><div class="migstep">' + (btns ? '<div class="migbtns">' + btns + "</div>" : "") + '<div class="migtext">' + text + "</div></div></li>"; };
-      out += '<ol class="migsteps">' +
-        stepRow(st.copying ? "" : btn("catchup", H("Copy Changes &amp; Compare")),
-          H("<strong>The last pass</strong>: copies anything that changed in the folder since the copy, then compares both copies, file by file (names, sizes, modification times). It ran by itself when the copy finished.") + passLine) +
-        stepRow("", H("In Plex, turn off <strong>Empty trash automatically after every scan</strong> (Settings → Library) until the end, so files briefly out of sight don’t lose their metadata.")) +
-        stepRow(st.old_path ? btn("undo_rename", H("Put the Old Folder Back"))
-            : btn("pass_then_move", H("Compare, Then Set the Old Folder Aside"), true, st.copying || !(cmp && cmp.same) ||
-                checks.some(function (c) { return c.gate === "aside" && !migClear(c); })),
-          (st.old_path ? badge("pass", T("Set aside")) + " " + H("As {name}, in the same place. Nothing is deleted until the very end (after Verify). Dionysus’s other file jobs wait until the dataset is renamed.", { name: st.old_path.split("/").pop() })
-            : H("<strong>Set the old folder aside</strong>: the new dataset needs the folder’s name, so the folder is renamed to {name}, in the same place. Nothing is deleted — that’s at the very end, after Verify — and Put Back undoes it.", { name: aside }) +
-              '<div class="det">' + H("The last pass runs first, every time: anything changed since is copied and both copies are compared, and only if they’re the same is the folder set aside. Dionysus’s other file jobs wait until the dataset is renamed. Pause anything else that writes to this folder first: downloads, Sonarr or Readarr, Syncthing.") + "</div>") +
-          (st.move_error ? '<div class="det bad">' + esc(st.move_error) + "</div>" : "")) +
-        stepRow("", H("<strong>Rename the new dataset</strong> to the folder’s name, in the TrueNAS shell:") + cmdBox("sudo zfs rename " + shq(temp) + " " + shq(st.child)) +
-          '<div class="det">' + H("Or in the TrueNAS web UI, if your version offers it: Datasets → select {name} → Rename.", { name: temp.split("/").pop() }) + "</div>") +
-        "</ol>" + migChecks(checks) + '<div class="s-mt10">' + checkBtn() + (st.old_path ? "" : btn("cancel", H("Cancel"))) + "</div>";
+      const aside = "." + (st.folder || "").split("/").pop() + ".plexcache-old", set = !!st.old_path, same = !!(cmp && cmp.same);
+      const byId = function (id) { return checks.filter(function (c) { return c.id === id; })[0]; };
+      const gates = checks.filter(function (c) { return c.gate === "aside"; });
+      const rest = checks.filter(function (c) { return ["compare", "renamed", "dataset"].indexOf(c.id) < 0 && c.gate !== "aside"; });
+      const renamed = set && !!(byId("dataset") || {}).ok;  // (renamed: what's left, the checks after it, as steps of their own)
+      const cur = !same ? 0 : !set ? 1 : !renamed ? 2 : 3, gated = gates.some(function (c) { return !migClear(c); });
+      const compared = same ? H("Both copies the same: {files} files, {size}, compared {when}. {copied} copied by the pass (changed since the copy), {removed} removed.",
+          { files: fmtNum(cmp.files || 0), size: fmtGB(cmp.bytes || 0), when: ago(cat), copied: fmtNum(lp.copied || 0), removed: fmtNum(lp.removed || 0) })
+        : cmp ? badge("warn", T("Different")) + " " + H("Compared {when}: {list}", { when: ago(cat), list: (cmp.missing || []).concat(cmp.different || [], cmp.extra || []).slice(0, 5).join(", ") }) : "";
+      const c0 = byId("compare") || {};
+      const plan = [
+        { title: H("Copy the last changes, then compare"),
+          sum: compared + " " + (set ? H("Not run again: the old folder is set aside, so nothing in it changes now.") : H("Step 2’s button runs it again first, so there’s nothing to press here.")),
+          chip: migChip(c0),
+          body: H("Copies anything that changed in the folder since the copy, then compares both copies, file by file (names, sizes, modification times). It runs by itself when the copy is done.") +
+            (compared ? '<div class="det">' + compared + "</div>" : "") + (c0.detail && !same ? '<div class="det">' + links(c0.detail) + "</div>" : "") +
+            ((st.copy || {}).result === "stopped" ? '<div class="det">' + H("The last pass was stopped: Copy Changes &amp; Compare runs it again.") + "</div>" : "") +
+            migChecks(rest) + looked(btn("catchup", H("Copy Changes &amp; Compare"), true) + btn("cancel", H("Cancel"))) },
+        { title: H("Set the old folder aside"),
+          sum: H("Now {name}, in the same place. Nothing is deleted until after Verify. Dionysus’s other file jobs wait until the dataset is renamed.", { name: (st.old_path || aside).split("/").pop() }) +
+            ' <button class="link" type="button" data-act="mig" data-mig="undo_rename">' + H("Undo: Put the Old Folder Back") + "</button>",
+          body: H("The new dataset needs the folder’s name, so the folder is renamed to {name}, in the same place. Nothing is deleted (that’s at the very end, after Verify), and Put Back undoes it.", { name: aside }) +
+            '<div class="det">' + H("First, in Plex, turn off <strong>Empty trash automatically after every scan</strong> (Settings → Library) until the end, so files briefly out of sight don’t lose their metadata. Pause anything else that writes to this folder: downloads, Sonarr or Readarr.") + "</div>" +
+            '<div class="det">' + H("The button runs the last pass again first: anything changed since is copied and both copies are compared, and only if they’re the same is the folder set aside.") + "</div>" +
+            migChecks(gates.concat(rest)) + (st.move_error ? '<div class="det bad">' + esc(st.move_error) + "</div>" : "") +
+            '<div class="s-mt10">' + btn("pass_then_move", H("Compare, Then Set the Old Folder Aside"), true, gated) + checkBtn() + btn("cancel", H("Cancel")) + "</div>" +
+            (gated ? '<div class="det">' + H("The button turns on once everything in this box says Done.") + "</div>" : "") },
+        { title: H("Rename the new dataset to the folder’s name"),
+          sum: H("The dataset is now {name}.", { name: st.child }),
+          chip: migChip(byId("dataset") || {}),
+          body: H("In the TrueNAS shell:") + cmdBox("sudo zfs rename " + shq(temp) + " " + shq(st.child)) +
+              '<div class="det">' + H("Or in the TrueNAS web UI, if your version offers it: Datasets → select {name} → Rename.", { name: temp.split("/").pop() }) + "</div>" +
+              migChecks(rest) + looked(),
+          why: H("Not yet: after step 2. Dionysus moves on to Verify by itself once it’s done.") }
+      ];
+      out += guideSteps(plan.map(function (s, i) { return Object.assign(s, { state: i < cur ? "done" : i === cur ? "now" : "later", chip: i === cur ? s.chip : "" }); })
+        .concat(renamed ? migSteps(rest, null, looked()).map(function (s) { return s.state === "later" ? Object.assign(s, { why: H("Not yet: after the step before it.") }) : s; }) : []));
     } else if (st.step === "verify") {
-      out += '<p class="help">' + H("Now restart Plex (TrueNAS: Apps → Plex → Restart) so it sees the dataset, and let it scan. Then check again.") + "</p>" + migChecks(checks);
+      out += '<p class="help">' + H("Now restart Plex (TrueNAS: Apps → Plex → Restart) so it sees the dataset, and let it scan. Then check again.") + "</p>";
       const ok = checks.length && checks.every(migClear);
-      out += '<div class="s-mt10">' + checkBtn();
-      if (MIG_CONFIRM_DELETE) out += '<span class="det">' + H("Delete {path} for good?", { path: (st.old_path || "").split("/").pop() }) + "</span> " + btn("delete_old", H("Delete"), true) +
-        '<button class="link" type="button" data-act="mig-nodelete">' + H("Cancel") + "</button>";
-      else out += btn("ask_delete", H("Delete the Old Copy"), true, !ok);
-      out += "</div>" + '<p class="help">' + H("Then turn Plex’s Empty trash automatically after every scan back on, if you use it.") + "</p>";
+      const plan = migSteps(checks, null, looked());
+      plan.push(guideLast(plan, H("Delete the old copy"), '<div class="s-mt10">' + (MIG_CONFIRM_DELETE ? '<span class="det">' + H("Delete {path} for good?", { path: (st.old_path || "").split("/").pop() }) + "</span> " +
+          btn("delete_old", H("Delete"), true) + '<button class="link" type="button" data-act="mig-nodelete">' + H("Cancel") + "</button>"
+        : btn("ask_delete", H("Delete the Old Copy"), true, !ok)) + "</div>" +
+        '<p class="help">' + H("Then turn Plex’s Empty trash automatically after every scan back on, if you use it.") + "</p>"));
+      out += guideSteps(plan);
     }
     return out + "</section>";
   }
