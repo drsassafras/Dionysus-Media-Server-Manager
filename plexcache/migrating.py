@@ -291,7 +291,18 @@ class Migration:
                     self.app.syncthing.rescan(f["id"], rel)  # (the dataset in the folder's place, read now rather than at the next interval)
                     st["sync_resumed"] = time.time()
             except SyncthingError as e:
+                if e.code == "reach" and what in ("sync_pause", "sync_resume"):  # (busy, or away: it may have done it all the same)
+                    raise ValueError(M("Syncthing didn’t answer in time ({why}): it may be busy, or not reachable from here. It may have "
+                                       "done it all the same: this step looks again by itself, and Check Again looks now. Syncthing’s own page shows "
+                                       "whether “{label}” is {state}.", why=e.cause or e.why, label=f.get("label") or f["id"],
+                                       state=M("paused") if what == "sync_pause" else M("resumed"))) from None
                 raise ValueError(e.why) from None
+            self._save()
+            return self.refresh()
+        if what == "files_checked":  # (the files of the old copy not in the dataset now, said to be gone on purpose)
+            if st.get("step") != "verify" or not st.get("old_path"):
+                raise ValueError("nothing to confirm")
+            st[what] = self._folder("compare", path=st["old_path"], to=st["folder"]).get("missing") or []
             self._save()
             return self.refresh()
         if what not in ("sync_paused", "sync_resumed", "sync_checked"):
@@ -573,6 +584,38 @@ class Migration:
             if libdata is not None:  # (its files read again, as they are on the dataset: what's compared with the other site's)
                 libdata.refresh(str(st.get("library") or ""), ("files",))
 
+    def _check_files(self, st: dict, check) -> None:
+        """Every file of the old copy in the dataset. They were the same at the switch (the last pass compared them), so a
+        difference now is a change made since — by you, Plex, a tagger or a download: a file changed or new is said and
+        stops nothing; one gone stops the old copy's deletion (it's the only copy left of it) until you say it went on
+        purpose (files_checked: those files, as they were when you said so)."""
+        old = st["old_path"]
+        cmp = self._folder("compare", path=old, to=st["folder"])
+        if cmp.get("error") or "files" not in cmp:
+            check("files", False, M("Every file there"), M("The old copy and the dataset couldn’t be compared: {why}. Check again in a minute.",
+                                                            why=str(cmp.get("error") or "?")))
+            return
+        listed = lambda names: ", ".join(names[:5]) + (" …" if len(names) > 5 else "")
+        missing, changed, added = cmp.get("missing") or [], cmp.get("different") or [], cmp.get("extra") or []
+        name = os.path.basename(old)
+        if missing and st.get("files_checked") != missing:
+            check("files", False, M("Every file there"),
+                  M("Not in the dataset, from the old copy: {list}. Deleted or moved since the switch? Then press They Were Removed on "
+                    "Purpose. If not, copy them back from {old} first: once the old copy is deleted, they’re gone.",
+                    list=listed(missing), old=name), action="files_checked")
+            return
+        said = [M("{files} files, {size}.", files=cmp.get("files"), size=_gb(cmp.get("bytes")))]
+        if changed:
+            said.append(M("Changed since the switch: {list}. {old} has them as they were.", list=listed(changed), old=name))
+        if added:
+            said.append(M("New since the switch: {list}.", list=listed(added)))
+        if missing:
+            said.append(M("Removed since the switch, as you said: {list}.", list=listed(missing)))
+        detail = said[0]
+        for part in said[1:]:
+            detail = M("{first} {then}", first=detail, then=part)
+        check("files", True, M("Every file there"), detail)
+
     def _check_verify(self, st: dict, check) -> None:
         props = self._props(st["child"])
         f = self._folder("probe", path=st["folder"])
@@ -582,9 +625,7 @@ class Migration:
             check("settings", props.get("recordsize") in (st.get("rs"), st.get("alt")) and zfslog.grade(props.get("compression")) == zfslog.GOOD,
                   M("Record size {size}, compression {value}", size=_rs(props.get("recordsize")), value=props.get("compression")))
         if st.get("old_path"):
-            cmp = self._folder("compare", path=st["old_path"], to=st["folder"])
-            check("files", bool(cmp.get("same")), M("Every file there"),
-                  M("{files} files, {size}.", files=cmp.get("files"), size=_gb(cmp.get("bytes"))) if cmp.get("same") else str(cmp.get("error") or ""))
+            self._check_files(st, check)
         now_count = self._plex_count(st["library"])
         before = st.get("plex_before")
         check("plex", before is None or now_count == before,

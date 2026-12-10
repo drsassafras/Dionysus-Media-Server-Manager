@@ -1527,7 +1527,8 @@ PCI18N.ready.then(function () {
   // The steps (migrating.py): Create → Copy → Switch → Verify. Each step's checks come from the
   // server; this shows them, what to do (shell and TrueNAS web UI), and the buttons.
   let MIG_CONFIRM_DELETE = false;
-  let MIG_CHECKING = false;  // Check Again pressed, its answer not in yet: the badges keep what they last said, their borders turning
+  let MIG_CHECKING = false;
+  let MIG_BUSY = "";  // a step's button pressed, its answer not in yet: drawn turning and pressed no more, through every redraw till then  // Check Again pressed, its answer not in yet: the badges keep what they last said, their borders turning
   // A word for the shell, quoted so nothing in it (a folder named with $ or quotes) can run as a command
   function shq(v) { return "'" + String(v).replace(/'/g, "'\\''") + "'"; }
   function cmdBox(cmd) {
@@ -1590,7 +1591,8 @@ PCI18N.ready.then(function () {
   // a check the app can put right itself: its button
   function migAction(c) {
     const b = function (mig, label, pri, extra) {
-      return '<button class="btn' + (pri ? " pri" : "") + '" type="button" data-act="mig" data-mig="' + mig + '"' + (extra || "") + ">" + label + "</button> ";
+      return '<button class="btn' + (pri ? " pri" : "") + (MIG_BUSY === mig ? " spinning" : "") + '" type="button" data-act="mig" data-mig="' + mig + '"' + (extra || "") +
+        (MIG_BUSY === mig ? " disabled" : "") + ">" + label + "</button> ";
     };
     const row = function (html) { return '<div class="s-mt6">' + html + "</div>"; };
     if (c.action === "restart") return row(b("restart", H("Restart Now"), true));
@@ -1598,6 +1600,7 @@ PCI18N.ready.then(function () {
     if (c.action === "sync_paused") return row(b("sync_paused", H("I’ve Paused the Folder Sync Here"), true));
     if (c.action === "sync_resumed") return row(b("sync_resumed", H("I’ve Resumed the Folder Sync Here"), true));
     if (c.action === "sync_checked") return row(b("sync_checked", H("Nothing Else Carries Them Away"), true));
+    if (c.action === "files_checked") return row(b("files_checked", H("They Were Removed on Purpose"), true));
     // through Syncthing's API (System → Syncthing)
     if (c.action === "sync_ignore") return row(b("sync_ignore", H("Add Them in Syncthing"), true));
     if (c.action === "sync_pause") return row(b("sync_pause", H("Pause the Folder in Syncthing"), true));
@@ -1773,7 +1776,8 @@ PCI18N.ready.then(function () {
     const optBusy = !!((ST.job || {}).running);  // one file job at a time
     const btn = function (act, label, pri, disabled, spinning) {
       const optBlocked = optBusy && ["copy", "catchup", "pass_then_move", "rename_old", "undo_rename", "delete_old", "ask_delete"].indexOf(act) >= 0;
-      return '<button class="btn' + (pri ? " pri" : "") + (spinning ? " spinning" : "") + '" type="button" data-act="mig" data-mig="' + act + '"' + (disabled || optBlocked ? " disabled" : "") + ">" + label + "</button> ";
+      const busy = MIG_BUSY === act;
+      return '<button class="btn' + (pri ? " pri" : "") + (spinning || busy ? " spinning" : "") + '" type="button" data-act="mig" data-mig="' + act + '"' + (disabled || optBlocked || busy ? " disabled" : "") + ">" + label + "</button> ";
     };
     // Check Again: Checking…, its border turning, until the answer is in
     const checkBtn = function () { return MIG_CHECKING ? btn("check", H("Checking…"), false, true, true) : btn("check", H("Check Again")); };
@@ -6462,7 +6466,8 @@ PCI18N.ready.then(function () {
       MIG_CONFIRM_DELETE = false;
       el.disabled = true;
       if (m === "check") { MIG_CHECKING = true; render(); }
-      const checked = function () { if (m === "check") { MIG_CHECKING = false; render(); } };
+      else if (m !== "plan" && m !== "dismiss") { MIG_BUSY = m; render(); }  // (its button turning, pressed no more, till the answer is in)
+      const checked = function () { if (m === "check") MIG_CHECKING = false; if (MIG_BUSY === m) MIG_BUSY = ""; render(); };
       api("/api/migration", { action: m, library: el.dataset.lib, folder: el.dataset.folder, scope: el.dataset.scope })
         .then(function (r) { if (m === "cancel" && r && r.cancelled) toast(T("Conversion cancelled: the folder is as it was")); return load(); }).catch(function (e) { toast(e.message, true); return load(); }).then(checked, checked);
     }

@@ -131,6 +131,8 @@ FIXES = {"mirror_syncthing_paused": ("paused", False, M("Syncthing asked to resu
          "mirror_syncthing_order": ("order", "smallestFirst", M("Syncthing asked to send the smallest files first"))}
 
 
+SCAN_WAIT = 3600  # (seconds a scan asked for may take: Syncthing answers once it's done)
+
 class SyncthingError(Exception):
     """``code``: "auth" (the key refused), "reach" (nothing answered), "missing" (404 or 405: the release hasn't got the call),
     "state" (a 404 about the folder itself — paused, or not in Syncthing's database yet — not about the call), "answer"
@@ -1041,9 +1043,19 @@ class Syncthing:
         return best[0].rstrip("/") + path[len(best[1]):] if best[1] != "/" else best[0].rstrip("/") + path
 
     def rescan(self, folder: str, sub: str = "") -> None:
-        """Syncthing asked to scan a folder (or a path within it) now, rather than at its next interval."""
-        self.client().scan(folder, sub)
-        self.app.activity.event("sync", M("Syncthing asked to scan {what}", what=(folder + "/" + sub.strip("/")) if sub else folder))
+        """Syncthing asked to scan a folder (or a path within it) now, rather than at its next interval. Its API answers
+        only once the scan is done — minutes, for a large folder — so it's asked in the background, and what asked goes on
+        at once; a scan that fails is said in the activity log (Syncthing scans it at its next interval all the same)."""
+        what = (folder + "/" + sub.strip("/")) if sub else folder
+        self.app.activity.event("sync", M("Syncthing asked to scan {what}", what=what))
+
+        def scan():
+            try:
+                self.client(timeout=SCAN_WAIT).scan(folder, sub)
+            except SyncthingError as e:
+                self.app.activity.event("sync", M("Syncthing’s scan of {what} didn’t finish here: {why} It scans the folder at its next interval all the same.",
+                                                  what=what, why=e.why))
+        threading.Thread(target=scan, name="syncthing-scan", daemon=True).start()
 
     def notes(self, key: str) -> list[dict]:
         """What the Mirror Checks page says above the findings for this library: Syncthing not set up (its checks need

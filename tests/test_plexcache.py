@@ -11977,6 +11977,30 @@ class MigrateTests(unittest.TestCase):
                 mig.delete_old()
             count["n"] = 12
             self.assertEqual(failing(), [])
+            # changed since the switch: a file new and one changed are said, and stop nothing; one gone stops the old copy's
+            # deletion (the only copy left of it) until you say it went on purpose — said again if another goes
+            with open(os.path.join(folder, "New.m4b"), "wb") as fh:
+                fh.write(b"n")
+            os.utime(os.path.join(folder, "Book Two.m4b"), (1_700_000_000, 1_700_000_000))
+            self.assertEqual(failing(), [])
+            files = lambda: next(x for x in mig.refresh()["checks"] if x["id"] == "files")
+            self.assertIn("Changed since the switch: Book Two.m4b. .Books.plexcache-old has them as they were. New since the switch: New.m4b.", en(files()["detail"]))
+            gone = os.path.join(d, "kept.jpg")
+            os.rename(os.path.join(folder, "Book One", "cover.jpg"), gone)
+            self.assertEqual(failing(), ["files"])
+            self.assertEqual(files()["action"], "files_checked")
+            self.assertIn("Not in the dataset, from the old copy: Book One/cover.jpg. Deleted or moved since the switch?", en(files()["detail"]))
+            with self.assertRaises(ValueError):
+                mig.delete_old()
+            mig.confirm("files_checked")
+            self.assertEqual(failing(), [])
+            self.assertIn("Removed since the switch, as you said: Book One/cover.jpg.", en(files()["detail"]))
+            os.rename(os.path.join(folder, "New.m4b"), os.path.join(d, "New.m4b"))
+            os.remove(os.path.join(folder, "Book Two.m4b"))
+            self.assertEqual(failing(), ["files"])                                         # (another gone: asked again)
+            os.rename(gone, os.path.join(folder, "Book One", "cover.jpg"))
+            shutil.copy2(os.path.join(d, ".Books.plexcache-old", "Book Two.m4b"), os.path.join(folder, "Book Two.m4b"))
+            self.assertEqual(failing(), [])
             self.assertEqual(mig.delete_old()["state"]["step"], "done")
             self.assertFalse(os.path.exists(os.path.join(d, ".Books.plexcache-old")))
             self.assertTrue(migrate.compare(folder, folder)["same"] and os.path.exists(os.path.join(folder, "Late.m4b")))
@@ -12573,6 +12597,8 @@ class MirrorMigrationTests(unittest.TestCase):
             body = some(re.search(r"\n  function " + fn + r"\(\w*\) \{\n(.*?)\n  \}\n", js, re.S)).group(1)
             self.assertIn("guideSteps(", body, f"{fn} draws its steps without guideSteps")
         self.assertNotIn('H("Next:")', js)
+        self.assertIn('MIG_BUSY = m; render();', js)                                      # (a step's button pressed: turning, pressed no more, till its answer)
+        self.assertIn('(MIG_BUSY === mig ? " disabled" : "")', js)
         app, mig, d, folder, mounted, props = self._setup()
         self._ready_dataset(folder, mounted, props)
         self.facts["v"] = self._facts()
@@ -16655,9 +16681,27 @@ class SyncthingTests(unittest.TestCase):
         self.assertEqual((c["ok"], c["action"]), (False, "sync_resume"))
         with self.assertRaises(ValueError):
             mig.delete_old()
+        # Syncthing not answering in time (busy): said as that, with what to do — it may have done it all the same
+        from plexcache.syncthing import SyncthingError
+        with mock.patch.object(app.syncthing, "pause", side_effect=SyncthingError(M("Nothing answered."), "reach", "The read operation timed out")), \
+                self.assertRaisesRegex(ValueError, r"Syncthing didn’t answer in time \(The read operation timed out\): it may be busy.*Check Again looks now.*whether “Media” is resumed"):
+            mig.confirm("sync_resume")
         mig.confirm("sync_resume")
         self.assertFalse(st.folders[0]["paused"])
+        for _ in range(100):                                                             # (the scan asked for in the background: Syncthing answers once it's done)
+            if ("POST", "/rest/db/scan") in st.calls:
+                break
+            time.sleep(0.05)
         self.assertIn(("POST", "/rest/db/scan"), st.calls)  # (the dataset in the folder's place scanned now)
+        # a scan that doesn't answer stops nothing: said in the activity log
+        with mock.patch("plexcache.syncthing.SyncthingClient.scan", side_effect=SyncthingError(M("Nothing answered."), "reach", "timed out")):
+            app.syncthing.rescan("media", "Books")
+            for _ in range(100):
+                if any("didn’t finish here" in str(e["message"]) for e in app.activity.snapshot()["events"]):
+                    break
+                time.sleep(0.05)
+        self.assertTrue(any("Syncthing’s scan of media/Books didn’t finish here: Nothing answered. It scans the folder at its next interval all the same." in en(e["message"])
+                            for e in app.activity.snapshot()["events"]))
         self.assertEqual(mig.delete_old()["state"]["step"], "done")
         events = [str(e["message"]) for e in app.activity.snapshot()["events"]]
         for what in ("pause the folder media", "resume the folder media", "ignore patterns for media"):

@@ -895,7 +895,7 @@ def make_handler(app):
                         return self._json(jsonable(mig.refresh(force=True)))
                     if action == "scope":  # both servers, or this one only
                         return self._json(jsonable(mig.set_scope(str(body.get("scope") or ""))))
-                    if action in ("sync_paused", "sync_resumed", "sync_checked", "sync_ignore", "sync_pause", "sync_resume"):  # what you've done where the app can't see; or done through Syncthing's API
+                    if action in ("sync_paused", "sync_resumed", "sync_checked", "sync_ignore", "sync_pause", "sync_resume", "files_checked"):  # what you've done where the app can't see; or done through Syncthing's API
                         return self._json(jsonable(mig.confirm(action)))
                     if action in ("copy", "catchup"):
                         if action == "copy":  # the folder copied into the new dataset: a recent snapshot first (room is among its own checks)
