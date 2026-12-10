@@ -595,7 +595,10 @@ class Migration:
             check("files", False, M("Every file there"), M("The old copy and the dataset couldn’t be compared: {why}. Check again in a minute.",
                                                             why=str(cmp.get("error") or "?")))
             return
-        listed = lambda names: ", ".join(names[:5]) + (" …" if len(names) > 5 else "")
+
+        def listed(names):
+            return ", ".join(names[:5]) + (" …" if len(names) > 5 else "")
+
         missing, changed, added = cmp.get("missing") or [], cmp.get("different") or [], cmp.get("extra") or []
         name = os.path.basename(old)
         if missing and st.get("files_checked") != missing:

@@ -4156,6 +4156,7 @@ PCI18N.ready.then(function () {
     const pick = '<select data-stfolder="' + esc(key) + '" aria-label="' + esc(T("The Syncthing folder of {library}", { library: key })) + '"><option value=""' + (chosen ? "" : " selected") + ">" + H("found by itself") + "</option>" +
       (sy.folders || []).map(function (x) { return '<option value="' + esc(x.id) + '"' + (chosen === x.id ? " selected" : "") + ">" + esc(x.label) + " (" + esc(x.path) + ")</option>"; }).join("") + "</select>" +
       (chosen ? ' <button type="button" class="revert" data-stfolder-revert="' + esc(key) + '" title="' + H("Back to the default ({value})", { value: T("found by itself") }) + '">↺</button>' : "");
+    if (!f && sy.busy) return '<div class="det muted">' + H("Syncthing: looking at its folders…") + " " + pick + "</div>";  // (a mirror just chosen: its folder is looked for now)
     if (!f) {  // (none of its folders holds the library's folder: named, with the two ways out)
       const where = (ST.locations || []).filter(function (l) { return String(l.key) === String(key) && l.local_path; }).map(function (l) { return l.local_path; }).join(", ");
       return '<div class="det bad">' + H("Syncthing: none of its folders holds this library’s folder ({folder}). Share that folder with the other site in Syncthing, or, if Syncthing has it under another name, pick it here:", { folder: where || "?" }) + " " + pick + "</div>";
