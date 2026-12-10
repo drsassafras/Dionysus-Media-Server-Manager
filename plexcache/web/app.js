@@ -1600,6 +1600,7 @@ PCI18N.ready.then(function () {
     if (c.action === "sync_paused") return row(b("sync_paused", H("I’ve Paused the Folder Sync Here"), true));
     if (c.action === "sync_resumed") return row(b("sync_resumed", H("I’ve Resumed the Folder Sync Here"), true));
     if (c.action === "sync_checked") return row(b("sync_checked", H("Nothing Else Carries Them Away"), true));
+    if (c.action === "plex_restarted") return row(b("plex_restarted", H("I’ve Restarted Plex"), true));
     if (c.action === "files_checked") return row(b("files_checked", H("They Were Removed on Purpose"), true));
     // through Syncthing's API (System → Syncthing)
     if (c.action === "sync_ignore") return row(b("sync_ignore", H("Add Them in Syncthing"), true));
@@ -1855,7 +1856,6 @@ PCI18N.ready.then(function () {
       out += guideSteps(plan.map(function (s, i) { return Object.assign(s, { state: i < cur ? "done" : i === cur ? "now" : "later", chip: i === cur ? s.chip : "" }); })
         .concat(renamed ? migSteps(rest, null, looked()).map(function (s) { return s.state === "later" ? Object.assign(s, { why: H("Not yet: after the step before it.") }) : s; }) : []));
     } else if (st.step === "verify") {
-      out += '<p class="help">' + H("Now restart Plex (TrueNAS: Apps → Plex → Restart) so it sees the dataset, and let it scan. Then check again.") + "</p>";
       const ok = checks.length && checks.every(migClear);
       const plan = migSteps(checks, null, looked());
       plan.push(guideLast(plan, H("Delete the old copy"), '<div class="s-mt10">' + (MIG_CONFIRM_DELETE ? '<span class="det">' + H("Delete {path} for good?", { path: (st.old_path || "").split("/").pop() }) + "</span> " +
@@ -4161,7 +4161,20 @@ PCI18N.ready.then(function () {
       const where = (ST.locations || []).filter(function (l) { return String(l.key) === String(key) && l.local_path; }).map(function (l) { return l.local_path; }).join(", ");
       return '<div class="det bad">' + H("Syncthing: none of its folders holds this library’s folder ({folder}). Share that folder with the other site in Syncthing, or, if Syncthing has it under another name, pick it here:", { folder: where || "?" }) + " " + pick + "</div>";
     }
-    const how = f.paused ? T("paused") : f.need_n ? T("{n} files on their way here", { n: fmtNum(f.need_n) }) : f.out_n ? T("{n} files still to send", { n: fmtNum(f.out_n) }) : f.state === "syncing" || f.state === "scanning" ? T(f.state) : T("up to date");
+    // what's on its way: Syncthing lists at most 500 files (in, and out per device), so past that "at least" — or, coming in, the
+    // folder's own count; a folder over several libraries: this library's own files first, then the whole folder's
+    const tr = (sy.transit || {})[key] || {}, others = (f.libraries || []).filter(function (k) { return String(k) !== String(key); });
+    const inN = typeof f.need_files === "number" && f.need_files >= (f.need_n || 0) ? f.need_files : f.need_n || 0, inMore = inN === f.need_n && f.need_n >= 500, outMore = (f.out_n || 0) >= 500;
+    let how = f.paused ? T("paused") : inN ? (inMore ? T("at least {n} files on their way here", { n: fmtNum(inN) }) : T("{n} files on their way here", { n: fmtNum(inN) }))
+      : f.out_n ? (outMore ? T("at least {n} files still to send", { n: fmtNum(f.out_n) }) : T("{n} files still to send", { n: fmtNum(f.out_n) }))
+        : f.state === "syncing" || f.state === "scanning" ? T(f.state) : T("up to date");
+    if (others.length && !f.paused && (inN || f.out_n)) {
+      const mine = tr.in ? (tr.more ? T("at least {n} of this library’s files on their way here", { n: fmtNum(tr.in) }) : T("{n} of this library’s files on their way here", { n: fmtNum(tr.in) }))
+        : tr.out ? (tr.more ? T("at least {n} of this library’s files still to send", { n: fmtNum(tr.out) }) : T("{n} of this library’s files still to send", { n: fmtNum(tr.out) }))
+          : tr.more ? T("none of this library’s files among the first 500 listed") : T("none of this library’s files on their way");
+      const names = others.map(function (k) { const l = ((ST.library || {}).libraries || []).filter(function (x) { return String(x.key) === String(k); })[0]; return l ? l.title : String(k); });
+      how = T("{mine} · the whole folder, shared with {libraries}: {total}", { mine: mine, libraries: names.join(", "), total: how });
+    }
     return '<div class="det muted">' + esc(T("Syncthing: “{label}” · {how}", { label: f.label, how: how })) + (cover[0].how === "chosen" ? " · " + esc(T("chosen by hand")) : "") + " " + pick + "</div>";
   }
   // the list a library's mirror is chosen from: not decided, no mirror, then every library of its kind on each server — the

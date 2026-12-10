@@ -823,6 +823,16 @@ class Syncthing:
                         out["out"].setdefault(p, []).append(names.get(did, did[:7]))
         return out
 
+    def transit_counts(self, key: str) -> dict:
+        """How many of the library's own files are on their way, in and out — a folder over several libraries says only its
+        total — and whether that's a floor: {"in", "out", "more"} ("more": a list Syncthing gave was cut at TRANSIT_MAX)."""
+        st = dict(self.status)
+        ids = {e["folder"] for e in (st.get("libraries") or {}).get(str(key)) or []}
+        more = any(len(f.get("need") or []) >= TRANSIT_MAX or any(len(v) >= TRANSIT_MAX for v in (f.get("remote_need") or {}).values())
+                   for f in st.get("folders") or [] if f["id"] in ids)
+        tr = self.transit(key)
+        return {"in": len(tr["in"]), "out": len(tr["out"]), "more": more}
+
     def transit_items(self, key: str) -> list[tuple]:
         """The files on their way as Library Health's items: [(item, label, poster, [lines])] — a Plex record's where the data layer
         knows the file, else an item of its own named for the file."""
@@ -1469,4 +1479,4 @@ class Syncthing:
                              "ignores_plexcache": bool(f.get("ignores") and any(ignored_by(f["ignores"], mark_in(e["rel"]))
                                                                                                                                  for es in (st.get("libraries") or {}).values() for e in es if e["folder"] == f["id"]))}
                             for f in st.get("folders") or []],
-                "libraries": st.get("libraries") or {}}
+                "libraries": st.get("libraries") or {}, "transit": {k: self.transit_counts(k) for k in st.get("libraries") or {}}}

@@ -305,9 +305,9 @@ class Migration:
             st[what] = self._folder("compare", path=st["old_path"], to=st["folder"]).get("missing") or []
             self._save()
             return self.refresh()
-        if what not in ("sync_paused", "sync_resumed", "sync_checked"):
+        if what not in ("sync_paused", "sync_resumed", "sync_checked", "plex_restarted"):
             raise ValueError("nothing to confirm")
-        if what == "sync_resumed" and st.get("step") != "verify":
+        if what in ("sync_resumed", "plex_restarted") and st.get("step") != "verify":
             raise ValueError("resumed once the dataset is in place")
         st[what] = time.time()
         self._save()
@@ -627,6 +627,14 @@ class Migration:
         if isinstance(props, dict):
             check("settings", props.get("recordsize") in (st.get("rs"), st.get("alt")) and zfslog.grade(props.get("compression")) == zfslog.GOOD,
                   M("Record size {size}, compression {value}", size=_rs(props.get("recordsize")), value=props.get("compression")))
+        # Plex restarted: until it is, it keeps reading the old folder where the dataset now is, and can fail to play from it.
+        # Nothing here sees Plex restart (its API doesn't say when it started): you say so, once something plays (plex_restarted)
+        restarted = bool(st.get("plex_restarted"))
+        check("plex_restarted", restarted, M("Plex restarted, and something plays"),
+              "" if restarted else M("Until it restarts, Plex keeps the old folder open where the dataset now is, and can fail to play from it. Restart it "
+                                     "(in TrueNAS: Apps → Plex → Restart), play something from {library} to test it, then press I’ve Restarted Plex.",
+                                     library=st.get("title") or os.path.basename(st.get("folder") or "")),
+              action="" if restarted else "plex_restarted")
         if st.get("old_path"):
             self._check_files(st, check)
         now_count = self._plex_count(st["library"])

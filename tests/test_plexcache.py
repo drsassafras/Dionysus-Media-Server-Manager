@@ -11972,6 +11972,11 @@ class MigrateTests(unittest.TestCase):
             self.assertEqual(mig.refresh()["state"]["step"], "verify")
             self.assertIsNone(app.jobs.hold_reason("optimize"))                        # renamed: the hold is lifted
             count["n"] = 11                                                            # Plex hasn't found them all yet
+            self.assertEqual(failing(), ["plex_restarted", "plex"])                    # (Plex restarted first: said by you, once something plays)
+            restart = next(x for x in mig.refresh()["checks"] if x["id"] == "plex_restarted")
+            self.assertEqual(restart["action"], "plex_restarted")
+            self.assertIn("Until it restarts, Plex keeps the old folder open", en(restart["detail"]))
+            mig.confirm("plex_restarted")
             self.assertEqual(failing(), ["plex"])
             with self.assertRaises(ValueError):
                 mig.delete_old()
@@ -12204,6 +12209,7 @@ class MirrorMigrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             mig.delete_old()
         mig.confirm("sync_resumed")
+        mig.confirm("plex_restarted")                                                # (Plex restarted: said by you)
         self.assertEqual(mig.delete_old()["state"]["step"], "done")
         with self.assertRaises(ValueError):
             mig.confirm("nonsense")
@@ -12418,6 +12424,7 @@ class MirrorMigrationTests(unittest.TestCase):
         self.assertEqual((c["partial"]["step"], c["child"]), ("verify", "tank/media/Books"))
         st = mig.plan("9", folder)["state"]
         self.assertEqual(st["step"], "verify")
+        mig.confirm("plex_restarted")                                                # (Plex restarted: said by you)
         self.assertEqual(mig.delete_old()["state"]["step"], "done")
         # a new dataset left over beside the finished one: said
         os.mkdir(folder + "-new")
@@ -16527,6 +16534,11 @@ class SyncthingTests(unittest.TestCase):
         self.assertEqual(tr["in"], {"Film 9 (2019)/Film 9 (2019).mkv": "Plex Files"})
         self.assertEqual(tr["out"], {"Film 1 (2011)/Film 1 (2011).mkv": ["Cottage NAS"]})
         self.assertEqual(app.syncthing.transit("2")["in"], {"Show/ep.mkv": "Plex Files"})
+        # each library's own count, for the Mirror page (one folder over several libraries: its total isn't each one's)
+        self.assertEqual(app.syncthing.snapshot()["transit"]["1"], {"in": 1, "out": 1, "more": False})
+        self.assertEqual(app.syncthing.transit_counts("2"), {"in": 1, "out": 0, "more": False})
+        with mock.patch("plexcache.syncthing.TRANSIT_MAX", 2):                                           # (Syncthing's list cut: a floor)
+            self.assertEqual(app.syncthing.transit_counts("1"), {"in": 1, "out": 1, "more": True})
         found = [f for f in app.mirror_health.findings("1") if f["result"]["id"] == "mirror_syncthing_transit"]
         self.assertEqual(len(found), 2)
         texts = sorted(en(line) for f in found for line in f["result"]["lines"])
@@ -16541,7 +16553,8 @@ class SyncthingTests(unittest.TestCase):
         snap = jsonable(app.state())
         self.assertEqual((snap["syncthing"]["folders"][0]["need_n"], snap["syncthing"]["folders"][0]["out_n"]), (2, 1))
         html = PageStructureTests()._render(snap, "mirrors")["html"]
-        self.assertIn("Syncthing: “Plex Files” · 2 files on their way here", html)
+        self.assertIn("Syncthing: “Plex Files” · 1 of this library’s files on their way here · the whole folder, shared with TV Shows, Audiobooks: 2 files on their way here", html)
+        self.assertIn("Syncthing: “Plex Files” · none of this library’s files on their way · the whole folder, shared with Movies, TV Shows: 2 files on their way here", html)
         st.need.clear()
         st.remote_need.clear()
         app.syncthing.refresh()
@@ -16702,6 +16715,7 @@ class SyncthingTests(unittest.TestCase):
                 time.sleep(0.05)
         self.assertTrue(any("Syncthing’s scan of media/Books didn’t finish here: Nothing answered. It scans the folder at its next interval all the same." in en(e["message"])
                             for e in app.activity.snapshot()["events"]))
+        mig.confirm("plex_restarted")                                                # (Plex restarted: said by you)
         self.assertEqual(mig.delete_old()["state"]["step"], "done")
         events = [str(e["message"]) for e in app.activity.snapshot()["events"]]
         for what in ("pause the folder media", "resume the folder media", "ignore patterns for media"):

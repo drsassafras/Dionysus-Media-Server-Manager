@@ -46,6 +46,9 @@ services:
       # Or a reverse proxy with HTTPS in front of it: set PLEXCACHE_URL to the address you open it by.
       # PLEXCACHE_URL: https://plexcache.example.com   # only behind a reverse proxy: the address links should use
       # PLEXCACHE_TRUSTED_PROXY: 172.16.0.1          # …and the address the proxy connects from (its X-Forwarded-For is believed only from there)
+      # Requests the routes check would turn away, kept in the settings folder so they survive updates (one line of JSON
+      # each). For now the check only reports; once this file shows nothing normal being turned away, it can refuse.
+      ROUTES_LOG: /config/routes-reports.jsonl
     volumes:
       - /mnt/tank/apps/plex-cache:/config        # CHANGE ME: settings and history
       - /mnt/tank/plexfiles:/data:ro             # CHANGE ME: media, same container path as Plex
