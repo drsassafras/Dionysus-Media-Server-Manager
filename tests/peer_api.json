@@ -1,6 +1,14 @@
 {
   "api": 1,
   "commands": {
+    "authority": {
+      "answer": [
+        "authority",
+        "https"
+      ],
+      "request": [],
+      "version": 1
+    },
     "carry": {
       "answer": [
         "carried",

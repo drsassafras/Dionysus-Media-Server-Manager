@@ -1,4 +1,5 @@
-"""Every service the app connects to, held to one standard: Plex, TrueNAS, Syncthing, and the app's own API — the link to
+"""Every service the app connects to, held to one standard: Plex, the media servers added beside it (Plex, Jellyfin, Emby
+or Audiobookshelf), TrueNAS, Syncthing, and the app's own API — the link to
 the Dionysus at a mirror's site (peerlink.py). Each has a card on the System page whose lights come in the same order
 (STEPS), each a question answered in turn, the next waiting on the one before:
 
@@ -130,6 +131,60 @@ class PlexIntegration(Integration):
         return (getattr(self.app, "connections", None) or {}).get("plex_identity")
 
 
+class MediaServerIntegration(Integration):
+    """The media servers added beside the first Plex: Plex, Jellyfin, Emby or Audiobookshelf (mediaserver.py), each a
+    part of the Media Servers card. Its lights are the worst across them (the link's way: one integration, several
+    servers), each server's own in rows(); its calls are those of the kinds added."""
+    name, title = "server", "Media server"
+    exceptions = {"found": "A media server is where your media is: its address is yours to give, not looked for on the network."}
+
+    def _rows(self) -> dict:
+        return (getattr(self.app, "connections", None) or {}).get("servers") or {}
+
+    @property
+    def calls(self):  # type: ignore[override]
+        """The calls the app makes of the kinds of server added (Jellyfin's while none is: the first of them)."""
+        from . import mediaserver
+        from .jellyfin import JellyfinClient
+        from .plex import CALLS as PLEX_CALLS
+        kinds = {sv.get("kind") for sv in self.app.settings.section("servers").values()} if hasattr(self.app, "settings") else set()
+        out: dict = {}
+        for k in sorted(kinds):
+            out.update(getattr(mediaserver.kind(k), "CALLS", None) or PLEX_CALLS)
+        return out or JellyfinClient.CALLS
+
+    def standard_lights(self) -> dict:
+        """The servers' lights, from the last connection test: the worst of each across them."""
+        rows = list(self._rows().values())
+        off = lambda text: {"status": "off", "text": text, "detail": M("No media server has been added.")}  # noqa: E731
+        return {"server": _worst([r.get("server") for r in rows], off(M("Server"))), "key": _worst([r.get("key") for r in rows], off(M("API key"))),
+                "api": _worst([r.get("api") for r in rows], off(M("API compatibility")))}
+
+    def identity(self) -> dict | None:
+        """The first added server as the last connection test found it."""
+        return next((r["identity"] for r in self._rows().values() if r.get("identity")), None)
+
+    def tls(self) -> dict | None:
+        """How the servers' connections are verified, as one: the first whose certificate changed, else the first's
+        (each server's own is in its row)."""
+        rows = [r["tls"] for r in self.rows().values() if r.get("tls")]
+        return next((t for t in rows if t.get("changed")), rows[0] if rows else {"verify": "tofu", "pin": "", "changed": None})
+
+    def rows(self) -> dict:
+        """Each added server as its part of the card shows it, by its id: {"lights" (the steps, in order), "identity",
+        "name" (the server's own, once it answered), "tls"} — the state's "server_rows"."""
+        state = getattr(self.app, "tls_state", None)
+        out = {}
+        for sid in (list(self.app.settings.section("servers")) if hasattr(self.app, "settings") else []):
+            r = self._rows().get(sid) or {}
+            lights = {}
+            for step in self.steps():
+                got = r.get(step) or {"status": "off", "text": LABELS.get(step, M("{step}", step=step)), "detail": ""}
+                lights[step] = {"status": got.get("status") or "off", "text": got.get("text") or "", "detail": got.get("detail") or ""}
+            out[sid] = {"lights": lights, "identity": r.get("identity"), "name": r.get("name") or "", "tls": state(f"server:{sid}") if state else None}
+        return out
+
+
 class TrueNASIntegration(Integration):
     """TrueNAS: the host the app runs on."""
     name, title = "truenas", "TrueNAS"
@@ -204,7 +259,7 @@ class LinkIntegration(Integration):
                 "folders": _worst([r.get("folders") for r in rows], off(M("Folder sync"))), "version": _worst([r.get("version") for r in rows], off(M("Version and clock")))}
 
 
-ALL = (PlexIntegration, TrueNASIntegration, SyncthingIntegration, LinkIntegration)
+ALL = (PlexIntegration, MediaServerIntegration, TrueNASIntegration, SyncthingIntegration, LinkIntegration)
 
 
 def snapshot(app) -> dict:

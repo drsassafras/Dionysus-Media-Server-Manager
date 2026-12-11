@@ -168,3 +168,11 @@ func TestTheDoorInFrontOfAHandler(t *testing.T) {
 		t.Errorf("the listing: %d %v", n, table.Listing())
 	}
 }
+
+func TestARefusalSaysWhyAsItsError(t *testing.T) {
+	_, no := MustLoad([]byte(`{"GET /page": {}}`)).Ask("GET", "/nope", 0, "", nil)
+	var err error = no
+	if no == nil || no.Status != 404 || err.Error() != "no such route" {
+		t.Errorf("refused: %v", no)
+	}
+}

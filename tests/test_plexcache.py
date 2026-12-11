@@ -7,9 +7,11 @@ import errno
 import hashlib
 import hmac
 import html
+import http.client
 import io
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -126,7 +128,7 @@ os.environ["PLEXCACHE_PROC"] = fakes.make_proc(TMP, MEDIA, extra=((os.path.join(
 os.environ["PLEXCACHE_SYS"] = fakes.make_sys(TMP, {"l2arc_noprefetch": 1, "l2arc_write_max": 33554432,
                                                     "l2arc_rebuild_enabled": 1, "l2arc_mfuonly": 0})
 
-from plexcache import config, mediaserver, scheduler, zfs  # noqa: E402
+from plexcache import config, mediaserver, ownhttps, scheduler, zfs  # noqa: E402
 
 
 def en(v) -> str:
@@ -925,13 +927,15 @@ class PrefetchPlanTests(unittest.TestCase):
         # by hand, so a new field can't miss it. Checked in the page's code and the file.
         import re
         js = _read(os.path.join(ROOT, "plexcache", "web", "app.js"), encoding="utf-8")
-        no_default = {"plex.url", "truenas.url", "syncthing.url", "mqtt.host", "mqtt.username"}
+        no_default = {"plex.url", "servers.url", "servers.name", "truenas.url", "syncthing.url", "mqtt.host", "mqtt.username"}
         self.assertIsNone(re.search(r'data-(?:set|secret)="|data-check="[a-z_]+\.|el\.dataset\.(?:set|secret)\b', js),
                           "a setting's field built by hand, not drawn by the drawer (setRow)")   # (a Library Health check's data-check is its id)
         drawn = set(re.findall(r'\b(?:setRow|ramRow)\("([a-z0-9_]+)"', js))
         self.assertGreater(len(drawn), 50)                                           # (the search finds them)
         for id_, st in config.CATALOG.settings.items():
             key = st["saved"]["key"]
+            if st.get("each"):  # (one for each member of a set — an added media server's: named by the set it's kept in)
+                key = config.CATALOG.sets[st["each"]]["saved"]["key"] + "." + key
             with self.subTest(id_):
                 if key in no_default or st["kind"] == "secret":
                     self.assertIs(st.get("revert"), False, f"{key} has no default to go back to: no ↺")
@@ -957,9 +961,12 @@ class PrefetchPlanTests(unittest.TestCase):
         defaults = config.public_defaults()
         for id_ in sorted(drawn):
             st = config.CATALOG.settings[id_]
-            sec, k = st["saved"]["key"].split(".")
             if st.get("revert") is False:
                 continue
+            if st.get("each"):  # (a member's setting goes back to the default settings.toml says: what saveSetting puts back)
+                self.assertIn("default", st, f"{id_} has no default for its ↺ button")
+                continue
+            sec, k = st["saved"]["key"].split(".")
             self.assertIn(k, defaults.get(sec, {}), f"{sec}.{k} has no default for its ↺ button")
         self.assertNotIn("password", str(defaults))                                    # (secrets never are)
 
@@ -1803,7 +1810,10 @@ class AppTests(unittest.TestCase):
         })
         force_settings(cls.app, {"general": {"poll_seconds": 2}})
         from plexcache.server import serve
-        cls.httpd = serve(cls.app, "127.0.0.1", 0)
+        # (plain HTTP, as from a device on the network: these tests are of what's answered there, names and all —
+        # the app's own HTTPS, on by default, has OwnHttpsTests)
+        with mock.patch.dict(os.environ, {"PLEXCACHE_HTTPS": "off"}):
+            cls.httpd = serve(cls.app, "127.0.0.1", 0)
         import threading
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
@@ -3318,8 +3328,10 @@ class ServerTests(unittest.TestCase):
             status, body, _ = self.req("POST", "/api/settings", {"tls": {"pins": {"plex": "ab" * 32}}})
             self.assertEqual(status, 400)
             self.assertIn("tls.pins can’t be set here", json.dumps(json.loads(body), ensure_ascii=False))
-            pins = {"plex": "ab" * 32, "truenas": "cd" * 32, "syncthing": "ef" * 32, "mqtt": "01" * 32, "plex2:m1": "23" * 32}
+            added = app.settings.add_server("jellyfin")
+            pins = {"plex": "ab" * 32, f"server:{added}": "45" * 32, "truenas": "cd" * 32, "syncthing": "ef" * 32, "mqtt": "01" * 32, "plex2:m1": "23" * 32}
             app.settings.update({"plex": {"url": PLEX.url, "token": "good-token"}, "truenas": {"url": TRUENAS.url, "api_key": "good-key"},
+                                 "servers": {added: {"url": "https://10.0.0.7:8920", "api_key": "jk"}},
                                  "syncthing": {"url": "http://10.0.0.5:8384", "api_key": "sk"}, "mqtt": {"host": "10.0.0.5", "password": "mp"},
                                  "plex2": {"servers": {"m1": {"name": "M", "url": "https://10.0.0.6:32400", "token": "mt"}}}, "tls": {"pins": pins}})
             self.assertEqual(app.settings.moved, [])  # (each address came with its secret)
@@ -3332,6 +3344,11 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(app.settings.section(sec)[secret], "", sec)
                 self.assertNotIn(sec, app.settings.section("tls")["pins"])
                 self.assertEqual(app.settings.public()[sec][secret + "_set"], False)
+            # an added media server: the same, its key and its pin "server:<id>"
+            status, body, _ = self.req("POST", "/api/settings", {"servers": {added: {"url": f"https://{canary}:8920", "api_key": config.SECRET_MASK}}})
+            self.assertEqual((status, json.loads(body)["moved"]), (200, [f"server:{added}"]), body)
+            self.assertEqual((app.settings.section("servers")[added]["api_key"], f"server:{added}" in app.settings.section("tls")["pins"],
+                              app.settings.public()["servers"][added]["api_key_set"]), ("", False, False))
             status, body, _ = self.req("POST", "/api/settings", {"plex2": {"servers": {"m1": {"name": "M", "url": f"https://{canary}:32400", "token": config.SECRET_MASK}}}})
             self.assertEqual(json.loads(body)["moved"], ["plex2:m1"])
             self.assertEqual(app.settings.section("plex2")["servers"]["m1"]["token"], "")
@@ -3572,6 +3589,25 @@ class ServerTests(unittest.TestCase):
         self.plextv.approved = True
         self.assertEqual(json.loads(self.req("POST", "/api/plex/pin/4242", {})[1]), {"done": True})
         self.assertEqual(self.app.settings.section("plex")["token"], "good-token")
+        # a Plex added beside the first signs in from its own card: the token saved as its key, the first Plex's left as it was
+        self.app.settings.update({"plex": {"token": "first-token"}})
+        added, other = self.app.settings.add_server("plex"), self.app.settings.add_server("jellyfin")
+        self.addCleanup(lambda: [self.app.settings.remove_server(x) for x in (added, other)])
+        with mock.patch.object(self.app, "test_connections_async"):
+            self.assertEqual(json.loads(self.req("POST", "/api/plex/pin/4242", {"server": added})[1]), {"done": True})
+            self.assertEqual((self.app.settings.section("servers")[added]["api_key"], self.app.settings.section("plex")["token"]), ("good-token", "first-token"))
+            # with its address known, the server's own token for the account is the one kept (a shared server takes no other)
+            self.app.settings.update({"servers": {added: {"url": PLEX.url, "api_key": ""}}})
+            listed = [{"id": "zzz", "token": "wrong"}, {"id": "abc", "token": "server-own-token"}]
+            with mock.patch("plexcache.plex.servers", return_value=listed):
+                self.assertEqual(json.loads(self.req("POST", "/api/plex/pin/4242", {"server": added})[1]), {"done": True})
+            self.assertEqual(self.app.settings.section("servers")[added]["api_key"], "server-own-token")
+            # only a Plex, and only one that's there
+            for bad in (other, "s9", "../x"):
+                self.assertEqual(self.req("POST", "/api/plex/pin/4242", {"server": bad})[0], 400, bad)
+            self.assertEqual(self.app.settings.section("servers")[other]["api_key"], "")
+        self.assertTrue(any(en(e["message"]) == "signed in with Plex for Plex" for e in self.app.activity.snapshot()["events"]))
+        self.app.settings.update({"plex": {"token": "good-token"}})
         self.plextv.fail = True
         try:
             self.assertEqual(self.req("POST", "/api/plex/pin", {})[0], 502)
@@ -3766,7 +3802,7 @@ class ThemeTests(unittest.TestCase):
         from plexcache import themes
 
         from callboard import devui
-        for name in ("index.html", "login.html"):
+        for name in ("index.html", "login.html", "trust.html"):
             html = _read(self._root("plexcache", "web", name), encoding="utf-8")
             head = html[:html.index("</head>")]
             self.assertIn('<link rel="stylesheet" href="/theme.css">', head, name)
@@ -3812,7 +3848,7 @@ class ThemeTests(unittest.TestCase):
         dev/icons.js from the logo the app shows at that size (IconTests)."""
         from plexcache import themes
         side = themes.built_in("dionysus")["light"]["colors"]["side"]
-        for name in ("index.html", "login.html"):
+        for name in ("index.html", "login.html", "trust.html"):
             html = _read(self._root("plexcache", "web", name), encoding="utf-8")
             head = html[:html.index("</head>")]
             self.assertIn('<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">', head, name)
@@ -3858,7 +3894,7 @@ class ThemeTests(unittest.TestCase):
         for cls, rest in bars:
             self.assertTrue("usage" in cls or 'role="progressbar"' in rest, (cls, rest))
         self.assertEqual(len(re.findall(r'role="progressbar"', js)), sum(1 for cls, rest in bars if 'role="progressbar"' in rest))
-        for name in ("app.js", "decor.js", "login.js", "i18n.js"):
+        for name in ("app.js", "bubble.js", "decor.js", "login.js", "i18n.js", "prove.js", "trust.js"):
             self.assertNotIn("<progress", _read(self._root("plexcache", "web", name), encoding="utf-8"), name)
         decor = _read(self._root("plexcache", "web", "decor.js"), encoding="utf-8")
         self.assertIn('root.querySelectorAll(".meter:not(.usage)")', decor)
@@ -4766,7 +4802,7 @@ class AppEdgeTests(unittest.TestCase):
                         mock.patch.object(main_mod.App, "start", lambda self: None), \
                         self.assertLogs("plexcache", "WARNING") as logs:
                     self.assertEqual(main_mod.main(), 0)
-            self.assertTrue(any("still the default" in m for m in logs.output))
+            self.assertTrue(any("still the example" in m for m in logs.output))
             self.assertEqual(stopped, [True])
         finally:
             root.handlers[:] = saved_handlers
@@ -5153,15 +5189,10 @@ class TestRunnerTests(unittest.TestCase):
                      f"printf '\\036{{\"said\": \"2 approved just now · commit dev/style-guide.json and dev/style-approved.zip\"}}\\n' ;; esac\n")
         os.chmod(os.path.join(fake, "ssh"), 0o755)
         os.chmod(style, 0o755)
-        with open(os.path.join(folder, "config"), "w", encoding="utf-8") as fh:
-            fh.write("TN_HOST=nas.example\nTN_USER=me\n")
-        env = dict(os.environ, PATH=fake + os.pathsep + os.environ.get("PATH", ""), CALLBOARD_CONFIG=os.path.join(folder, "config"),
-                   XDG_STATE_HOME=os.path.join(folder, "state"), TMPDIR=folder)
+        env = dict(os.environ, PATH=fake + os.pathsep + os.environ.get("PATH", ""), XDG_STATE_HOME=os.path.join(folder, "state"), TMPDIR=folder)
         env.pop("CALLBOARD_PROGRESS", None)
 
         def run(*args, test="echo 1 test passed", terminal=True):
-            with open(os.path.join(project, ".callboard"), "w", encoding="utf-8") as fh:
-                fh.write(f"TN_APP=myapp\nTN_DEST={nas}\nTN_PATHS=app\n")
             _toml(project, unit=test, style=f"{style} check")
             with open(os.path.join(project, "app", "code.py"), "w", encoding="utf-8") as fh:   # (something to copy each time)
                 fh.write(f"{time.time()}\n")
@@ -5337,7 +5368,7 @@ class DevToolsUITests(unittest.TestCase):
         self.addCleanup(srv.shutdown)
         port = srv.server_address[1]
         got = devui.hello("127.0.0.1", port)
-        self.assertEqual(got, {"url": f"http://127.0.0.1:{port}", "fingerprint": peerlink.fingerprint("ab" * 32), "name": "Home", "version": "0.1.2",
+        self.assertEqual(got, {"url": f"http://127.0.0.1:{port}", "fingerprint": peerlink.fingerprint("ab" * 32), "name": "Home", "version": "0.1.2", "product": "Dionysus",
                                "identity": {"id": "XYZ", "short": "XYZ", "source": "own", "name": "Home"}})
         answer["app"] = "something else"
         self.assertEqual(devui.hello("127.0.0.1", port)["error"], "what answers there isn't Dionysus")
@@ -6151,9 +6182,10 @@ class MediaServerLayerTests(unittest.TestCase):
     def _fake(self, app, server=None):
         """``app`` given a media server of another kind with the core alone (fakes.FakeMediaServer), for the test."""
         server = server or fakes.FakeMediaServer()
-        self.enterContext(mock.patch.object(app, "server_class", lambda server="": fakes.FakeMediaServer))
+        from plexcache import servers
+        self.enterContext(mock.patch.object(app, "server_offers", lambda server="", library="": servers.Offered(servers.MAIN, fakes.FakeMediaServer)))
         self.enterContext(mock.patch.object(app, "media_server", lambda timeout=30, server="", s=server: s))
-        self.enterContext(mock.patch.object(app, "servers", lambda settings=None: [{"id": "fake", "kind": "fake", "product": "Fakeflix", "configured": True}]))
+        self.enterContext(mock.patch.object(app, "servers", lambda settings=None: [{"id": "fake", "kind": "fake", "product": "Fakeflix", "name": "Fakeflix", "configured": True}]))
         return server
 
     def test_plex_is_a_server_of_the_layer_with_every_capability(self):
@@ -6275,8 +6307,8 @@ class MediaServerLayerTests(unittest.TestCase):
         app.scan_library()
         units = app.evaluator.units()
         movies = next(str(lib["key"]) for lib in app.libraries if lib["kind"] == "movie")
-        self.assertEqual(app.servers(), [{"id": "plex", "kind": "plex", "product": "Plex", "configured": True}])
-        self.assertIs(app.server_class(), PlexClient)
+        self.assertEqual(app.servers(), [{"id": "plex", "kind": "plex", "product": "Plex", "name": "Plex", "configured": True}])
+        self.assertIs(app.server_offers().cls, PlexClient)
         self.assertIsInstance(app.media_server(), PlexClient)
         for name, tool in app.tools.items():
             self.assertIsNone(app.server_lacks(tool.requires), name)
@@ -6313,6 +6345,833 @@ class MediaServerLayerTests(unittest.TestCase):
         self.assertEqual(sorted(set(server.calls)), ["libraries", "library_files", "sessions"])
         for j in app.monitor._bg_queue:
             j.cancel = True
+
+
+class OtherServerTests(unittest.TestCase):
+    """The media servers beside Plex — Jellyfin, Emby (jellyfin.py) and Audiobookshelf (audiobookshelf.py), asked the one
+    way restserver.py has: each gives the layer's core from its own API, the play order as far as it has one, and only
+    the capabilities it declares; its key goes the server's own way and nowhere unencrypted; and the app reads whichever
+    kind is chosen (server.kind) — its libraries, what's playing, its lights on the System page — with what's Plex's
+    alone saying so, not asking a Plex that isn't there."""
+
+    AUTHOR = "33333333-cccc-4ccc-8ccc-000000000001"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.jellyfin = fakes.FakeJellyfin(CAT)
+        cls.emby = fakes.FakeJellyfin(CAT, key="emby-key", emby=True)
+        cls.abs = fakes.FakeAudiobookshelf(CAT, podcasts=True)
+        cls.addClassCleanup(cls.jellyfin.close)
+        cls.addClassCleanup(cls.emby.close)
+        cls.addClassCleanup(cls.abs.close)
+
+    def setUp(self):
+        from plexcache import i18n, jellyfin, restserver
+        self.addCleanup(i18n.stand, "server", i18n.STANDING["server"])   # (an app made here names its own server from then on: put back after)
+        for fake in (self.jellyfin, self.emby, self.abs):
+            fake.sessions.clear()
+            fake.requests.clear()
+            fake.posts.clear()
+            fake.headers_seen.clear()
+        self.jellyfin.segments, self.jellyfin.bare_sessions, self.abs.admin = True, False, True
+        restserver._folders.clear()   # (what's remembered between looks: each test starts without)
+        jellyfin._credits.clear()
+
+    def _both(self):
+        """Jellyfin's fake and client, then Emby's: (name, fake, client)."""
+        from plexcache.jellyfin import EmbyClient, JellyfinClient
+        return (("jellyfin", self.jellyfin, JellyfinClient(self.jellyfin.url, "jf-key")), ("emby", self.emby, EmbyClient(self.emby.url, "emby-key")))
+
+    def _books(self):
+        from plexcache.audiobookshelf import AudiobookshelfClient
+        return AudiobookshelfClient(self.abs.url, "abs-key")
+
+    def _app(self, kind: str, alone: bool = True):
+        """An app with the fake of ``kind`` added as a media server (the first added: its id is "s1") — alone, the first
+        Plex not set up, unless ``alone`` is False (Plex and it side by side)."""
+        fake, key = {"jellyfin": (self.jellyfin, "jf-key"), "emby": (self.emby, "emby-key"), "audiobookshelf": (self.abs, "abs-key")}[kind]
+        return self._added(kind, alone, url=fake.url, api_key=key), fake
+
+    def _added(self, kind: str, alone: bool = True, **fields):
+        """An app with a media server of ``kind`` added ("s1"), its settings ``fields``."""
+        app = _new_app(**({"plex": {"url": "", "token": ""}} if alone else {}))
+        sid = app.settings.add_server(kind)
+        if fields:
+            app.settings.update({"servers": {sid: fields}})
+        return app
+
+    # ------------------------------------------------------------ the kinds
+    def test_each_kind_is_registered_with_what_it_can_do(self):
+        """The three are kinds of the layer, each a class that gives the core itself and declares only what its API has:
+        Jellyfin and Emby a folder's scan and posters, Audiobookshelf posters — none Plex's records, so what's built on
+        those doesn't apply, said by name."""
+        from plexcache.audiobookshelf import AudiobookshelfClient
+        from plexcache.jellyfin import EmbyClient, JellyfinClient
+        from plexcache.restserver import RestServer
+        self.assertEqual({k: mediaserver.kind(k) for k in ("jellyfin", "emby", "audiobookshelf")},
+                         {"jellyfin": JellyfinClient, "emby": EmbyClient, "audiobookshelf": AudiobookshelfClient})
+        self.assertEqual((JellyfinClient.capabilities, EmbyClient.capabilities, AudiobookshelfClient.capabilities),
+                         (frozenset((mediaserver.SCAN, mediaserver.POSTERS)), frozenset((mediaserver.SCAN, mediaserver.POSTERS)), frozenset((mediaserver.POSTERS,))))
+        self.assertEqual((JellyfinClient.product, EmbyClient.product, AudiobookshelfClient.product), ("Jellyfin", "Emby", "Audiobookshelf"))
+        for cls in (JellyfinClient, EmbyClient, AudiobookshelfClient):
+            with self.subTest(server=cls.kind):
+                self.assertTrue(issubclass(cls, RestServer))
+                for call in mediaserver.CORE:
+                    self.assertIsNot(getattr(cls, call), getattr(mediaserver.MediaServer, call), call)
+                self.assertTrue(cls.CALLS and all(path.startswith("/") for path in cls.CALLS.values()))
+                self.assertIn("its library records", en(mediaserver.missing(cls, (mediaserver.RECORDS,))))
+                with self.assertRaises(mediaserver.Unsupported) as cm:
+                    cls("http://127.0.0.1:9", "k").library_items("1", 1)
+                self.assertIn(cls.product, en(str(cm.exception)))
+        self.assertIsNone(mediaserver.missing(JellyfinClient, (mediaserver.SCAN,)))
+        self.assertIn("scanning a library folder", en(mediaserver.missing(AudiobookshelfClient, (mediaserver.SCAN,))))
+        # the tools follow, the standard way: Convert (a folder scanned) applies with Jellyfin and not Audiobookshelf; Merge with neither
+        for kind, convert in (("jellyfin", True), ("emby", True), ("audiobookshelf", False)):
+            with self.subTest(tools=kind):
+                app, _ = self._app(kind)
+                self.assertEqual(app.server_lacks(app.tools["convert"].requires) is None, convert)
+                self.assertIsNotNone(app.server_lacks(app.tools["merge"].requires))
+
+    def test_the_base_leaves_each_server_its_own(self):
+        """What restserver.py can't say for a server is the server's class to give: the header its key goes in, its
+        libraries, and something to try a call on (none, until it says)."""
+        from plexcache.restserver import RestServer
+        base = RestServer("http://127.0.0.1:9", "k")
+        with self.assertRaises(NotImplementedError):
+            base._auth()
+        with self.assertRaises(NotImplementedError):
+            base.libraries()
+        self.assertIsNone(base._sample("library"))
+        self.assertEqual(base.verify_api(), {})
+        with self.assertRaises(mediaserver.MediaServerError) as cm:
+            RestServer("", "k")
+        self.assertIn("address is not set", en(str(cm.exception)))
+
+    def test_small_things_read_the_same_for_every_server(self):
+        """A bitrate from the server's own or from size and time; a number from whatever the server sent; a player's
+        address as local or not, with its port or without — and one that can't be read held local."""
+        from plexcache.restserver import kbps_of, local_address, number
+        self.assertEqual((kbps_of(18_000_000), kbps_of(None, 2 * 1024 * 1024, 120_000), kbps_of("x"), kbps_of(0, 0, 0)), (18000, 139, 0, 0))
+        self.assertEqual((number("12.7"), number(None, 5), number("x", -1), number(3)), (12, 5, -1, 3))
+        self.assertEqual([local_address(a) for a in ("192.168.1.50", "192.168.1.50:51234", "8.8.8.8", "8.8.8.8:443", "[2001:4860:4860::8888]:443", "::ffff:10.0.0.4", "127.0.0.1", "", "player.example")],
+                         [True, True, False, False, False, True, True, True, True])
+
+    # ------------------------------------------------------------ Jellyfin and Emby
+    def test_jellyfin_and_emby_give_the_core(self):
+        """Who the server is (without the key, then with it), its libraries in the layer's words with a stamp that moves
+        when a library's content does, and every playable file with its bitrate, title, poster and match — each version
+        of an item a file of its own, a library of another kind left alone."""
+        for name, fake, client in self._both():
+            with self.subTest(server=name):
+                ident = client.identity()
+                self.assertEqual((ident["machine_id"], ident["version"]), ("0123456789abcdef0123456789abcdef", "4.8.11.0" if fake.emby else "10.11.5"))
+                self.assertEqual(client.ping()["name"], "Den")
+                libs = client.libraries()
+                self.assertEqual([(lib.key, lib.title, lib.type, lib.kind) for lib in libs],
+                                 [("f1", "Movies", "movie", "movie"), ("f2", "TV Shows", "show", "tv"), ("f3", "Audiobooks", "artist", "audio"), ("f4", "Photos", "homevideos", None)])
+                self.assertEqual(libs[0].locations, [os.path.join(CAT["root"], "Movies")])
+                self.assertEqual([lib.changed for lib in libs], ["4:2024-01-04T00:00:00Z", "6:2024-02-01T00:00:00Z", "5:2024-03-01T00:00:00Z", ""])
+                movies = client.library_files(libs[0])
+                self.assertEqual(len(movies), len(CAT["movies"]) + 1)   # (the first film's second version: a file too)
+                first = movies[0]
+                self.assertEqual((first.path, first.kbps, first.size, first.kind, first.library, first.library_key, first.title, first.rating_key, first.matched, first.duration_ms),
+                                 (CAT["movies"][0]["path"], 18000, 40 * MiB, "movie", "Movies", "f1", "Movie & Friends 0 (2010)", "100", False, 7_200_000))
+                self.assertEqual(first.poster, "/Items/100/Images/Primary?tag=tag100")
+                self.assertTrue(movies[2].matched)
+                episodes = client.library_files(libs[1])
+                self.assertEqual((len(episodes), episodes[0].title, episodes[0].poster), (len(CAT["episodes"]), "Show's Name · S01E01", "/Items/9000/Images/Primary?tag=showtag"))
+                tracks = client.library_files(libs[2])
+                # (no bitrate from the server for these: worked out from size and running time)
+                self.assertEqual((len(tracks), tracks[0].title, tracks[0].kbps, tracks[0].kind), (5, "Book · Chapter 1", 139, "audio"))
+                self.assertEqual(client.library_files(libs[3]), [])
+                self.assertEqual(len(client.library_files(libs[0], limit=2)), 2)
+
+    def test_a_long_library_is_read_a_page_at_a_time(self):
+        from plexcache import jellyfin
+        _, fake, client = self._both()[0]
+        with mock.patch.object(jellyfin, "PAGE_SIZE", 2):
+            files = client.library_files(client.libraries()[1])
+        self.assertEqual([f.rating_key for f in files], [ep["key"] for ep in CAT["episodes"]])
+        starts = [urllib.parse.parse_qs(r.partition("?")[2])["StartIndex"][0] for r in fake.requests if "IncludeItemTypes=Episode" in r and "StartIndex" in r]
+        self.assertEqual(starts, ["0", "2", "4"])
+
+    def test_jellyfin_and_emby_say_whats_playing(self):
+        """What's playing as the layer has it: the item, its show or album, how far in (the server's ticks made
+        milliseconds), the file that's playing with its library found from its folder, the player, paused or not, local
+        or not, transcoded or not."""
+        movie, ep, track = CAT["movies"][0], CAT["episodes"][1], CAT["tracks"][1]
+        for name, fake, client in self._both():
+            with self.subTest(server=name):
+                fake.sessions.clear()
+                fake.play(movie["key"], 5000)
+                fake.play(ep["key"], 1000, RemoteEndPoint="8.8.8.8:50000", PlayState={"PositionTicks": 10_000_000, "IsPaused": True, "PlayMethod": "Transcode"})
+                fake.play(track["key"], 10, DeviceName="", TranscodingInfo={"IsVideoDirect": False}, PlayState={"PositionTicks": 100_000})
+                fake.sessions.append({"Id": "idle", "DeviceName": "Idle"})   # (a player with nothing on)
+                fake.sessions.append({"Id": "tv", "NowPlayingItem": {"Id": "x", "Type": "TvChannel", "Name": "Live"}})   # (nothing with a file to cache)
+                m, e, t = client.sessions()
+                self.assertEqual((m.session_key, m.rating_key, m.type, m.label, m.view_offset_ms, m.duration_ms, m.kbps, m.player, m.state, m.local, m.transcoding),
+                                 ("sess-100", "100", "movie", "Movie & Friends 0", 5000, 7_200_000, 18000, "Living Room", "playing", True, False))
+                # (the version that's playing, of the item's two)
+                self.assertEqual((m.files, m.library_key, m.poster), ([(movie["path"], movie["size"])], "f1", "/Items/100/Images/Primary?tag=tag100"))
+                self.assertEqual((e.type, e.label, e.season, e.episode, e.grandparent_rating_key, e.parent_rating_key, e.view_offset_ms, e.state, e.local, e.transcoding, e.library_key),
+                                 ("episode", "Show's Name · S01E02", 1, 2, "9000", "9001", 1000, "paused", False, True, "f2"))
+                self.assertEqual((t.type, t.label, t.grandparent_rating_key, t.parent_rating_key, t.player, t.transcoding, t.library_key, t.credits_start_ms),
+                                 ("track", "Author · Chapter 2", "7500", "7000", "Jellyfin Web", True, "f3", None))
+                self.assertEqual(round(m.progress, 4), round(5000 / 7_200_000, 4))
+                # the libraries' folders are asked once for all of that, and not again at the next look
+                self.assertEqual(sum(1 for r in fake.requests if r.startswith("/Library/VirtualFolders")), 1)
+                client.sessions()
+                self.assertEqual(sum(1 for r in fake.requests if r.startswith("/Library/VirtualFolders")), 1)
+
+    def test_a_session_without_its_files_has_them_asked_for(self):
+        """A release whose list of what's playing leaves the files out: the item is asked, so there's a file to cache."""
+        _, fake, client = self._both()[0]
+        fake.bare_sessions = True
+        fake.play(CAT["episodes"][0]["key"], 0)
+        (s,) = client.sessions()
+        self.assertEqual(s.files, [(CAT["episodes"][0]["path"], CAT["episodes"][0]["size"])])
+        self.assertTrue(any(r.startswith("/Items?Ids=" + CAT["episodes"][0]["key"]) for r in fake.requests))
+
+    def test_where_the_credits_start_is_each_servers_own(self):
+        """Jellyfin: its media segments' outro, asked once an item and not at every look (none on a release without
+        them, or for an item without one). Emby: the chapter it marks as the credits' start."""
+        (_, jf, jclient), (_, emby, eclient) = self._both()
+        key, other = CAT["movies"][0]["key"], CAT["movies"][1]["key"]
+        jf.play(key, 0)
+        jf.play(other, 0)
+        self.assertEqual([s.credits_start_ms for s in jclient.sessions()], [6_900_000, None])
+        jclient.sessions()
+        self.assertEqual(sum(1 for r in jf.requests if r.startswith("/MediaSegments/")), 2)
+        from plexcache import jellyfin
+        jellyfin._credits.clear()
+        jf.segments = False
+        self.assertEqual([s.credits_start_ms for s in jclient.sessions()], [None, None])
+        s = emby.play(key, 0)
+        s["NowPlayingItem"]["Chapters"] = [{"StartPositionTicks": 0, "Name": "Start"}, {"StartPositionTicks": 68_000_000_000, "MarkerType": "CreditsStart"}]
+        emby.play(other, 0)
+        self.assertEqual([s.credits_start_ms for s in eclient.sessions()], [6_800_000, None])
+        self.assertFalse(any(r.startswith("/MediaSegments/") for r in emby.requests))
+
+    def test_jellyfin_and_emby_give_the_play_order(self):
+        """What plays after what, for Prefetch: a show's episodes by season then episode, an album's tracks, an artist's
+        albums oldest first, and the collections a film is in — each as its films by release."""
+        for name, _, client in self._both():
+            with self.subTest(server=name):
+                eps = client.show_episodes("9000")
+                self.assertEqual([(e["season"], e["episode"]) for e in eps], sorted((e["season"], e["episode"]) for e in CAT["episodes"]))
+                self.assertEqual(eps[0]["files"], [(CAT["episodes"][0]["path"], CAT["episodes"][0]["size"], 6500)])
+                tracks = client.album_tracks("7000")
+                self.assertEqual([(t["rating_key"], t["title"], t["duration_ms"]) for t in tracks], [(t["key"], f"Chapter {i + 1}", 120_000) for i, t in enumerate(CAT["tracks"])])
+                self.assertEqual(tracks[0]["files"], [(CAT["tracks"][0]["path"], CAT["tracks"][0]["size"])])
+                self.assertEqual(client.artist_albums("7500"), ["7000", "7100"])
+                (col,) = client.movie_collections(CAT["movies"][1]["key"], "f1")
+                self.assertEqual([(m["rating_key"], m["collection"]) for m in col], [(CAT["movies"][0]["key"], "The Friends Collection"), (CAT["movies"][1]["key"], "The Friends Collection")])
+                self.assertEqual(len(col[0]["files"]), 2)
+                self.assertEqual(client.movie_collections(CAT["movies"][3]["key"], "f1"), [])
+
+    def test_jellyfin_and_emby_scan_a_folder_and_hand_over_posters(self):
+        """SCAN: a folder reported as changed (the server reads it again), an item's files listed — None for one it hasn't
+        got — and nothing to ask for a trash it doesn't keep. POSTERS: an image as the server has it, and a small copy
+        the server makes; only a poster's own path is ever asked."""
+        for name, fake, client in self._both():
+            with self.subTest(server=name):
+                folder = os.path.join(CAT["root"], "Movies", "New")
+                client.scan("f1", folder)
+                self.assertEqual(fake.posts[-1], ("/Library/Media/Updated", {"Updates": [{"Path": folder, "UpdateType": "Modified"}]}))
+                before = len(fake.requests)
+                client.empty_trash("f1")
+                self.assertEqual(len(fake.requests), before)
+                self.assertEqual(client.item_files(CAT["movies"][0]["key"]), [CAT["movies"][0]["path"], CAT["movies"][0]["path"].replace(".mkv", " - 4K.mkv")])
+                self.assertIsNone(client.item_files("no-such-item"))
+                poster = "/Items/100/Images/Primary?tag=tag100"
+                self.assertEqual((client.image(poster), client.thumb(poster), client.thumb(poster, 60, 90)), (b"JPEG:100:full", b"JPEG:100:120", b"JPEG:100:60"))
+                with self.assertRaises(mediaserver.MediaServerError) as cm:
+                    client.image(poster, limit=4)
+                self.assertIn("too large", en(str(cm.exception)))
+                for bad in ("/System/Info", "/Items/100/Images/Primary?tag=x&api_key=1", "http://elsewhere/Items/1/Images/Primary", "/Items/../System/Info/Images/Primary"):
+                    before = len(fake.requests)
+                    for ask in (client.image, client.thumb):
+                        with self.assertRaises(mediaserver.MediaServerError) as cm:
+                            ask(bad)
+                        self.assertEqual(cm.exception.code, 404)
+                    self.assertEqual(len(fake.requests), before, bad)
+
+    def test_each_servers_key_goes_its_own_way(self):
+        """Jellyfin takes its key in the Authorization header alone (the way every release of it does), Emby in
+        X-Emby-Token; neither sends it with the keyless look at who's there; and each tells its own server from the
+        other's, so a key is never tried on the wrong one."""
+        from plexcache.audiobookshelf import AudiobookshelfClient
+        from plexcache.jellyfin import EmbyClient, JellyfinClient
+        (_, jf, jclient), (_, emby, eclient) = self._both()
+        jclient.identity()
+        self.assertFalse(any(h in jf.headers_seen[-1] for h in ("authorization", "x-emby-token")))
+        jclient.ping()
+        self.assertTrue(jf.headers_seen[-1]["authorization"].startswith('MediaBrowser Client="Dionysus"'))
+        self.assertNotIn("x-emby-token", jf.headers_seen[-1])
+        eclient.ping()
+        self.assertEqual(emby.headers_seen[-1].get("x-emby-token"), "emby-key")
+        self.assertNotIn("authorization", emby.headers_seen[-1])
+        books = self._books()
+        books.ping()
+        self.assertEqual(self.abs.headers_seen[-2].get("authorization"), "Bearer abs-key")   # (then its version, asked without)
+        self.assertNotIn("authorization", self.abs.headers_seen[-1])
+        for cls, fake, product in ((EmbyClient, jf, "Emby"), (JellyfinClient, emby, "Jellyfin"), (JellyfinClient, self.abs, "Jellyfin"), (AudiobookshelfClient, jf, "Audiobookshelf"), (JellyfinClient, PLEX, "Jellyfin")):
+            with self.subTest(asked=cls.kind, at=type(fake).__name__):
+                with self.assertRaises(mediaserver.MediaServerError) as cm:
+                    cls(fake.url, "").identity()
+                self.assertIn("but it isn’t " + product, en(str(cm.exception)))
+
+    def test_the_key_goes_nowhere_unencrypted_and_errors_name_the_server(self):
+        """The rule every keyed service of the app follows: the key isn't sent over plain http across the network —
+        refused before anything is sent — while a keyless look may go. A key the server rejects, a path it hasn't got, an
+        answer that isn't JSON and a server that isn't there are each a mediaserver.MediaServerError naming the server, with the
+        HTTP status where there was one."""
+        from plexcache.jellyfin import JellyfinClient
+        away = JellyfinClient("http://192.0.2.10:8096", "jf-key", timeout=0.2)
+        with mock.patch("urllib.request.urlopen") as opened, self.assertRaises(mediaserver.MediaServerError) as cm:
+            away.ping()
+        opened.assert_not_called()
+        self.assertIn("Jellyfin’s API key isn’t sent over plain http", en(str(cm.exception)))
+        with self.assertRaises(mediaserver.MediaServerError) as cm:
+            JellyfinClient(self.jellyfin.url, "wrong").ping()
+        self.assertEqual((cm.exception.code, en(str(cm.exception))), (401, "Jellyfin rejected the API key (401 Unauthorized)"))
+        client = JellyfinClient(self.jellyfin.url, "jf-key")
+        with self.assertRaises(mediaserver.MediaServerError) as cm:
+            client._json("/No/Such/Path", {"q": 1})
+        self.assertEqual((cm.exception.code, en(str(cm.exception))), (404, "Jellyfin returned HTTP 404 for /No/Such/Path"))
+        with self.assertRaises(mediaserver.MediaServerError) as cm:
+            client._json("/Items/100/Images/Primary")   # (an image, not JSON)
+        self.assertIn("isn’t JSON", en(str(cm.exception)))
+        self.assertIsNone(client._json("/Library/Media/Updated", method="POST", body={}))   # (an empty answer)
+        with self.assertRaises(mediaserver.MediaServerError) as cm:
+            JellyfinClient("http://127.0.0.1:9", "jf-key", timeout=2).ping()
+        self.assertIn("Can’t reach Jellyfin at http://127.0.0.1:9", en(str(cm.exception)))
+        with mock.patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")), self.assertRaises(mediaserver.MediaServerError) as cm:
+            client.ping()
+        self.assertIn("Can’t reach Jellyfin", en(str(cm.exception)))
+        # how each request's TLS went is told to whoever asked to hear (the app: the pin kept, or its change noted)
+        told = []
+        client.after_tls = told.append
+        client.ping()
+        with self.assertRaises(mediaserver.MediaServerError):
+            client._json("/No/Such/Path")
+        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("refused")), self.assertRaises(mediaserver.MediaServerError):
+            client.ping()
+        self.assertEqual(told, [True, True, False])
+
+    def test_the_api_light_tries_every_read(self):
+        """verify_api tries each of the server's calls on something of its own — its first library, an item, a show — and
+        says which answered, which isn't there (404), and which it had nothing to try on."""
+        from plexcache.jellyfin import JellyfinClient
+        for name, _, client in (*self._both(), ("audiobookshelf", self.abs, self._books())):
+            with self.subTest(server=name):
+                self.assertEqual(client.verify_api(), {what: True for what in type(client).CALLS})
+        _, fake, client = self._both()[0]
+        with mock.patch.object(fake, "folders", [f for f in fake.folders if f["ItemId"] == "f1"]):   # (no show to try the episodes on)
+            got = JellyfinClient(fake.url, "jf-key").verify_api()
+        self.assertEqual((got["a library's items"], got["an item"], got["a show's episodes"]), (True, True, None))
+        with mock.patch.object(fake, "folders", []):
+            got = JellyfinClient(fake.url, "jf-key").verify_api()
+        self.assertEqual((got["the libraries"], got["a library's items"], got["an item"]), (True, None, None))
+        self.abs.admin = False   # (what's playing isn't a plain user's to ask: the server answers 404)
+        self.assertIs(self._books().verify_api()["what's playing"], False)
+
+    # ------------------------------------------------------------ Audiobookshelf
+    def test_audiobookshelf_gives_the_core(self):
+        """A book is an album and each of its audio files a track: the libraries (books and podcasts, both audio), every
+        file with its bitrate (the server's, or from size and time), the cover, and whether the book is matched. Its
+        identity without the key has no id — the server holds none — and with it the oldest library's stands for one."""
+        client = self._books()
+        self.assertEqual({k: v for k, v in client.identity().items() if k != "ms"}, {"version": "2.38.0", "machine_id": ""})
+        self.assertEqual({k: v for k, v in client.ping().items() if k != "ms"}, {"name": "Audiobookshelf", "version": "2.38.0", "machine_id": "11111111-aaaa-4aaa-8aaa-000000000001"})
+        books, pods = client.libraries()
+        self.assertEqual((books.title, books.type, books.kind, books.locations, books.changed), ("Books", "artist", "audio", [os.path.join(CAT["root"], "Audiobooks")], "1700000500000"))
+        self.assertEqual((pods.title, pods.kind), ("Podcasts", "audio"))
+        files = client.library_files(books)
+        self.assertEqual([f.path for f in files], [t["path"] for t in CAT["tracks"] + CAT["tracks_b"]])
+        b1, b2, pod = list(self.abs.items)
+        first, other = files[0], files[3]
+        self.assertEqual((first.title, first.kbps, first.size, first.kind, first.library, first.library_key, first.rating_key, first.duration_ms, first.matched, first.poster),
+                         ("Book · 00.m4b", 139, 2 * MiB, "audio", "Books", books.key, f"{b1}:5000", 120_000, True, f"/api/items/{b1}/cover?ts=1700000100000"))
+        self.assertEqual((other.title, other.kbps, other.matched, other.poster), ("Book 2 · 00.m4b", 64, False, ""))
+        self.assertEqual(len(client.library_files(books, limit=2)), 2)
+        # a podcast's episodes, oldest first, each named for itself
+        self.assertEqual([(f.title, f.rating_key, f.kbps, f.duration_ms) for f in client.library_files(pods)],
+                         [("Cast · Episode 2", f"{pod}:p2", 128, 600_500), ("Cast · Episode 1", f"{pod}:p1", 128, 600_500)])
+
+    def test_audiobookshelf_reads_a_library_a_page_and_a_batch_at_a_time(self):
+        """A listing leaves the files out, so the items are listed a page at a time and asked whole a batch at a time: two
+        requests a batch, not one an item. A file the server left out of its book isn't one of the book's."""
+        from plexcache import audiobookshelf
+        client = self._books()
+        books = client.libraries()[0]
+        self.abs.requests.clear()
+        with mock.patch.object(audiobookshelf, "PAGE_SIZE", 1), mock.patch.object(audiobookshelf, "BATCH", 1):
+            files = client.library_files(books)
+        self.assertEqual(len(files), 5)
+        self.assertEqual([r.partition("?")[0].rsplit("/", 1)[-1] for r in self.abs.requests], ["items", "get", "items", "get"])   # (the listing's total says when to stop)
+        b1 = next(iter(self.abs.items))
+        skipped = self.abs.items[b1]["media"]["audioFiles"][1]
+        with mock.patch.dict(skipped, {"exclude": True}):
+            self.assertEqual([f.path for f in client.library_files(books)][:2], [CAT["tracks"][0]["path"], CAT["tracks"][2]["path"]])
+
+    def test_audiobookshelf_says_whats_playing_as_the_file_and_how_far_into_it(self):
+        """The server tells a session in the book's time, across all its files: here it's the file that's playing and the
+        time into that file, which is what the cache goes by — the last file at the book's very end. A podcast's session
+        is its episode. A session not heard from in a while is paused; one over the internet isn't local."""
+        client = self._books()
+        b1, b2, pod = list(self.abs.items)
+        self.abs.play(b1, 130.5)
+        self.abs.play(b2, 9999, playMethod=2, deviceInfo={"ipAddress": "8.8.8.8", "clientName": "Abs Android", "deviceName": "Pixel"})
+        self.abs.play(pod, 30, episodeId="ep1", updatedAt=1, displayAuthor="Host")
+        self.abs.play(pod, 30, episodeId="gone")                                      # (an episode the podcast no longer has)
+        self.abs.sessions.append({"id": "x", "libraryItemId": "22222222-bbbb-4bbb-8bbb-0000000000ff", "currentTime": 1})   # (an item deleted since)
+        self.abs.sessions.append({"id": "y"})
+        self.abs.requests.clear()
+        one, two, three = client.sessions()
+        self.assertEqual((one.session_key, one.rating_key, one.type, one.label, one.view_offset_ms, one.duration_ms, one.kbps, one.files, one.state, one.local, one.transcoding),
+                         ("sess-1", f"{b1}:5001", "track", "Author · Book", 10_500, 120_000, 139, [(CAT["tracks"][1]["path"], 2 * MiB)], "playing", True, False))
+        self.assertEqual((one.library_key, one.parent_rating_key, one.grandparent_rating_key, one.poster, one.player, one.credits_start_ms),
+                         ("11111111-aaaa-4aaa-8aaa-000000000001", b1, self.AUTHOR, f"/api/items/{b1}/cover?ts=1700000100000", "Abs Web", None))
+        self.assertEqual((two.rating_key, two.view_offset_ms, two.local, two.transcoding, two.player), (f"{b2}:5101", 120_000, False, True, "Pixel"))
+        self.assertEqual((three.rating_key, three.label, three.view_offset_ms, three.duration_ms, three.state, three.files, three.grandparent_rating_key),
+                         (f"{pod}:p1", "Host · Cast", 30_000, 600_500, "paused", [("/podcasts/Cast/ep1.mp3", 9_000_000)], ""))
+        # the podcast, playing twice, was asked for once
+        self.assertEqual(sum(1 for r in self.abs.requests if r.startswith(f"/api/items/{pod}")), 1)
+        self.abs.admin = False
+        with self.assertRaises(mediaserver.MediaServerError) as cm:
+            client.sessions()
+        self.assertEqual((cm.exception.code, en(str(cm.exception))), (404, "Audiobookshelf only tells an admin what’s playing: use the API key of an admin user."))
+
+    def test_audiobookshelf_gives_the_play_order_and_covers(self):
+        """Prefetch's ladder for music is a book's: its files in order (album_tracks), then the author's other books
+        (artist_albums) — nothing for a show or a film, which it hasn't got. A cover as the server has it, and small."""
+        client = self._books()
+        b1, b2, pod = list(self.abs.items)
+        tracks = client.album_tracks(b1)
+        self.assertEqual([(t["rating_key"], t["title"], t["duration_ms"], t["files"]) for t in tracks],
+                         [(f"{b1}:{t['key']}", os.path.basename(t["path"]), 120_000, [(t["path"], t["size"])]) for t in CAT["tracks"]])
+        self.assertEqual([t["title"] for t in client.album_tracks(pod)], ["Episode 2", "Episode 1"])
+        self.assertEqual(client.album_tracks("22222222-bbbb-4bbb-8bbb-0000000000ff"), [])
+        self.assertEqual((client.artist_albums(self.AUTHOR), client.artist_albums("no-such-author")), ([b1, b2], []))
+        # an id is one part of a path whatever it holds: never a way to another of the server's paths
+        self.abs.requests.clear()
+        self.assertEqual(client.album_tracks("../libraries"), [])
+        self.assertEqual(self.abs.requests, ["/api/items/..%2Flibraries?expanded=1"])
+        self.assertEqual((client.show_episodes("1"), client.movie_collections("1", "1")), ([], []))
+        cover = f"/api/items/{b1}/cover?ts=1700000100000"
+        self.assertEqual((client.image(cover), client.thumb(cover)), (b"COVER:" + b1.encode() + b":raw", b"COVER:" + b1.encode() + b":120"))
+        with self.assertRaises(mediaserver.MediaServerError) as cm:
+            client.image(cover, limit=4)
+        self.assertIn("too large", en(str(cm.exception)))
+        for bad in ("/api/libraries", f"/api/items/{b1}/cover?ts=1&token=x", "/api/items/../users/cover"):
+            for ask in (client.image, client.thumb):
+                with self.assertRaises(mediaserver.MediaServerError) as cm:
+                    ask(bad)
+                self.assertEqual(cm.exception.code, 404)
+        with self.assertRaises(mediaserver.Unsupported):
+            client.scan(b1, "/x")
+        # an error that isn't "no such thing" is the caller's to hear
+        with mock.patch.object(client, "_json", side_effect=mediaserver.MediaServerError("down", 500)):
+            for ask in (lambda: client.album_tracks(b1), lambda: client.artist_albums(self.AUTHOR), client.sessions):
+                with self.assertRaises(mediaserver.MediaServerError):
+                    ask()
+
+    # ------------------------------------------------------------ the servers named
+    def test_a_message_names_the_servers_it_applies_to(self):
+        """Text about what any server does says {server}, and the name stands (i18n.STANDING): filled with the servers set
+        up here as things are when it's said — "Plex", "Jellyfin", two joined with "and", Plex with none to name — so
+        the same message reads right whichever server is there. A message given its own {server} keeps it. The page is
+        sent the template as it is, and fills the name the same way."""
+        from plexcache import checks, i18n
+        said = M("Reading the libraries from {server}…")   # (made before any server is known, as a module's own text is)
+        own = M("{server} rejected the API key", server="Emby")
+        self.assertEqual((said.live, own.live, M("No name here").live), (True, False, False))
+        i18n.stand("server", lambda: "Plex")
+        self.assertEqual((i18n.render(said), i18n.render(own)), ("Reading the libraries from Plex…", "Emby rejected the API key"))
+        app, _ = self._app("jellyfin")   # (an app says what stands from then on)
+        self.assertEqual((en(app.server_names()), i18n.render(said), i18n.render(own)), ("Jellyfin", "Reading the libraries from Jellyfin…", "Emby rejected the API key"))
+        self.assertEqual(i18n.render(M("{n} files read from {server}", one="{n} file read from {server}", n=1)), "1 file read from Jellyfin")
+        self.assertEqual((said.json(), jsonable({"t": said})), ({"_t": "Reading the libraries from {server}…"}, {"t": {"_t": "Reading the libraries from {server}…"}}))
+        self.assertEqual(i18n.render(said, "fr").count("Jellyfin"), 1)   # (in another language too, translated or not yet)
+        # several set up at once are each named; only those that can do what's asked, where it's asked of them
+        both, _ = self._app("audiobookshelf", alone=False)
+        self.assertEqual((en(i18n.render(both.server_names())), i18n.render(said)), ("Plex and Audiobookshelf", "Reading the libraries from Plex and Audiobookshelf…"))
+        self.assertEqual(en(both.server_names((mediaserver.RECORDS,))), "Plex")
+        both.settings.add_server("plex")   # (a second Plex beside the first: the kind is named once)
+        self.assertEqual(en(i18n.render(both.server_names())), "Plex and Audiobookshelf")
+        i18n.stand("server", app.server_names)
+        with mock.patch.object(app, "servers", lambda settings=None: []):
+            self.assertEqual((en(app.server_names()), i18n.render(said)), ("Plex", "Reading the libraries from Plex…"))
+        self.assertEqual(jsonable(app.state())["servers"], [{"id": "s1", "kind": "jellyfin", "product": "Jellyfin", "name": "Jellyfin", "configured": True}])
+        # the Health page's group for the server is the server's own: its name, its lights, a link to its card
+        app.test_connections()
+        group = checks.check_plex(app)
+        self.assertEqual((group["title"], [en(i["title"]) for i in group["items"]][:2]), ("Jellyfin", ["Jellyfin server found", "Jellyfin API key accepted"]))
+        self.assertEqual(en(checks.server_card(app)), "Open [System → Jellyfin](/system#server).")
+        self.assertEqual(en(checks.server_card(_new_app())), "Open [System → Plex](/system#plex).")
+
+    def test_the_page_names_the_servers_the_same_way(self):
+        """The page's {server} (i18n.js standing, given what it says by app.js): the servers the state lists, named as
+        the server's own messages name them — one, two joined, Plex with none — and a text given its own name keeps it."""
+        js = PageStructureTests()
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        i18n_js = _read(os.path.join(root, "plexcache", "web", "i18n.js"), encoding="utf-8")
+        app_js = _read(os.path.join(root, "plexcache", "web", "app.js"), encoding="utf-8")
+        fill = some(re.search(r"\n  const standing = .*?\n  function fill\(.*?\n  }\n", i18n_js, re.S)).group(0)
+        self.assertIn("standing: standing", i18n_js)
+        self.assertIn("PCI18N.standing.server = function () { return serverNames((ST || {}).servers, T); };", app_js)
+        code = ("const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;'); const value = (v) => Array.isArray(v) ? v.join(', ') : String(v);"
+                + fill + js._js_fn("serverNames") + """
+            const say = (t, vars) => fill(t, vars, false);
+            const out = [fill("Reading from {server}… {n} {other}", { n: 3 }, false)];
+            for (const servers of [[{ product: "Jellyfin" }], [{ product: "Plex" }, { product: "Audiobookshelf" }], [{ product: "A" }, { product: "B" }, { product: "C" }], [], null]) {
+              standing.server = () => serverNames(servers, say);
+              out.push(fill("Reading from {server}…", {}, false));
+            }
+            standing.server = () => "<b>";
+            out.push(fill("{server} and {server}", { server: "Emby" }, true), fill("in {server}", null, true), fill("in {server}", null, false));
+            console.log(JSON.stringify(out));""")
+        self.assertEqual(js._node(code), ["Reading from Plex… 3 {other}", "Reading from Jellyfin…", "Reading from Plex and Audiobookshelf…", "Reading from A, B and C…",
+                                          "Reading from Plex…", "Reading from Plex…", "Emby and Emby", "in &lt;b>", "in <b>"])
+
+    def test_text_about_any_server_doesnt_say_plex(self):
+        """What isn't Plex's alone names no one server in its text: the caching, converting, the file checks and the tools
+        that run on any server say {server}. A new message there that says "Plex" fails here until it says {server} —
+        or the feature declares what it needs of the server, and so says it doesn't apply elsewhere."""
+        root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plexcache")
+        any_server = ["playback.py", "prefetch.py", "warmup.py", "converting.py", "filechecks.py", "cachelog.py", "reader.py"]
+        app = _new_app()
+        plex_only = {mediaserver.RECORDS, mediaserver.VERSIONS, mediaserver.EDITS, mediaserver.MIRRORS, mediaserver.PREFS}
+        for name, tool in app.tools.items():
+            if not plex_only & set(tool.requires):
+                any_server.append(os.path.join("tools", name + ".py"))
+        self.assertIn(os.path.join("tools", "convert.py"), any_server)
+        self.assertIn(os.path.join("tools", "unlink.py"), any_server)
+        self.assertNotIn(os.path.join("tools", "merge.py"), any_server)
+        for rel in any_server:
+            path = os.path.join(root, rel)
+            if not os.path.exists(path):   # (a tool kept in the package's own file)
+                continue
+            said = [m.group(0)[:90] for m in re.finditer(r'\bM\(\s*"(?:[^"\\]|\\.)*\bPlex\b(?:[^"\\]|\\.)*"', _read(path, encoding="utf-8"))]
+            self.assertEqual(said, [], f"{rel} names Plex in text that applies to any server: say {{server}}")
+
+    # ------------------------------------------------------------ the app
+    def test_the_app_reads_the_server_added(self):
+        """With a server of another kind added and no Plex, the app's media server is that one: its libraries scanned,
+        what's playing seen by the monitor, its posters handed to the page, each key naming the server ("s1_…") — and
+        what's Plex's alone finds no Plex here, saying which server is."""
+        from plexcache import servers
+        playing = {"jellyfin": CAT["movies"][0]["key"], "emby": CAT["episodes"][0]["key"]}
+        for kind, product, libraries in (("jellyfin", "Jellyfin", 3), ("emby", "Emby", 3), ("audiobookshelf", "Audiobookshelf", 2)):
+            with self.subTest(server=kind):
+                app, fake = self._app(kind)
+                self.assertEqual(app.servers(), [{"id": "s1", "kind": kind, "product": product, "name": product, "configured": True}])
+                self.assertEqual(app.servers(app.settings.get()), app.servers())
+                self.assertEqual((app.server_offers().kind, type(app.media_server()), type(app.media_server(server="s1")).kind), (kind, servers.Servers, kind))
+                app.scan_library()
+                self.assertIsNone(app.scan_error)
+                self.assertEqual(len([i for i in app.libraries if i["kind"]]), libraries)
+                audio = [f.path for f in app.files if f.kind == "audio" and f.path.startswith(CAT["root"])]
+                self.assertEqual(audio, [t["path"] for t in CAT["tracks"] + CAT["tracks_b"]])
+                if kind == "audiobookshelf":
+                    key = next(iter(fake.items))
+                    fake.play(key, 0)
+                    want = f"s1_{key}:{CAT['tracks'][0]['key']}"
+                else:
+                    fake.play(playing[kind], 0)
+                    want = "s1_" + playing[kind]
+                app.monitor.poll(app.settings.get())
+                self.assertIsNone(app.monitor.last_error)
+                self.assertEqual([x["rating_key"] for x in (app.monitor.last_sessions or {})["sessions"]], [want])
+                for j in app.monitor._bg_queue:
+                    j.cancel = True
+                self.assertTrue(all(str(i["key"]).startswith("s1_") for i in app.libraries) and all(f.library_key.startswith("s1_") and f.rating_key.startswith("s1_") for f in app.files))
+                poster = next(f.poster for f in app.files if f.poster)
+                self.assertTrue(poster.startswith("s1_/") and app.poster_known(poster) and not app.poster_known("s1_/etc/passwd") and not app.poster_known(poster.replace("s1_", "s9_")))
+                self.assertTrue(app.poster_thumb(poster).startswith((b"JPEG:", b"COVER:")))
+                d = app.libdata.gather(str(app.libraries[0]["key"]), ("records", "details"), wait=True)
+                self.assertEqual((d.records, d.errors), ([], {}))
+                with self.assertRaises(PlexError) as cm:
+                    app.plex()
+                self.assertEqual(en(str(cm.exception)), f"Plex isn’t set up here: {product} is.")
+                requests = len(PLEX.requests)
+                app._autodetect_inner("127.0.0.1")   # (no Plex looked for where a server has been added)
+                self.assertEqual((len(PLEX.requests), app.settings.section("plex")["url"]), (requests, ""))
+        app = _new_app()
+        self.assertEqual([x["id"] for x in app.servers()], ["plex"])
+        self.assertIsInstance(app.plex(), PlexClient)
+        self.assertIsInstance(app.media_server(), PlexClient)   # (the first Plex alone: asked as it always was, its keys its own)
+        with self.assertRaises(mediaserver.MediaServerError) as cm:
+            app.media_server(server="s7")   # (a server that isn't there)
+        self.assertIn("No media server is set up here for this", en(str(cm.exception)))
+
+    def test_the_servers_lights_follow_the_standard(self):
+        """An added server's lights, the standard way (integrations.py): the server found, the key accepted, every call
+        answered — Plex's saying it isn't set up — with the server's identity and how its connection is verified, each
+        server's own in its row. With none added, the integration's lights are off and say so."""
+        from plexcache import integrations
+        for kind, product, calls in (("jellyfin", "Jellyfin", 7), ("emby", "Emby", 7), ("audiobookshelf", "Audiobookshelf", 5)):
+            with self.subTest(server=kind):
+                app, _ = self._app(kind)
+                c = app.test_connections()
+                mine = c["servers"]["s1"]
+                self.assertEqual([(mine[k]["status"], en(mine[k]["text"])) for k in ("server", "key", "api")],
+                                 [("ok", f"{product} server found"), ("ok", f"{product} API key accepted"), ("ok", f"API compatibility: all {calls} calls known")])
+                self.assertIn("libraries visible", en(mine["key"]["detail"]))
+                self.assertEqual({(c[k]["status"], en(c[k]["detail"])) for k in ("plex_server", "plex_token", "plex_api", "plex_lan", "plex_urls")}, {("off", f"Plex isn’t set up here: {product} is.")})
+                self.assertNotIn("plex_identity", c)
+                self.assertEqual(en(c["summary"]["text"]), "Everything is connected.")
+                state = jsonable(app.state())
+                snap, row = state["integrations"]["server"], state["server_rows"]["s1"]
+                self.assertEqual((snap["steps"], snap["calls"], [snap["lights"][s]["status"] for s in snap["steps"]]), (["server", "key", "api"], calls, ["ok", "ok", "ok"]))
+                want = "11111111" if kind == "audiobookshelf" else "0123456"
+                self.assertEqual((snap["identity"]["short"], snap["identity"]["source"], snap["identity"]["name"]), (want, kind, "Audiobookshelf" if kind == "audiobookshelf" else "Den"))
+                self.assertEqual(set(snap["tls"]), {"verify", "pin", "changed"})
+                self.assertEqual((list(row["lights"]), [r["status"] for r in row["lights"].values()], row["identity"], row["name"], set(row["tls"])),
+                                 (snap["steps"], ["ok", "ok", "ok"], snap["identity"], snap["identity"]["name"], {"verify", "pin", "changed"}))
+                self.assertEqual(app.plex_name, snap["identity"]["name"])
+        app = _new_app()
+        c = app.test_connections()
+        self.assertEqual((c["servers"], c["plex_server"]["status"], jsonable(app.state())["server_rows"]), ({}, "ok", {}))
+        ig = integrations.MediaServerIntegration(app)
+        self.assertEqual(([light["status"] for light in ig.lights().values()], ig.identity()), (["off", "off", "off"], None))
+        self.assertTrue(ig.calls)
+
+    def test_the_servers_lights_say_what_is_wrong(self):
+        """Each thing that can be wrong is its own light: no address; nothing of this kind at the address; no key; a key
+        the server rejects; a key that may not ask what's playing. The summary names the server the app is waiting on."""
+        def lights(app):
+            c = app.test_connections()
+            return [(c["servers"]["s1"][k]["status"], en(c["servers"]["s1"][k]["text"])) for k in ("server", "key", "api")], c
+        got, c = lights(self._added("jellyfin"))
+        self.assertEqual(got, [("warn", "Jellyfin server address needed"), ("off", "API key: waiting for the server"), ("off", "API compatibility")])
+        self.assertEqual((c["summary"]["status"], en(c["summary"]["text"])), ("warn", "Jellyfin needs attention — the app can’t do anything until Jellyfin is connected."))
+        got, c = lights(self._added("emby", url=self.jellyfin.url, api_key="emby-key"))   # (a Jellyfin where an Emby was said to be)
+        self.assertEqual(got[:2], [("fail", "No Emby server found"), ("off", "API key: waiting for the server")])
+        self.assertIn("but it isn’t Emby", en(c["servers"]["s1"]["server"]["detail"]))
+        self.assertEqual(c["summary"]["status"], "fail")
+        self.assertFalse(any("x-emby-token" in h for h in self.jellyfin.headers_seen), "the key went to a server of another kind")
+        got, c = lights(self._added("jellyfin", url=self.jellyfin.url))
+        self.assertEqual(got, [("ok", "Jellyfin server found"), ("fail", "Jellyfin API key needed"), ("off", "API compatibility")])
+        got, c = lights(self._added("jellyfin", url=self.jellyfin.url, api_key="wrong"))
+        self.assertEqual(got[1], ("fail", "Jellyfin API key rejected"))
+        self.assertEqual(en(c["servers"]["s1"]["key"]["detail"]), "Jellyfin doesn’t accept the saved key. Paste a new one.")
+        self.abs.admin = False
+        app, _ = self._app("audiobookshelf")
+        got, c = lights(app)
+        self.assertEqual(got[1], ("fail", "Couldn’t check the Audiobookshelf API key"))
+        self.assertIn("only tells an admin", en(c["servers"]["s1"]["key"]["detail"]))
+        # an API whose calls the app can't try is still a key accepted: the light says nothing was tried
+        self.abs.admin = True
+        with mock.patch("plexcache.audiobookshelf.AudiobookshelfClient.verify_api", side_effect=mediaserver.MediaServerError("down")):
+            got, c = lights(app)
+        self.assertEqual((got[1][0], got[2][0]), ("ok", "ok"))
+        self.assertIn("Not tried yet", en(c["servers"]["s1"]["api"]["detail"]))
+
+    def test_the_servers_settings_are_kept_as_every_keyed_services_are(self):
+        """An added server's address and key (config.py): https filled in when left off (the key needs it), the key
+        masked on its way to the page, only a kind there is taken and never changed after, and — as for every keyed
+        service — a move to another host drops the saved key and pin. Its settings are settings.toml's, one for each
+        server (the servers set), read and drawn by the server's id."""
+        app = self._added("jellyfin", alone=False, url="192.168.1.10:8920", api_key="secret-key", name="  Den  ")
+        self.assertEqual(app.settings.section("servers"), {"s1": {"kind": "jellyfin", "name": "Den", "url": "https://192.168.1.10:8920", "api_key": "secret-key", "verify_tls": False}})
+        public = app.settings.public()["servers"]["s1"]
+        self.assertEqual((public["api_key"] == "secret-key", public["api_key_set"], public["kind"]), (False, True, "jellyfin"))
+        self.assertEqual(app.settings.export()["servers"]["s1"]["api_key"], "")
+        for bad in ({"servers": {"s1": {"kind": "emby"}}}, {"servers": {"s1": {"pin_tls": False}}}, {"servers": {"s9": {"url": "https://10.0.0.1"}}},
+                    {"servers": {"s1": {"verify_tls": "yes"}}}, {"servers": {"../x": {"kind": "plex"}}}):
+            with self.subTest(bad=bad), self.assertRaises(config.SettingsError):
+                app.settings.update(bad)
+        with self.assertRaises(config.SettingsError):
+            app.settings.add_server("navidrome")
+        app.settings.update({"servers": {"s1": {"api_key": config.SECRET_MASK, "name": "Den"}}})   # (the page's mask: the key kept)
+        self.assertEqual(app.settings.section("servers")["s1"]["api_key"], "secret-key")
+        app.settings.update({"tls": {"pins": {"server:s1": "ab" * 32}}})
+        self.assertEqual(app.tls_state("server:s1")["verify"], "pin")
+        app.settings.update({"servers": {"s1": {"url": "https://192.168.1.99:8920"}}})
+        self.assertEqual((app.settings.section("servers")["s1"]["api_key"], app.settings.moved, "server:s1" in app.settings.section("tls")["pins"]), ("", ["server:s1"], False))
+        self.assertEqual([x["configured"] for x in app.servers()], [True, False])
+        self.assertEqual(app.tls_state("server:s1")["verify"], "tofu")
+        # the catalog: one of each setting for each server, where it's saved said by the server
+        page = app.settings.page()
+        self.assertEqual({k for k in page["states"] if k.startswith("server_")}, {f"server_{x}|s1" for x in ("name", "url", "api_key", "verify_tls")})
+        self.assertEqual((page["settings"]["server_url"]["saved_says"]["key"], page["states"]["server_url|s1"]["value"], page["states"]["server_verify_tls|s1"]["shown"]),
+                         ("servers.<server>.url", "https://192.168.1.99:8920", True))
+        # added and removed: the next id free, the pin of a server that had it never the new one's; an install with none has none
+        second = app.settings.add_server("plex")
+        app.settings.update({"tls": {"pins": {"server:s2": "cd" * 32}}})
+        self.assertEqual((second, app.settings.remove_server("s2")["kind"], "server:s2" in app.settings.section("tls")["pins"], app.settings.add_server("emby")), ("s2", "plex", False, "s2"))
+        self.assertEqual(_new_app().settings.section("servers"), {})
+        # what's saved is held to the rules when it's read again: a server that isn't one is left out
+        app.settings._data["servers"]["zz"] = {"kind": "nope"}
+        app.settings._save()
+        again = config.Settings(app.settings.dir)
+        self.assertEqual(list(again.section("servers")), ["s1", "s2"])
+
+    def test_several_servers_are_read_as_one(self):
+        """With servers added beside the first Plex, all are read together (servers.Servers): each added server's
+        libraries, files, players and posters carry its id before their keys, the first Plex's stay as they were, and
+        every call that takes a key goes to the server the key names. What's built on Plex's own records is refused for
+        an added server's key, never sent to another server."""
+        from plexcache import servers
+        app, jf = self._app("jellyfin", alone=False)
+        sid = app.settings.add_server("audiobookshelf")
+        app.settings.update({"servers": {sid: {"url": self.abs.url, "api_key": "abs-key", "name": "Books"}}})
+        self.assertEqual([(x["id"], x["name"], x["configured"]) for x in app.servers()], [("plex", "Plex", True), ("s1", "Jellyfin", True), ("s2", "Books", True)])
+        self.assertIsInstance(app.media_server(), servers.Servers)
+        both = cast(servers.Servers, app.media_server())
+        self.assertEqual(list(both.clients), ["plex", "s1", "s2"])
+        app.scan_library()
+        self.assertIsNone(app.scan_error)
+        owners = {servers.split(str(i["key"]))[0] for i in app.libraries}
+        self.assertEqual(owners, {"plex", "s1", "s2"})
+        self.assertEqual(len({str(i["key"]) for i in app.libraries}), len(app.libraries))   # (no two libraries answer to one key)
+        titles = [i["title"] for i in app.libraries]
+        self.assertEqual(len(set(titles)), len(titles), titles)   # (libraries titled alike say whose they are)
+        self.assertTrue(any(t.endswith("(Jellyfin)") for t in titles) and any(t.endswith("(Plex)") for t in titles), titles)
+        by = {o: [f for f in app.files if servers.split(f.library_key)[0] == o] for o in owners}
+        self.assertTrue(all(by.values()))
+        self.assertTrue(all(servers.split(f.rating_key)[0] == o and servers.split(f.poster or f"{o}_x" if o != "plex" else "")[0] == o for o, fs in by.items() for f in fs))
+        # what's playing on each is seen at once, each player and item its server's
+        jf.play(CAT["movies"][0]["key"], 0)
+        key = next(iter(self.abs.items))
+        self.abs.play(key, 0)
+        app.monitor.poll(app.settings.get())
+        seen = sorted(x["rating_key"] for x in (app.monitor.last_sessions or {})["sessions"])
+        self.assertEqual(seen, sorted(["s1_" + CAT["movies"][0]["key"], f"s2_{key}:{CAT['tracks'][0]['key']}"]))
+        self.assertTrue(all(app.library_cacheable(x["library_key"]) for x in (app.monitor.last_sessions or {})["sessions"]))
+        for j in app.monitor._bg_queue:
+            j.cancel = True
+        # a server that stops answering doesn't hide the others: said once in the log, the rest still read
+        with mock.patch("plexcache.audiobookshelf.AudiobookshelfClient.sessions", side_effect=mediaserver.MediaServerError("gone")):
+            app.monitor.poll(app.settings.get())
+            app.monitor.poll(app.settings.get())
+        self.assertEqual([x["rating_key"] for x in (app.monitor.last_sessions or {})["sessions"]], ["s1_" + CAT["movies"][0]["key"]])
+        said = [en(e["message"]) for e in app.activity.snapshot()["events"] if "can’t read" in en(e["message"])]
+        self.assertEqual(said, ["can’t read Books sessions: gone"])
+        for j in app.monitor._bg_queue:
+            j.cancel = True
+        # each call goes to the server its key names, with the key as that server knows it
+        jf.posts.clear()
+        jlib = next(str(i["key"]) for i in app.libraries if str(i["key"]).startswith("s1_") and i["kind"] == "movie")
+        both.scan(jlib, CAT["root"])
+        self.assertTrue(jf.posts)
+        self.assertEqual(both.item_files("s1_" + CAT["movies"][0]["key"]), self.jellyfin and app.media_server(server="s1").item_files(CAT["movies"][0]["key"]))
+        self.assertTrue(both.thumb(next(f.poster for f in by["s1"] if f.poster)).startswith(b"JPEG:"))
+        self.assertTrue(both.thumb(next(f.poster for f in by["s2"] if f.poster)).startswith(b"COVER:"))
+        self.assertEqual([r["rating_key"][:3] for r in both.show_episodes("s1_9000")][:1], ["s1_"])
+        with self.assertRaises(mediaserver.Unsupported):   # (Audiobookshelf has no scan to ask for)
+            both.scan(next(str(i["key"]) for i in app.libraries if str(i["key"]).startswith("s2_")), "/x")
+        # Plex's own records: the first Plex's as ever; an added server's key refused before anything is sent
+        plex_lib = next(str(i["key"]) for i in app.libraries if servers.split(str(i["key"]))[0] == "plex" and i["kind"] == "movie")
+        self.assertTrue(both.library_items(plex_lib, 1))
+        requests = len(PLEX.requests)
+        for ask in (lambda: both.library_items(jlib, 1), lambda: both.merge("5", ["s1_9"]), lambda: both.split("s2_4"), lambda: both.edit(jlib, 1, "7", {})):
+            with self.assertRaises(mediaserver.Unsupported):
+                ask()
+        self.assertEqual(len(PLEX.requests), requests)
+        # so each tool that needs them applies to the first Plex's libraries and says why not for an added server's
+        self.assertIsNone(app.server_lacks((mediaserver.RECORDS,), library=plex_lib))
+        self.assertEqual(en(some(app.server_lacks((mediaserver.RECORDS,), library="s9_1"))), "The media server this was on isn’t set up here any more.")
+        self.assertEqual(en(some(app.server_lacks((mediaserver.RECORDS,), library=jlib))), "Jellyfin doesn’t offer its library records, with their edits, which this needs.")
+        self.assertIsNone(app.server_lacks((mediaserver.SCAN,), library=jlib))
+        self.assertIsNone(app.server_lacks((mediaserver.RECORDS,)))   # (some server here has them)
+        merge = app.tools["merge"]
+        self.assertEqual((merge.works_on(plex_lib), merge.works_on(jlib)), (True, False))
+        # a second Plex added: read like any added server, its records left to the first
+        third = app.settings.add_server("plex")
+        self.assertEqual(en(some(app.server_offers(third).missing((mediaserver.RECORDS,)))), "Plex was added beside the first Plex, and this works on the first Plex only.")
+        # the server removed: its key and pin gone, and nothing of it read
+        app.settings.remove_server("s2")
+        app.settings.remove_server(third)
+        self.assertEqual(list(cast(servers.Servers, app.media_server()).clients), ["plex", "s1"])
+
+    def test_the_system_page_has_a_card_for_each_server(self):
+        """System: a card for each media server, as Plex's is — its kind's logo, its identity at the top right once it
+        answers, its own lights in the standard's order, its settings drawn by the drawer for that server
+        (settings.toml's servers set), its Remove — and the one card a server is added from. The first Plex has its
+        card while it's set up, with its sign-in and a Remove of its own, and none where only other servers are."""
+        app, _ = self._app("jellyfin", alone=False)
+        second = app.settings.add_server("emby")
+        app.settings.update({"servers": {second: {"name": "Cabin"}}})
+        app.test_connections()
+        html = PageStructureTests._render(cast(PageStructureTests, self), app.state(), "system")["html"]
+        plex = html[html.index('id="plex"'):]
+        plex = plex[:plex.index("</section>")]
+        self.assertTrue('data-act="plex-signin"' in plex and 'data-act="server-remove" data-server="plex"' in plex)
+        cards = {}
+        for cid in ("server", f"server-{second}"):
+            card = html[html.rindex("<section", 0, html.index(f'id="{cid}"')):]
+            cards[cid] = card[:card.index("</section>")]
+        first, other = cards["server"], cards[f"server-{second}"]
+        self.assertEqual(re.findall(r'data-act="server-remove" data-server="([^"]+)"', first + other), ["s1", second])
+        self.assertNotIn('data-act="plex-signin"', first + other)   # (Sign In with Plex is a Plex's: test_plex_sign_in… holds the added Plex's)
+        self.assertRegex(first, r'<h2><svg class="brandmark"[^>]*>.*?#00A4DC.*?</svg>Den <span class="muted[^"]*">· Jellyfin</span></h2>')
+        self.assertRegex(other, r'<h2><svg class="brandmark"[^>]*>.*?#52B54B.*?</svg>Cabin <span class="muted[^"]*">· Emby</span></h2>')
+        self.assertTrue("hasfp" in first and 'class="fpmark own"' in first and "0123456" in first)   # (its identity, as Plex's card shows Plex's)
+        self.assertTrue("hasfp" not in other and "fpmark" not in other)   # (nothing has answered there yet)
+        for sid, card in (("s1", first), (second, other)):
+            for field in ("server_url", "server_api_key", "server_name"):
+                self.assertRegex(card, rf'data-setting="{field}" data-member="{sid}"')
+            self.assertEqual(card.count('class="lights"'), 1)
+        self.assertNotIn('data-setting="server_verify_tls"', first + other)   # (offered for an https:// address alone)
+        self.assertIn("Jellyfin API key accepted", first)
+        self.assertIn("Emby server address needed", other)
+        add = html[html.index('id="server-add"'):]
+        add = add[:add.index("</section>")]
+        self.assertEqual((add.count('data-act="server-add-open"'), add.count('data-act="server-add"')), (1, 0))   # (the kinds are shown once it's pressed)
+        self.assertNotIn("jf-key", html)
+        alone, _ = self._app("audiobookshelf")
+        html = PageStructureTests._render(cast(PageStructureTests, self), alone.state(), "system")["html"]
+        self.assertNotIn('id="plex"', html)
+        self.assertIn('data-act="server-remove" data-server="s1"', html)
+        self.assertIn("#82612C", html)
+        none = PageStructureTests._render(cast(PageStructureTests, self), _new_app(plex={"url": "", "token": ""}).state(), "system")["html"]
+        self.assertTrue('id="plex"' in none and 'data-server="plex"' not in none and 'id="server"' not in none)   # (nothing set up: Plex's card to start from, nothing to remove)
+
+    def test_servers_are_added_and_removed_from_the_page(self):
+        """The System page's Media Servers card: a server of a kind added (its id answered, its settings sent masked),
+        changed through the settings like any other, its certificate trusted by its own name, and removed with its key
+        and pin — each held to the login like every change."""
+        from plexcache.server import serve
+        app = _new_app()
+        httpd = serve(app, "127.0.0.1", 0)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+        def req(method, path, body):
+            ask = urllib.request.Request(base + path, data=json.dumps(body).encode(), method=method, headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(ask, timeout=10) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.loads(e.read() or b"{}")
+        with mock.patch.object(app, "test_connections_async"):
+            status, got = req("POST", "/api/servers/add", {"kind": "emby"})
+            self.assertEqual((status, got["id"], got["settings"]["servers"]["s1"]["kind"]), (200, "s1", "emby"))
+            self.assertEqual(req("POST", "/api/servers/add", {"kind": "winamp"})[0], 400)
+            status, got = req("POST", "/api/settings", {"servers": {"s1": {"url": "10.0.0.9:8096", "api_key": "k"}}})
+            self.assertEqual((status, got["settings"]["servers"]["s1"]["url"], got["settings"]["servers"]["s1"]["api_key_set"]), (200, "https://10.0.0.9:8096", True))
+            self.assertEqual(req("POST", "/api/settings", {"servers": {"s2": {"url": "10.0.0.9:8096"}}})[0], 400)   # (only add makes one)
+            self.assertEqual(req("POST", "/api/tls/trust", {"service": "server:s1", "fingerprint": "ab" * 32})[0], 200)   # (asked of its own address: nothing answers there, said)
+            self.assertEqual(req("POST", "/api/tls/trust", {"service": "server:../x", "fingerprint": "ab" * 32})[0], 400)
+            app.settings.update({"tls": {"pins": {"server:s1": "ab" * 32}}})
+            status, got = req("POST", "/api/servers/remove", {"id": "s1"})
+            self.assertEqual((status, got["settings"]["servers"], "server:s1" in app.settings.section("tls")["pins"]), (200, {}, False))
+            self.assertEqual(req("POST", "/api/servers/remove", {"id": "s1"})[0], 400)
+            # the first Plex goes the same way: its address, its token and its pin, the rest of the app left to say none is set up
+            app.settings.update({"tls": {"pins": {"plex": "cd" * 32}}})
+            self.assertTrue(app.settings.section("plex")["token"])
+            status, got = req("POST", "/api/servers/remove", {"id": "plex"})
+            self.assertEqual((status, got["settings"]["plex"]["url"], got["settings"]["plex"]["token_set"], "plex" in app.settings.section("tls")["pins"]), (200, "", False, False))
+            self.assertEqual([(x["id"], x["configured"]) for x in app.servers()], [("plex", False)])
+        said = [en(e["message"]) for e in app.activity.snapshot()["events"]]
+        self.assertTrue(any(m == "Emby added as a media server" for m in said) and any(m == "Emby removed from the media servers" for m in said), said)
+        self.assertIn("Plex removed from the media servers", said)
 
 
 class DataLayerTests(unittest.TestCase):
@@ -6617,6 +7476,8 @@ const p = page(/<body[^>]*>([\s\S]*?)<script\b/i.exec(fs.readFileSync(path.join(
   globals: { location: { pathname: "/system", hash: "", search: "", origin: "http://localhost", href: "http://localhost/system", reload() {} },
     navigator: { language: "en-CA", languages: ["en-CA"], clipboard: { writeText: () => Promise.resolve() } } } });
 p.run(fs.readFileSync(path.join(web, "i18n.js"), "utf-8"));
+p.run(fs.readFileSync(path.join(web, "bubble.js"), "utf-8"));
+p.run(fs.readFileSync(path.join(web, "prove.js"), "utf-8"));
 p.run(fs.readFileSync(path.join(web, "app.js"), "utf-8"));
 const main = () => p.document.getElementById("main");
 // text selected on the card, as a person selects the pairing code to copy it
@@ -6628,11 +7489,11 @@ const shows = () => ({ open: p.text(main()).includes("Pairing is open"), unprove
   await p.wait(() => p.text(main()).includes("Pairing is open"), "the System page");
   out.start = shows();
   now = states.after;
-  p.click(p.button("Test Again"));
+  p.click(p.button("Test Again", p.document.getElementById("peer")));   // (the Mirror Dionysus card's: Syncthing's comes first)
   await new Promise((ok) => setTimeout(ok, 2600));   // (the page asks for its state again 2 s after Test Again)
   out.held = shows();                               // (selected, not copied: the refresh waits)
   p.document.dispatchEvent({ type: "copy", bubbles: true, preventDefault() {}, stopPropagation() {} });
-  p.click(p.button("Test Again"));
+  p.click(p.button("Test Again", p.document.getElementById("peer")));
   await new Promise((ok) => setTimeout(ok, 2600));
   out.copied = shows();                             // (copied: the refresh draws what changed)
   out.errors = p.errors.map(String);
@@ -6795,6 +7656,669 @@ const shows = () => ({ open: p.text(main()).includes("Pairing is open"), unprove
         app.mirrors.forget()
         self.assertIn("No mirror yet", self._render(app.state(), "mirrors")["text"])
 
+    def test_access_says_whether_this_browser_trusts_the_app(self):
+        """System → Access's Trusted HTTPS light: green only where this page's own test says this browser trusts the
+        certificate (a service worker registered: a browser registers none on a page it warned about, even one gone on
+        past the warning) — never from what the trust page's probe saw, which a click-through passes too; where it can't be
+        tested, it says it can't confirm it. HTTPS on a domain: green only opened by a name the certificate is for, with
+        Trusted HTTPS green; else it says which part is missing. Both lights are one function's (wayIn), for any way in."""
+        st = jsonable(_new_app().state())
+        fp = "56:7E:89:68:19:CB:45:22:60:0B:6A:E5:1E:5F:A8:FA:3A:09:40:26:F6:96:E6:97:03:3A:51:C5:EC:D1:00:01"
+        short = fp.replace(":", "").lower()[:32]
+        st["https"] = {"asked": True, "on": True, "problem": "", "names": ["localhost", "truenas.starlit", "127.0.0.1", "192.168.50.222"], "domains": ["starlit"],
+                       "unsignable": [], "fingerprint": fp, "looked": {}, "servers": []}
+        at_ip = {"protocol": "https:", "host": "192.168.50.222:8643", "hostname": "192.168.50.222", "port": "8643"}
+        by_name = {"protocol": "https:", "host": "truenas.starlit:8643", "hostname": "truenas.starlit", "port": "8643"}
+        sure = "This browser trusts Dionysus’s certificate authority, so it shows no warning."
+        unsure = "Can’t confirm this browser trusts the certificate"
+        on_domain = "Opened by name (truenas.starlit), with trusted HTTPS: passkeys and browser notifications can be used here."
+
+        def access_at(location, worker=None, storage=None):   # (worker None: no service workers here)
+            return self._render(dict(st, _location=location, _storage=storage or {}, **({} if worker is None else {"_worker": worker})), "system")
+        # the trust page's old word (pc-trusted) alone, with no test here: never green, and not sent anywhere
+        kept = access_at(at_ip, storage={"pc-trusted": short})
+        self.assertNotIn(sure, kept["text"])
+        self.assertIn(unsure, kept["text"])
+        self.assertIn('href="/authority.crt"', kept["html"])
+        self.assertIn('data-act="trust-steps"', kept["html"])
+        self.assertEqual(kept["sent"], [])
+        for odd in ("The operation was aborted.", "A bad HTTP response code (404) was received when fetching the script.",
+                    "The script has an unsupported MIME type ('text/html')."):
+            got = access_at(by_name, odd, {"pc-trusted": short})
+            self.assertIn(unsure, got["text"], odd)
+            self.assertNotIn(on_domain, got["text"], odd)
+            self.assertIn("this browser hasn’t shown that it trusts the certificate", got["text"], odd)
+        # by the address, the test passing: Trusted HTTPS green, the domain light amber with the way to the name
+        ip_ok = access_at(at_ip, "registers")
+        self.assertIn(sure, ip_ok["text"])
+        self.assertIn("Opened by an address. Open Dionysus by its name", ip_ok["text"])
+        self.assertIn('href="https://truenas.starlit:8643/system#access"', ip_ok["html"])
+        self.assertIn("Open truenas.starlit", ip_ok["text"])
+        self.assertNotIn(on_domain, ip_ok["text"])
+        # by the name, the certificate made for it and the test passing: both green
+        name_ok = access_at(by_name, "registers")
+        self.assertIn(sure, name_ok["text"])
+        self.assertIn(on_domain, name_ok["text"])
+        # by the name, refused for the certificate: neither, and the steps to trust it
+        warned = access_at(by_name, "An unknown error occurred when fetching the script.", {"pc-trusted": short})
+        self.assertIn("This browser doesn’t trust the certificate this page came with", warned["text"])
+        self.assertNotIn(on_domain, warned["text"])
+        self.assertIn("Opened by name (truenas.starlit), but this browser hasn’t shown that it trusts the certificate", warned["text"])
+        # (over HTTPS: the certificate, fetched over this page, and How to trust it, a link that opens its steps under it)
+        self.assertIn('href="/authority.crt"', warned["html"])
+        self.assertIn('<button class="link" type="button" data-act="trust-steps" aria-expanded="false" aria-controls="access-steps">How to trust it</button>', warned["html"])
+        self.assertNotIn('href="http://', warned["html"])
+        self.assertEqual(warned["sent"], [])
+        # by a name the certificate isn't for: it says so, and offers Use {name}
+        other = access_at({"protocol": "https:", "host": "nas.starlit:8643", "hostname": "nas.starlit", "port": "8643"}, "registers")
+        self.assertIn("The certificate isn’t made for nas.starlit yet", other["text"])
+        self.assertIn('data-act="https-remake" data-name="nas.starlit"', other["html"])
+        self.assertNotIn(sure, other["text"])
+        # the sign-in page says so too, before anything is typed, with the certificate and the way to the steps
+        def notice(worker, storage=None):
+            drawn = self._render(dict(st, _location=at_ip, _storage=storage or {}, **({} if worker is None else {"_worker": worker})), "login")["html"]   # (None: no service workers)
+            m = re.search(r'<div id="untrusted"[^>]*>', drawn)
+            assert m is not None, drawn[:300]
+            return "hidden" not in m.group(0), drawn
+        shown, drawn = notice("An unknown error occurred when fetching the script.")
+        self.assertTrue(shown)
+        # (its why behind an ⓘ; How to trust it a link that opens a box on the page, the certificate in it, fetched over
+        # this HTTPS page: never a way to plain HTTP)
+        self.assertRegex(drawn, r'<button[^>]*class="info"[^>]*data-info="untrusted"')
+        self.assertRegex(drawn, r'<button[^>]*class="link" id="trust-btn" aria-expanded="false" aria-controls="trust-steps">How to trust it</button>')
+        box = re.search(r'<div class="login-help" id="trust-steps"[^>]*>([\s\S]*?)</div>', drawn)
+        assert box is not None, drawn[:300]
+        self.assertIn("hidden", box.group(0)[:60])
+        self.assertIn('href="/authority.crt"', box.group(1))
+        self.assertEqual(re.findall(r'href="/authority\.crt"', drawn), ['href="/authority.crt"'])
+        self.assertNotIn('href="http://', drawn)
+        self.assertFalse(notice("registers")[0])
+        # only the test passing hides it: no service workers (as Brave with some Shields settings), a refusal worded some
+        # other way or for the server's answer, and the trust page's old word kept here (pc-trusted) don't
+        self.assertTrue(notice(None)[0])
+        self.assertTrue(notice(None, {"pc-trusted": short})[0])
+        self.assertTrue(notice("Failed to register a ServiceWorker: The operation was aborted.", {"pc-trusted": short})[0])
+        self.assertTrue(notice("A bad HTTP response code (404) was received when fetching the script.")[0])
+        # over plain HTTP (from this computer, or a proxy the app trusts), Access offers no certificate: the way to the
+        # sign-in page over HTTPS, whose steps have it
+        plain = self._render(dict(st, _location={"protocol": "http:", "host": "192.168.50.222:8643", "hostname": "192.168.50.222", "port": "8643"}), "system")
+        self.assertNotIn("/authority.crt", plain["html"])
+        self.assertNotIn("/authority.mobileconfig", plain["html"])
+        self.assertIn('href="https://192.168.50.222:8643/login#steps"', plain["html"])
+        # the trust page (plain HTTP, always) offers neither: its way on is the same address over HTTPS
+        web = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plexcache", "web")
+        for name in ("trust.html", "trust.js"):
+            body = _read(os.path.join(web, name), encoding="utf-8")
+            self.assertNotIn("/authority.crt", body, name)
+            self.assertNotIn("/authority.mobileconfig", body, name)
+        self.assertIn('id="secure"', _read(os.path.join(web, "trust.html"), encoding="utf-8"))
+        self.assertIn('getElementById("secure").setAttribute("href", "https://" + location.host + "/login#steps")', _read(os.path.join(web, "trust.js"), encoding="utf-8"))
+
+    def test_access_lists_each_way_in(self):
+        """System → Access's Ways in, under the four lights: one row for each way in the server knows (tls.ways), as
+        wayIn says it stands — covered (green), one the authority signs for with Add, or one it can't with Use {name}
+        and why — and a line first only where any isn't covered."""
+        st = jsonable(_new_app().state())
+        name = "truenas-starlit.lyrebird-turtle.ts.net"
+        st["https"] = {"asked": True, "on": True, "problem": "", "names": ["localhost", "127.0.0.1", "192.168.50.222", "100.101.102.103"], "domains": ["starlit"],
+                       "unsignable": [name], "fingerprint": "AB:CD", "looked": {"100.101.102.103": name}, "servers": [],
+                       "ways": [{"host": "192.168.50.222", "kind": "lan", "signs": True}, {"host": "100.101.102.103", "kind": "tailnet", "signs": True},
+                                {"host": "truenas.starlit", "kind": "router", "signs": True}, {"host": name, "kind": "magicdns", "signs": False}]}
+        at_ip = {"protocol": "https:", "host": "192.168.50.222:8643", "hostname": "192.168.50.222", "port": "8643"}
+        got = self._render(dict(st, _location=at_ip, _worker="registers"), "system")
+        html = got["html"][got["html"].index("<legend>Ways In</legend>"):]
+        html = html[:html.index("</fieldset>")]
+        rows = re.findall(r'<div class="lightrow"><span class="light l-(\w+)" aria-hidden="true"></span><div class="grow"><div class="what">([^<]*)</div>', html)
+        self.assertEqual(rows, [("warn", "Ways in"), ("ok", "192.168.50.222"), ("ok", "100.101.102.103"), ("warn", "truenas.starlit"), ("warn", name)])
+        self.assertIn("The certificate doesn’t cover 2 of the 4 ways in Dionysus knows of", got["text"])
+        self.assertIn("Tailscale address. The certificate covers it.", got["text"])
+        self.assertIn('data-act="https-add" data-name="truenas.starlit">Add</button>', html)
+        self.assertIn(f'data-act="https-remake" data-name="{name}">Use {name}</button>', html)
+        self.assertIn(f"Dionysus’s certificate authority can’t sign for {name}, so every browser warns there.", got["text"])
+        self.assertEqual(html.count("data-act="), 2)   # (nothing to press on a way in that's covered)
+        st["https"]["names"] += ["truenas.starlit", name]
+        covered = self._render(dict(st, _location=at_ip, _worker="registers"), "system")
+        self.assertIn("<legend>Ways In</legend>", covered["html"])
+        self.assertNotIn("ways in Dionysus knows of", covered["text"])   # (all covered: no line)
+        self.assertNotIn('data-act="https-add"', covered["html"])
+        st["https"]["on"] = False
+        self.assertNotIn("<legend>Ways In</legend>", self._render(dict(st, _location=at_ip), "system")["html"])
+
+    def test_the_sign_in_page_offers_each_way_the_server_takes_on_the_shared_fields(self):
+        """The sign-in page on the shared fields (prove.js), as the server's signin block says: the password's field (with
+        the username's before it, and Forgot password?), and where a code signs in on its own, Use an authenticator code —
+        its six places (a paste cleaned to its figures), sent alone, and back to the password; codes paused or stopped,
+        said, and not offered; the server asking for the code after the password (CODE_ALONE off), the code's field for
+        it, sent with the password kept; the recovery key typed in the password's field, its step in pages — the ways set
+        anew (nothing set anew, not sent; a new password, or the authenticator set up, the same setup as System →
+        Access's, with no recovery key in it, its code taken first), then the new key shown (Copy, Download), then its
+        first four characters typed back with the key not shown (Back shows it; a wrong one said; too many, the key shown
+        again; a refused password, back to the ways) — each sent with the key typed. Run in node on the shared stand-in
+        page (tests/dom.js), with the page's own scripts."""
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node isn't installed")
+        script = r"""
+const fs = require("fs"), path = require("path"), [dom, web, which] = process.argv.slice(2), { page } = require(dom);
+const cfgs = { ok: { password: true, temporary: false, "private": true, lan: true, code: true, codes: "ok", passkey: false },
+  paused: { password: true, temporary: false, "private": true, lan: true, code: false, codes: "paused", passkey: false },
+  stopped: { password: true, temporary: false, "private": true, lan: true, code: false, codes: "stopped", passkey: false },
+  off: { password: true, temporary: false, "private": true, lan: true, code: false, codes: "", passkey: false } };
+cfgs.recover = cfgs.ok;
+const html = /<body[^>]*>([\s\S]*?)<script\b/i.exec(fs.readFileSync(path.join(web, "login.html"), "utf-8"))[1] +
+  '<script type="application/json" id="signin">' + JSON.stringify(cfgs[which]) + "</script>";
+const sent = [], answers = [];
+const p = page(html, { base: "https://truenas.starlit:8643/login",
+  fetch: (u, init) => { const w = new URL(u).pathname;
+    if (w === "/login") { sent.push(JSON.parse(init.body)); const a = answers.shift() || { status: 401, body: { error: "no" } };
+      return Promise.resolve({ ok: a.status === 200, status: a.status, json: () => Promise.resolve(a.body) }); }
+    return new Promise(() => {}); },
+  globals: { location: { protocol: "https:", host: "truenas.starlit:8643", hostname: "truenas.starlit", pathname: "/login", hash: "", search: "", replace() {}, reload() {} },
+    navigator: { language: "en-CA", languages: ["en-CA"] } } });
+for (const f of ["i18n.js", "bubble.js", "prove.js", "login.js"]) p.run(fs.readFileSync(path.join(web, f), "utf-8"));
+const form = () => p.document.getElementById("login");
+const inputs = () => form().querySelectorAll("input").filter((i) => !i.closest("[hidden]") && i.getAttribute("type") !== "checkbox")
+  .map((i) => [i.id, i.getAttribute("type"), i.getAttribute("autocomplete") || "", i.getAttribute("name") || "", i.getAttribute("inputmode") || ""]);
+const links = () => form().querySelectorAll("[data-prove]").map((b) => p.text(b));
+const hints = () => form().querySelectorAll("p.hint").filter((h) => !h.hidden && !h.closest("[hidden]")).map((h) => h.id);
+const type = (el, v) => { el.value = v; el.dispatchEvent({ type: "input", bubbles: true, target: el, preventDefault() {}, stopPropagation() {} }); };
+const submit = () => form().dispatchEvent({ type: "submit", bubbles: true, target: form(), preventDefault() {}, stopPropagation() {} });
+const settle = () => new Promise((ok) => setTimeout(ok, 30));
+(async () => {
+  const out = { sent };
+  await settle();
+  out.rest = { inputs: inputs(), links: links(), hints: hints(), focus: p.document.activeElement.id, help: !!p.document.getElementById("help-btn") };
+  if (which === "ok") {
+    const pw = p.document.getElementById("p");
+    p.click(form().querySelector('[data-prove="code"]'));
+    const c = p.document.getElementById("c");
+    out.code = { inputs: inputs(), links: links(), focus: p.document.activeElement.id, otp: c.classList.contains("otp"), pattern: c.getAttribute("pattern") };
+    type(c, "123-456");
+    out.pasted = c.value;
+    answers.push({ status: 401, body: { error: "That code isn’t right." } });
+    submit(); await settle();
+    out.wrong = { err: p.text(p.document.getElementById("err")), value: p.document.getElementById("c").value, same: p.document.getElementById("c") === c };
+    p.click(form().querySelector('[data-prove="password"]'));
+    out.back = { inputs: inputs(), focus: p.document.activeElement.id, fresh: p.document.getElementById("p") !== pw };
+  }
+  if (which === "recover") {
+    const key = "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789", check = (id) => { const el = p.document.getElementById(id); el.checked = !el.checked;
+      el.dispatchEvent({ type: "change", bubbles: true, target: el, preventDefault() {}, stopPropagation() {} }); };
+    const shown = (id) => !p.document.getElementById(id).hidden && !p.document.getElementById(id).closest("[hidden]");
+    const button = () => p.text(form().querySelector("button[type=submit]"));
+    const err = () => p.document.getElementById("err").hidden ? "" : p.text(p.document.getElementById("err"));
+    type(p.document.getElementById("p"), key);
+    answers.push({ status: 200, body: { ok: false, recover: true, passkey: false, totp: false } }, { status: 200, body: { ok: false, recover: true, key: "WXYZ-2345-6789-ABCD-EFGH-JKLM-NPQR-STUV" } });
+    submit(); await settle();
+    // its first page: the ways set anew (the authenticator "set up", none being on), not the key
+    out.step = { inputs: inputs(), links: links(), shown: shown("fld-recover"), keep: shown("rec-keep"), totp: ["rec-totp-again", "rec-totp-new"].filter(shown).map((id) => p.text(p.document.getElementById(id))),
+      passkey: shown("rec-pk-row"), button: button() };
+    submit(); await settle();
+    out.nothing = { err: err(), asked: sent.length };
+    check("rec-pw");
+    out.password = inputs();
+    type(p.document.getElementById("rn"), "a-brand-new-password");
+    submit(); await settle();
+    // the new key's page: shown, Copy and Download, nothing to type, nothing sent
+    out.keyPage = { inputs: inputs(), keep: shown("rec-keep"), choose: shown("rec-choose"), key: p.text(p.document.getElementById("rec-key")),
+      acts: p.document.getElementById("rec-keep").querySelectorAll("button").map((b) => p.text(b)), button: button(), asked: sent.length };
+    submit(); await settle();
+    // its first four characters, the key not shown, Back
+    out.typing = { inputs: inputs(), hints: hints(), keep: shown("rec-keep"), back: shown("rec-back-row"), focus: p.document.activeElement.id, button: button() };
+    p.click(p.document.getElementById("rec-back"));
+    out.back = { keep: shown("rec-keep"), inputs: inputs() };
+    submit(); await settle();
+    type(p.document.getElementById("rk"), "wxyz");
+    answers.push({ status: 400, body: { error: "too short", recover: true, at: "ways" } });
+    submit(); await settle();
+    out.kept = { shown: shown("fld-recover"), err: err(), inputs: inputs() };
+    // the authenticator set up instead: its setup (the same as System → Access's, with no recovery key in it), its code
+    // taken first, then the key's page again
+    check("rec-pw");
+    answers.push({ status: 200, body: { ok: false, recover: true, secret: "JBSWY3DPEHPK3PXP", uri: "otpauth://totp/Dionysus?secret=JBSWY3DPEHPK3PXP" } });
+    check("rec-totp"); await settle();
+    const setupText = () => p.text(p.document.getElementById("rec-totp-setup"));
+    out.totp = { inputs: inputs(), setup: ["Launch the app", "or", "Enter it manually"].map((t) => setupText().includes(t)), recovery: /recovery/i.test(setupText()),
+      keep: shown("rec-keep"), or: p.text(form().querySelector(".or-split")) };
+    type(p.document.getElementById("rc"), "123 456");
+    answers.push({ status: 200, body: { ok: false, recover: true, coded: true } });
+    submit(); await settle();
+    out.keyAgain = { inputs: inputs(), keep: shown("rec-keep"), setup: shown("rec-totp-setup") };
+    submit(); await settle();
+    type(p.document.getElementById("rk"), "wxyq");
+    answers.push({ status: 400, body: { error: "That isn’t how the new recovery key begins.", recover: true, at: "key" } });
+    submit(); await settle();
+    out.wrongKey = { inputs: inputs(), err: err() };
+    answers.push({ status: 400, body: { error: "Look at the recovery key again.", recover: true, at: "key", again: true } });
+    submit(); await settle();
+    out.again = { inputs: inputs(), keep: shown("rec-keep"), err: err() };
+    submit(); await settle();
+    type(p.document.getElementById("rk"), "wxyz");
+    answers.push({ status: 200, body: { ok: true } });
+    submit(); await settle();
+  }
+  if (which === "off") {
+    // the server asking for the code after the password (CODE_ALONE off)
+    type(p.document.getElementById("p"), "the-password");
+    answers.push({ status: 200, body: { ok: false, code: true } });
+    submit(); await settle();
+    out.second = { inputs: inputs(), links: links(), hints: hints(), focus: p.document.activeElement.id };
+    type(p.document.getElementById("c"), "654321");
+    answers.push({ status: 200, body: { ok: true } });
+    submit(); await settle();
+  }
+  out.errors = p.errors.map(String);
+  console.log(JSON.stringify(out));
+  process.exit(0);
+})().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
+"""
+        got = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "run.js"), "w", encoding="utf-8") as fh:
+                fh.write(script)
+            for which in ("ok", "paused", "stopped", "off", "recover"):
+                r = subprocess.run([node, os.path.join(tmp, "run.js"), os.path.join(ROOT, "tests", "dom.js"), os.path.join(ROOT, "plexcache", "web"), which],
+                                   capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 0, which + ": " + r.stderr)
+                got[which] = json.loads(r.stdout)
+                self.assertEqual(got[which]["errors"], [], which)
+        user = ["u", "text", "username", "username", ""]
+        pw = ["p", "password", "current-password", "password", ""]
+        code = ["c", "text", "one-time-code", "one-time-code", "numeric"]
+        ok = got["ok"]
+        self.assertEqual(ok["rest"], {"inputs": [user, pw], "links": ["Use an authenticator code"], "hints": [], "focus": "p", "help": True})
+        self.assertEqual(ok["code"], {"inputs": [user, code], "links": ["Use your password instead"], "focus": "c", "otp": True, "pattern": "[0-9]*"})
+        self.assertEqual(ok["pasted"], "123456")
+        self.assertEqual(ok["wrong"], {"err": "That code isn’t right.", "value": "", "same": True})
+        self.assertEqual(ok["sent"], [{"code": "123456"}])   # (alone: no password with it)
+        self.assertEqual(ok["back"], {"inputs": [user, pw], "focus": "p", "fresh": True})
+        for which, hint in (("paused", "hint-codes-paused"), ("stopped", "hint-codes-stopped")):
+            self.assertEqual(got[which]["rest"], {"inputs": [user, pw], "links": [], "hints": [hint], "focus": "p", "help": True}, which)
+        off = got["off"]
+        self.assertEqual(off["rest"]["links"], [])                              # (no code alone here)
+        self.assertEqual(off["second"], {"inputs": [user, code], "links": [], "hints": ["hint-code"], "focus": "c"})
+        self.assertEqual(off["sent"], [{"password": "the-password"}, {"password": "the-password", "code": "654321"}])
+        rec, key, new = got["recover"], "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789", "WXYZ-2345-6789-ABCD-EFGH-JKLM-NPQR-STUV"
+        typed_back = ["rk", "text", "off", "recovery-key", ""]
+        rn = ["rn", "password", "new-password", "new-password", ""]
+        self.assertEqual(rec["step"], {"inputs": [user], "links": [], "shown": True, "keep": False, "totp": ["Set up the authenticator"], "passkey": False,
+                                       "button": "Next"})
+        self.assertEqual(rec["nothing"], {"err": "Set at least one way to sign in anew: a new password, the authenticator, or a passkey.", "asked": 2})
+        self.assertEqual(rec["password"], [user, rn])
+        self.assertEqual(rec["keyPage"], {"inputs": [user], "keep": True, "choose": False, "key": new, "acts": ["Copy", "Download"], "button": "I’ve Saved It", "asked": 2})
+        self.assertEqual(rec["typing"], {"inputs": [user, typed_back], "hints": ["rec-typing"], "keep": False, "back": True, "focus": "rk", "button": "Finish and Sign In"})
+        self.assertEqual(rec["back"], {"keep": True, "inputs": [user]})
+        self.assertEqual(rec["kept"], {"shown": True, "err": "too short", "inputs": [user, rn]})   # (a password refused: back to the ways)
+        rc = ["rc", "text", "one-time-code", "one-time-code", "numeric"]
+        self.assertEqual(rec["totp"], {"inputs": [user, rc], "setup": [True] * 3, "recovery": False, "keep": False, "or": "or"})
+        self.assertEqual(rec["keyAgain"], {"inputs": [user], "keep": True, "setup": False})
+        self.assertEqual(rec["wrongKey"], {"inputs": [user, typed_back], "err": "That isn’t how the new recovery key begins."})
+        self.assertEqual(rec["again"], {"inputs": [user], "keep": True, "err": "Look at the recovery key again."})   # (too many: the key shown again)
+        done = {"password": key, "recover": "done", "others_out": False}
+        self.assertEqual(rec["sent"], [{"password": key}, {"password": key, "recover": "key"},
+                                       dict(done, key="wxyz", new_password="a-brand-new-password", code="", coded=False),
+                                       {"password": key, "recover": "totp"}, {"password": key, "recover": "totp-code", "code": "123456"},
+                                       dict(done, key="wxyq", new_password="", code="", coded=True),
+                                       dict(done, key="wxyq", new_password="", code="", coded=True),
+                                       dict(done, key="wxyz", new_password="", code="", coded=True)])
+
+    def test_access_sets_the_authenticator_up_and_keeps_the_recovery_key_in_its_own_box(self):
+        """System → Access. Set Up Authenticator: one page (prove.js's setup) — Launch the app, a large OR, Enter it
+        manually, then the code it shows, with no recovery key anywhere in it; Turn Authenticator On takes the code (a
+        wrong one said, and stays) and turns it on; Cancel forgets the setup on the server too. The Recovery Key box,
+        after Change Password, with a password alone: No recovery key, Make a Recovery Key with a proof, the key shown
+        (Copy, Download), I've Saved It asks for its first four characters with the key not shown — Back shows it again, a wrong
+        one is said, too many send it back to the key, the right one keeps it. Run in node on the shared stand-in page
+        (tests/dom.js), with the app's own script."""
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node isn't installed")
+        st = jsonable(_new_app().state())
+        st["https"] = {"asked": True, "on": True, "problem": "", "names": ["localhost", "truenas.starlit"], "domains": ["starlit"],
+                       "unsignable": [], "fingerprint": "AB:CD", "looked": {}, "servers": []}
+        st["auth"] = dict(st["auth"], enabled=True, password=True, totp=False, recovery="none", codes="", passkeys=[])
+        script = r"""
+const fs = require("fs"), path = require("path"), [dom, web, file] = process.argv.slice(2), { page } = require(dom);
+const state = JSON.parse(fs.readFileSync(file, "utf-8"));
+const reply = (status, got) => Promise.resolve({ ok: status === 200, status: status, json: () => Promise.resolve(JSON.parse(JSON.stringify(got))) });
+const sent = [], answers = {};
+const at = { protocol: "https:", host: "truenas.starlit:8643", hostname: "truenas.starlit", port: "8643", pathname: "/system", hash: "", search: "",
+  origin: "https://truenas.starlit:8643", href: "https://truenas.starlit:8643/system", reload() {} };
+const p = page(/<body[^>]*>([\s\S]*?)<script\b/i.exec(fs.readFileSync(path.join(web, "index.html"), "utf-8"))[1], {
+  base: "https://truenas.starlit:8643/system",
+  fetch: (u, init) => { const w = new URL(u).pathname;
+    if (w.startsWith("/api/state")) return reply(200, state);
+    if (w.startsWith("/api/account/") && !w.startsWith("/api/account/passkey/")) { const k = w.slice(13); sent.push([k, JSON.parse(init.body)]);
+      const a = (answers[k] || []).shift() || [200, { ok: true }]; return reply(a[0], a[1]); }
+    return new Promise(() => {}); },
+  globals: { location: at, atob, btoa, setInterval: () => 0,
+    navigator: { language: "en-CA", languages: ["en-CA"], clipboard: { writeText: () => Promise.resolve() },
+      serviceWorker: { register: () => Promise.resolve({ unregister: () => Promise.resolve(true) }) } } } });
+for (const f of ["i18n.js", "bubble.js", "prove.js", "app.js"]) p.run(fs.readFileSync(path.join(web, f), "utf-8"));
+const card = () => p.document.getElementById("access");
+const legends = () => card().querySelectorAll("fieldset legend").map((l) => p.text(l));
+const boxOf = (name) => () => card().querySelectorAll("fieldset").find((f) => p.text(f).startsWith(name));
+const box = boxOf("Authenticator"), rbox = boxOf("Recovery Key");
+const fields = (b) => b.querySelectorAll("input").map((i) => i.id);
+const acts = (b) => b.querySelectorAll("button[data-act], button[data-copy], a.btn").map((x) => p.text(x));
+const type = (el, v) => { el.value = v; el.dispatchEvent({ type: "input", bubbles: true, target: el, preventDefault() {}, stopPropagation() {} }); };
+const toast = () => { const t = p.document.getElementById("toast"); return t ? p.text(t) : ""; };
+const settle = () => new Promise((ok) => setTimeout(ok, 30));
+const key = "WXYZ-2345-6789-ABCD-EFGH-JKLM-NPQR-STUV";
+(async () => {
+  const out = {};
+  await p.wait(() => card() && box() && rbox() && box().querySelector('[data-step="totp-setup"]'), "System → Access, the authenticator and the recovery key");
+  out.legends = legends();
+  // the authenticator: its setup, one page, no recovery key in it
+  p.click(box().querySelector('[data-step="totp-setup"]'));
+  await settle();
+  type(p.document.getElementById("acct-proof-pw"), "the-password");
+  answers["totp/setup"] = [[200, { ok: true, secret: "JBSWY3DPEHPK3PXP", uri: "otpauth://totp/Dionysus?secret=JBSWY3DPEHPK3PXP&issuer=Dionysus" }]];
+  p.click(box().querySelector('button.pri[data-act="totp-setup"]'));
+  await settle(); await settle();
+  const text = p.text(box());
+  const split = p.text(box().querySelector(".or-split").parentNode);
+  out.first = { between: split.indexOf("Launch the app") < split.indexOf(p.text(box().querySelector(".or-split")) + "Enter it manually"),
+    order: ["Launch the app", "Enter it manually", "Authenticator code"].map((t) => text.indexOf(t)), recovery: /recovery/i.test(text),
+    or: p.text(box().querySelector(".or-split")), fields: fields(box()), acts: acts(box()) };
+  type(p.document.getElementById("acct-proof-code"), "123 456");
+  answers["totp/finish"] = [[403, { error: "That code isn’t right. Type the code your authenticator app shows now." }]];
+  p.click(box().querySelector('button.pri[data-act="totp-finish"]'));
+  await settle();
+  out.wrong = { toast: toast(), fields: fields(box()) };
+  p.click(box().querySelector('button.pri[data-act="totp-finish"]'));
+  await settle(); await settle();
+  out.on = { toast: toast(), fields: fields(box()) };
+  // Cancel, on a setup begun again: the server forgets it
+  p.click(box().querySelector('[data-step="totp-setup"]'));
+  await settle();
+  type(p.document.getElementById("acct-proof-pw"), "the-password");
+  answers["totp/setup"] = [[200, { ok: true, secret: "JBSWY3DPEHPK3PXP", uri: "otpauth://totp/Dionysus?secret=JBSWY3DPEHPK3PXP&issuer=Dionysus" }]];
+  p.click(box().querySelector('button.pri[data-act="totp-setup"]'));
+  await settle(); await settle();
+  p.click(box().querySelector('[data-act="totp-cancel"]'));
+  await settle();
+  out.cancelled = fields(box());
+  // the recovery key's own box
+  out.none = { text: p.text(rbox()), acts: acts(rbox()) };
+  p.click(rbox().querySelector('[data-step="recovery-new"]'));
+  await settle();
+  type(p.document.getElementById("acct-proof-pw"), "the-password");
+  answers.recovery = [[200, { ok: true, key: key }]];
+  p.click(rbox().querySelector('button.pri[data-act="recovery-new"]'));
+  await settle(); await settle();
+  out.shown = { key: p.text(rbox()).includes(key), wraps: (rbox().querySelector("code").innerHTML.match(/<wbr>/g) || []).length, fields: fields(rbox()), acts: acts(rbox()) };
+  p.click(rbox().querySelector('[data-act="recovery-next"]'));
+  await settle();
+  out.typing = { key: p.text(rbox()).includes(key), fields: fields(rbox()), acts: acts(rbox()), focus: p.document.activeElement.id, text: p.text(rbox()) };
+  p.click(rbox().querySelector('[data-act="recovery-back"]'));
+  out.back = p.text(rbox()).includes(key);
+  p.click(rbox().querySelector('[data-act="recovery-next"]'));
+  type(p.document.getElementById("acct-key"), "wxyq");
+  answers["recovery/confirm"] = [[403, { error: "That isn’t how the recovery key begins. Type its first four characters as you saved them." }],
+    [403, { error: "That didn’t match a few times. Look at the recovery key again and check it’s saved, then type its first four characters.", again: true }]];
+  p.click(rbox().querySelector('button.pri[data-act="recovery-keep"]'));
+  await settle();
+  out.wrongKey = { toast: toast(), fields: fields(rbox()) };
+  p.click(rbox().querySelector('button.pri[data-act="recovery-keep"]'));
+  await settle();
+  out.again = { toast: toast(), key: p.text(rbox()).includes(key), fields: fields(rbox()) };
+  p.click(rbox().querySelector('[data-act="recovery-next"]'));
+  type(p.document.getElementById("acct-key"), "wxyz");
+  state.auth.recovery = "ok";
+  p.click(rbox().querySelector('button.pri[data-act="recovery-keep"]'));
+  await settle(); await settle();
+  out.kept = { toast: toast(), text: p.text(rbox()), acts: acts(rbox()) };
+  out.sent = sent;
+  out.errors = p.errors.map(String);
+  p.close();
+  console.log(JSON.stringify(out));
+  process.exit(0);
+})().catch((e) => { console.error((e && e.stack || e) + "\nThe page: " + p.text(p.document.getElementById("main")).slice(0, 600)); process.exit(1); });
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "state.json"), "w", encoding="utf-8") as fh:
+                json.dump(st, fh)
+            with open(os.path.join(tmp, "run.js"), "w", encoding="utf-8") as fh:
+                fh.write(script)
+            r = subprocess.run([node, os.path.join(tmp, "run.js"), os.path.join(ROOT, "tests", "dom.js"), os.path.join(ROOT, "plexcache", "web"),
+                                os.path.join(tmp, "state.json")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        self.assertEqual(got["errors"], [])
+        self.assertEqual([x for x in got["legends"] if x in ("Change Password", "Recovery Key", "Authenticator", "Passkeys")],
+                         ["Change Password", "Recovery Key", "Authenticator", "Passkeys"])
+        first = got["first"]
+        self.assertTrue(all(i >= 0 for i in first["order"]) and first["order"] == sorted(first["order"]), first["order"])
+        self.assertEqual((first["or"], first["between"], first["recovery"]), ("or", True, False))   # (the OR between the two ways; no recovery key)
+        self.assertEqual(first["fields"], ["acct-proof-code"])
+        self.assertEqual(first["acts"], ["Launch the app", "Copy", "Turn Authenticator On", "Cancel"])
+        self.assertEqual(got["wrong"], {"toast": "That code isn’t right. Type the code your authenticator app shows now.", "fields": ["acct-proof-code"]})
+        self.assertEqual(got["on"], {"toast": "Authenticator on: sign in with a code from it.", "fields": []})
+        self.assertEqual(got["cancelled"], [])
+        self.assertIn("No recovery key", got["none"]["text"])
+        self.assertEqual(got["none"]["acts"], ["Make a Recovery Key"])
+        self.assertEqual(got["shown"], {"key": True, "wraps": 7, "fields": [], "acts": ["Copy", "Download", "I’ve Saved It", "Cancel"]})
+        self.assertEqual({k: v for k, v in got["typing"].items() if k != "text"},
+                         {"key": False, "fields": ["acct-key"], "acts": ["Keep This Key", "Back", "Cancel"], "focus": "acct-key"})
+        self.assertIn("first four characters", got["typing"]["text"])
+        self.assertTrue(got["back"])
+        self.assertEqual(got["wrongKey"], {"toast": "That isn’t how the recovery key begins. Type its first four characters as you saved them.", "fields": ["acct-key"]})
+        self.assertEqual(got["again"]["key"], True)                               # (too many wrong: the key shown again, to look)
+        self.assertEqual(got["again"]["fields"], [])
+        self.assertEqual(got["kept"]["toast"], "Recovery key kept.")
+        self.assertIn("Recovery key kept", got["kept"]["text"])
+        self.assertEqual(got["kept"]["acts"], ["Make a New Recovery Key"])
+        pw = "the-password"
+        self.assertEqual(got["sent"], [["totp/setup", {"current": pw}], ["totp/finish", {"current": pw, "code": "123456"}],
+                                       ["totp/finish", {"current": pw, "code": "123456"}],
+                                       ["totp/setup", {"current": pw}], ["totp/cancel", {}],
+                                       ["recovery", {"current": pw, "code": ""}],
+                                       ["recovery/confirm", {"key": "wxyq"}], ["recovery/confirm", {"key": "wxyq"}],
+                                       ["recovery/confirm", {"key": "wxyz"}]])
+
+    def test_access_asks_for_a_proof_only_once_a_step_is_pressed_and_holds_it_still(self):
+        """System → Access's steps (Turn Sign-in Off, the authenticator's, the passkeys'): at rest, the lights and the
+        buttons only (no field a password manager fills but Change Password's, nothing drawn anew under it); a button
+        pressed opens its step — the shared fields (prove.js): any one way to prove it's you, the code's six places first
+        (a paste cleaned to its figures), the password or a passkey instead; with codes paused, not the code — the same
+        button again to do it, and Cancel. A step open holds the card still over the page's
+        own refresh: the fields typed or filled in stay the very ones, even out of focus (a password manager's fill, then
+        the code typed from the phone: redrawn every 4 s under it, the page hung in Brave). And a refresh never asks again
+        while its last request is still out (a slow answer stacked up refreshes, each drawn once they all came in). Add a
+        Passkey's own press opens the browser's box straight away (Safari opens it only straight from a press). Run in node
+        on the shared stand-in page (tests/dom.js), with the app's own script."""
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node isn't installed")
+        st = jsonable(_new_app().state())
+        st["https"] = {"asked": True, "on": True, "problem": "", "names": ["localhost", "truenas.starlit"], "domains": ["starlit"],
+                       "unsignable": [], "fingerprint": "AB:CD", "looked": {}, "servers": []}
+        st["auth"] = dict(st["auth"], enabled=True, password=True, totp=True, recovery="ok", codes="ok",
+                          passkeys=[{"id": "abc_-1", "name": "Mac (Safari)", "added": 1796900000, "used": 0}])
+        script = r"""
+const fs = require("fs"), path = require("path"), [dom, web, file] = process.argv.slice(2), { page } = require(dom);
+const state = JSON.parse(fs.readFileSync(file, "utf-8"));
+const answer = (got) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(got))) });
+let polls = 0, hang = false, created = 0, gotten = 0, poll = null;
+const options = { challenge: "AAAA", rp: { id: "truenas.starlit", name: "Dionysus" }, timeout: 60000, user: { id: "AAAA", name: "Dionysus", displayName: "Dionysus" }, algs: [-7], exclude: [] };
+const proof = { challenge: "BBBB", rpId: "truenas.starlit", timeout: 60000, userVerification: "required" };
+const at = { protocol: "https:", host: "truenas.starlit:8643", hostname: "truenas.starlit", port: "8643", pathname: "/system", hash: "", search: "",
+  origin: "https://truenas.starlit:8643", href: "https://truenas.starlit:8643/system", reload() {} };
+const p = page(/<body[^>]*>([\s\S]*?)<script\b/i.exec(fs.readFileSync(path.join(web, "index.html"), "utf-8"))[1], {
+  base: "https://truenas.starlit:8643/system",
+  fetch: (u) => { const w = new URL(u).pathname;
+    if (w.startsWith("/api/state")) { polls++; return hang ? new Promise(() => {}) : answer(state); }
+    return w === "/api/account/passkey/options" ? answer(options) : w === "/api/account/passkey/proof" ? answer(proof) : new Promise(() => {}); },
+  globals: { location: at, PublicKeyCredential: function () {}, atob, btoa,
+    setInterval: (fn, ms) => { if (ms === 4000) poll = fn; return 0; },
+    navigator: { language: "en-CA", languages: ["en-CA"], clipboard: { writeText: () => Promise.resolve() },
+      serviceWorker: { register: () => Promise.resolve({ unregister: () => Promise.resolve(true) }) },
+      credentials: { create: () => { created++; return new Promise(() => {}); }, get: () => { gotten++; return new Promise(() => {}); } } } } });
+p.run(fs.readFileSync(path.join(web, "i18n.js"), "utf-8"));
+p.run(fs.readFileSync(path.join(web, "bubble.js"), "utf-8"));
+p.run(fs.readFileSync(path.join(web, "prove.js"), "utf-8"));
+p.run(fs.readFileSync(path.join(web, "app.js"), "utf-8"));
+const card = () => p.document.getElementById("access");
+const fields = () => card().querySelectorAll("input").map((i) => [i.id, i.getAttribute("type"), i.getAttribute("autocomplete") || "", i.getAttribute("name") || "", i.getAttribute("inputmode") || ""]);
+const acts = () => card().querySelectorAll("button[data-act]").map((b) => [b.getAttribute("data-act"), b.getAttribute("data-step") || "", p.text(b)]);
+const ways = () => card().querySelectorAll("[data-prove], [data-prove-passkey]").map((b) => p.text(b));
+const labelled = () => card().querySelectorAll("input").filter((i) => i.id !== "acct-user").every((i) => !!card().querySelector('label[for="' + i.id + '"]'));
+const type = (el, v) => { el.value = v; el.dispatchEvent({ type: "input", bubbles: true, target: el, preventDefault() {}, stopPropagation() {} }); };
+const toast = () => { const t = p.document.getElementById("toast"); return t ? p.text(t) : ""; };
+const settle = () => new Promise((ok) => setTimeout(ok, 30));
+(async () => {
+  const out = {};
+  await p.wait(() => card() && p.text(card()).includes("Passkey (fingerprint or Face ID)") && card().querySelector('[data-step="passkey-add"]'), "System → Access, passkeys ready");
+  out.rest = { fields: fields(), acts: acts() };
+  // Turn Authenticator Off: the code's field first (six places, focused for the phone's code or a password manager's),
+  // and the other ways under it
+  p.click(p.button("Turn Authenticator Off", card()));
+  await settle();
+  const code = p.document.getElementById("acct-proof-code");
+  out.off = { fields: fields(), acts: acts(), ways: ways(), focus: p.document.activeElement.id, labelled: labelled(), otp: code.classList.contains("otp") };
+  // nothing given: says the ways it takes
+  p.click(card().querySelector('button.pri[data-act="totp-off"]'));
+  out.empty = toast();
+  // a code pasted with a space in it: its figures; then focus elsewhere, and the page's own refresh holds the card
+  type(code, "123 456");
+  out.pasted = code.value;
+  p.document.body.focus();
+  const before = polls;
+  poll(); await settle(); poll(); await settle();
+  out.held = { asked: polls - before, sameCode: p.document.getElementById("acct-proof-code") === code, value: p.document.getElementById("acct-proof-code").value };
+  // a slow answer: the refresh doesn't ask again while it's out
+  hang = true; const out0 = polls; poll(); poll(); poll(); await settle(); out.stacked = polls - out0; hang = false;
+  // …but one never answered doesn't stop the refresh: after 30 s it asks again
+  const now = Date.now; Date.now = () => now() + 31000; poll(); Date.now = now; await settle(); out.unstuck = polls - out0;
+  // the password in its place; Use a Passkey opens the browser's box straight from the press
+  p.click(card().querySelector('[data-prove="password"]'));
+  out.password = { fields: fields(), ways: ways(), focus: p.document.activeElement.id };
+  p.click(card().querySelector("[data-prove-passkey]"));
+  out.gotten = gotten;
+  // Cancel: back at rest
+  p.click(p.button("Cancel", card()));
+  out.cancelled = { fields: fields(), acts: acts() };
+  // Add a Passkey: its step (no passkey to prove it: its own box is the one opened), then its press opens the box at once
+  p.click(card().querySelector('[data-step="passkey-add"]'));
+  await settle();
+  out.passkey = { fields: fields(), ways: ways(), focus: p.document.activeElement.id };
+  type(p.document.getElementById("acct-proof-code"), "654321");
+  p.click(card().querySelector('button[data-act="passkey-add"]'));
+  out.created = created;
+  // Remove on a passkey kept, and Turn Sign-in Off: their steps
+  p.click(p.button("Cancel", card()));
+  p.click(card().querySelector('[data-step="passkey-remove"]'));
+  out.remove = { acts: acts(), ways: ways() };
+  p.click(p.button("Cancel", card()));
+  p.click(card().querySelector('[data-step="account-remove"]'));
+  out.signoff = { fields: fields(), acts: acts() };
+  p.click(p.button("Cancel", card()));
+  // codes paused: the steps ask for the password (or a passkey), not a code
+  state.auth.codes = "paused";
+  p.document.body.focus();
+  await p.wait(() => { poll(); return p.text(card()).includes("Codes paused for an hour"); }, "the paused light");
+  out.lights = p.text(card());
+  p.click(p.button("Turn Authenticator Off", card()));
+  out.paused = { fields: fields(), ways: ways() };
+  out.errors = p.errors.map(String);
+  p.close();
+  console.log(JSON.stringify(out));
+  process.exit(0);
+})().catch((e) => { console.error((e && e.stack || e) + "\nThe page: " + p.text(p.document.getElementById("main")).slice(0, 600)); process.exit(1); });
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "state.json"), "w", encoding="utf-8") as fh:
+                json.dump(st, fh)
+            with open(os.path.join(tmp, "run.js"), "w", encoding="utf-8") as fh:
+                fh.write(script)
+            r = subprocess.run([node, os.path.join(tmp, "run.js"), os.path.join(ROOT, "tests", "dom.js"), os.path.join(ROOT, "plexcache", "web"),
+                                os.path.join(tmp, "state.json")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        self.assertEqual(got["errors"], [])
+        user = ["acct-user", "text", "username", "username", ""]
+        at_rest = [user, ["acct-current", "password", "current-password", "password", ""], ["acct-new", "password", "new-password", "new-password", ""]]
+        self.assertEqual(got["rest"]["fields"], at_rest)                         # (Change Password's own: the password itself)
+        steps = [a for a in got["rest"]["acts"] if a[0] == "acct-step"]
+        self.assertEqual(steps, [["acct-step", "account-remove", "Turn Sign-in Off"], ["acct-step", "recovery-new", "Make a New Recovery Key"],
+                                 ["acct-step", "totp-off", "Turn Authenticator Off"], ["acct-step", "passkey-remove", "Remove"],
+                                 ["acct-step", "passkey-add", "Add a Passkey"]])
+        self.assertFalse([a for a in got["rest"]["acts"] if a[0] in ("account-remove", "recovery-new", "totp-off", "passkey-add", "passkey-remove")])
+        code = ["acct-proof-code", "text", "one-time-code", "one-time-code", "numeric"]
+        self.assertEqual(got["off"]["fields"], at_rest + [code])
+        self.assertTrue(got["off"]["otp"])
+        self.assertIn(["totp-off", "", "Turn Authenticator Off"], got["off"]["acts"])
+        self.assertIn(["acct-cancel", "", "Cancel"], got["off"]["acts"])
+        self.assertIn(["acct-step", "recovery-new", "Make a New Recovery Key"], got["off"]["acts"])   # (another box: its button stays)
+        self.assertEqual(got["off"]["ways"], ["Use your password instead", "Use a Passkey (Fingerprint or Face ID)"])
+        self.assertEqual(got["off"]["focus"], "acct-proof-code")
+        self.assertTrue(got["off"]["labelled"])
+        self.assertEqual(got["empty"], "Type your password, or a code from your authenticator app.")   # (not "Type your password first.")
+        self.assertEqual(got["pasted"], "123456")
+        self.assertEqual(got["held"], {"asked": 2, "sameCode": True, "value": "123456"})
+        self.assertEqual((got["stacked"], got["unstuck"]), (1, 2))
+        self.assertEqual(got["password"]["fields"], at_rest + [["acct-proof-pw", "password", "current-password", "password", ""]])
+        self.assertEqual(got["password"]["ways"], ["Use an authenticator code", "Use a Passkey (Fingerprint or Face ID)"])
+        self.assertEqual(got["password"]["focus"], "acct-proof-pw")
+        self.assertEqual(got["gotten"], 1)                                      # (the box opened straight from the press)
+        self.assertEqual(got["cancelled"]["fields"], at_rest)
+        self.assertEqual([a for a in got["cancelled"]["acts"] if a[0] == "acct-step"], steps)
+        self.assertEqual(got["passkey"]["fields"], at_rest + [code])
+        self.assertEqual(got["passkey"]["ways"], ["Use your password instead"])   # (no passkey to prove adding one)
+        self.assertEqual(got["created"], 1)
+        self.assertIn(["passkey-remove", "", "Remove"], got["remove"]["acts"])
+        self.assertIn("Use a Passkey (Fingerprint or Face ID)", got["remove"]["ways"])
+        self.assertEqual(got["signoff"]["fields"], [user, code])               # (in Change Password's place, while it's open)
+        self.assertIn(["account-remove", "", "Turn Sign-in Off"], got["signoff"]["acts"])
+        self.assertIn("Codes paused for an hour", got["lights"])
+        self.assertEqual(got["paused"]["fields"], at_rest + [["acct-proof-pw", "password", "current-password", "password", ""]])
+        self.assertEqual(got["paused"]["ways"], ["Use a Passkey (Fingerprint or Face ID)"])
+
+    def test_passkey_buttons_show_only_where_a_passkey_works(self):
+        """The sign-in page's Sign In with a Passkey and System → Access's Add a Passkey: shown only over HTTPS this
+        browser trusts (its own test passing), by Dionysus's name, in a browser with WebAuthn — and on the sign-in page only
+        where the server says a passkey may sign in there. The passkeys kept are listed with Remove wherever Access is."""
+        st = jsonable(_new_app().state())
+        st["https"] = {"asked": True, "on": True, "problem": "", "names": ["localhost", "truenas.starlit", "192.168.50.222"], "domains": ["starlit"],
+                       "unsignable": [], "fingerprint": "AB:CD", "looked": {}, "servers": []}
+        st["auth"] = dict(st["auth"], enabled=True, password=True, passkeys=[{"id": "abc_-1", "name": "Mac (Safari)", "added": 1796900000, "used": 0}])
+        by_name = {"protocol": "https:", "host": "truenas.starlit:8643", "hostname": "truenas.starlit", "port": "8643"}
+        at_ip = {"protocol": "https:", "host": "192.168.50.222:8643", "hostname": "192.168.50.222", "port": "8643"}
+        plain = {"protocol": "http:", "host": "truenas.starlit:8642", "hostname": "truenas.starlit", "port": "8642"}
+        signin = {"password": True, "temporary": False, "private": True, "lan": True, "code": False, "passkey": True}
+
+        def login_button(location, worker: str | None = "registers", webauthn=True, said=None):
+            drawn = self._render(dict(st, _location=location, _signin=dict(signin, **(said or {})), _webauthn=webauthn, **({} if worker is None else {"_worker": worker})), "login")["html"]
+            m = re.search(r'<button[^>]*id="passkey-btn"[^>]*>', drawn)
+            assert m is not None, drawn[:300]
+            return "hidden" not in m.group(0)
+        self.assertTrue(login_button(by_name))
+        self.assertFalse(login_button(by_name, worker="An unknown error occurred when fetching the script."))   # (the notice showing)
+        self.assertFalse(login_button(by_name, worker=None))                                                  # (no test: not shown)
+        self.assertFalse(login_button(by_name, webauthn=False))
+        self.assertFalse(login_button(by_name, said={"passkey": False}))                                      # (none kept, or not here)
+        self.assertFalse(login_button(plain, said={"private": False}))
+        page = self._render(dict(st, _location=by_name, _signin=signin, _webauthn=True, _worker="registers"), "login")["text"]
+        self.assertIn("Sign In with a Passkey (Fingerprint or Face ID)", page)
+
+        def access(location, worker="registers", webauthn=True):
+            return self._render(dict(st, _location=location, _webauthn=webauthn, _worker=worker), "system")
+        ok = access(by_name)
+        self.assertIn('data-act="acct-step" data-step="passkey-add"', ok["html"])
+        self.assertIn("Passkey (fingerprint or Face ID)", ok["text"])
+        self.assertIn("Mac (Safari)", ok["text"])
+        self.assertIn('data-act="acct-step" data-step="passkey-remove" data-id="abc_-1"', ok["html"])
+        for location, worker, webauthn in ((at_ip, "registers", True), (by_name, "An unknown error occurred when fetching the script.", True),
+                                           (by_name, "registers", False), (plain, "registers", True)):
+            got = access(location, worker, webauthn)
+            self.assertNotIn('data-step="passkey-add"', got["html"], (location, worker, webauthn))
+            self.assertIn('data-act="acct-step" data-step="passkey-remove" data-id="abc_-1"', got["html"])
+            self.assertIn("A passkey is added where Dionysus is opened by its name", got["text"])
+
     def test_info_buttons_line_up(self):
         """Every ⓘ in a row of checks is the row's first thing, and no style indents such a row: a
         sub-option indents its box and name (the label), so the ⓘ of every row sit in one column. A setting's row
@@ -6844,9 +8368,15 @@ const shows = () => ({ open: p.text(main()).includes("Pairing is open"), unprove
 
     @staticmethod
     def _drawable(state):
-        """The state as render.js is given it: JSON's, with settings.toml's catalog for those settings."""
-        state = jsonable(state)
+        """The state as render.js is given it: JSON's, with settings.toml's catalog for those settings, and the
+        instructions for other software as the signed-in page is served with them (howto.page_block)."""
+        state = PageStructureTests._served(jsonable(state))
         return state if "_catalog" in state else dict(state, _catalog=PageStructureTests._catalog(state.get("settings")))
+
+    @staticmethod
+    def _served(state):
+        from plexcache import howto
+        return state if "_howto" in state else dict(state, _howto=howto.page_block(signed_in=True))
 
     @staticmethod
     def _drawing(state, page, web):
@@ -6866,7 +8396,7 @@ const shows = () => ({ open: p.text(main()).includes("Pairing is open"), unprove
         catalogs: dict = {}
 
         def drawable(state):   # (one catalog for the same settings, not one made per page)
-            state = jsonable(state)
+            state = PageStructureTests._served(jsonable(state))
             if "_catalog" in state:
                 return state
             key = json.dumps(state.get("settings"), sort_keys=True, default=str)
@@ -6892,7 +8422,9 @@ const shows = () => ({ open: p.text(main()).includes("Pairing is open"), unprove
         with tempfile.TemporaryDirectory(dir=_TMP_BASE) as d:
             st = config.Settings(d)
             for sec, values in (settings or {}).items():
-                if isinstance(values, dict) and isinstance(st._data.get(sec), dict):
+                if sec == "servers" and isinstance(values, dict):   # (the media servers added: each a member of the catalog's servers set)
+                    st._data[sec] = {sid: {k: v for k, v in sv.items() if k in config.SERVER_FIELDS} for sid, sv in values.items()}
+                elif isinstance(values, dict) and isinstance(st._data.get(sec), dict):
                     st._data[sec].update({k: v for k, v in values.items() if k in st._data[sec]})
             return jsonable(st.page())
 
@@ -7236,7 +8768,7 @@ const shows = () => ({ open: p.text(main()).includes("Pairing is open"), unprove
         # each file chip opens to what happens to the file: the tools' words for it
         for words in ("This is the existing file of the record kept: it will be kept.", "This file isn’t attached to this item yet: it will be transferred over",
                       "This is the existing file: it will be kept, where it is.", "This copy will be set aside in the library’s trash folder",
-                      "This is the original file: it will be deleted once Plex has the new MKV", "This MKV will be written next to the original",
+                      "This is the original file: it will be deleted once {server} has the new MKV", "This MKV will be written next to the original",
                       "This file is here now: it will be moved to the new folder", "This hard link will be replaced with a file of its own",
                       "This path to the file will be deleted", "This symlink will be replaced with a file of its own"):
             self.assertIn(words, js)
@@ -7771,14 +9303,68 @@ const shows = () => ({ open: p.text(main()).includes("Pairing is open"), unprove
         for page in self.PAGES_DRAWN + ("filechecks", "plexchecks"):
             with self.subTest(page=page):
                 got = self._render(st, page)
-                for _k, html in got["info"].items():
+                for _k, shown in got["info"].items():
                     seen += 1
-                    m = escaped.search(re.sub(r"<code>.*?</code>", "", html))  # (in code, <tool> is a placeholder written as such)
-                    self.assertIsNone(m, f"{page}: an ⓘ shows code as text: {m and m.group(0)!r} in {html[:120]!r}")
+                    m = escaped.search(re.sub(r"<code>.*?</code>", "", shown))  # (in code, <tool> is a placeholder written as such)
+                    self.assertIsNone(m, f"{page}: an ⓘ shows code as text: {m and m.group(0)!r} in {shown[:120]!r}")
         self.assertGreater(seen, 50)
         # the one that showed it: Organize Folders' Clean up folder names too, its <code> a mark
         got = self._render(st, "folders")
         self.assertTrue(any("<code>Title (Year)</code>" in h for h in got["info"].values()))
+
+    def test_every_info_button_opens_its_bubble(self):
+        """Every ⓘ shows its bubble when it's clicked: one drawn on the page, saying something; and every link or button
+        that opens help (its aria-controls) shows what it names. Every page is drawn as the browser would draw it — the
+        app's pages, with a library holding something for every tool and check, and the sign-in page — and every such
+        control on it clicked in turn (render.js, state._bubbles). The sign-in page's ⓘ opened a grey panel in the card,
+        not a bubble, and no test clicked an ⓘ: one that opens nothing, or something other than a bubble, fails here. A
+        page the server serves that isn't drawn here may have none (trust.html): draw it here before giving it one."""
+        from plexcache import howto
+        from plexcache.libhealth import library_health
+        if not shutil.which("node"):
+            self.skipTest("node isn't installed")
+        app, _tt = self._tools_library()
+        st = app.state()
+        st["_health"] = jsonable(library_health(app, "1"))
+        st["settings"] = dict(st["settings"], tools={"folders": {"1": {"loose": True, "rename": True}}})
+        st["_bubbles"] = True
+        seen = 0
+        pages = [(page, st) for page in self.PAGES_DRAWN + ("filechecks", "plexchecks")]
+        # (the sign-in page where this browser doesn't trust it: the notice's ⓘ, and How to trust it's box)
+        untrusted = {"_howto": howto.page_block(signed_in=False), "_bubbles": True, "_worker": "An unknown error occurred when fetching the script.",
+                     "_location": {"protocol": "https:", "host": "192.168.50.222:8643", "hostname": "192.168.50.222", "port": "8643"}}
+        pages.append(("login", untrusted))
+        pages.append(("login", {"_howto": howto.page_block(signed_in=False), "_bubbles": True}))
+        for page, state in pages:
+            with self.subTest(page=page):
+                got = self._render(state, page)
+                for b in got["bubbles"]:
+                    seen += 1
+                    self.assertTrue(b["shown"], f"{page}: clicked, this shows no bubble: {b['opener']}")
+        self.assertGreater(seen, 50)
+        got = self._render(untrusted, "login")
+        self.assertEqual([b["opener"].split(" class=")[1].split('"')[1] for b in got["bubbles"]], ["info", "link", "link"])
+        self.assertIn("Trust Dionysus’s certificate once (How to trust it)", got["bubbles"][0]["text"])
+        self.assertIn("Download the Certificate", got["bubbles"][1]["text"])
+        # (the sign-in page's: a link, Forgot password?, that opens the help under it; its ⓘ is in the notice that
+        # shows only where the browser doesn't trust the page, and opens the same bubble as the app's)
+        got = self._render(pages[-1][1], "login")
+        self.assertEqual([b["opener"].split(" class=")[1].split('"')[1] for b in got["bubbles"]], ["link"])
+        self.assertIn("DIONYSUS_TEMPORARY_PASSWORD", got["bubbles"][0]["text"])
+        # (that link sits beside the Password label, above the field, and a second click shut the help again; the card's
+        # title is Login, with no "Where to find" link and no "Sign in with your password." line)
+        self.assertIn('id="help-btn"', got["bubbles"][0]["opener"])
+        self.assertRegex(got["html"], r'<div class="fopts login-label"><label for="p"[^>]*>Password</label><button[^>]*id="help-btn"[^>]*aria-expanded="false"[^>]*>Forgot password\?</button></div><input id="p"')
+        self.assertRegex(got["html"], r'<div class="login-help" id="help" hidden')
+        self.assertRegex(got["html"], r'<h2 class="login-title"[^>]*>Login</h2>')
+        for gone in ("where-btn", "Where to find", "Sign in with your password."):
+            self.assertNotIn(gone, got["html"])
+        # (a page that isn't drawn here: no ⓘ or bubble of its own, until it's drawn here too)
+        web = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plexcache", "web")
+        for name in sorted(os.listdir(web)):
+            if name.endswith(".html") and name not in ("index.html", "login.html"):
+                body = _read(os.path.join(web, name), encoding="utf-8")
+                self.assertIsNone(re.search(r'class="[^"]*\b(info|infopop)\b', body), f"{name} has an ⓘ or a bubble: draw it in this test")
 
     def test_a_choice_acts_when_changed_not_when_clicked(self):
         """A dropdown acts when its value changes, never on a click: the page acts on a click on anything carrying data-act
@@ -8359,7 +9945,7 @@ class SmallEdgeTests(unittest.TestCase):
         from plexcache.auth import Auth
         d = tempfile.mkdtemp(dir=TMP)
         os.makedirs(os.path.join(d, "session.key"))                 # can't be written: sessions last until a restart
-        a = Auth("admin", "s3cret-long", d)
+        a = Auth(d, legacy_password="s3cret-long")
         self.assertTrue(a.session_ok(a.new_session()))
         a._revoked_path = None
         a._save_revoked()                                            # nowhere to keep them: fine
@@ -11827,7 +13413,7 @@ class MigrateTests(unittest.TestCase):
 
         def look():
             out = []
-            mig._check_plex_restart(mig.state, mig._checker(out))
+            mig._check_plex_restart(some(mig.state), mig._checker(out))
             return out[0]
         c = look()
         self.assertEqual((c["ok"], c["action"]), (False, "plex_restart"))           # the app named plex, not this one nor Plex Auto Languages
@@ -13465,7 +15051,8 @@ class HealthBranchTests(unittest.TestCase):
 
 
 class LoginTests(unittest.TestCase):
-    """The optional web UI login (PLEXCACHE_USERNAME / PLEXCACHE_PASSWORD)."""
+    """The web UI's login: the password the app keeps (here the one taken from the YAML's old lines, as an install from
+    before has it; AccountTests has the account itself)."""
 
     @classmethod
     def setUpClass(cls):
@@ -13473,15 +15060,19 @@ class LoginTests(unittest.TestCase):
         from plexcache.server import serve
         cls.authmod = authmod
         cls.saved_delay, authmod.FAIL_DELAY = authmod.FAIL_DELAY, 0
+        cls.saved_ln, authmod.SCRYPT_LN = authmod.SCRYPT_LN, 10   # (quick hashes: AccountTests holds the real settings)
         cls.app = _new_app()
-        cls.app.auth = authmod.Auth("admin", "hunter2", cls.app.config_dir)
-        cls.httpd = serve(cls.app, "127.0.0.1", 0)
+        cls.app.auth = authmod.Auth(cls.app.config_dir, legacy_password="hunter2")
+        # (plain HTTP, as from a device on the network: the sign-in's own rules; the app's own HTTPS has OwnHttpsTests)
+        with mock.patch.dict(os.environ, {"PLEXCACHE_HTTPS": "off"}):
+            cls.httpd = serve(cls.app, "127.0.0.1", 0)
         threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
         cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
 
     @classmethod
     def tearDownClass(cls):
         cls.authmod.FAIL_DELAY = cls.saved_delay
+        cls.authmod.SCRYPT_LN = cls.saved_ln
         cls.httpd.shutdown()
         cls.httpd.server_close()
 
@@ -13499,7 +15090,7 @@ class LoginTests(unittest.TestCase):
                 return e.code, e.read(), e.headers
 
     def sign_in(self, user="admin", pw="hunter2"):
-        status, _, headers = self.req("POST", "/login", {"username": user, "password": pw})
+        status, _, headers = self.req("POST", "/login", {"username": user, "password": pw})   # (a username, as a page from before sends)
         cookie = (headers.get("Set-Cookie") or "").split(";")[0]
         return status, cookie
 
@@ -13523,7 +15114,7 @@ class LoginTests(unittest.TestCase):
         self.assertTrue(cookie.startswith("pc_session="))
         status, body, _ = self.req("GET", "/api/state", headers={"Cookie": cookie})
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["auth"], {"enabled": True, "user": "admin"})
+        self.assertEqual(json.loads(body)["auth"], {"enabled": True, "password": True, "temporary": "", "legacy": True, "totp": False, "recovery": "none", "codes": "", "passkeys": []})
         self.assertIn(b"app.js", self.req("GET", "/", headers={"Cookie": cookie})[1])
         # Cookie flags
         _, _, headers = self.req("POST", "/login", {"username": "admin", "password": "hunter2"})
@@ -13539,7 +15130,7 @@ class LoginTests(unittest.TestCase):
     def test_wrong_password_and_logout(self):
         status, cookie = self.sign_in(pw="nope")
         self.assertEqual((status, cookie), (401, ""))
-        self.assertEqual(self.sign_in(user="root")[0], 401)
+        self.assertEqual(self.sign_in(user="root")[0], 200)   # (one account: whatever username is sent isn't read)
         events = [e["message"] for e in self.app.activity.snapshot()["events"]]
         self.assertTrue(any("failed sign-in" in m for m in events))
         status, _, headers = self.req("POST", "/logout", {})
@@ -13583,7 +15174,7 @@ class LoginTests(unittest.TestCase):
         self.req("POST", "/logout", {}, headers={"Cookie": cookie})
         # A copy of the cookie no longer works, even after a restart; other sessions carry on
         self.assertEqual(self.req("GET", "/api/state", headers={"Cookie": cookie})[0], 401)
-        restarted = self.authmod.Auth("admin", "hunter2", self.app.config_dir)
+        restarted = self.authmod.Auth(self.app.config_dir)
         self.assertFalse(restarted.session_ok(cookie.split("=", 1)[1], "127.0.0.1"))   # (each session bound to where it was issued: F-1-2026-042)
         self.assertTrue(restarted.session_ok(other.split("=", 1)[1], "127.0.0.1"))
         self.assertEqual(self.req("GET", "/api/state", headers={"Cookie": other})[0], 200)
@@ -13737,8 +15328,10 @@ class LoginTests(unittest.TestCase):
         self.assertIn("require-trusted-types-for 'script'; trusted-types dionysus dionysus-decor dionysus-theme", srv.CSP)
         sent = dict(srv.sent())
         self.assertEqual((sent["Cross-Origin-Opener-Policy"], sent["Cross-Origin-Embedder-Policy"]), ("same-origin", "require-corp"))
-        self.assertIn("clipboard-write=(self)", sent["Permissions-Policy"])
-        self.assertEqual(sent["Permissions-Policy"].count("=()"), len(secureheaders.FEATURES) - 1)
+        # (the features the pages use: copying, and passkeys made and used — for the app's own pages alone; every other off)
+        for feature in ("clipboard-write", "publickey-credentials-create", "publickey-credentials-get"):
+            self.assertIn(f"{feature}=(self)", sent["Permissions-Policy"])
+        self.assertEqual(sent["Permissions-Policy"].count("=()"), len(secureheaders.FEATURES) - 3)
         # (each answer's own Cache-Control, and no-store where it says none)
         self.assertEqual(self.req("GET", "/static/app.js")[2]["Cache-Control"], "no-cache")
         self.assertEqual(self.req("GET", "/api/state")[2]["Cache-Control"], "no-store")
@@ -13767,7 +15360,8 @@ class LoginTests(unittest.TestCase):
         """The pages' policy takes a string as HTML, or as a script's address, only from a Trusted Types policy it names
         (require-trusted-types-for 'script'), so every place a script of the app's does is one that goes through one:
         i18n.js's (dionysus: its own two, and app.js's setHtml through PCI18N.html), decor.js's (dionysus-decor) and
-        theme.js's, which takes only the app's own files as a script's address (dionysus-theme). Each is made once, and
+        theme.js's, which takes only the app's own files as a script's address (dionysus-theme), and app.js's and login.js's,
+        which gives only /trust/sw.js as a service worker's address (dionysus-trust). Each is made once a page, and
         none is the default policy, which would take any string from anywhere."""
         import plexcache.server as srv
         from plexcache import themes
@@ -13787,7 +15381,11 @@ class LoginTests(unittest.TestCase):
         script = themes.script(None)
         for m in re.finditer(r'createPolicy\("([^"]+)"', script):
             made.setdefault(m.group(1), []).append("theme.js")
-        self.assertEqual(made, {"dionysus": ["i18n.js"], "dionysus-decor": ["decor.js"], "dionysus-theme": ["theme.js"]})
+        self.assertEqual(made, {"dionysus": ["i18n.js"], "dionysus-decor": ["decor.js"], "dionysus-theme": ["theme.js"],
+                                "dionysus-trust": ["app.js", "login.js"]})   # (dionysus-trust: one page's or the other's, never both)
+        for name in ("app.js", "login.js"):   # (dionysus-trust: the one address, the worker that tells whether a browser trusts the page)
+            self.assertRegex(_read(os.path.join(web, name), encoding="utf-8"),
+                             r'createPolicy\("dionysus-trust", \{ createScriptURL: function \(\) \{ return "/trust/sw\.js"; \} \}\)')
         self.assertEqual(srv.SOURCES["policies"], tuple(sorted(made)))
         self.assertIn('s.src=SRC("/static/"+f+', script)   # (the one script it loads: its address through the policy)
         self.assertNotRegex(script, r"\.innerHTML|createHTML")
@@ -13879,14 +15477,15 @@ class LoginTests(unittest.TestCase):
 
         from plexcache.server import serve
         app = _new_app()
-        app.auth = self.authmod.Auth("plex-cache", "change-me", app.config_dir)
+        app.auth = self.authmod.Auth(app.config_dir, temporary="change-me")
         self.assertTrue(app.auth.default_password)
+        self.assertTrue(app.auth.enabled)                                   # (asked for, and nothing signs in)
         httpd = serve(app, "127.0.0.1", 0)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         base = f"http://127.0.0.1:{httpd.server_address[1]}"
         try:
-            def post(user, pw, headers=None):
-                r = urllib.request.Request(base + "/login", data=json.dumps({"username": user, "password": pw}).encode(),
+            def post(body, headers=None):
+                r = urllib.request.Request(base + "/login", data=json.dumps(body).encode(),
                                            method="POST", headers={"Content-Type": "application/json", **(headers or {})})
                 try:
                     with urllib.request.urlopen(r) as resp:
@@ -13894,15 +15493,19 @@ class LoginTests(unittest.TestCase):
                 except urllib.error.HTTPError as e:
                     with e:
                         return e.code, json.loads(e.read()), e.headers
-            # The right username and the example password: refused, saying what to change
-            status, body, headers = post("plex-cache", "change-me")
-            self.assertEqual(status, 403)
-            self.assertIn("default password", en(body["error"]))
-            self.assertIn("PLEXCACHE_PASSWORD", en(body["error"]))
-            self.assertIsNone(headers.get("Set-Cookie"))
+            # The example, as the temporary password or as the password: refused, saying what to change (400: said under
+            # the form, the help box left shut)
+            for body in ({"password": "change-me", "new_password": "a-password-of-mine"}, {"password": "change-me"}):
+                status, answer, headers = post(body)
+                self.assertEqual(status, 400)
+                self.assertIn("example password", en(answer["error"]))
+                self.assertIn("DIONYSUS_TEMPORARY_PASSWORD", en(answer["error"]))
+                self.assertIsNone(headers.get("Set-Cookie"))
+            self.assertFalse(app.auth.has_password)
             self.assertTrue(any("hasn’t been changed" in e["message"] for e in app.activity.snapshot()["events"]))
             # A wrong guess still just says it doesn't match (nothing given away)
-            self.assertEqual(post("plex-cache", "nope")[0], 401)
+            self.assertEqual(post({"password": "nope"})[0], 401)
+            self.assertEqual(post({"password": "nope", "new_password": "a-password-of-mine"})[0], 401)
             # Basic auth and a forged-but-valid session don't get in either
             basic = "Basic " + base64.b64encode(b"plex-cache:change-me").decode()
             r = urllib.request.Request(base + "/api/state", headers={"Authorization": basic})
@@ -13914,13 +15517,21 @@ class LoginTests(unittest.TestCase):
         finally:
             httpd.shutdown()
             httpd.server_close()
-        # A different password works as usual
-        self.assertFalse(self.authmod.Auth("plex-cache", "my-own-secret", app.config_dir).default_password)
+        # One of the owner's own works as usual; and the old lines' example is refused as it was
+        self.assertFalse(self.authmod.Auth(tempfile.mkdtemp(dir=TMP), temporary="my-own-secret").default_password)
+        old = self.authmod.Auth(tempfile.mkdtemp(dir=TMP), legacy_password="change-me")
+        self.assertEqual((old.default_password, old.enabled, old.has_password), (True, True, False))
 
     def test_login_page_help(self):
         _, body, _ = self.req("GET", "/")
-        for text in (b'id="help-btn"', b"PLEXCACHE_USERNAME", b"PLEXCACHE_PASSWORD", b"anyone on your network", b"change-me"):
+        for text in (b'id="t"', b'fld-temporary', b'mode-btn'):   # (one password field: no separate temporary one)
+            self.assertNotIn(text, body)
+        self.assertIn('id="help-btn"', _read(os.path.join(ROOT, "plexcache", "web", "login.js"), encoding="utf-8"))   # (drawn by login.js, beside the label prove.js draws)
+        for text in (b'id="proof"', b'id="hint-choose"', b'autocomplete="new-password"', b"DIONYSUS_TEMPORARY_PASSWORD", b'id="signin">{"code":false,"codes":"","lan":true,"passkey":false,"password":true,"private":true,"temporary":false}'):
             self.assertIn(text, body)
+        # (the example isn't on the page: typed, it's said under the form — AccountTests)
+        self.assertNotIn(b"change-me", body)
+        self.assertNotIn(b"no way in", body)
 
     def test_damaged_files(self):
         d = tempfile.mkdtemp(dir=TMP)
@@ -13928,10 +15539,10 @@ class LoginTests(unittest.TestCase):
             fh.write(b"short")  # too short to be a key: replaced
         with open(os.path.join(d, "signed-out.json"), "w") as fh:
             fh.write("not json")
-        a = self.authmod.Auth("u", "p", d)
+        a = self.authmod.Auth(d, legacy_password="p")
+        token = a.new_session()   # (the key is made when first needed)
         with open(os.path.join(d, "session.key"), "rb") as fh:
             self.assertGreaterEqual(len(fh.read()), 32)
-        token = a.new_session()
         self.assertTrue(a.session_ok(token))
         a.revoke("garbage")  # ignored
         # Can't save the sign-out list (read-only folder): still signed out until a restart
@@ -13939,27 +15550,1380 @@ class LoginTests(unittest.TestCase):
         a.revoke(token)
         self.assertFalse(a.session_ok(token))
         # No config folder at all: still works, with a key that lasts until a restart
-        b = self.authmod.Auth("u", "p", None)
+        b = self.authmod.Auth(None, legacy_password="p")
         self.assertTrue(b.session_ok(b.new_session()))
         self.assertFalse(b.session_ok("1.2"))
         self.assertFalse(b.session_ok("x.y.z"))
 
     def test_key_kept_and_password_change_signs_out(self):
-        a = self.authmod.Auth("admin", "hunter2", self.app.config_dir)
         token = self.app.auth.new_session()
-        self.assertTrue(a.session_ok(token))  # same key from the config folder: survives a restart
+        a = self.authmod.Auth(self.app.config_dir)
+        self.assertTrue(a.session_ok(token))  # same key and account from the config folder: survives a restart
         self.assertEqual(oct(os.stat(os.path.join(self.app.config_dir, "session.key")).st_mode & 0o777), "0o600")
-        b = self.authmod.Auth("admin", "changed", self.app.config_dir)
-        self.assertFalse(b.session_ok(token))
-        self.assertFalse(self.authmod.Auth("admin", "").enabled)
+        self.assertEqual(oct(os.stat(os.path.join(self.app.config_dir, "account.json")).st_mode & 0o777), "0o600")
+        b = self.authmod.Auth(tempfile.mkdtemp(dir=TMP), legacy_password="hunter2")
+        token = b.new_session()
+        self.assertEqual(b.set_password("changed-password"), "")
+        self.assertFalse(b.session_ok(token))                               # a new password: everyone signed out
+        self.assertFalse(self.authmod.Auth().enabled)
         self.assertTrue(self.authmod.Auth().request_ok({}))
         old = dict(os.environ)
         try:
             os.environ.update(PLEXCACHE_USERNAME="u", PLEXCACHE_PASSWORD="p")
-            self.assertTrue(self.authmod.Auth.from_env(self.app.config_dir).enabled)
+            self.assertTrue(self.authmod.Auth.from_env(tempfile.mkdtemp(dir=TMP)).enabled)
+            del os.environ["PLEXCACHE_USERNAME"]                            # (a password alone was no login before: none now)
+            self.assertFalse(self.authmod.Auth.from_env(tempfile.mkdtemp(dir=TMP)).enabled)
+            os.environ.update(DIONYSUS_TEMPORARY_PASSWORD="one-time-only")
+            self.assertEqual(self.authmod.Auth.from_env(tempfile.mkdtemp(dir=TMP)).state(),
+                             {"enabled": True, "password": False, "temporary": "waiting", "legacy": True, "totp": False, "recovery": "", "codes": "", "passkeys": []})
         finally:
             os.environ.clear()
             os.environ.update(old)
+
+
+class AccountTests(unittest.TestCase):
+    """The account the app keeps itself (plexcache/auth.py): the password chosen in the browser and kept as a scrypt hash
+    that's made again when the settings move on; the YAML's temporary password, which chooses it once; the old lines'
+    password taken once; and a password taken only where it can't be read on the way."""
+
+    def setUp(self):
+        import plexcache.auth as authmod
+        self.authmod = authmod
+        for name, value in (("FAIL_DELAY", 0), ("SCRYPT_LN", 10)):
+            self.addCleanup(setattr, authmod, name, getattr(authmod, name))
+            setattr(authmod, name, value)
+
+    def served(self, auth_of):
+        """An app served over plain HTTP with HTTPS off, its login ``auth_of(config_dir)``: (app, ask), where
+        ask(method, path, body, **headers) → (status, the JSON or the page, the cookie set). From 127.0.0.1 by that name
+        it's this computer asking itself (a password is taken); with another Host it's a device on the network's."""
+        from plexcache.server import serve
+        app = _new_app()
+        app.auth = auth_of(app.config_dir)
+        with mock.patch.dict(os.environ, {"PLEXCACHE_HTTPS": "off"}):
+            httpd = serve(app, "127.0.0.1", 0)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        port = httpd.server_address[1]
+
+        def ask(method, path, body=None, **headers) -> tuple[int, Any, str]:
+            r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(body).encode() if body is not None else None, method=method)
+            if body is not None:
+                r.add_header("Content-Type", "application/json")
+            for k, v in headers.items():
+                r.add_header(k, v)
+            try:
+                with urllib.request.urlopen(r) as resp:
+                    raw, status, got = resp.read(), resp.status, resp.headers
+            except urllib.error.HTTPError as e:
+                with e:
+                    raw, status, got = e.read(), e.code, e.headers
+            cookie = (got.get("Set-Cookie") or "").split(";")[0]
+            return status, (json.loads(raw) if (got.get("Content-Type") or "").startswith("application/json") else raw), cookie
+        return app, ask
+
+    def test_the_password_is_kept_as_a_hash_with_owasps_settings(self):
+        """OWASP's Password Storage Cheat Sheet, for scrypt: N=2^17, r=8, p=1 — the app's own, in what it keeps."""
+        a = self.authmod
+        source = _read(os.path.join(ROOT, "plexcache", "auth.py"), encoding="utf-8")
+        self.assertIn("SCRYPT_LN, SCRYPT_R, SCRYPT_P = 17, 8, 1\n", source)
+        a.SCRYPT_LN = 17
+        kept = a.hash_password("correct horse battery")
+        self.assertRegex(kept, r"^\$scrypt\$ln=17,r=8,p=1\$[A-Za-z0-9+/]{22}\$[A-Za-z0-9+/]{43}$")
+        self.assertNotIn("correct", kept)
+        self.assertTrue(a.verify_password(kept, "correct horse battery"))
+        self.assertFalse(a.verify_password(kept, "correct horse batterz"))
+        self.assertFalse(a.needs_rehash(kept))
+        self.assertNotEqual(kept, a.hash_password("correct horse battery"))       # (a salt of its own each time)
+        # what isn't a hash of the app's, or asks for more work than it would ever do: no password matches, nothing is worked out
+        for bad in ("", None, "plain", "$scrypt$ln=17,r=8$x$y", "$scrypt$ln=30,r=8,p=1$" + kept.split("$", 3)[3], "$argon2id$v=19$m=1$x$y",
+                    "$scrypt$ln=17,r=8,p=1$!!$" + kept.rsplit("$", 1)[1]):
+            self.assertFalse(a.verify_password(bad, "correct horse battery"), bad)
+            self.assertTrue(a.needs_rehash(bad), bad)
+
+    def test_a_hash_made_with_older_settings_is_made_again_at_sign_in(self):
+        """As PHP's password_needs_rehash: the kept hash says its settings, and a right password at the sign-in form is
+        hashed again with the app's own now — the same password, so nobody is signed out. A read (Basic auth on a GET)
+        never rewrites it."""
+        a = self.authmod
+        d = tempfile.mkdtemp(dir=TMP)
+        a.SCRYPT_LN = 9
+        auth = a.Auth(d, legacy_password="hunter2-long")
+        old = auth._account["password"]
+        self.assertIn("ln=9,", old)
+        token = auth.new_session("10.0.0.5")
+        a.SCRYPT_LN = 10                                                   # (the recommendation moved on)
+        self.assertTrue(a.needs_rehash(old))
+        self.assertTrue(auth.check_password("hunter2-long"))               # (a check that may not write: as it was)
+        self.assertEqual(auth._account["password"], old)
+        auth._quick = None
+        self.assertFalse(auth.check_password("wrong", rehash=True))
+        self.assertEqual(auth._account["password"], old)
+        self.assertTrue(auth.check_password("hunter2-long", rehash=True))
+        new = auth._account["password"]
+        self.assertIn("ln=10,", new)
+        self.assertTrue(auth.session_ok(token, "10.0.0.5"))                # (still signed in)
+        again = a.Auth(d)
+        self.assertEqual(again._account["password"], new)                  # (kept)
+        self.assertTrue(again.check_password("hunter2-long"))
+        self.assertTrue(again.session_ok(token, "10.0.0.5"))
+        server = _read(os.path.join(ROOT, "plexcache", "server.py"), encoding="utf-8")
+        self.assertEqual(server.count("rehash=True"), 1)                   # (the sign-in form's POST alone)
+
+    def test_the_old_lines_password_is_taken_once(self):
+        a = self.authmod
+        d = tempfile.mkdtemp(dir=TMP)
+        first = a.Auth(d, legacy_password="from-the-yaml")
+        self.assertTrue(first.migrated and first.has_password and first.legacy_lines)
+        with open(os.path.join(d, "account.json"), encoding="utf-8") as fh:
+            kept = fh.read()
+        self.assertNotIn("from-the-yaml", kept)
+        # the next start, the lines changed: not read again
+        second = a.Auth(d, legacy_password="changed-in-the-yaml")
+        self.assertFalse(second.migrated)
+        self.assertTrue(second.check_password("from-the-yaml"))
+        self.assertFalse(second.check_password("changed-in-the-yaml"))
+        # nor once the sign-in was turned off in the app
+        self.assertTrue(second.remove_password())
+        third = a.Auth(d, legacy_password="changed-in-the-yaml")
+        self.assertEqual((third.enabled, third.has_password, third.migrated), (False, False, False))
+        app = App(tempfile.mkdtemp(dir=TMP))
+        self.assertFalse(app.auth.migrated)
+        with mock.patch.dict(os.environ, {"PLEXCACHE_USERNAME": "admin", "PLEXCACHE_PASSWORD": "from-the-yaml"}):
+            app = App(tempfile.mkdtemp(dir=TMP))
+        self.assertTrue(app.auth.migrated)
+        self.assertTrue(any("now kept by Dionysus itself" in str(e["message"]) for e in app.activity.snapshot()["events"]))
+
+    def test_a_temporary_password_chooses_the_password_once(self):
+        a = self.authmod
+        app, ask = self.served(lambda d: a.Auth(d, temporary="one-time-only"))
+        auth = app.auth
+        self.assertEqual(auth.state(), {"enabled": True, "password": False, "temporary": "waiting", "legacy": False, "totp": False, "recovery": "", "codes": "", "passkeys": []})
+        status, page, _ = ask("GET", "/")
+        self.assertIn(b'id="signin">{"code":false,"codes":"","lan":true,"passkey":false,"password":false,"private":true,"temporary":true}', page)
+        self.assertEqual(ask("GET", "/api/state")[0], 401)
+        # typed in the password field, it asks for a new password first: no session, and nothing used up
+        status, answer, cookie = ask("POST", "/login", {"password": "one-time-only"})
+        self.assertEqual((status, answer, cookie), (200, {"ok": False, "choose": True, "totp": False, "passkeys": False}, ""))
+        self.assertEqual(auth.temporary_state(), "waiting")
+        self.assertNotIn("127.0.0.1", auth._fails)                                     # (a right one, counted so)
+        # it isn't a password: Basic auth doesn't take it
+        import base64
+        self.assertEqual(ask("GET", "/api/state", Authorization="Basic " + base64.b64encode(b"x:one-time-only").decode())[0], 401)
+        # a wrong one, at either step, counted against the lockout; then the right one with a password that won't do:
+        # each said, the choosing step still open, nothing used up
+        auth._fails.clear()
+        self.assertEqual(ask("POST", "/login", {"password": "not-it"})[0], 401)
+        self.assertEqual(ask("POST", "/login", {"password": "not-it", "new_password": "a-password-of-mine"})[0], 401)
+        self.assertEqual(auth._fails["127.0.0.1"][0], 2)
+        auth._fails["127.0.0.1"] = (a.LOCKOUT_FAILS, time.time())                     # locked out: not even the right one
+        self.assertEqual(ask("POST", "/login", {"password": "one-time-only"})[0], 429)
+        self.assertEqual(ask("POST", "/login", {"password": "one-time-only", "new_password": "a-password-of-mine"})[0], 429)
+        self.assertEqual(auth.temporary_state(), "waiting")
+        auth._fails.clear()
+        for new, why in (("short", "at least 8"), ("change-me", "example password"), ("one-time-only", "temporary password")):
+            status, answer, cookie = ask("POST", "/login", {"password": "one-time-only", "new_password": new})
+            self.assertEqual((status, cookie), (400, ""), new)
+            self.assertIn(why, en(answer["error"]))
+        self.assertEqual(auth.password_problem("change-me-x"), "")
+        self.assertEqual(auth.password_problem("change-me"), "example")
+        self.assertEqual(auth.password_problem("x" * 1025), "long")
+        self.assertEqual(auth.password_problem(12345678), "text")
+        self.assertEqual(auth.temporary_state(), "waiting")
+        auth._fails.clear()
+        status, answer, cookie = ask("POST", "/login", {"password": "one-time-only", "new_password": "a-password-of-mine"})
+        self.assertEqual((status, answer), (200, {"ok": True}))
+        self.assertEqual(ask("GET", "/api/state", Cookie=cookie)[0], 200)
+        self.assertEqual(auth.state(), {"enabled": True, "password": True, "temporary": "used", "legacy": False, "totp": False, "recovery": "none", "codes": "", "passkeys": []})
+        self.assertTrue(any("chosen with the temporary password" in str(e["message"]) for e in app.activity.snapshot()["events"]))
+        # used: it doesn't work again, now or after a restart with the line still in the YAML
+        self.assertEqual(ask("POST", "/login", {"password": "one-time-only", "new_password": "another-password"})[0], 401)
+        self.assertEqual(ask("POST", "/login", {"password": "one-time-only"})[0], 401)
+        again = a.Auth(app.config_dir, temporary="one-time-only")
+        self.assertEqual(again.temporary_state(), "used")
+        self.assertFalse(again.check_temporary("one-time-only"))
+        self.assertTrue(again.check_password("a-password-of-mine"))
+        self.assertEqual(ask("POST", "/login", {"password": "a-password-of-mine"})[0], 200)
+
+    def test_a_new_temporary_password_resets_it_within_the_hour(self):
+        a = self.authmod
+        d = tempfile.mkdtemp(dir=TMP)
+        self.assertEqual(a.Auth(d, temporary="first-one").set_password("the-first-password", spend_temporary=True), "")
+        # forgotten: a new value in the YAML, and the app restarted
+        app, ask = self.served(lambda _d: a.Auth(d, temporary="second-one"))
+        auth = app.auth
+        self.assertEqual(auth.temporary_state(), "waiting")
+        _, page, _ = ask("GET", "/")
+        self.assertIn(b'id="signin">{"code":false,"codes":"","lan":true,"passkey":false,"password":true,"private":true,"temporary":true}', page)
+        _, _, before = ask("POST", "/login", {"password": "the-first-password"})   # (a browser signed in meanwhile)
+        self.assertEqual(ask("GET", "/api/state", Cookie=before)[0], 200)
+        # left unused past the hour: no way in, though the line is still there
+        auth._account["temporary"]["at"] -= a.TEMPORARY_SECONDS + 1
+        self.assertEqual(auth.temporary_state(), "expired")
+        self.assertEqual(ask("POST", "/login", {"password": "second-one", "new_password": "the-second-password"})[0], 401)
+        self.assertTrue(auth.check_password("the-first-password"))
+        # …nor after another restart with the same line (the hour is from when it was first seen)
+        auth._save()
+        self.assertEqual(a.Auth(d, temporary="second-one").temporary_state(), "expired")
+        # within it: the password chosen anew, and everyone else signed out
+        auth._account["temporary"]["at"] = int(time.time())
+        auth._fails.clear()
+        status, answer, cookie = ask("POST", "/login", {"password": "second-one"})              # (asked to choose first)
+        self.assertEqual((status, answer, cookie), (200, {"ok": False, "choose": True, "totp": False, "passkeys": False}, ""))
+        self.assertEqual(ask("GET", "/api/state", Cookie=before)[0], 200)                       # (nobody signed out yet)
+        _, _, still = ask("POST", "/login", {"password": "the-first-password"})                  # (the saved one still works meanwhile)
+        self.assertEqual(ask("GET", "/api/state", Cookie=still)[0], 200)
+        status, _, cookie = ask("POST", "/login", {"password": "second-one", "new_password": "the-second-password"})
+        self.assertEqual(status, 200)
+        self.assertEqual(ask("GET", "/api/state", Cookie=before)[0], 401)
+        self.assertEqual(ask("GET", "/api/state", Cookie=cookie)[0], 200)
+        self.assertFalse(auth.check_password("the-first-password"))
+        self.assertTrue(auth.check_password("the-second-password"))
+        self.assertEqual(auth.temporary_state(), "used")
+
+    def test_a_password_is_taken_only_where_it_cant_be_read_on_the_way(self):
+        """Over plain HTTP from a device on the network: the password isn't taken (the form, Basic auth, the account's
+        changes); the temporary password signs in, for a short visit, and chooses nothing — and from outside the local
+        network, nothing signs in."""
+        import base64
+        a = self.authmod
+        d = tempfile.mkdtemp(dir=TMP)
+        self.assertEqual(a.Auth(d).set_password("the-first-password"), "")
+        app, ask = self.served(lambda _d: a.Auth(d, temporary="one-time-only"))
+        auth, lan = app.auth, {"Host": "nas.local:8642"}
+        _, page, _ = ask("GET", "/", **lan)
+        self.assertIn(b'id="signin">{"code":false,"codes":"","lan":true,"passkey":false,"password":true,"private":false,"temporary":true}', page)
+        # the saved password isn't checked there: only a temporary one signs in, and anything else is a wrong guess
+        auth._fails.clear()
+        with mock.patch.object(auth, "check_password", side_effect=AssertionError("checked over plain HTTP")):
+            status, answer, cookie = ask("POST", "/login", {"password": "the-first-password"}, **lan)
+        self.assertEqual((status, cookie), (403, ""))
+        self.assertIn("only a temporary password signs in", en(answer["error"]))
+        self.assertIn("https://", en(answer["error"]))
+        self.assertEqual(auth._fails["127.0.0.1"][0], 1)
+        auth._fails.clear()
+        basic = "Basic " + base64.b64encode(b"me:the-first-password").decode()
+        self.assertEqual(ask("GET", "/api/state", Authorization=basic, **lan)[0], 401)
+        self.assertEqual(ask("GET", "/api/state", Authorization=basic)[0], 200)        # (this computer to itself)
+        # from outside the local network over plain HTTP, nothing signs in: refused before the temporary password is checked
+        import plexcache.server as servermod
+        app.settings.update({"general": {"lan_only": False}})
+        try:
+            with mock.patch.object(servermod, "local_address", lambda _a: False):       # as if from the internet
+                _, page, _ = ask("GET", "/", **lan)
+                self.assertIn(b'id="signin">{"code":false,"codes":"","lan":false,"passkey":false,"password":true,"private":false,"temporary":true}', page)
+                status, answer, cookie = ask("POST", "/login", {"password": "one-time-only"}, **lan)
+                self.assertEqual((status, cookie), (403, ""))
+                self.assertIn("local network", en(answer["error"]))
+                self.assertEqual(auth.temporary_state(), "waiting")
+        finally:
+            app.settings.update({"general": {"lan_only": True}})
+        # the temporary password: in, for 12 hours, and the password stays as it was
+        status, answer, cookie = ask("POST", "/login", {"password": "one-time-only", "new_password": "the-second-password"}, **lan)
+        self.assertEqual((status, answer), (200, {"ok": True, "visit": True}))
+        expires = int(cookie.split("=", 1)[1].split(".")[0])
+        self.assertAlmostEqual(expires - time.time(), a.PLAIN_SESSION_HOURS * 3600, delta=60)
+        self.assertEqual(ask("GET", "/api/state", Cookie=cookie, **lan)[0], 200)
+        self.assertTrue(auth.check_password("the-first-password"))
+        self.assertEqual(auth.temporary_state(), "waiting")
+        self.assertTrue(any("over plain HTTP" in str(e["message"]) for e in app.activity.snapshot()["events"]))
+        # signed in so, the account's changes still aren't taken there
+        for path in ("/api/account/password", "/api/account/remove"):
+            status, answer, _ = ask("POST", path, {"current": "the-first-password", "new_password": "the-second-password"}, Cookie=cookie, **lan)
+            self.assertEqual(status, 403, path)
+            self.assertIn("over HTTPS only", en(answer["error"]))
+        self.assertTrue(auth.has_password)
+        # and an hour after it was first used there, it's done (anyone on the network could have read it)
+        auth._account["temporary"]["plain_at"] -= a.TEMPORARY_SECONDS + 1
+        self.assertEqual(auth.temporary_state(), "expired")
+        self.assertEqual(ask("POST", "/login", {"password": "one-time-only"}, **lan)[0], 403)
+
+    def test_changing_the_password_and_turning_the_sign_in_off(self):
+        a = self.authmod
+        app, ask = self.served(lambda d: a.Auth(d, legacy_password="the-first-password"))
+        auth = app.auth
+        _, _, cookie = ask("POST", "/login", {"password": "the-first-password"})
+        _, _, other = ask("POST", "/login", {"password": "the-first-password"})
+        change = {"current": "the-first-password", "new_password": "the-second-password"}
+        self.assertEqual(ask("POST", "/api/account/password", change)[0], 401)                     # (not signed in)
+        status, answer, _ = ask("POST", "/api/account/password", dict(change, current="not-it"), Cookie=cookie)
+        self.assertEqual(status, 403)
+        self.assertEqual(auth._fails["127.0.0.1"][0], 1)                                         # (a guess, counted as any)
+        status, answer, _ = ask("POST", "/api/account/password", dict(change, new_password="short"), Cookie=cookie)
+        self.assertEqual(status, 400)
+        self.assertIn("at least 8", en(answer["error"]))
+        status, _, fresh = ask("POST", "/api/account/password", change, Cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual([ask("GET", "/api/state", Cookie=c)[0] for c in (cookie, other, fresh)], [401, 401, 200])
+        self.assertTrue(a.Auth(app.config_dir).check_password("the-second-password"))            # (kept)
+        auth._fails["127.0.0.1"] = (a.LOCKOUT_FAILS, time.time())                                # locked out: not even the right one
+        self.assertEqual(ask("POST", "/api/account/remove", {"current": "the-second-password"}, Cookie=fresh)[0], 429)
+        auth._fails.clear()
+        self.assertEqual(ask("POST", "/api/account/remove", {"current": "not-it"}, Cookie=fresh)[0], 403)
+        auth._fails.clear()
+        status, _, gone = ask("POST", "/api/account/remove", {"current": "the-second-password"}, Cookie=fresh)
+        self.assertEqual((status, gone), (200, "pc_session="))
+        self.assertEqual(auth.state(), {"enabled": False, "password": False, "temporary": "", "legacy": True, "totp": False, "recovery": "", "codes": "", "passkeys": []})
+        self.assertEqual(ask("GET", "/api/state")[0], 200)                                       # (open, as with no lines before)
+        self.assertEqual(ask("POST", "/api/account/password", change)[0], 400)                   # (no password to change)
+        self.assertFalse(a.Auth(app.config_dir, legacy_password="the-first-password").enabled)   # …and stays off: the old lines aren't read again
+        self.assertTrue(any("sign-in was turned off" in str(e["message"]) for e in app.activity.snapshot()["events"]))
+
+    def test_an_account_that_cant_be_read_or_kept_opens_nothing(self):
+        a = self.authmod
+        d = tempfile.mkdtemp(dir=TMP)
+        for damage in ("not json", '["a list"]', '{"password": "not-a-hash"}'):
+            with open(os.path.join(d, "account.json"), "w", encoding="utf-8") as fh:
+                fh.write(damage)
+            auth = a.Auth(d, legacy_password="from-the-yaml")
+            self.assertEqual((auth.enabled, auth.has_password, auth.damaged, auth.migrated), (True, False, True, False), damage)
+            self.assertFalse(auth.request_ok({}, "10.0.0.5"))
+            self.assertFalse(auth.check_password("from-the-yaml"))
+        # a temporary password puts it right
+        auth = a.Auth(d, temporary="one-time-only")
+        self.assertTrue(auth.check_temporary("one-time-only"))
+        self.assertEqual(auth.set_password("a-password-of-mine", spend_temporary=True), "")
+        self.assertFalse(a.Auth(d).damaged)
+        # a folder that can't be written: the password isn't taken as chosen, and what was there stands
+        ro = a.Auth(d)
+        token = ro.new_session()
+        ro._path = os.path.join(d, "missing-folder", "account.json")
+        self.assertEqual(ro.set_password("another-password"), "unsaved")
+        self.assertFalse(ro.remove_password())
+        self.assertTrue(ro.check_password("a-password-of-mine"))
+        self.assertTrue(ro.session_ok(token))
+
+
+class ExamplePasswordTests(unittest.TestCase):
+    """compose.yaml's example temporary password (change-me): typed on the sign-in page, refused under the form whatever
+    is set, over HTTPS and over plain HTTP on the local network, and counted as a wrong guess; and never a new password,
+    nor the YAML's temporary one, chosen at the sign-in or with Change Password."""
+
+    def setUp(self):
+        import plexcache.auth as authmod
+        self.authmod = authmod
+        for name, value in (("FAIL_DELAY", 0), ("SCRYPT_LN", 10)):
+            self.addCleanup(setattr, authmod, name, getattr(authmod, name))
+            setattr(authmod, name, value)
+
+    served = AccountTests.served
+
+    def test_the_example_is_said_under_the_form_and_never_a_new_password(self):
+        a = self.authmod
+        d = tempfile.mkdtemp(dir=TMP)
+        self.assertEqual(a.Auth(d).set_password("the-first-password"), "")
+        app, ask = self.served(lambda _d: a.Auth(d, temporary="one-time-only"))
+        auth = app.auth
+        for headers in ({}, {"Host": "nas.local:8642"}):                        # (this computer, and plain HTTP on the network)
+            auth._fails.clear()
+            status, answer, cookie = ask("POST", "/login", {"password": "change-me"}, **headers)
+            self.assertEqual((status, cookie), (400, ""), headers)
+            self.assertIn("example password", en(answer["error"]))
+            self.assertIn("DIONYSUS_TEMPORARY_PASSWORD", en(answer["error"]))
+            self.assertEqual(auth._fails["127.0.0.1"][0], 1)                     # (counted)
+        import plexcache.server as servermod
+        app.settings.update({"general": {"lan_only": False}})
+        try:
+            with mock.patch.object(servermod, "local_address", lambda _a: False):   # (from outside: refused as anything is)
+                status, answer, _ = ask("POST", "/login", {"password": "change-me"}, Host="nas.local:8642")
+                self.assertEqual(status, 403)
+                self.assertIn("local network", en(answer["error"]))
+        finally:
+            app.settings.update({"general": {"lan_only": True}})
+        auth._fails.clear()
+        _, _, cookie = ask("POST", "/login", {"password": "the-first-password"})
+        for new, why in (("change-me", "example password"), ("one-time-only", "temporary password")):
+            status, answer, _ = ask("POST", "/api/account/password", {"current": "the-first-password", "new_password": new}, Cookie=cookie)
+            self.assertEqual(status, 400, new)
+            self.assertIn(why, en(answer["error"]))
+            status, answer, _ = ask("POST", "/login", {"password": "one-time-only", "new_password": new})
+            self.assertEqual(status, 400, new)
+            self.assertIn(why, en(answer["error"]))
+        self.assertTrue(auth.check_password("the-first-password"))
+        self.assertEqual(auth.temporary_state(), "waiting")
+
+    def test_the_most_used_passwords_are_never_a_new_one(self):
+        """SecLists' 1000 most used passwords of 8 characters or more (plexcache/common_passwords.txt, its licence beside
+        it): refused in any letter case at the sign-in's choosing and with Change Password; never asked of a sign-in."""
+        a = self.authmod
+        with open(os.path.join(ROOT, "plexcache", "common_passwords.txt"), encoding="utf-8") as fh:
+            lines = fh.read().split("\n")
+        self.assertEqual(lines[-1], "")
+        listed = lines[:-1]
+        self.assertEqual(len(listed), 1000)
+        self.assertEqual(len(set(listed)), 1000)
+        for pw in listed:
+            self.assertTrue(len(pw) >= 8 and pw == pw.lower() and pw == pw.strip() and pw.isprintable(), pw)
+        self.assertEqual(a.common_passwords(), frozenset(listed))
+        self.assertIn("SecLists", _read(os.path.join(ROOT, "plexcache", "MIT-SecLists.txt"), encoding="utf-8"))
+        self.assertIn("password1", listed)
+        d = tempfile.mkdtemp(dir=TMP)
+        auth = a.Auth(d, legacy_password="Password1")                           # (an old line's: taken, and signs in)
+        self.assertTrue(auth.check_password("Password1"))
+        for pw in ("password1", "PASSWORD1", "Password1"):
+            self.assertEqual(auth.password_problem(pw), "common", pw)
+        self.assertEqual(auth.password_problem("password1-but-mine"), "")
+        app, ask = self.served(lambda _d: a.Auth(d, temporary="one-time-only"))
+        _, _, cookie = ask("POST", "/login", {"password": "Password1"})
+        for new in ("Password1", "BASEBALL"):
+            status, answer, _ = ask("POST", "/api/account/password", {"current": "Password1", "new_password": new}, Cookie=cookie)
+            self.assertEqual(status, 400, new)
+            self.assertIn("most commonly used", en(answer["error"]))
+            status, answer, _ = ask("POST", "/login", {"password": "one-time-only", "new_password": new})
+            self.assertEqual(status, 400, new)
+            self.assertIn("most commonly used", en(answer["error"]))
+        self.assertEqual(ask("POST", "/api/account/password", {"current": "Password1", "new_password": "baseball-at-dusk"}, Cookie=cookie)[0], 200)
+
+
+class AuthenticatorTests(unittest.TestCase):
+    """The authenticator (plexcache/auth.py): RFC 6238's codes in place of the password, recovery codes that work once,
+    and one counter of wrong codes for every address (a pause, then stopped)."""
+
+    def setUp(self):
+        import plexcache.auth as authmod
+        self.authmod = authmod
+        for name, value in (("FAIL_DELAY", 0), ("SCRYPT_LN", 10)):
+            self.addCleanup(setattr, authmod, name, getattr(authmod, name))
+            setattr(authmod, name, value)
+
+    served = AccountTests.served
+
+    def key(self, secret):
+        """An authenticator secret's bytes (totp_key), which must be one."""
+        got = self.authmod.totp_key(secret)
+        assert got is not None, secret
+        return got
+
+    def code(self, auth, offset=0):
+        """The code the authenticator app shows now (``offset`` steps on)."""
+        a = self.authmod
+        return a.hotp(self.key(auth._account["totp"]["secret"]), int(time.time()) // a.TOTP_STEP + offset)
+
+    def turned_on(self: Any, auth) -> list:
+        """The authenticator set up and turned on by its code, and a recovery key made and kept (its first four typed
+        back), as System → Access does each — [the recovery key] (shared with PasskeyTests, which has authmod and key too)."""
+        a = self.authmod
+        secret = auth.totp_begin()
+        self.assertEqual(auth.totp_finish(a.hotp(self.key(secret), int(time.time()) // a.TOTP_STEP - 1)), "")
+        key = auth.recovery_new()
+        self.assertEqual(auth.recovery_confirm(key[:4]), "")
+        return [key]
+
+    def test_codes_are_rfc_6238s(self):
+        a = self.authmod
+        key = b"12345678901234567890"   # (RFC 6238 Appendix B's SHA-1 key and times, 8 digits)
+        for t, want in ((59, "94287082"), (1111111109, "07081804"), (1111111111, "14050471"), (1234567890, "89005924"),
+                        (2000000000, "69279037"), (20000000000, "65353130")):
+            self.assertEqual(a.hotp(key, t // 30, 8), want, t)
+        self.assertEqual(a.hotp(key, 1), "287082")    # (RFC 4226 Appendix D's second, 6 digits)
+        secret = a.new_totp_secret()
+        self.assertRegex(secret, r"^[A-Z2-7]{32}$")
+        self.assertEqual(len(self.key(secret)), 20)
+        self.assertEqual(a.totp_uri(secret), f"otpauth://totp/Dionysus?secret={secret}&issuer=Dionysus")
+        for bad in ("", None, "not base32!", "AAAA"):
+            self.assertIsNone(a.totp_key(bad), bad)
+        keys = {a.new_recovery_key() for _ in range(20)}
+        self.assertEqual(len(keys), 20)
+        for k in keys:
+            self.assertRegex(k, r"^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}(-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}){7}$")   # (eight fours)
+        self.assertEqual((a.RECOVERY_LENGTH, a.RECOVERY_GROUP), (32, 4))
+        self.assertGreaterEqual(a.RECOVERY_LENGTH * math.log2(len(a.RECOVERY_ALPHABET)), 158)
+        key = sorted(keys)[0]
+        self.assertEqual(a.recovery_digest(key.lower().replace("-", " ")), a.recovery_digest(key))   # (spaces, dashes and case: any)
+        self.assertEqual(a.recovery_digest(key), hashlib.sha256(key.replace("-", "").encode()).hexdigest())
+        for bad in ("", None, "12345-67890", key[:-1], key[:-1] + "O", key + "A"):
+            self.assertIsNone(a.recovery_digest(bad), bad)
+
+    def test_a_code_is_taken_within_a_step_and_once(self):
+        a = self.authmod
+        d = tempfile.mkdtemp(dir=TMP)
+        auth = a.Auth(d)
+        self.assertEqual(auth.set_password("the-first-password"), "")
+        self.assertEqual(auth.check_code("123456"), "")                          # (off: no code is anything)
+        secret = auth.totp_begin()
+        self.assertRegex(secret, r"^[A-Z2-7]{32}$")                             # (no recovery key with it: that's the account's own)
+        self.assertFalse(auth.totp_on)                                          # (set up: waits for its code)
+        self.assertEqual(auth.totp_finish("000000" if a.hotp(self.key(secret), int(time.time()) // 30) != "000000" else "111111"), "wrong")
+        self.assertFalse(auth.totp_on)
+        self.assertEqual(a.Auth(d).totp_finish(a.hotp(self.key(secret), int(time.time()) // 30 - 1)), "")   # (kept over a restart: its code turns it on)
+        auth = a.Auth(d)
+        self.assertTrue(auth.totp_on)
+        self.assertEqual(auth.recovery_state, "none")                           # (no key made with it)
+        self.assertEqual(auth.totp_finish("123456"), "none")                    # (nothing waits now)
+        # kept: the secret and the step taken
+        with open(os.path.join(d, "account.json"), encoding="utf-8") as fh:
+            kept = fh.read()
+        self.assertIn(secret, kept)
+        self.assertEqual(oct(os.stat(os.path.join(d, "account.json")).st_mode & 0o777), "0o600")
+        # the one before (taken at turning it on) isn't taken again; now and the next are, each once; two away, never
+        self.assertEqual(auth.check_code(self.code(auth, -1)), "")
+        self.assertEqual(auth.check_code(self.code(auth, 2)), "")
+        self.assertEqual(auth.check_code(self.code(auth, 0)), "totp")
+        self.assertEqual(auth.check_code(self.code(auth, 0)), "")
+        self.assertEqual(auth.check_code(self.code(auth, 1)), "totp")
+        self.assertEqual(auth.check_code(self.code(auth, 0)), "")               # (an earlier step after a later one: no)
+        self.assertEqual(a.Auth(d).check_code(self.code(auth, 1)), "")          # (after a restart too)
+        # a set up never finished runs out; Cancel forgets it
+        later = a.Auth(tempfile.mkdtemp(dir=TMP))
+        self.assertEqual(later.set_password("the-first-password"), "")
+        secret = later.totp_begin()
+        later._account["totp_pending"]["at"] -= a.TOTP_PENDING_SECONDS + 1
+        self.assertEqual(later.totp_finish(a.hotp(self.key(secret), int(time.time()) // 30)), "none")
+        secret = later.totp_begin()
+        self.assertTrue(later.totp_cancel())
+        self.assertNotIn("totp_pending", later._account)
+        self.assertEqual(later.totp_finish(a.hotp(self.key(secret), int(time.time()) // 30)), "none")
+        self.assertFalse(later.totp_on)
+
+    def test_the_recovery_key_is_the_accounts_own(self):
+        """The recovery key, with a password alone (no authenticator): made (any one proof, on System → Access), shown,
+        and kept only once its first four characters are typed back — any case, spaces or dashes, or the whole key
+        pasted; a few wrong and it's to be shown again; the old one works till then. Only its digest is written down,
+        and the new one's nothing until it's kept. It signs in (whole) and proves a step, once; it survives the
+        authenticator turned off and set up again; turning the sign-in off forgets it. A key made with the
+        authenticator before it was the account's own is kept as the account's."""
+        a = self.authmod
+        d = tempfile.mkdtemp(dir=TMP)
+        auth = a.Auth(d)
+        self.assertEqual(auth.recovery_state, "")                               # (no sign-in: nothing)
+        self.assertIsNone(auth.recovery_new())
+        self.assertEqual(auth.set_password("the-first-password"), "")
+        self.assertEqual((auth.totp_on, auth.recovery_state), (False, "none"))  # (a password alone: one may be made)
+        key = auth.recovery_new()
+        assert key is not None
+        self.assertRegex(key, r"^([2-9A-Z]{4}-){7}[2-9A-Z]{4}$")
+        self.assertEqual(auth.recovery_state, "none")                           # (shown, not kept yet)
+        self.assertFalse(auth._key_is(key))
+        self.assertNotIn(key.replace("-", "")[:8], _read(os.path.join(d, "account.json"), encoding="utf-8"))
+        wrong = ("A" if key[0] != "A" else "B") + key[1:4]
+        self.assertEqual([auth.recovery_confirm(wrong), auth.recovery_confirm("")], ["wrong", "wrong"])
+        self.assertEqual(auth.recovery_confirm(wrong), "again")                 # (the third: look at it again — the count anew)
+        self.assertEqual(auth.recovery_confirm(wrong), "wrong")
+        self.assertEqual(auth.recovery_confirm(" " + key[:2].lower() + "-" + key[2:4].lower()), "")   # (its first four, typed any way)
+        self.assertEqual(auth.recovery_state, "ok")
+        self.assertEqual(auth.recovery_confirm(key[:4]), "none")                # (nothing waiting now)
+        kept = _read(os.path.join(d, "account.json"), encoding="utf-8")
+        self.assertNotIn(key.replace("-", ""), kept)
+        self.assertIn(hashlib.sha256(key.replace("-", "").encode()).hexdigest(), kept)
+        # a new one: the old works till the new one's kept; the whole key pasted is taken too
+        second = auth.recovery_new()
+        assert second is not None
+        self.assertTrue(auth._key_is(key))
+        self.assertEqual(auth.recovery_confirm(second), "")
+        self.assertEqual((auth._key_is(key), auth._key_is(second)), (False, True))
+        # one made and never kept runs out
+        third = auth.recovery_new()
+        assert third is not None and auth._new_key is not None
+        auth._new_key.until = time.time() - 1
+        self.assertEqual(auth.recovery_confirm(third[:4]), "none")
+        self.assertTrue(auth._key_is(second))
+        # the authenticator turned on, off, and set up again: the key stays
+        for _ in range(2):
+            secret = auth.totp_begin()
+            self.assertEqual(auth.totp_finish(a.hotp(self.key(secret), int(time.time()) // 30)), "")
+            self.assertTrue(auth._key_is(second))
+            self.assertTrue(auth.totp_off())
+            self.assertEqual((a.Auth(d).recovery_state, a.Auth(d)._key_is(second)), ("ok", True))
+        self.assertTrue(auth.lost_device())                                     # (a lost device: the key, on paper, kept)
+        self.assertTrue(auth._key_is(second))
+        # used: once (signing in or proving a step), then none
+        self.assertTrue(auth.use_recovery(second.lower().replace("-", " ")))
+        self.assertFalse(auth.use_recovery(second))
+        self.assertEqual(a.Auth(d).recovery_state, "none")
+        # turning the sign-in off forgets it
+        fourth = auth.recovery_new()
+        self.assertEqual(auth.recovery_confirm(fourth), "")
+        self.assertTrue(auth.remove_password())
+        self.assertNotIn("recovery", auth._account)
+        self.assertEqual(auth.set_password("the-second-password"), "")
+        self.assertEqual((auth.recovery_state, auth._key_is(fourth)), ("none", False))
+        # a key made with the authenticator before (in its "totp" entry): kept as the account's, confirmed or not
+        for confirmed, state in ((True, "ok"), (False, "unconfirmed")):
+            old = tempfile.mkdtemp(dir=TMP)
+            digest = hashlib.sha256(key.replace("-", "").encode()).hexdigest()
+            with open(os.path.join(old, "account.json"), "w", encoding="utf-8") as fh:
+                json.dump({"password": a.hash_password("the-first-password"), "epoch": "x",
+                           "totp": {"secret": a.new_totp_secret(), "last_step": 0, "key": {"digest": digest, "confirmed": confirmed}}}, fh)
+            moved = a.Auth(old)
+            self.assertEqual((moved.totp_on, moved.recovery_state, moved._key_is(key)), (True, state, True))
+            self.assertNotIn("key", moved._account["totp"])
+
+    def test_setting_it_up_on_system_access(self):
+        """Over HTTPS only, with the password: a secret and its setup link (no recovery key: the account's own, apart),
+        turned on by a code of it with the password, which signs every other browser out; wrong passwords and codes
+        count against the lockout. A recovery key kept before is left as it is."""
+        a = self.authmod
+        app, ask = self.served(lambda d: a.Auth(d, legacy_password="the-first-password"))
+        auth, lan = app.auth, {"Host": "nas.local:8642"}
+        _, _, cookie = ask("POST", "/login", {"password": "the-first-password"})
+        _, _, other = ask("POST", "/login", {"password": "the-first-password"})
+        kept = auth.recovery_new()
+        self.assertEqual(auth.recovery_confirm(kept), "")
+        self.assertEqual(ask("POST", "/api/account/totp/setup", {"current": "the-first-password"})[0], 401)   # (not signed in)
+        status, answer, _ = ask("POST", "/api/account/totp/setup", {"current": "the-first-password"}, Cookie=cookie, **lan)
+        self.assertEqual(status, 403)                                            # (plain HTTP: not taken)
+        self.assertIn("over HTTPS only", en(answer["error"]))
+        auth._fails.clear()
+        self.assertEqual(ask("POST", "/api/account/totp/setup", {"current": "not-it"}, Cookie=cookie)[0], 403)
+        self.assertEqual(auth._fails["127.0.0.1"][0], 1)
+        status, answer, _ = ask("POST", "/api/account/totp/setup", {"current": "the-first-password"}, Cookie=cookie)
+        self.assertEqual(status, 200)
+        secret = answer["secret"]
+        self.assertEqual(answer, {"ok": True, "secret": secret, "uri": f"otpauth://totp/Dionysus?secret={secret}&issuer=Dionysus"})
+        self.assertFalse(auth.state()["totp"])
+        now = a.hotp(self.key(secret), int(time.time()) // 30)
+        wrong = "000000" if now != "000000" else "111111"
+        self.assertEqual(ask("POST", "/api/account/totp/finish", {"current": "the-first-password", "code": wrong}, Cookie=cookie)[0], 403)
+        self.assertEqual(auth._fails["127.0.0.1"][0], 2)                         # (counted, after the wrong password: a right one proves the step, and clears nothing)
+        self.assertFalse(auth.state()["totp"])
+        self.assertEqual(ask("POST", "/api/account/totp/finish", {"current": "not-it", "code": now}, Cookie=cookie)[0], 403)
+        auth._fails["127.0.0.1"] = (a.LOCKOUT_FAILS, time.time())
+        self.assertEqual(ask("POST", "/api/account/totp/finish", {"current": "the-first-password", "code": now}, Cookie=cookie)[0], 429)
+        auth._fails.clear()
+        self.assertEqual([ask("GET", "/api/state", Cookie=c)[0] for c in (other, cookie)], [200, 200])
+        status, answer, fresh = ask("POST", "/api/account/totp/finish", {"current": "the-first-password", "code": now}, Cookie=cookie)
+        self.assertEqual((status, answer), (200, {"ok": True}))
+        self.assertEqual([ask("GET", "/api/state", Cookie=c)[0] for c in (other, fresh)], [401, 200])
+        state = ask("GET", "/api/state", Cookie=fresh)[1]["auth"]
+        self.assertEqual((state["totp"], state["recovery"], state["codes"]), (True, "ok", "ok"))   # (the key kept before: left as it was)
+        self.assertTrue(auth._key_is(kept))
+        for gone in ("/api/account/totp/confirm", "/api/account/totp/key", "/api/account/totp/recovery"):
+            self.assertEqual(ask("POST", gone, {"current": "the-first-password"}, Cookie=fresh)[0], 404, gone)
+        self.assertTrue(any("authenticator was turned on" in str(e["message"]) for e in app.activity.snapshot()["events"]))
+        self.assertEqual(ask("POST", "/api/account/totp/setup", {"current": "the-first-password"}, Cookie=fresh)[0], 400)   # (on already)
+        # Cancel: a setup not finished forgotten (signed in; nothing to prove)
+        auth.totp_off()
+        self.assertTrue(auth._key_is(kept))                                      # (off: the key stays)
+        ask("POST", "/api/account/totp/setup", {"current": "the-first-password"}, Cookie=fresh)
+        self.assertIn("totp_pending", auth._account)
+        self.assertEqual(ask("POST", "/api/account/totp/cancel", {})[0], 401)
+        self.assertEqual(ask("POST", "/api/account/totp/cancel", {}, Cookie=fresh)[0], 200)
+        self.assertNotIn("totp_pending", auth._account)
+
+    def test_the_recovery_key_box_on_system_access(self):
+        """System → Access's Recovery Key, with a password alone: Make a Recovery Key with any one proof (over HTTPS
+        only) shows a new key; its first four characters typed back keep it (no proof: it was just shown, and keeping it
+        grants nothing more), a few wrong and the page is told to show it again; the old one works till then. Then it
+        signs in, as the whole key in the password's field, in a step of its own."""
+        a = self.authmod
+        app, ask = self.served(lambda d: a.Auth(d, legacy_password="the-first-password"))
+        auth, lan = app.auth, {"Host": "nas.local:8642"}
+        _, _, cookie = ask("POST", "/login", {"password": "the-first-password"})
+        self.assertEqual(ask("GET", "/api/state", Cookie=cookie)[1]["auth"]["recovery"], "none")
+        self.assertEqual(ask("POST", "/api/account/recovery", {"current": "the-first-password"})[0], 401)        # (not signed in)
+        self.assertEqual(ask("POST", "/api/account/recovery", {"current": "the-first-password"}, Cookie=cookie, **lan)[0], 403)   # (plain HTTP)
+        self.assertEqual(ask("POST", "/api/account/recovery", {}, Cookie=cookie)[0], 403)                         # (no proof)
+        self.assertEqual(ask("POST", "/api/account/recovery", {"current": "not-it"}, Cookie=cookie)[0], 403)
+        auth._fails.clear()
+        status, answer, _ = ask("POST", "/api/account/recovery", {"current": "the-first-password"}, Cookie=cookie)
+        self.assertEqual(status, 200)
+        key = answer["key"]
+        self.assertRegex(key, r"^([2-9A-Z]{4}-){7}[2-9A-Z]{4}$")
+        self.assertEqual(ask("GET", "/api/state", Cookie=cookie)[1]["auth"]["recovery"], "none")   # (shown: not kept yet)
+        wrong = ("A" if key[0] != "A" else "B") + key[1:4]
+        self.assertEqual(ask("POST", "/api/account/recovery/confirm", {"key": key[:4]})[0], 401)   # (not signed in)
+        self.assertEqual(ask("POST", "/api/account/recovery/confirm", {"key": wrong}, Cookie=cookie)[0], 403)
+        self.assertEqual(ask("POST", "/api/account/recovery/confirm", {"key": wrong}, Cookie=cookie)[0], 403)
+        status, answer, _ = ask("POST", "/api/account/recovery/confirm", {"key": wrong}, Cookie=cookie)
+        self.assertEqual((status, answer.get("again")), (403, True))             # (to be shown again)
+        status, answer, _ = ask("POST", "/api/account/recovery/confirm", {"key": key[:4].lower()}, Cookie=cookie)
+        self.assertEqual((status, answer), (200, {"ok": True}))
+        self.assertEqual(ask("GET", "/api/state", Cookie=cookie)[1]["auth"]["recovery"], "ok")
+        self.assertEqual(ask("POST", "/api/account/recovery/confirm", {"key": key[:4]}, Cookie=cookie)[0], 400)   # (nothing waiting)
+        self.assertTrue(any("recovery key was made and kept" in str(e["message"]) for e in app.activity.snapshot()["events"]))
+        # with a password alone, the whole key signs in, in its step: a new password set, a new key kept by its first four
+        status, answer, _ = ask("POST", "/login", {"password": key})
+        self.assertEqual((status, answer), (200, {"ok": False, "recover": True, "passkey": False, "totp": False}))
+        status, answer, _ = ask("POST", "/login", {"password": key, "recover": "key"})
+        new = answer["key"]
+        status, answer, _ = ask("POST", "/login", {"password": key, "recover": "done", "key": ("A" if new[0] != "A" else "B") + new[1:4], "new_password": "a-second-password"})
+        self.assertEqual((status, answer.get("at"), answer.get("again")), (400, "key", False))
+        status, answer, _ = ask("POST", "/login", {"password": key, "recover": "done", "key": new[:4], "new_password": "short"})
+        self.assertEqual((status, answer.get("at")), (400, "ways"))
+        status, answer, signed = ask("POST", "/login", {"password": key, "recover": "done", "key": new[:4], "new_password": "a-second-password"})
+        self.assertEqual((status, answer), (200, {"ok": True}))
+        self.assertEqual((auth._key_is(key), auth._key_is(new), auth.check_password("a-second-password")), (False, True, True))
+        self.assertFalse(auth.totp_on)
+
+    def test_signing_in_takes_a_code_in_place_of_the_password(self):
+        """Over HTTPS any one way signs in: the password alone, a code alone (once), or a recovery code alone (once); a
+        wrong code is a wrong guess for the address and for every address together (CODE_FAILS); Basic auth takes the
+        password. With CODE_ALONE off, the code is a second step after the password and Basic auth isn't taken."""
+        import base64
+        a = self.authmod
+        import plexcache.server as servermod
+        app, ask = self.served(lambda d: a.Auth(d, legacy_password="the-first-password"))
+        auth = app.auth
+        codes = self.turned_on(auth)
+        _, page, _ = ask("GET", "/login")
+        self.assertIn(b'"code":true,"codes":"ok"', page)                       # (the page offers Use an authenticator code)
+        status, answer, cookie = ask("POST", "/login", {"password": "the-first-password"})
+        self.assertEqual((status, answer), (200, {"ok": True}))                 # (the password alone)
+        self.assertEqual(ask("GET", "/api/state", Cookie=cookie)[0], 200)
+        code = self.code(auth)
+        status, answer, cookie = ask("POST", "/login", {"code": code})
+        self.assertEqual((status, answer), (200, {"ok": True}))                 # (a code alone)
+        self.assertEqual(ask("GET", "/api/state", Cookie=cookie)[0], 200)
+        self.assertTrue(any("with an authenticator code" in en(e["message"]) for e in app.activity.snapshot()["events"]))
+        self.assertEqual(ask("POST", "/login", {"code": code})[0], 401)         # (taken: not again)
+        # the recovery key, in the password's field: its own steps (test_the_recovery_key_signs_in_once_a_way_in_is_set_anew)
+        status, answer, cookie = ask("POST", "/login", {"password": codes[0].lower()})
+        self.assertEqual((status, answer, cookie), (200, {"ok": False, "recover": True, "passkey": False, "totp": True}, ""))
+        auth._fails.clear()
+        auth.codes_reset()
+        status, answer, _ = ask("POST", "/login", {"code": "000000" if self.code(auth, 1) != "000000" else "111111"})
+        self.assertEqual(status, 401)
+        self.assertIn("code isn’t right", en(answer["error"]))
+        self.assertEqual((auth._fails["127.0.0.1"][0], auth._account["totp"]["plain_fails"]), (1, 1))   # (counted both ways)
+        auth._fails["127.0.0.1"] = (a.LOCKOUT_FAILS, time.time())
+        self.assertEqual(ask("POST", "/login", {"code": self.code(auth, 1)})[0], 429)   # (the address locked out: not checked)
+        auth._fails.clear()
+        basic = "Basic " + base64.b64encode(b"me:the-first-password").decode()
+        self.assertEqual(ask("GET", "/api/state", Authorization=basic)[0], 200)   # (Basic auth: the password, as the form takes it)
+        # CODE_ALONE off: the password asks for the code after it; Basic auth isn't taken
+        for mod in (a, servermod):
+            off = mock.patch.object(mod, "CODE_ALONE", False)
+            off.start()
+            self.addCleanup(off.stop)
+        status, answer, cookie = ask("POST", "/login", {"password": "the-first-password"})
+        self.assertEqual((status, answer, cookie), (200, {"ok": False, "code": True}, ""))
+        self.assertEqual(ask("POST", "/login", {"code": self.code(auth, 1)})[0], 401)   # (a code alone: no)
+        status, answer, _ = ask("POST", "/login", {"password": "the-first-password", "code": self.code(auth, 1)})
+        self.assertEqual((status, answer), (200, {"ok": True}))
+        self.assertEqual(ask("GET", "/api/state", Authorization=basic)[0], 401)
+        _, page, _ = ask("GET", "/login")
+        self.assertIn(b'"code":false,"codes":""', page)
+
+    def test_the_recovery_key_signs_in_once_a_way_in_is_set_anew(self):
+        """The recovery key, typed in the password's field over HTTPS: a step of its own, the key sent again with each
+        part (a wrong one, a wrong password), no session and nothing kept until the end — a new recovery key shown (asked
+        again, another: the last counts), at least one way in set anew (a new password, the authenticator set up again and
+        its code, a passkey made, with or without the others removed: none, refused), and the new key's first four
+        characters typed back (or the whole key); then all
+        kept at once, the old key spent. Left half done, nothing changes. Over plain HTTP, not taken (the test above)."""
+        a = self.authmod
+        app, ask = self.served(lambda d: a.Auth(d, legacy_password="the-first-password"))
+        auth = app.auth
+        old = self.turned_on(auth)[0]
+        secret0 = auth._account["totp"]["secret"]
+        _, _, other = ask("POST", "/login", {"password": "the-first-password"})
+        before = _read(os.path.join(app.config_dir, "account.json"), encoding="utf-8")
+        def done(signed_with, **more):
+            return ask("POST", "/login", dict({"password": signed_with, "recover": "done"}, **more))
+        # the key alone: the step, nothing spent; a wrong key: a wrong password, counted
+        status, answer, cookie = ask("POST", "/login", {"password": old})
+        self.assertEqual((status, answer, cookie), (200, {"ok": False, "recover": True, "passkey": False, "totp": True}, ""))
+        auth._fails.clear()
+        wrong = old[:-1] + ("A" if old[-1] != "A" else "B")
+        self.assertEqual(ask("POST", "/login", {"password": wrong, "recover": "key"})[0], 401)
+        self.assertEqual(auth._fails["127.0.0.1"][0], 1)
+        auth._fails.clear()
+        first = ask("POST", "/login", {"password": old, "recover": "key"})[1]["key"]
+        new = ask("POST", "/login", {"password": old, "recover": "key"})[1]["key"]
+        self.assertNotEqual(first, new)
+        # nothing set anew: refused; the first key shown: refused; a new password too short: refused
+        status, answer, _ = done(old, key=new)
+        self.assertEqual((status, answer["recover"]), (400, True))
+        self.assertIn("at least one way", en(answer["error"]))
+        self.assertEqual(done(old, key=first, new_password="a-brand-new-password")[0], 400)
+        self.assertEqual(done(old, key=new, new_password="short")[0], 400)
+        # the authenticator set up again: a wrong code refused; all of it left half done: nothing changed
+        secret = ask("POST", "/login", {"password": old, "recover": "totp"})[1]["secret"]
+        self.assertNotEqual(secret, secret0)
+        bad = "000000" if a.hotp(self.key(secret), int(time.time()) // 30) != "000000" else "111111"
+        self.assertIn("code isn’t right", en(done(old, key=new, code=bad)[1]["error"]))
+        self.assertEqual(_read(os.path.join(app.config_dir, "account.json"), encoding="utf-8"), before)
+        self.assertEqual(ask("GET", "/api/state", Cookie=other)[0], 200)
+        self.assertTrue(auth._key_is(old))
+        # the authenticator alone: kept, with the new key; the old key spent; the password as it was
+        status, answer, cookie = done(old, key=new.lower().replace("-", " "), code=a.hotp(self.key(secret), int(time.time()) // 30))
+        self.assertEqual((status, answer), (200, {"ok": True}))
+        self.assertEqual(ask("GET", "/api/state", Cookie=cookie)[0], 200)
+        self.assertEqual(ask("GET", "/api/state", Cookie=other)[0], 200)           # (the password kept: nobody signed out)
+        self.assertEqual((auth._account["totp"]["secret"], auth.recovery_state, auth._key_is(old), auth._key_is(new)), (secret, "ok", False, True))
+        self.assertEqual(ask("POST", "/login", {"password": old})[0], 401)         # (spent)
+        self.assertTrue(auth.check_password("the-first-password"))
+        self.assertIn("set up again with the recovery key", " ".join(en(e["message"]) for e in app.activity.snapshot()["events"]))
+        # the authenticator set up again, its code taken ahead (a wrong one refused), the new key typed back after it
+        # without the code again — but only where it's still asked for (coded)
+        keyb = ask("POST", "/login", {"password": new, "recover": "key"})[1]["key"]
+        secretb = ask("POST", "/login", {"password": new, "recover": "totp"})[1]["secret"]
+        badb = "000000" if a.hotp(self.key(secretb), int(time.time()) // 30) != "000000" else "111111"
+        status, answer, _ = ask("POST", "/login", {"password": new, "recover": "totp-code", "code": badb})
+        self.assertEqual((status, answer["recover"]), (400, True))
+        self.assertEqual(ask("POST", "/login", {"password": new, "recover": "totp-code", "code": a.hotp(self.key(secretb), int(time.time()) // 30)})[1],
+                         {"ok": False, "recover": True, "coded": True})
+        self.assertIn("at least one way", en(done(new, key=keyb)[1]["error"]))   # (not asked for: not set up again)
+        self.assertEqual(done(new, key=("A" if keyb[0] != "A" else "B") + keyb[1:], coded=True)[0], 400)   # (not its first four: nothing kept)
+        self.assertEqual(auth._account["totp"]["secret"], secret)
+        status, _, _ = done(new, key=keyb, coded=True)
+        self.assertEqual(status, 200)
+        self.assertEqual((auth._account["totp"]["secret"], auth._key_is(keyb)), (secretb, True))
+        secret, new = secretb, keyb
+        # a new password alone: kept, every other browser signed out; the authenticator as it was
+        key2 = ask("POST", "/login", {"password": new, "recover": "key"})[1]["key"]
+        status, _, cookie = done(new, key=key2, new_password="a-brand-new-password")
+        self.assertEqual(status, 200)
+        self.assertTrue(auth.check_password("a-brand-new-password"))
+        self.assertEqual(auth._account["totp"]["secret"], secret)
+        self.assertEqual([ask("GET", "/api/state", Cookie=c)[0] for c in (other, cookie)], [401, 200])
+        # both at once
+        key3 = ask("POST", "/login", {"password": key2, "recover": "key"})[1]["key"]
+        secret3 = ask("POST", "/login", {"password": key2, "recover": "totp"})[1]["secret"]
+        status, _, _ = done(key2, key=key3, new_password="a-third-password", code=a.hotp(self.key(secret3), int(time.time()) // 30))
+        self.assertEqual(status, 200)
+        self.assertEqual((auth.check_password("a-third-password"), auth._account["totp"]["secret"], auth._key_is(key3)), (True, secret3, True))
+        # a step run out (or never begun): sign in with the key again
+        status, answer, _ = done(key3, key="AAAA-AAAA-AAAA-AAAA-AAAA", new_password="a-fourth-password")
+        self.assertEqual((status, answer["recover"]), (400, False))
+
+    def test_wrong_codes_pause_for_an_hour_then_stop_until_another_sign_in(self):
+        """One count of wrong codes for every address, kept over a restart: CODE_FAILS pause codes for an hour (none
+        checked, the right one neither, here and on System → Access); after the hour a right code signs in but doesn't
+        clear the count, and CODE_FAILS more stop codes until a sign-in with the password, a passkey or the temporary
+        password, which clears it. Each said in Recent Events and on the page."""
+        a = self.authmod
+        import plexcache.server as servermod
+        d = tempfile.mkdtemp(dir=TMP)
+        first = a.Auth(d)
+        self.assertEqual(first.set_password("the-first-password"), "")
+        self.turned_on(first)
+        app, ask = self.served(lambda _d: a.Auth(d, temporary="one-time-only"))
+        auth = app.auth
+        wrong = lambda: "000000" if self.code(auth, 1) != "000000" else "111111"
+        def miss(n, start=10):
+            for i in range(n):
+                with mock.patch.object(servermod.Auth, "client", staticmethod(lambda _h, _a, i=i: f"192.168.1.{start + i}")):
+                    self.assertEqual(ask("POST", "/login", {"code": wrong()})[0], 401, i)
+        events = lambda: " ".join(en(e["message"]) for e in app.activity.snapshot()["events"])
+        miss(a.CODE_FAILS - 1)
+        self.assertEqual(auth.codes_state, "ok")
+        miss(1, 30)
+        self.assertEqual(max(n for n, _ in auth._fails.values()), 1)           # (each address only once: still the count)
+        self.assertEqual((auth.codes_state, auth.state()["codes"], a.Auth(d).codes_state), ("paused", "paused", "paused"))
+        self.assertIn("codes were paused for an hour", events())
+        status, answer, _ = ask("POST", "/login", {"code": self.code(auth, 1)})
+        self.assertEqual(status, 429)                                           # (the right one: not checked)
+        self.assertIn("paused for an hour", en(answer["error"]))
+        self.assertEqual(auth._account["totp"]["plain_fails"], a.CODE_FAILS)   # (nor counted)
+        _, page, _ = ask("GET", "/login")
+        self.assertIn(b'"code":false,"codes":"paused"', page)
+        _, _, cookie = ask("POST", "/login", {"password": "the-first-password"})
+        auth._account["totp"]["plain_fails"], auth._account["totp"]["paused_until"] = a.CODE_FAILS, time.time() + 60   # (as it was)
+        self.assertEqual(ask("POST", "/api/account/totp/off", {"code": self.code(auth, 1)}, Cookie=cookie)[0], 429)   # (System → Access too)
+        # the hour over: a right code signs in, and the count stands
+        auth._account["totp"]["paused_until"] = time.time() - 1
+        self.assertEqual(auth.codes_state, "ok")
+        self.assertEqual(ask("POST", "/login", {"code": self.code(auth, 1)})[0], 200)
+        self.assertEqual(auth._account["totp"]["plain_fails"], a.CODE_FAILS)
+        miss(a.CODE_FAILS - 1, 40)
+        self.assertEqual(auth.codes_state, "ok")
+        miss(1, 50)
+        self.assertEqual((auth.codes_state, a.Auth(d).codes_state), ("stopped", "stopped"))
+        self.assertIn("codes were stopped", events())
+        auth._account["totp"]["paused_until"] = 0
+        status, answer, _ = ask("POST", "/login", {"code": self.code(auth, 0)})
+        self.assertEqual(status, 429)
+        self.assertIn("no longer sign in", en(answer["error"]))
+        # another way in clears it: the password; the temporary password over plain HTTP
+        auth._fails.clear()
+        self.assertEqual(ask("POST", "/login", {"password": "the-first-password"})[0], 200)
+        self.assertEqual((auth.codes_state, auth._account["totp"]["plain_fails"]), ("ok", 0))
+        self.assertNotIn("paused_until", auth._account["totp"])
+        auth._account["totp"]["plain_fails"] = 2 * a.CODE_FAILS
+        self.assertEqual(ask("POST", "/login", {"password": "one-time-only"}, Host="nas.local:8642")[0], 200)
+        self.assertEqual(auth.codes_state, "ok")
+        # a code that signs in doesn't clear it (the steps before taken back, so this one's code is taken again)
+        auth._account["totp"]["plain_fails"] = 3
+        auth._account["totp"]["last_step"] = int(time.time()) // a.TOTP_STEP - 2
+        self.assertEqual(ask("POST", "/login", {"code": self.code(auth)})[0], 200)
+        self.assertEqual(auth._account["totp"]["plain_fails"], 3)
+
+    def test_over_plain_http_a_code_alone_signs_in_a_few_tries_at_most(self):
+        """From the local network over plain HTTP, a code (or recovery code) alone signs in for the visit; the saved
+        password is never checked there; wrong ones count for every address together (CODE_FAILS pause them: the test
+        above), cleared by the temporary password; from outside the local network, nothing."""
+        a = self.authmod
+        import plexcache.server as servermod
+        d = tempfile.mkdtemp(dir=TMP)
+        first = a.Auth(d)
+        self.assertEqual(first.set_password("the-first-password"), "")
+        codes = self.turned_on(first)
+        app, ask = self.served(lambda _d: a.Auth(d, temporary="one-time-only"))
+        auth, lan = app.auth, {"Host": "nas.local:8642"}
+        _, page, _ = ask("GET", "/", **lan)
+        self.assertIn(b'id="signin">{"code":true,"codes":"ok","lan":true,"passkey":false,"password":true,"private":false,"temporary":true}', page)
+        with mock.patch.object(auth, "check_password", side_effect=AssertionError("checked over plain HTTP")):
+            status, answer, cookie = ask("POST", "/login", {"password": "the-first-password"}, **lan)
+        self.assertEqual((status, cookie), (403, ""))
+        self.assertIn("a code from your authenticator app", en(answer["error"]))
+        status, answer, cookie = ask("POST", "/login", {"password": self.code(auth)}, **lan)
+        self.assertEqual((status, answer), (200, {"ok": True, "visit": True}))
+        self.assertAlmostEqual(int(cookie.split("=", 1)[1].split(".")[0]) - time.time(), a.PLAIN_SESSION_HOURS * 3600, delta=60)
+        # the recovery key: not taken over plain HTTP (nothing could be made in its place there), nor spent, and said no
+        # differently from anything else typed
+        status, answer, cookie = ask("POST", "/login", {"password": codes[0]}, **lan)
+        self.assertEqual((status, cookie), (403, ""))
+        self.assertIn("a code from your authenticator app signs in", en(answer["error"]))
+        self.assertEqual(auth.recovery_state, "ok")
+        # outside the local network: refused before anything is checked
+        app.settings.update({"general": {"lan_only": False}})
+        try:
+            with mock.patch.object(servermod, "local_address", lambda _a: False), \
+                    mock.patch.object(auth, "check_code", side_effect=AssertionError("checked from outside")):
+                self.assertEqual(ask("POST", "/login", {"password": self.code(auth, 1)}, **lan)[0], 403)
+        finally:
+            app.settings.update({"general": {"lan_only": True}})
+        # wrong ones: one counter for every address, apart from each address's own lockout; paused, then the temporary
+        # password opens them again (the saved password typed above counted as a wrong code: from nothing again)
+        auth._fails.clear()
+        auth.codes_reset()
+        for i in range(a.CODE_FAILS):
+            with mock.patch.object(servermod.Auth, "client", staticmethod(lambda _h, _a, i=i: f"192.168.1.{10 + i}")):
+                self.assertEqual(ask("POST", "/login", {"code": "000000" if self.code(auth, 1) != "000000" else "111111"}, **lan)[0], 401)
+        self.assertEqual(max(n for n, _ in auth._fails.values()), 1)
+        self.assertEqual(auth.state()["codes"], "paused")
+        self.assertEqual(ask("POST", "/login", {"password": self.code(auth, 1)}, **lan)[0], 429)   # (the right one: paused)
+        _, page, _ = ask("GET", "/", **lan)
+        self.assertIn(b'"code":false,"codes":"paused"', page)
+        self.assertEqual(ask("POST", "/login", {"password": "one-time-only"}, **lan)[0], 200)
+        self.assertTrue(auth.codes_ok)
+
+    def test_a_temporary_password_signs_in_without_a_code(self):
+        """It proves access to the YAML: no code asked, a new password still chosen, and the authenticator turned off
+        only where that's ticked (a lost phone)."""
+        a = self.authmod
+        d = tempfile.mkdtemp(dir=TMP)
+        first = a.Auth(d)
+        self.assertEqual(first.set_password("the-first-password"), "")
+        self.turned_on(first)
+        app, ask = self.served(lambda _d: a.Auth(d, temporary="one-time-only"))
+        auth = app.auth
+        status, answer, cookie = ask("POST", "/login", {"password": "one-time-only"})
+        self.assertEqual((status, answer, cookie), (200, {"ok": False, "choose": True, "totp": True, "passkeys": False}, ""))
+        self.assertEqual(ask("POST", "/login", {"password": "one-time-only", "new_password": "the-second-password", "totp_off": "yes"})[0], 400)
+        status, _, cookie = ask("POST", "/login", {"password": "one-time-only", "new_password": "the-second-password"})
+        self.assertEqual(status, 200)
+        self.assertTrue(auth.totp_on)                                            # (not ticked: still on)
+        self.assertEqual(ask("POST", "/login", {"password": "the-second-password"})[1], {"ok": True})   # (the password alone signs in)
+        # again, ticked: off
+        app2, ask2 = self.served(lambda _d: a.Auth(d, temporary="another-one"))
+        status, _, _ = ask2("POST", "/login", {"password": "another-one", "new_password": "the-third-password", "totp_off": True})
+        self.assertEqual(status, 200)
+        self.assertFalse(app2.auth.totp_on)
+        self.assertEqual(ask2("POST", "/login", {"password": "the-third-password"})[1], {"ok": True})
+        self.assertTrue(any("turned off with the temporary password" in str(e["message"]) for e in app2.activity.snapshot()["events"]))
+
+    def test_a_new_recovery_key_turning_it_off_and_the_sign_in_off(self):
+        """Each with any one proof: the password alone, a code alone or the recovery key alone (with neither, 400; a
+        wrong one refused and counted); a new recovery key; the authenticator off (the recovery key left); and the
+        sign-in off, which takes the authenticator and the recovery key with it. Change Password still asks for the
+        password itself, never a code."""
+        a = self.authmod
+        app, ask = self.served(lambda d: a.Auth(d, legacy_password="the-first-password"))
+        auth = app.auth
+        old = self.turned_on(auth)
+        _, _, cookie = ask("POST", "/login", {"password": "the-first-password"})
+        wrong = "000000" if self.code(auth, 1) != "000000" else "111111"
+        for path in ("/api/account/recovery", "/api/account/totp/off", "/api/account/remove"):
+            self.assertEqual(ask("POST", path, {}, Cookie=cookie)[0], 400, path)                         # (nothing given)
+            auth._fails.clear()
+            self.assertEqual(ask("POST", path, {"code": wrong}, Cookie=cookie)[0], 403, path)
+            self.assertEqual(ask("POST", path, {"current": "not-it"}, Cookie=cookie)[0], 403, path)
+            self.assertEqual(auth._fails["127.0.0.1"][0], 2, path)                                      # (both counted)
+        self.assertEqual(auth._account["totp"]["plain_fails"], 3)                                       # (the codes: with the sign-in's)
+        auth._fails.clear()
+        auth.codes_reset()
+        # Change Password: the password itself, a code isn't taken in its place
+        self.assertEqual(ask("POST", "/api/account/password", {"code": self.code(auth), "new_password": "a-second-password"}, Cookie=cookie)[0], 403)
+        auth._fails.clear()
+        # a new recovery key with the recovery key alone, in the password's field (used up); off with a code alone
+        status, answer, _ = ask("POST", "/api/account/recovery", {"current": old[0]}, Cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertNotEqual(answer["key"], old[0])
+        self.assertEqual(auth.recovery_state, "none")                            # (the old one used up; the new one not kept yet)
+        self.assertFalse(auth.use_recovery(old[0]))                              # (the old one: gone)
+        self.assertTrue(any("used to prove a change" in en(e["message"]) for e in app.activity.snapshot()["events"]))
+        status, answer, _ = ask("POST", "/api/account/recovery", {"current": "the-first-password"}, Cookie=cookie)   # (the password alone)
+        self.assertEqual(status, 200)
+        self.assertEqual(ask("POST", "/api/account/recovery/confirm", {"key": answer["key"][:4]}, Cookie=cookie)[0], 200)
+        self.assertEqual(ask("POST", "/api/account/password", {"current": answer["key"], "new_password": "a-second-password"}, Cookie=cookie)[0], 403)   # (not Change Password's)
+        self.assertEqual(ask("POST", "/api/account/totp/off", {"code": self.code(auth)}, Cookie=cookie)[0], 200)
+        self.assertFalse(auth.totp_on)
+        self.assertEqual(auth.recovery_state, "ok")                              # (the authenticator off: the key left)
+        self.assertEqual(ask("POST", "/api/account/totp/off", {"current": "the-first-password"}, Cookie=cookie)[0], 400)   # (off already)
+        # on again, then the sign-in turned off with a code alone: the authenticator and the recovery key go too
+        self.turned_on(auth)
+        _, _, cookie = ask("POST", "/login", {"password": "the-first-password"})
+        status, _, _ = ask("POST", "/api/account/remove", {"code": self.code(auth, 1)}, Cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(auth.state(), {"enabled": False, "password": False, "temporary": "", "legacy": True, "totp": False, "recovery": "", "codes": "", "passkeys": []})
+        self.assertNotIn("totp", a.Auth(app.config_dir)._account)
+        self.assertNotIn("recovery", a.Auth(app.config_dir)._account)
+
+
+def _cbor(v) -> bytes:
+    """A CBOR encoder for the tests' software authenticator: whole numbers, bytes, text, lists, maps (shortest heads)."""
+    def head(major, n):
+        if n < 24:
+            return bytes([major << 5 | n])
+        for info, size in ((24, 1), (25, 2), (26, 4), (27, 8)):
+            if n < 1 << (8 * size):
+                return bytes([major << 5 | info]) + n.to_bytes(size, "big")
+        raise ValueError(n)
+    if isinstance(v, bool) or v is None:
+        return bytes([0xF4 if v is False else 0xF5 if v is True else 0xF6])
+    if isinstance(v, int):
+        return head(0, v) if v >= 0 else head(1, -1 - v)
+    if isinstance(v, bytes):
+        return head(2, len(v)) + v
+    if isinstance(v, str):
+        return head(3, len(v.encode())) + v.encode()
+    if isinstance(v, list):
+        return head(4, len(v)) + b"".join(_cbor(x) for x in v)
+    return head(5, len(v)) + b"".join(_cbor(k) + _cbor(x) for k, x in v.items())
+
+
+class SoftPasskey:
+    """A passkey the tests make and use as a device would (an authenticator in software): its key made by openssl (P-256
+    for ES256, RSA 2048 for RS256), its COSE key, authenticatorData and signatures encoded by hand."""
+
+    def __init__(self, alg: int, folder: str):
+        self.alg, self.key, self.id, self.count = alg, os.path.join(tempfile.mkdtemp(dir=folder), "key.pem"), os.urandom(32), 0
+        if alg == -7:
+            subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", self.key], check=True, capture_output=True)
+            der = subprocess.run(["openssl", "pkey", "-in", self.key, "-pubout", "-outform", "DER"], check=True, capture_output=True).stdout
+            self.cose = {1: 2, 3: -7, -1: 1, -2: der[-64:-32], -3: der[-32:]}
+        else:
+            subprocess.run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", self.key], check=True, capture_output=True)
+            mod = subprocess.run(["openssl", "rsa", "-in", self.key, "-noout", "-modulus"], check=True, capture_output=True, text=True).stdout
+            self.cose = {1: 3, 3: -257, -1: bytes.fromhex(mod.strip().split("=", 1)[1]), -2: (65537).to_bytes(3, "big")}
+
+    @staticmethod
+    def data(rp: str, flags: int, count: int, attested: bytes = b"") -> bytes:
+        return hashlib.sha256(rp.encode()).digest() + bytes([flags]) + count.to_bytes(4, "big") + attested
+
+    @staticmethod
+    def client(kind: str, challenge: str, origin: str, **more) -> bytes:
+        return json.dumps(dict({"type": kind, "challenge": challenge, "origin": origin, "crossOrigin": False}, **more)).encode()
+
+    def create(self, challenge, origin="https://truenas.starlit:8643", rp="truenas.starlit", flags=0x45, cose=None, fmt="none") -> tuple[bytes, bytes]:
+        """(clientDataJSON, attestationObject) of navigator.credentials.create."""
+        attested = bytes(16) + len(self.id).to_bytes(2, "big") + self.id + _cbor(cose or self.cose)
+        return self.client("webauthn.create", challenge, origin), _cbor({"fmt": fmt, "attStmt": {}, "authData": self.data(rp, flags, 0, attested)})
+
+    def sign(self, data: bytes) -> bytes:
+        return subprocess.run(["openssl", "dgst", "-sha256", "-sign", self.key], input=data, check=True, capture_output=True).stdout
+
+    def get(self, challenge, origin="https://truenas.starlit:8643", rp="truenas.starlit", flags=0x05, count=None) -> dict:
+        """The body the sign-in page sends for navigator.credentials.get's answer."""
+        from plexcache.auth import b64url
+        self.count = self.count + 1 if count is None else count
+        client, data = self.client("webauthn.get", challenge, origin), self.data(rp, flags, self.count)
+        return {"id": b64url(self.id), "client": b64url(client), "auth": b64url(data), "signature": b64url(self.sign(data + hashlib.sha256(client).digest())), "user": ""}
+
+
+@unittest.skipUnless(shutil.which("openssl"), "needs the openssl command")
+class PasskeyTests(unittest.TestCase):
+    """Passkeys (plexcache/auth.py, WebAuthn): made on System → Access with the password and used on the sign-in page in
+    place of the password and code, only over HTTPS at the app's name; checked with a software authenticator: ES256 and
+    RS256, every challenge, origin, RP ID, flag, signature and counter, the lockout, removal, the lost-device box, and the
+    CBOR decoder's bounds."""
+
+    def setUp(self):
+        import plexcache.auth as authmod
+        self.authmod = authmod
+        for name, value in (("FAIL_DELAY", 0), ("SCRYPT_LN", 10)):
+            self.addCleanup(setattr, authmod, name, getattr(authmod, name))
+            setattr(authmod, name, value)
+        env = mock.patch.dict(os.environ, {"PLEXCACHE_TRUSTED_PROXY": "127.0.0.1", "PLEXCACHE_HTTPS_NAMES": "truenas.starlit"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.folder = tempfile.mkdtemp(dir=TMP)
+
+    served = AccountTests.served
+    key = AuthenticatorTests.key
+    HTTPS = {"Host": "truenas.starlit:8643", "X-Forwarded-Proto": "https"}
+
+    def signed_in(self, auth_of=None):
+        """An app with a password, signed in over HTTPS at truenas.starlit: (app, ask, cookie)."""
+        app, ask = self.served(auth_of or (lambda d: self.authmod.Auth(d, legacy_password="the-first-password")))
+        status, _, cookie = ask("POST", "/login", {"password": "the-first-password"}, **self.HTTPS)
+        self.assertEqual(status, 200)
+        return app, ask, cookie
+
+    def add(self, ask, cookie, key, **create) -> tuple[int, Any]:
+        """A passkey added as System → Access does it: the options, the device's create, then add with the password."""
+        b = self.authmod.b64url
+        status, o, _ = ask("POST", "/api/account/passkey/options", {}, Cookie=cookie, **self.HTTPS)
+        self.assertEqual(status, 200, o)
+        client, att = key.create(o["challenge"], **create)
+        status, answer, _ = ask("POST", "/api/account/passkey/add", {"current": "the-first-password", "client": b(client), "attestation": b(att), "name": "Mac (Safari)"},
+                                Cookie=cookie, **self.HTTPS)
+        return status, answer
+
+    def sign_in(self, ask, key, **get) -> tuple[int, Any, str]:
+        status, o, _ = ask("POST", "/login/passkey/options", {}, **self.HTTPS)
+        self.assertEqual(status, 200, o)
+        return ask("POST", "/login/passkey", key.get(o["challenge"], **get), **self.HTTPS)
+
+    def test_a_passkey_is_added_and_signs_in_es256_and_rs256(self):
+        app, ask, cookie = self.signed_in()
+        for alg in (-7, -257):
+            key = SoftPasskey(alg, self.folder)
+            self.assertEqual(self.add(ask, cookie, key), (200, {"ok": True}))
+            status, answer, session = self.sign_in(ask, key)
+            self.assertEqual(status, 200, answer)
+            self.assertTrue(session.startswith("__Host-pc_session="))
+            self.assertEqual(ask("GET", "/api/state", Cookie=session, **self.HTTPS)[0], 200)
+        state = app.auth.state()["passkeys"]
+        self.assertEqual([k["name"] for k in state], ["Mac (Safari)", "Mac (Safari)"])
+        self.assertTrue(all(k["used"] for k in state))
+        self.assertEqual(set(state[0]), {"id", "name", "added", "used"})              # (no key, counter or RP ID sent to the page)
+        kept = json.loads(_read(os.path.join(app.config_dir, "account.json"), encoding="utf-8"))["passkeys"]
+        self.assertEqual([k["alg"] for k in kept], [-7, -257])
+        self.assertTrue(all(k["key"].startswith("-----BEGIN PUBLIC KEY-----") and k["rp"] == "truenas.starlit" for k in kept))
+        self.assertEqual(oct(os.stat(os.path.join(app.config_dir, "account.json")).st_mode & 0o777), "0o600")
+        self.assertIn('"passkey":true', ask("GET", "/login", **self.HTTPS)[1].decode())      # (the sign-in page offers it here)
+        events = " ".join(en(e["message"]) for e in app.activity.snapshot()["events"])
+        self.assertIn("a passkey was added: Mac (Safari)", events)
+        self.assertIn("signed in to the web UI with a passkey (Mac (Safari))", events)
+        # a passkey signs in with the authenticator on, without its code; adding one then takes the password, or a code
+        auth = app.auth
+        AuthenticatorTests.turned_on(self, auth)
+        self.assertTrue(auth.totp_on)
+        status, _, cookie = self.sign_in(ask, key)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.add(ask, cookie, SoftPasskey(-7, self.folder))[0], 200)       # (the password alone)
+
+    def test_what_isnt_right_is_refused_alike(self):
+        app, ask, cookie = self.signed_in()
+        key = SoftPasskey(-7, self.folder)
+        self.assertEqual(self.add(ask, cookie, key)[0], 200)
+        b = self.authmod.b64url
+        refused = {"origin": dict(origin="https://evil.starlit:8643"), "port": dict(origin="https://truenas.starlit"),
+                   "rp": dict(rp="evil.starlit"), "no UV": dict(flags=0x01), "no UP": dict(flags=0x04)}
+        for why, how in refused.items():
+            status, answer, cookie_set = self.sign_in(ask, key, **how)
+            self.assertEqual((status, cookie_set), (401, ""), why)
+            self.assertIn("didn’t sign you in", en(answer["error"]), why)
+        # a challenge never given, one used already, one run out
+        status, o, _ = ask("POST", "/login/passkey/options", {}, **self.HTTPS)
+        self.assertEqual(ask("POST", "/login/passkey", key.get(b(os.urandom(32))), **self.HTTPS)[0], 401)
+        self.assertEqual(ask("POST", "/login/passkey", key.get(o["challenge"]), **self.HTTPS)[0], 200)
+        self.assertEqual(ask("POST", "/login/passkey", key.get(o["challenge"]), **self.HTTPS)[0], 401)
+        status, o, _ = ask("POST", "/login/passkey/options", {}, **self.HTTPS)
+        with mock.patch.object(self.authmod.time, "monotonic", return_value=time.monotonic() + self.authmod.PASSKEY_CHALLENGE_SECONDS + 1):
+            self.assertEqual(ask("POST", "/login/passkey", key.get(o["challenge"]), **self.HTTPS)[0], 401)
+        # a create challenge isn't a sign-in's
+        status, o, _ = ask("POST", "/api/account/passkey/options", {}, Cookie=cookie, **self.HTTPS)
+        self.assertEqual(ask("POST", "/login/passkey", key.get(o["challenge"]), **self.HTTPS)[0], 401)
+        # a bad signature, an unknown passkey, a counter going back: the same answer
+        status, o, _ = ask("POST", "/login/passkey/options", {}, **self.HTTPS)
+        body = key.get(o["challenge"])
+        body["signature"] = b(key.sign(b"something else"))
+        self.assertEqual(ask("POST", "/login/passkey", body, **self.HTTPS)[:2], (401, {"error": cast(Any, self.unknown(ask))}))
+        key.count = 10
+        status, answer, _ = self.sign_in(ask, key, count=10)
+        self.assertEqual(status, 200, (answer, app.auth.passkeys[0]["count"]))
+        self.assertEqual(self.sign_in(ask, key, count=3)[0], 401)
+        self.assertEqual(self.sign_in(ask, key, count=10)[0], 401)                    # (not going up either)
+        self.assertEqual(self.sign_in(ask, key, count=11)[0], 200)
+        # a user handle that isn't the account's
+        status, o, _ = ask("POST", "/login/passkey/options", {}, **self.HTTPS)
+        body = key.get(o["challenge"], count=12)
+        body["user"] = b(os.urandom(16))
+        self.assertEqual(ask("POST", "/login/passkey", body, **self.HTTPS)[0], 401)
+        # what isn't base64url or CBOR
+        status, o, _ = ask("POST", "/login/passkey/options", {}, **self.HTTPS)
+        self.assertEqual(ask("POST", "/login/passkey", dict(key.get(o["challenge"]), auth="!!"), **self.HTTPS)[0], 401)
+
+    def unknown(self, ask):
+        """The answer for a passkey the app doesn't know (the same as every other refusal's)."""
+        status, o, _ = ask("POST", "/login/passkey/options", {}, **self.HTTPS)
+        status, answer, _ = ask("POST", "/login/passkey", SoftPasskey(-7, self.folder).get(o["challenge"]), **self.HTTPS)
+        self.assertEqual(status, 401)
+        return answer["error"]
+
+    def test_adding_one_is_checked(self):
+        app, ask, cookie = self.signed_in()
+        key = SoftPasskey(-7, self.folder)
+        b = self.authmod.b64url
+        for why, how in {"origin": dict(origin="https://truenas.starlit"), "rp": dict(rp="other.starlit"), "no UV": dict(flags=0x41),
+                         "a key of another kind": dict(cose={1: 1, 3: -8, -1: 6, -2: bytes(32)}),
+                         "off the curve": dict(cose={1: 2, 3: -7, -1: 1, -2: bytes(32), -3: bytes(32)})}.items():
+            self.assertEqual(self.add(ask, cookie, key, **how)[0], 400, why)
+        self.assertEqual(app.auth.passkeys, [])
+        # the wrong password: refused, counted (as each refusal above was)
+        self.assertEqual(app.auth._fails["127.0.0.1"][0], 5)
+        status, o, _ = ask("POST", "/api/account/passkey/options", {}, Cookie=cookie, **self.HTTPS)
+        client, att = key.create(o["challenge"])
+        status, _, _ = ask("POST", "/api/account/passkey/add", {"current": "not-it", "client": b(client), "attestation": b(att)}, Cookie=cookie, **self.HTTPS)
+        self.assertEqual(status, 403)
+        self.assertEqual(app.auth._fails["127.0.0.1"][0], 6)
+        # a passkey added once, not twice; listed in the next options to be left out
+        self.assertEqual(self.add(ask, cookie, key)[0], 200)
+        status, o, _ = ask("POST", "/api/account/passkey/options", {}, Cookie=cookie, **self.HTTPS)
+        self.assertEqual(o["exclude"], [b(key.id)])
+        self.assertEqual(o["rp"], {"id": "truenas.starlit", "name": "Dionysus"})
+        self.assertEqual((o["user"]["name"], o["algs"]), ("Dionysus", [-7, -257]))
+        self.assertEqual(self.add(ask, cookie, key)[0], 400)
+        # not signed in: nothing
+        self.assertEqual(ask("POST", "/api/account/passkey/options", {}, **self.HTTPS)[0], 401)
+
+    def test_only_over_https_at_the_apps_name(self):
+        app, ask, cookie = self.signed_in()
+        key = SoftPasskey(-7, self.folder)
+        self.assertEqual(self.add(ask, cookie, key)[0], 200)
+        for headers in ({"Host": "192.168.1.20:8643", "X-Forwarded-Proto": "https"}, {"Host": "[fd00::1]:8643", "X-Forwarded-Proto": "https"},
+                        {"Host": "truenas.starlit:8643"}, {"Host": "localhost:8643", "X-Forwarded-Proto": "https"},
+                        {"Host": "other.starlit:8643", "X-Forwarded-Proto": "https"}):
+            self.assertEqual(ask("POST", "/login/passkey/options", {}, **headers)[0], 403, headers)
+            # (over plain HTTP the HTTPS session's cookie isn't taken at all: not signed in there)
+            self.assertEqual(ask("POST", "/api/account/passkey/options", {}, Cookie=cookie, **headers)[0], 403 if "X-Forwarded-Proto" in headers else 401, headers)
+            self.assertNotIn('"passkey":true', ask("GET", "/login", **headers)[1].decode(), headers)
+        site = self.authmod.passkey_site
+        self.assertEqual(site("truenas.starlit:8643", ["truenas.starlit"]), ("truenas.starlit", "https://truenas.starlit:8643"))
+        self.assertEqual(site("TrueNAS.starlit", ["truenas.starlit"]), ("truenas.starlit", "https://truenas.starlit"))
+        for bad in ("10.0.0.2", "10.0.0.2:443", "truenas.starlit:0", "truenas.starlit:99999", "-bad.starlit", "", None, "a b"):
+            self.assertIsNone(site(bad, ["truenas.starlit", "10.0.0.2", "-bad.starlit"]), bad)
+
+    def test_failures_count_toward_the_lockout(self):
+        app, ask, cookie = self.signed_in()
+        key = SoftPasskey(-7, self.folder)
+        self.assertEqual(self.add(ask, cookie, key)[0], 200)
+        for _ in range(self.authmod.LOCKOUT_FAILS):
+            self.assertEqual(self.sign_in(ask, key, flags=0x01)[0], 401)
+        self.assertEqual(ask("POST", "/login/passkey/options", {}, **self.HTTPS)[0], 429)
+        self.assertEqual(ask("POST", "/login/passkey", key.get("x"), **self.HTTPS)[0], 429)
+        self.assertIn("a passkey that didn’t check out", " ".join(en(e["message"]) for e in app.activity.snapshot()["events"]))
+
+    def test_removed_with_the_password_and_with_sign_in_and_a_lost_device(self):
+        app, ask, cookie = self.signed_in()
+        b = self.authmod.b64url
+        key = SoftPasskey(-7, self.folder)
+        self.assertEqual(self.add(ask, cookie, key)[0], 200)
+        pid = app.auth.passkeys[0]["id"]
+        self.assertEqual(ask("POST", "/api/account/passkey/remove", {"current": "wrong-one", "id": pid}, Cookie=cookie, **self.HTTPS)[0], 403)
+        # a passkey's answer is proof enough, to a step's own challenge (/api/account/passkey/proof), once
+        status, o, _ = ask("POST", "/api/account/passkey/proof", {}, Cookie=cookie, **self.HTTPS)
+        self.assertEqual((status, o["rpId"], o["userVerification"]), (200, "truenas.starlit", "required"))
+        self.assertEqual(ask("POST", "/api/account/passkey/proof", {}, **self.HTTPS)[0], 401)   # (not signed in: nothing)
+        said = key.get(o["challenge"], count=5)
+        app.auth._fails.clear()
+        self.assertEqual(ask("POST", "/api/account/passkey/remove", {"passkey": dict(said, signature=b(b"x" * 64)), "id": pid}, Cookie=cookie, **self.HTTPS)[0], 403)
+        self.assertEqual(app.auth._fails["127.0.0.1"][0], 1)                       # (a passkey that didn't check out: counted)
+        self.assertEqual(ask("POST", "/api/account/passkey/remove", {"passkey": said, "id": pid}, Cookie=cookie, **self.HTTPS)[0], 403)   # (its challenge: spent)
+        status, o, _ = ask("POST", "/api/account/passkey/proof", {}, Cookie=cookie, **self.HTTPS)
+        self.assertEqual(ask("POST", "/api/account/passkey/remove", {"passkey": key.get(o["challenge"], count=6), "id": pid}, Cookie=cookie, **self.HTTPS)[0], 200)
+        self.assertEqual(app.auth.passkeys, [])
+        self.assertEqual(self.add(ask, cookie, key)[0], 200)
+        pid = app.auth.passkeys[0]["id"]
+        self.assertEqual(ask("POST", "/api/account/passkey/remove", {"current": "the-first-password", "id": pid}, Cookie=cookie, **self.HTTPS)[0], 200)
+        self.assertEqual(app.auth.passkeys, [])
+        self.assertEqual(self.sign_in(ask, key)[0], 401)
+        self.assertIn("a passkey was removed: Mac (Safari)", " ".join(en(e["message"]) for e in app.activity.snapshot()["events"]))
+        # the sign-in turned off: they go with it
+        self.assertEqual(self.add(ask, cookie, key)[0], 200)
+        self.assertEqual(ask("POST", "/api/account/remove", {"current": "the-first-password"}, Cookie=cookie, **self.HTTPS)[0], 200)
+        self.assertNotIn("passkeys", app.auth._account)
+
+    def test_the_temporary_password_box_removes_them(self):
+        a = self.authmod
+        app, ask, cookie = self.signed_in(lambda d: a.Auth(d, legacy_password="the-first-password", temporary="one-time-only"))
+        key = SoftPasskey(-7, self.folder)
+        self.assertEqual(self.add(ask, cookie, key)[0], 200)
+        status, answer, _ = ask("POST", "/login", {"password": "one-time-only"}, **self.HTTPS)
+        self.assertEqual(answer, {"ok": False, "choose": True, "totp": False, "passkeys": True})
+        status, _, _ = ask("POST", "/login", {"password": "one-time-only", "new_password": "a-brand-new-one", "totp_off": True}, **self.HTTPS)
+        self.assertEqual(status, 200)
+        self.assertEqual(app.auth.passkeys, [])
+        self.assertIn("the passkeys were removed with the temporary password", " ".join(en(e["message"]) for e in app.activity.snapshot()["events"]))
+        # without the box ticked, they stay
+        app, ask, cookie = self.signed_in(lambda d: a.Auth(d, legacy_password="the-first-password", temporary="one-time-only"))
+        self.assertEqual(self.add(ask, cookie, key)[0], 200)
+        self.assertEqual(ask("POST", "/login", {"password": "one-time-only", "new_password": "a-brand-new-one"}, **self.HTTPS)[0], 200)
+        self.assertEqual(len(app.auth.passkeys), 1)
+
+    def test_the_cbor_decoder_takes_only_what_webauthn_uses(self):
+        a = self.authmod
+        self.assertEqual(a.cbor_whole(_cbor({"fmt": "none", "attStmt": {}, "n": [1, -2, b"x", None, True]})), {"fmt": "none", "attStmt": {}, "n": [1, -2, b"x", None, True]})
+        self.assertEqual(a.cbor_whole(bytes([0x1B]) + (2**64 - 1).to_bytes(8, "big")), 2**64 - 1)
+        deep = _cbor(1)
+        for _ in range(a.CBOR_DEPTH + 1):
+            deep = _cbor([0])[:1] + deep
+        for why, bad in {"truncated": _cbor({"a": b"xyz"})[:-1], "truncated head": bytes([0x19, 0x01]), "trailing": _cbor(1) + b"\0",
+                         "oversized": bytes(a.CBOR_MOST + 1), "long string": bytes([0x59]) + (a.CBOR_STRING + 1).to_bytes(2, "big") + bytes(a.CBOR_STRING + 1),
+                         "many items": bytes([0x98, a.CBOR_ITEMS + 1]) + bytes(a.CBOR_ITEMS + 1), "nested too deep": deep,
+                         "indefinite": bytes([0x9F, 0x01, 0xFF]), "tag": bytes([0xC1, 0x01]), "float": bytes([0xF9, 0, 0]),
+                         "twice": bytes([0xA2, 0x01, 0x01, 0x01, 0x02]), "list key": bytes([0xA1, 0x80, 0x01]), "bad UTF-8": bytes([0x61, 0xFF]),
+                         "empty": b""}.items():
+            with self.assertRaises(a.PasskeyError, msg=why):
+                a.cbor_whole(bad)
+        # authenticatorData: the attested part only where asked for, nothing after it
+        key = SoftPasskey(-7, self.folder)
+        attested = bytes(16) + (32).to_bytes(2, "big") + key.id + _cbor(key.cose)
+        got = a.auth_data(SoftPasskey.data("x", 0x45, 7, attested), attested=True)
+        self.assertEqual((got["count"], got["id"], got["key"]), (7, key.id, key.cose))
+        for data, attested_ in ((SoftPasskey.data("x", 0x45, 7, attested + b"\0"), True), (SoftPasskey.data("x", 0x05, 7), True),
+                                (SoftPasskey.data("x", 0x45, 7, attested), False), (SoftPasskey.data("x", 0x05, 7)[:36], False),
+                                (SoftPasskey.data("x", 0x45, 7, bytes(16) + (2000).to_bytes(2, "big")), True)):
+            with self.assertRaises(a.PasskeyError):
+                a.auth_data(data, attested=attested_)
+        for bad in ("!", "a" * 100):
+            with self.assertRaises(a.PasskeyError):
+                a.unb64url(bad, 16)
+        with self.assertRaises(a.PasskeyError):
+            a.client_data(SoftPasskey.client("webauthn.get", "c", "https://x", crossOrigin=True), "webauthn.get")
+        with self.assertRaises(a.PasskeyError):
+            a.client_data(SoftPasskey.client("webauthn.get", "c", "https://x", topOrigin="https://y"), "webauthn.get")
+        self.assertFalse(a.verify_signature("not a key", -7, b"data", b"12345678"))
+
+    def test_the_recovery_key_sets_a_passkey_anew(self):
+        """A passkey made in the recovery key's step (at the app's name over HTTPS only): kept at the end beside the
+        others, or in their place with others_out; checked as any passkey made is."""
+        a = self.authmod
+        app, ask, cookie = self.signed_in()
+        https = self.HTTPS
+        auth = app.auth
+        kept = SoftPasskey(-7, self.folder)
+        self.assertEqual(self.add(ask, cookie, kept)[0], 200)
+        key = AuthenticatorTests.turned_on(self, auth)[0]
+        b = a.b64url
+        def passkey(old, soft, **create):
+            o = ask("POST", "/login", {"password": old, "recover": "passkey-options"}, **https)[1]
+            client, att = soft.create(o["challenge"], **create)
+            return ask("POST", "/login", {"password": old, "recover": "passkey", "client": b(client), "attestation": b(att), "name": "Mac (Safari)"}, **https)
+        self.assertEqual(ask("POST", "/login", {"password": key}, **https)[1], {"ok": False, "recover": True, "passkey": True, "totp": True})
+        self.assertEqual(ask("POST", "/login", {"password": key, "recover": "passkey-options"}, Host="192.168.1.20:8643", **{"X-Forwarded-Proto": "https"})[0], 403)
+        self.assertEqual(passkey(key, SoftPasskey(-7, self.folder), flags=0x41)[0], 400)   # (no fingerprint or face: refused)
+        fresh = SoftPasskey(-7, self.folder)
+        status, answer, _ = passkey(key, fresh)
+        self.assertEqual((status, answer["passkey"]), (200, "Mac (Safari)"))
+        self.assertEqual(len(auth.passkeys), 1)                                    # (not kept yet)
+        new = ask("POST", "/login", {"password": key, "recover": "key"}, **https)[1]["key"]
+        status, _, _ = ask("POST", "/login", {"password": key, "recover": "done", "key": new[:4]}, **https)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(auth.passkeys), 2)
+        self.assertEqual(self.sign_in(ask, fresh)[0], 200)
+        # again, the others removed
+        other = SoftPasskey(-7, self.folder)
+        self.assertEqual(passkey(new, other)[0], 200)
+        key2 = ask("POST", "/login", {"password": new, "recover": "key"}, **https)[1]["key"]
+        self.assertEqual(ask("POST", "/login", {"password": new, "recover": "done", "key": key2, "others_out": True}, **https)[0], 200)
+        self.assertEqual([k["id"] for k in auth.passkeys], [b(other.id)])
+        self.assertEqual(self.sign_in(ask, kept)[0], 401)
+
+    def test_the_pages_say_it_and_allow_it(self):
+        from plexcache import server
+        self.assertIn("publickey-credentials-get=(self)", dict(server.sent())["Permissions-Policy"])
+        self.assertIn("publickey-credentials-create=(self)", dict(server.sent())["Permissions-Policy"])
+        page = _read(os.path.join(ROOT, "plexcache", "web", "login.html"), encoding="utf-8")
+        self.assertIn('<div id="proof-passkey"></div>', page)
+        script = _read(os.path.join(ROOT, "plexcache", "web", "login.js"), encoding="utf-8")
+        self.assertIn('PCPROVE.passkeyButton({ id: "passkey-btn", label: "", shown: false })', script)   # (drawn hidden, shown once it may be used)
+        self.assertIn("remove passkeys (a lost device)", page)
 
 
 class LockoutKeyTests(unittest.TestCase):
@@ -13969,7 +16933,7 @@ class LockoutKeyTests(unittest.TestCase):
 
     def test_lockout_keys_follow_the_proxys_client(self):
         from plexcache.auth import LOCKOUT_FAILS, Auth
-        auth = Auth("u", "p" * 12)
+        auth = Auth(legacy_password="p" * 12)
         with mock.patch.dict(os.environ, {"PLEXCACHE_URL": "https://plexcache.example.com", "PLEXCACHE_TRUSTED_PROXY": "10.9.9.9, 172.17.0.1"}):
             self.assertEqual(Auth.client({"X-Forwarded-For": "203.0.113.9, 10.0.0.5"}, "172.17.0.1"), "10.0.0.5")
             self.assertEqual(Auth.client({"X-Forwarded-For": "10.0.0.5"}, "::ffff:172.17.0.1"), "10.0.0.5")  # (the same address, IPv4 in IPv6)
@@ -13977,7 +16941,7 @@ class LockoutKeyTests(unittest.TestCase):
             bad, good = Auth.client({"X-Forwarded-For": "10.0.0.66"}, "172.17.0.1"), Auth.client({"X-Forwarded-For": "10.0.0.7"}, "172.17.0.1")
             with mock.patch("plexcache.auth.FAIL_DELAY", 0):
                 for _ in range(LOCKOUT_FAILS):
-                    auth.note_attempt(bad, auth.check_password("u", "wrong"))
+                    auth.note_attempt(bad, auth.check_password("wrong"))
             self.assertTrue(auth.locked_out(bad))
             self.assertFalse(auth.locked_out(good))                            # (the proxy's other clients still sign in)
             self.assertEqual(len(Auth.client({"X-Forwarded-For": "x" * 500}, "172.17.0.1")), 64)
@@ -13986,7 +16950,7 @@ class LockoutKeyTests(unittest.TestCase):
             with mock.patch.dict(os.environ, env):
                 self.assertEqual(Auth.client({"X-Forwarded-For": "10.0.0.5"}, "192.168.1.20"), "192.168.1.20")  # (no proxy named: the header is anyone's)
         server = _read(os.path.join(ROOT, "plexcache", "server.py"), encoding="utf-8")
-        self.assertEqual(len(re.findall(r"auth\.client\(self\.headers, self\.client_address\[0\]\)", server)), 3)  # (the form, every request's check, sign-out)
+        self.assertEqual(len(re.findall(r"auth\.client\(self\.headers, self\.client_address\[0\]\)", server)), 5)  # (the form, the sign-in page, every request's check, sign-out, the account's changes)
         self.assertNotRegex(server, r"locked_out\(self\.client_address|request_ok\(self\.headers, self\.client_address")
 
     def test_a_proxys_headers_are_believed_only_from_the_trusted_proxy(self):
@@ -14030,7 +16994,47 @@ class LockoutKeyTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("openssl"), "the openssl command isn't installed here")
 class OwnHttpsTests(unittest.TestCase):
-    """The app's own HTTPS (PLEXCACHE_HTTPS: plexcache/ownhttps.py, the shared library's certificate): off unless asked."""
+    """The app's own HTTPS (PLEXCACHE_HTTPS: plexcache/ownhttps.py, the shared library's certificate): on unless turned off."""
+
+    def test_an_answer_sent_before_the_body_is_read_still_arrives_over_tls(self):
+        """A 400 (or 413) the server sends before it reads a request's body reaches the sender over TLS too: the
+        connection is closed gently (secureheaders._linger), not reset with the body unread, which loses the answer."""
+        import ssl
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        from plexcache import secureheaders
+
+        class Refusing(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.send_response(400)
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+
+            def log_message(self, format, *args):  # noqa: A002 — (http.server's own name for it)
+                pass
+
+        here = os.path.join(ROOT, "tests", "fixtures")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(os.path.join(here, "localhost.crt"), os.path.join(here, "localhost.key"))
+        httpd = secureheaders.bounded(ThreadingHTTPServer, tls=context)(("127.0.0.1", 0), Refusing)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        client = ssl.create_default_context()
+        client.check_hostname, client.verify_mode = False, ssl.CERT_NONE
+        body = b"x" * 60000
+        with socket.create_connection(httpd.server_address, timeout=10) as raw, client.wrap_socket(raw) as conn:
+            conn.sendall(b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+            time.sleep(0.3)   # (the server answers and closes, the body unread)
+            got = b""
+            while True:
+                more = conn.recv(4096)
+                if not more:
+                    break
+                got += more
+        self.assertTrue(got.startswith(b"HTTP/1.0 400") or got.startswith(b"HTTP/1.1 400"), got[:80])
 
     def served(self, env):
         import plexcache.auth as authmod
@@ -14041,7 +17045,7 @@ class OwnHttpsTests(unittest.TestCase):
         patched.start()
         self.addCleanup(patched.stop)
         app = _new_app()
-        app.auth = authmod.Auth("admin", "hunter2", app.config_dir)
+        app.auth = authmod.Auth(app.config_dir, legacy_password="hunter2")
         httpd = serve(app, "127.0.0.1", 0)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self.addCleanup(httpd.server_close)
@@ -14049,9 +17053,16 @@ class OwnHttpsTests(unittest.TestCase):
         self.addCleanup(app.stopping.set)
         return app, httpd.server_address[1]
 
-    def test_off_unless_asked(self):
-        """With nothing asked the app answers plain HTTP as ever, makes no certificate, and has no authority to hand out."""
-        app, port = self.served({"PLEXCACHE_HTTPS": ""})
+    def test_on_unless_turned_off(self):
+        """With nothing said, the app answers HTTPS of its own; ``off`` (or false, no, 0) turns it off."""
+        app, _ = self.served({"PLEXCACHE_HTTPS": ""})
+        self.assertTrue(app.https and app.https.current())
+        with mock.patch.dict(os.environ, {"PLEXCACHE_HTTPS": "No"}):
+            self.assertFalse(ownhttps.asked())
+
+    def test_off_where_turned_off(self):
+        """Turned off, the app answers plain HTTP as ever, makes no certificate, and has no authority to hand out."""
+        app, port = self.served({"PLEXCACHE_HTTPS": "off"})
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz") as got:
             self.assertEqual(got.status, 200)
         self.assertIsNone(app.https)
@@ -14060,7 +17071,8 @@ class OwnHttpsTests(unittest.TestCase):
             urllib.request.urlopen(f"http://127.0.0.1:{port}/authority.crt")
         self.assertEqual(refused.exception.code, 401)   # (nothing there to hand out: not one of the open addresses)
         refused.exception.close()
-        self.assertEqual(app.state()["https"], {"asked": False, "on": False, "problem": "", "names": []})
+        self.assertEqual(app.state()["https"], {"asked": False, "on": False, "problem": "", "names": [], "domains": [], "unsignable": [], "fingerprint": "",
+                                                    "looked": {}, "servers": [], "ways": []})
 
     def test_asked_for_the_app_answers_https_with_a_certificate_of_its_own(self):
         """PLEXCACHE_HTTPS=on: a browser that trusts the app's authority is answered over HTTPS, the authority is there
@@ -14102,12 +17114,358 @@ class OwnHttpsTests(unittest.TestCase):
         with socket.create_connection(("127.0.0.1", port), timeout=5) as raw, trusting.wrap_socket(raw, server_hostname="192.168.1.10"):
             pass   # (served already, by the same authority: no restart, nothing to trust again)
         with socket.create_connection(("127.0.0.1", port), timeout=5) as plain:
-            plain.sendall(f"GET /system HTTP/1.1\r\nHost: nas.local:{port}\r\n\r\n".encode())
+            plain.sendall(f"GET /api/state HTTP/1.1\r\nHost: nas.local:{port}\r\n\r\n".encode())
             sent_on = plain.recv(4096)
-        self.assertTrue(sent_on.startswith(b"HTTP/1.1 308 "), sent_on)
-        self.assertIn(f"Location: https://nas.local:{port}/system\r\n".encode(), sent_on)
+        self.assertRegex(sent_on, rb"^HTTP/1\.[01] 308 ")
+        self.assertIn(f"Location: https://nas.local:{port}/api/state\r\n".encode(), sent_on)
         with mock.patch.dict(os.environ, {"PLEXCACHE_CONFIG": app.config_dir, "PLEXCACHE_PORT": str(port), "PLEXCACHE_OPTIMIZER_PORT": str(port)}):
             self.assertEqual(healthcheck.main(), 0)
+
+    def _plain(self, port, method, path, host, body=b"", headers=None):
+        """A plain HTTP request to the app as a device on the network makes it (by ``host``, not this computer's name)."""
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.putrequest(method, path, skip_host=True)
+        for k, v in {"Host": host, **(headers or {})}.items():
+            conn.putheader(k, v)
+        conn.putheader("Content-Length", str(len(body)))
+        conn.endheaders(body)
+        got = conn.getresponse()
+        out = (got.status, dict(got.getheaders()), got.read())
+        conn.close()
+        return out
+
+    def test_plain_http_is_the_trust_page_and_nothing_signed_in(self):
+        """Over plain HTTP from the network, every page is the trust page (its files, the authority and /healthz with it),
+        anything else is sent on to https://, and nothing is taken (a sign-in least of all); this computer asking itself
+        by a loopback name is answered as ever."""
+        app, port = self.served({"PLEXCACHE_HTTPS": "on"})
+        host = f"nas.local:{port}"
+        for path in ("/", "/system", "/login"):
+            status, _, body = self._plain(port, "GET", path, host)
+            self.assertEqual(status, 200, path)
+            self.assertIn(b'src="/static/trust.js', body, path)
+        for path in ("/static/trust.js", "/static/app.css", "/healthz", "/authority.crt", "/authority.mobileconfig", "/theme.css"):
+            self.assertEqual(self._plain(port, "GET", path, host)[0], 200, path)
+        status, said, _ = self._plain(port, "GET", "/api/state?x=1", host)
+        self.assertEqual((status, said.get("Location")), (308, f"https://{host}/api/state?x=1"))
+        self.assertEqual(self._plain(port, "GET", "/api/state", "other.example/x")[0], 400)
+        status, said, body = self._plain(port, "POST", "/login", host, b'{"username": "admin", "password": "hunter2"}',
+                                         {"Content-Type": "application/json", "Origin": f"http://{host}"})
+        self.assertEqual(status, 403)
+        self.assertNotIn("Set-Cookie", said)
+        with self.assertRaises(urllib.error.HTTPError) as asked:   # (this computer, by its loopback name: asked to sign in, not sent on)
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state")
+        self.assertEqual(asked.exception.code, 401)
+        asked.exception.close()
+
+    def test_the_trust_page_learns_whether_this_device_trusts_the_app(self):
+        """The probe arrives over HTTPS only from a browser that trusts the certificate, and plain HTTP then says so, with
+        the authority's fingerprint; a word that never arrived isn't seen. The page shows the app the name it was opened
+        by, taken where the authority signs for it and refused where it doesn't (no new authority from the network)."""
+        import plistlib
+        import ssl
+        app, port = self.served({"PLEXCACHE_HTTPS": "on"})
+        assert app.https is not None
+        trusting = ssl.create_default_context(cafile=os.path.join(app.config_dir, "https", "authority.crt"))
+        word = "0123456789abcdef0123456789abcdef"
+        with urllib.request.urlopen(f"https://localhost:{port}/trust/probe?n={word}", context=trusting) as got:
+            self.assertEqual(got.status, 204)
+        host = f"nas.local:{port}"
+        status, _, body = self._plain(port, "GET", f"/trust/seen?n={word}", host)
+        said = json.loads(body)
+        self.assertEqual((status, said["seen"]), (200, True))
+        self.assertEqual(said["fingerprint"], app.https.fingerprint())
+        self.assertRegex(said["fingerprint"], r"^([0-9A-F]{2}:){31}[0-9A-F]{2}$")
+        self.assertFalse(json.loads(self._plain(port, "GET", "/trust/seen?n=" + "f" * 32, host)[2])["seen"])
+        before = app.https.authority()
+        often = mock.patch.object(ownhttps, "SEEN_EVERY", 0)
+        often.start()
+        self.addCleanup(often.stop)
+        for opened, taken in ((f"192.168.1.77:{port}", True), (f"nas.lan:{port}", True), (f"nas.example.com:{port}", False), (f"8.8.8.8:{port}", False)):
+            status, _, body = self._plain(port, "POST", "/trust/name", opened, b"{}", {"Content-Type": "application/json", "Origin": f"http://{opened}"})
+            self.assertEqual((status, json.loads(body)["ok"], json.loads(body)["signable"]), (200, taken, taken), opened)
+        self.assertIn("192.168.1.77", app.https.names)
+        self.assertIn("nas.lan", app.https.names)
+        self.assertNotIn("nas.example.com", app.https.names)
+        self.assertEqual(app.https.authority(), before)   # (the same authority: nothing to trust again)
+        status, said, body = self._plain(port, "GET", "/authority.mobileconfig", host)
+        profile = plistlib.loads(body)
+        self.assertEqual((status, said["Content-Type"], profile["PayloadContent"][0]["PayloadType"]), (200, "application/x-apple-aspen-config", "com.apple.security.root"))
+        self.assertNotIn(b"PRIVATE KEY", body)
+
+    def test_the_networks_own_domain_is_one_the_authority_signs_under(self):
+        """The container's search domain (one word: the router's) goes into a new authority, so the NAS's name there is
+        signed by it; a domain of more words isn't taken."""
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = os.path.join(tmp, "resolv.conf")
+            with open(conf, "w", encoding="utf-8") as fh:
+                fh.write("nameserver 192.168.50.1\nsearch starlit. example.com\ndomain home\n")
+            self.assertEqual(ownhttps.network_domains(conf), ["starlit", "home"])
+            self.assertEqual(ownhttps.network_domains(os.path.join(tmp, "none")), [])
+            with mock.patch.object(ownhttps, "network_domains", return_value=["starlit"]), mock.patch.dict(os.environ, {"PLEXCACHE_HTTPS_NAMES": ""}):
+                own = ownhttps.Own(tmp)
+                own.renew([])
+                self.assertTrue(own.signs("truenas.starlit"))
+                self.assertFalse(own.signs("truenas.example.com"))
+                self.assertTrue(own.see("truenas.starlit"))
+                self.assertIn("truenas.starlit", own.names)
+                self.assertFalse(own.see("192.168.1.80"))   # (another so soon: not taken, SEEN_EVERY)
+
+    def test_the_routers_name_for_the_nas_is_asked_of_it_straight(self):
+        """Docker's own resolver (a container's) says no name for a network address: the router it passes questions on
+        to (its ExtServers note) is asked straight, and its answer read."""
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = os.path.join(tmp, "resolv.conf")
+            with open(conf, "w", encoding="utf-8") as fh:
+                fh.write("# Generated by Docker Engine.\nnameserver 127.0.0.11\noptions ndots:0\n\n"
+                         "# Based on host file: '/etc/resolv.conf' (internal resolver)\n# ExtServers: [host(192.168.50.1)]\n# Overrides: []\n")
+            self.assertEqual(ownhttps.name_servers(conf), ["192.168.50.1"])
+            with open(conf, "w", encoding="utf-8") as fh:
+                fh.write("nameserver 192.168.50.1\nnameserver 8.8.8.8\nnameserver 127.0.0.53\n")
+            self.assertEqual(ownhttps.name_servers(conf), ["192.168.50.1"])   # (the network's own only)
+        router = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.addCleanup(router.close)
+        router.bind(("127.0.0.1", 0))
+        said = {"rcode": 0}
+
+        def answer():
+            while True:
+                try:
+                    data, there = router.recvfrom(4096)
+                except OSError:
+                    return
+                name = b"\x07truenas\x07starlit\x00"
+                reply = (data[:2] + struct.pack("!HHHHH", 0x8180 | said["rcode"], 1, 0 if said["rcode"] else 1, 0, 0) + data[12:] +
+                         (b"" if said["rcode"] else b"\xc0\x0c" + struct.pack("!HHIH", 12, 1, 60, len(name)) + name))
+                router.sendto(reply, there)
+        threading.Thread(target=answer, daemon=True).start()
+        port = router.getsockname()[1]
+        self.assertEqual(ownhttps.ptr("192.168.50.222", "127.0.0.1", 1.0, port), "truenas.starlit")
+        said["rcode"] = 3   # (NXDOMAIN: no name)
+        self.assertIsNone(ownhttps.ptr("192.168.50.222", "127.0.0.1", 1.0, port))
+        self.assertIsNone(ownhttps.ptr("192.168.50.222", "127.0.0.1", 0.2, 9))   # (no answer)
+
+    def test_the_network_domain_is_learnt_from_the_routers_answer(self):
+        """The container wasn't told the network's domain: the NAS's name the router gives (truenas.starlit) says it. An
+        authority no device has been given yet is made again for it at once; one handed out is kept until System →
+        Access's Use truenas.starlit asks for a new one."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"PLEXCACHE_HTTPS_NAMES": ""}), \
+                mock.patch.object(ownhttps, "network_domains", return_value=[]), \
+                mock.patch.object(ownhttps, "name_servers", return_value=["192.168.50.1"]), \
+                mock.patch.object(ownhttps.socket, "gethostbyaddr", side_effect=OSError("Unknown host")):
+            own = ownhttps.Own(tmp)
+            own.renew(["192.168.50.222"])
+            self.assertFalse(own.given())
+            first = own.fingerprint()
+            with mock.patch.object(ownhttps, "ptr", return_value="truenas.starlit"):
+                own._look_up(["192.168.50.222"])
+            self.assertEqual(own.domains, ["starlit"])
+            self.assertIn("truenas.starlit", own.names)
+            self.assertNotEqual(own.fingerprint(), first)   # (none handed out yet: made again, unasked)
+            self.assertEqual(own.unsignable, [])
+            own.give()
+            self.assertTrue(own.given())
+            kept = own.fingerprint()
+            with mock.patch.object(ownhttps, "ptr", return_value="nas.home2"):
+                own._look_up(["192.168.50.7"])
+            self.assertEqual(own.fingerprint(), kept)   # (handed out: kept)
+            self.assertEqual(own.unsignable, ["nas.home2"])
+            self.assertTrue(own.remake())
+            self.assertIn("nas.home2", own.names)
+            self.assertNotEqual(own.fingerprint(), kept)
+            self.assertFalse(own.given())
+            with mock.patch.object(own, "_look_up") as asked:
+                own.look_up(["192.168.50.9"])
+                own.look_up(["192.168.50.9"])   # (asked once, till ASK_AGAIN)
+                time.sleep(0.3)
+            self.assertEqual(asked.call_count, 1)
+            self.assertTrue(ownhttps.Own(tmp).given())   # (one there already as the app starts: counted as handed out)
+
+    def test_a_name_a_signed_in_browser_used_is_offered_and_lookups_are_told(self):
+        """No name from the network's DNS (said on System → Access, and asked again later): a name a signed-in browser
+        reached the app by on a one-word domain is offered for a new authority (Use truenas.starlit), never made unasked;
+        Docker's resolver saying back a bare word or the address isn't taken for an answer."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"PLEXCACHE_HTTPS_NAMES": ""}), \
+                mock.patch.object(ownhttps, "network_domains", return_value=[]), \
+                mock.patch.object(ownhttps, "name_servers", return_value=["192.168.50.1"]):
+            own = ownhttps.Own(tmp)
+            own.renew([])
+            own.give()
+            with mock.patch.object(ownhttps.socket, "gethostbyaddr", return_value=("truenas", [], [])), \
+                    mock.patch.object(ownhttps, "ptr", return_value=None) as asked:
+                own._look_up(["192.168.50.222"])
+            asked.assert_called_once_with("192.168.50.222", "192.168.50.1")
+            self.assertEqual(own.looked, {"192.168.50.222": ""})
+            kept = own.fingerprint()
+            for host in ("truenas.starlit", "nas.example.com", "192.168.50.222", "nas.lan", "truenas.starlit"):
+                own.offer(host)
+            self.assertEqual(own.unsignable, ["truenas.starlit"])
+            self.assertEqual(own.fingerprint(), kept)
+            self.assertTrue(own.remake())
+            self.assertIn("truenas.starlit", own.names)
+            stop = threading.Event()
+            with mock.patch.object(ownhttps, "ASK_AGAIN", 0.05), mock.patch.object(own, "look_up") as again:
+                keeping = threading.Thread(target=own.keep_fresh, args=(stop,), daemon=True)
+                keeping.start()
+                time.sleep(0.3)
+                stop.set()
+                keeping.join(2)
+            self.assertGreater(again.call_count, 1)   # (asked again, without waiting for the certificate's next look)
+
+    def test_a_restart_keeps_the_names_it_was_told_to_use(self):
+        """Use truenas.starlit (remake), then the app starts again on the same folder with the network's DNS silent: the
+        first certificate is for truenas.starlit already, by the same authority, and the learnt domain is kept too."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"PLEXCACHE_HTTPS_NAMES": ""}), \
+                mock.patch.object(ownhttps, "network_domains", return_value=[]), \
+                mock.patch.object(ownhttps, "name_servers", return_value=["192.168.50.1"]), \
+                mock.patch.object(ownhttps, "ptr", return_value=None), \
+                mock.patch.object(ownhttps.socket, "gethostbyaddr", side_effect=OSError("Unknown host")):
+            own = ownhttps.Own(tmp)
+            own.renew(["192.168.50.222"])
+            own.give()
+            own.offer("truenas.starlit")
+            self.assertTrue(own.remake())
+            with mock.patch.object(ownhttps, "ptr", return_value="nas.starlit"):
+                own._look_up(["192.168.50.7"])
+            self.assertIn("starlit", own.domains)
+            kept = own.fingerprint()
+            again = ownhttps.Own(tmp)
+            self.assertIn("starlit", again.domains)
+            again.renew(["192.168.50.222"])
+            self.assertIn("truenas.starlit", again.names)
+            self.assertIn("nas.starlit", again.names)
+            self.assertEqual(again.fingerprint(), kept)
+            again._found = []   # (a name a signed-in browser used that the authority signs for: in the certificate again)
+            again.renew()
+            self.assertNotIn("truenas.starlit", again.names)
+            again.offer("truenas.starlit")
+            self.assertIn("truenas.starlit", again.names)
+            self.assertEqual(again.fingerprint(), kept)
+            again._found = []   # (System → Access's Use truenas.starlit, for a name the authority signs for: no new authority)
+            again.renew()
+            self.assertTrue(again.remake("truenas.starlit"))
+            self.assertIn("truenas.starlit", again.names)
+            self.assertEqual(again.fingerprint(), kept)
+
+    def test_a_lookup_that_finds_a_signable_name_renews_the_certificate(self):
+        """The network's DNS answers late with a name the authority signs for: the certificate is made for it at once."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"PLEXCACHE_HTTPS_NAMES": ""}), \
+                mock.patch.object(ownhttps, "network_domains", return_value=["starlit"]), \
+                mock.patch.object(ownhttps, "name_servers", return_value=["192.168.50.1"]), \
+                mock.patch.object(ownhttps.socket, "gethostbyaddr", side_effect=OSError("Unknown host")):
+            own = ownhttps.Own(tmp)
+            with mock.patch.object(ownhttps, "ptr", return_value=None):
+                own.renew(["192.168.50.222"])
+                own._look_up(["192.168.50.222"])
+            self.assertNotIn("truenas.starlit", own.names)
+            kept = own.fingerprint()
+            with mock.patch.object(ownhttps, "ptr", return_value="truenas.starlit"):
+                own._look_up(["192.168.50.222"])
+            self.assertIn("truenas.starlit", own.names)
+            self.assertEqual(own.fingerprint(), kept)
+
+    def test_the_nas_own_addresses_are_put_in_the_certificate(self):
+        """The NAS's own addresses (TrueNAS's interfaces: its LAN's and its tailnet's, IPv4 and IPv6) read again
+        (refresh_own, every ASK_AGAIN) are put in the certificate by the same authority, nothing to trust again; a
+        link-local or public address isn't, and TrueNAS out of reach keeps the ones known."""
+        said = ["192.168.50.222", "100.101.102.103", "fd7a:115c:a1e0::1234", "fe80::1", "8.8.8.8", "2001:db8::1"]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"PLEXCACHE_HTTPS_NAMES": ""}), \
+                mock.patch.object(ownhttps, "network_domains", return_value=["starlit"]), \
+                mock.patch.object(ownhttps, "name_servers", return_value=[]), \
+                mock.patch.object(ownhttps, "ptr", return_value=None), \
+                mock.patch.object(ownhttps.socket, "gethostbyaddr", side_effect=OSError("Unknown host")), \
+                mock.patch.object(ownhttps.Own, "look_up"):   # (the network's DNS asked here only, below: never the real one)
+            own = ownhttps.Own(tmp, addresses=lambda: list(said))
+            own.renew([])
+            own.give()
+            kept = own.fingerprint()
+            self.assertNotIn("100.101.102.103", own.names)
+            own.refresh_own()
+            for address in ("192.168.50.222", "100.101.102.103", "fd7a:115c:a1e0::1234"):
+                self.assertIn(address, own.names)
+            for address in ("fe80::1", "8.8.8.8", "2001:db8::1"):
+                self.assertNotIn(address, own.names)
+            self.assertEqual(own.fingerprint(), kept)
+            said.append("100.90.1.2")   # (a tailnet address added later: in the certificate at the next look)
+            own.refresh_own()
+            self.assertIn("100.90.1.2", own.names)
+            self.assertEqual(own.fingerprint(), kept)
+            own._addresses = mock.Mock(side_effect=RuntimeError("TrueNAS out of reach"))
+            own.refresh_own()
+            self.assertIn("100.90.1.2", own.names)
+            self.assertEqual([(w["host"], w["kind"], w["signs"]) for w in own.ways()],
+                             [("192.168.50.222", "lan", True), ("100.101.102.103", "tailnet", True), ("fd7a:115c:a1e0::1234", "tailnet", True),
+                              ("100.90.1.2", "tailnet", True)])
+
+    def test_tailscales_name_for_the_nas_is_offered_never_made_unasked(self):
+        """A tailnet address is asked of Tailscale's own resolver (100.100.100.100): its MagicDNS name is kept to offer
+        (System → Access's Use {name}), never signed unasked, not even by an authority no device has yet. Use {name}
+        makes a new authority whose name constraints add that one name exactly (never ts.net, nor the tailnet's own
+        name), keeping the rest; a name the browser used under ts.net that isn't one machine's isn't offered."""
+        name = "truenas-starlit.lyrebird-turtle.ts.net"
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"PLEXCACHE_HTTPS_NAMES": ""}), \
+                mock.patch.object(ownhttps, "network_domains", return_value=["starlit"]), \
+                mock.patch.object(ownhttps, "name_servers", return_value=["192.168.50.1"]), \
+                mock.patch.object(ownhttps.socket, "gethostbyaddr", side_effect=OSError("Unknown host")), \
+                mock.patch.object(ownhttps.Own, "look_up"):   # (the network's DNS asked here only, below: never the real one)
+            own = ownhttps.Own(tmp, addresses=lambda: ["192.168.50.222", "100.101.102.103"])
+            own.renew([])
+            own.refresh_own()
+            self.assertFalse(own.given())   # (handed out to no one yet: even so, never made unasked)
+            first = own.fingerprint()
+            with mock.patch.object(ownhttps, "ptr", side_effect=lambda address, server, *a: name if server == ownhttps.TAILNET_DNS else None) as asked:
+                own._look_up(["100.101.102.103"])
+            self.assertEqual(asked.call_args_list[0].args[:2], ("100.101.102.103", ownhttps.TAILNET_DNS))
+            self.assertEqual(own.looked, {"100.101.102.103": name})
+            self.assertEqual(own.unsignable, [name])
+            self.assertNotIn(name, own.names)
+            self.assertEqual(own.fingerprint(), first)
+            self.assertEqual(own.domains, ["starlit"])   # (ts.net is no network domain of the router's)
+            for odd in ("lyrebird-turtle.ts.net", "ts.net", "a.b.lyrebird-turtle.ts.net"):
+                own.offer(odd)
+            self.assertEqual(own.unsignable, [name])
+            self.assertFalse(own.remake("lyrebird-turtle.ts.net"))   # (only a name offered)
+            self.assertEqual(own.fingerprint(), first)
+            self.assertEqual([(w["host"], w["kind"], w["signs"]) for w in own.ways()][-1], (name, "magicdns", False))
+            self.assertTrue(own.remake(name))
+            self.assertIn(name, own.names)
+            self.assertNotEqual(own.fingerprint(), first)
+            self.assertIn(name, own.permitted())
+            self.assertFalse([p for p in own.permitted() if p in ("ts.net", "lyrebird-turtle.ts.net")])
+            self.assertIn("starlit", own.permitted())   # (the rest kept)
+            for address in ("192.168.50.222", "100.101.102.103"):
+                self.assertIn(address, own.names)
+            self.assertEqual(own.unsignable, [])
+            self.assertTrue(own.signs(name))
+            self.assertFalse(own.signs("other-machine.lyrebird-turtle.ts.net"))
+            again = ownhttps.Own(tmp)   # (kept across a restart: the same authority, the certificate for it from the first)
+            again.renew([])
+            self.assertIn(name, again.names)
+            self.assertEqual(again.fingerprint(), own.fingerprint())
+
+    def test_a_bare_name_a_browser_used_is_offered_not_made(self):
+        """A bare name (``truenas``: no domain) a signed-in browser reached the app by is offered (Use truenas), never
+        signed by a new authority unasked; pressed, the new authority signs that name too."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"PLEXCACHE_HTTPS_NAMES": ""}), \
+                mock.patch.object(ownhttps, "network_domains", return_value=["starlit"]), \
+                mock.patch.object(ownhttps, "name_servers", return_value=[]), \
+                mock.patch.object(ownhttps, "ptr", return_value=None), \
+                mock.patch.object(ownhttps.socket, "gethostbyaddr", side_effect=OSError("Unknown host")), \
+                mock.patch.object(ownhttps.Own, "look_up"):   # (the network's DNS asked here only, below: never the real one)
+            own = ownhttps.Own(tmp)
+            own.renew([])
+            kept = own.fingerprint()
+            own.offer("truenas")
+            own.renew(["192.168.50.222", "truenas"])   # (note_host keeps it among the hosts browsers used)
+            self.assertIn("192.168.50.222", own.names)
+            self.assertNotIn("truenas", own.names)
+            self.assertEqual(own.unsignable, ["truenas"])
+            self.assertEqual(own.fingerprint(), kept)
+            self.assertEqual([(w["host"], w["kind"], w["signs"]) for w in own.ways()], [("192.168.50.222", "lan", True), ("truenas", "browser", False)])
+            self.assertTrue(own.remake("truenas"))
+            self.assertIn("truenas", own.names)
+            self.assertNotEqual(own.fingerprint(), kept)
+            self.assertEqual(own.unsignable, [])
 
     def test_where_it_cant_be_made_the_app_answers_plain_http_and_says_so(self):
         """No ``openssl`` (or a folder that can't be written): the app is still reached, over plain HTTP, and System →
@@ -14129,7 +17487,7 @@ class SessionBindingTests(unittest.TestCase):
 
     def test_a_session_works_only_from_where_it_was_issued(self):
         from plexcache.auth import Auth
-        auth = Auth("u", "p" * 12)
+        auth = Auth(legacy_password="p" * 12)
         token = auth.new_session("192.168.1.20")
         self.assertTrue(auth.session_ok(token, "192.168.1.20"))
         self.assertFalse(auth.session_ok(token, "192.168.1.66"))
@@ -14723,13 +18081,14 @@ class MQTTTests(unittest.TestCase):
             self.assertEqual(self.app.web_url, saved)
             self.app._autodetected.add("192.168.50.222")  # don't go probing
             self.app.note_host("192.168.50.222:8643")
-            self.assertEqual(self.app.web_url, "http://192.168.50.222:8643")
-            self.assertEqual(appmod.App(self.app.config_dir).web_url, "http://192.168.50.222:8643")  # kept
+            scheme = "https" if self.app.https and self.app.https.current() else "http"   # (the app's own HTTPS: https:// links)
+            self.assertEqual(self.app.web_url, f"{scheme}://192.168.50.222:8643")
+            self.assertEqual(appmod.App(self.app.config_dir).web_url, f"{scheme}://192.168.50.222:8643")  # kept
             self.enable()
             self.assertTrue(wait_for(lambda: self.broker.state(next(
                 (t for t in self.broker.retained_now() if t.endswith("/health/config")), "x")) is not None))
             cfg = json.loads(next(v for t, v in self.broker.retained_now().items() if t.endswith("/health/config")))
-            self.assertEqual(cfg["device"]["configuration_url"], "http://192.168.50.222:8643")
+            self.assertEqual(cfg["device"]["configuration_url"], f"{scheme}://192.168.50.222:8643")
         finally:
             self.app.web_url = saved
             self.app.host = None
@@ -15604,7 +18963,8 @@ class MQTTStandardsTests(unittest.TestCase):
 
     def test_connect(self):
         # CONNECT first [MQTT-3.1.0-1]: "MQTT", level 4, the client ID first in the payload [MQTT-3.1.3-3],
-        # then will, username, password in that order [MQTT-3.1.3-1]
+        # then will, username, password in that order [MQTT-3.1.3-1]: the will flag, its retain used and its topic and
+        # message there [MQTT-3.1.2-9]; the user name and password flags, each with its field [MQTT-3.1.2-19, -21]
         c, b = self.pair(client_id="plexcache1a2b", username="ha", password="pw", will=("pc/availability", "offline", True), keepalive=60)
         b.sendall(bytes([0x20, 2, 0, 0]))
         c.login()
@@ -15616,13 +18976,37 @@ class MQTTStandardsTests(unittest.TestCase):
         self.assertEqual(flags & 0x18, 0)                                                # will QoS 0 [MQTT-3.1.2-14]
         self.assertEqual(struct.unpack("!H", body[8:10])[0], 60)
         self.assertEqual(self.fields(body, 10, 5), ["plexcache1a2b", "pc/availability", "offline", "ha", "pw"])
-        # No will: its QoS and retain bits are 0 [MQTT-3.1.2-13, -15]; a password without a username isn't sent [MQTT-3.1.2-22]
+        # No will: its QoS and retain bits are 0 [MQTT-3.1.2-13, -15], no will topic or message [MQTT-3.1.2-11]; a password
+        # without a username isn't sent [MQTT-3.1.2-22]: no user name flag, no user name, no password [MQTT-3.1.2-18, -20]
         c, b = self.pair(client_id="x", password="pw")
         b.sendall(bytes([0x20, 2, 0, 0]))
         c.login()
         kind, body = self.read(b)
         self.assertEqual(body[7], 0x02)
         self.assertEqual(self.fields(body, 10, 1), ["x"])
+        self.assertEqual(body[10:], b"\x00\x01x")                                       # the client ID, and nothing after it
+
+    def test_connect_strings(self):
+        """CONNECT's strings are UTF-8 Encoded Strings: the client ID [MQTT-3.1.3-4], the will topic [MQTT-3.1.3-10], the
+        user name [MQTT-3.1.3-11]; one with U+0000 isn't sent. A zero-byte client ID goes with CleanSession 1 [MQTT-3.1.3-7]."""
+        c, b = self.pair(client_id="plexcaché", username="hä", password="pw", will=("pc/verfügbar", "offline", True))
+        b.sendall(bytes([0x20, 2, 0, 0]))
+        c.login()
+        body = self.read(b)[1]
+        self.assertEqual(body[10:22], b"\x00\x0aplexcach\xc3\xa9")
+        self.assertEqual(self.fields(body, 10, 4), ["plexcaché", "pc/verfügbar", "offline", "hä"])
+        self.assertIn(b"\x00\x0dpc/verf\xc3\xbcgbar", body)
+        self.assertIn(b"\x00\x03h\xc3\xa4", body)
+        for kw in ({"client_id": "a\x00b"}, {"username": "h\x00a"}, {"will": ("pc/\x00", "offline", True)}):
+            c, b = self.pair(**kw)
+            with self.assertRaises(ValueError, msg=kw):
+                c.login()
+        c, b = self.pair(client_id="")
+        b.sendall(bytes([0x20, 2, 0, 0]))
+        c.login()
+        body = self.read(b)[1]
+        self.assertEqual(body[7] & 0x02, 0x02)
+        self.assertEqual(body[10:12], b"\x00\x00")
 
     def test_client_id(self):
         # Letters and digits, 1 to 23: what every broker must accept [MQTT-3.1.3-5]
@@ -15636,24 +19020,29 @@ class MQTTStandardsTests(unittest.TestCase):
         from plexcache.mqttclient import check_filter, check_topic
         for good in ("plexcache/state", "homeassistant/sensor/plexcache_x/health/config", "a", "/"):
             self.assertEqual(check_topic(good), good)
-        # Not empty [MQTT-4.7.3-1], no wildcards [MQTT-3.3.2-2], no U+0000 [MQTT-4.7.3-2], at most 65535 bytes [MQTT-4.7.3-3]
+        # (The same in either version.) Not empty [MQTT-4.7.3-1] [MQTT5-4.7.3-1], no wildcards in a topic name, only in a
+        # filter [MQTT-3.3.2-2, MQTT-4.7.1-1] [MQTT5-4.7.0-1, MQTT5-3.3.2-2], no U+0000 [MQTT-4.7.3-2] [MQTT5-4.7.3-2], at
+        # most 65535 bytes [MQTT-4.7.3-3] [MQTT5-4.7.3-3]
         for bad in ("", "a/#", "a/+/b", "a+", "a\x00b", "é" * 40000):
             with self.assertRaises(ValueError, msg=repr(bad[:20])):
                 check_topic(bad)
         for good in ("#", "a/#", "+", "+/b", "a/+/c", "homeassistant/status"):
             self.assertEqual(check_filter(good), good)
-        # "#" a whole level, at the end [MQTT-4.7.1-2]; "+" a whole level [MQTT-4.7.1-3]
+        # "#" a whole level, at the end [MQTT-4.7.1-2] [MQTT5-4.7.1-1]; "+" a whole level, at any level [MQTT-4.7.1-3] [MQTT5-4.7.1-2]
         for bad in ("", "a#", "a/#/b", "a/b#", "a+", "a/+b/c"):
             with self.assertRaises(ValueError, msg=bad):
                 check_filter(bad)
 
     def test_publish_and_subscribe(self):
         c, b = self.pair()
-        # QoS 0: no packet identifier [MQTT-2.3.1-5], DUP 0 [MQTT-3.3.1-2]
+        # QoS 0: no packet identifier [MQTT-2.3.1-5], QoS 0 and DUP 0 [MQTT-3.3.1-2, MQTT-4.3.1-1]; the topic name first, a
+        # UTF-8 Encoded String [MQTT-3.3.2-1]
         c.publish("pc/state", b"{}", retain=True)
         kind, body = self.read(b)
         self.assertEqual(kind, 0x31)
         self.assertEqual(body, b"\x00\x08pc/state{}")
+        c.publish("pc/état", b"1")
+        self.assertEqual(self.read(b), (0x30, b"\x00\x08pc/\xc3\xa9tat1"))
         with self.assertRaises(ValueError):
             c.publish("pc/#", b"x")
         # SUBSCRIBE: flags 0010 [MQTT-3.8.1-1], a non-zero identifier [MQTT-2.3.1-1], at least one filter [MQTT-3.8.3-3]
@@ -15667,16 +19056,121 @@ class MQTTStandardsTests(unittest.TestCase):
             c.subscribe([])
         with self.assertRaises(ValueError):
             c.subscribe(["pc/#/x"])
+        # Topic filters are UTF-8 Encoded Strings [MQTT-3.8.3-1]
+        c.subscribe(["pc/é/#"])
+        self.assertEqual(self.read(b)[1][2:], b"\x00\x07pc/\xc3\xa9/#\x00")
+
+    def test_packet_identifiers(self):
+        """A new SUBSCRIBE takes an identifier not in use [MQTT-2.3.1-2]: one still waiting for its SUBACK is skipped."""
+        c, b = self.pair()
+        c._pid = 1
+        c._subs[2] = ["waiting"]
+        c.subscribe(["a"])
+        self.assertEqual(struct.unpack("!H", self.read(b)[1][:2])[0], 3)
+        c.subscribe(["b"])
+        self.assertEqual(struct.unpack("!H", self.read(b)[1][:2])[0], 4)
+        self.assertEqual(sorted(c._subs), [2, 3, 4])
+
+    def test_reserved_flags(self):
+        """Every packet the client sends has the flags the standard gives it [MQTT-2.2.2-1]: CONNECT, SUBSCRIBE (0010),
+        PINGREQ, DISCONNECT, and the answers to QoS 1 and 2 (PUBACK, PUBREC, PUBCOMP)."""
+        from plexcache.mqttclient import _packet
+        c, b = self.pair()
+        b.sendall(bytes([0x20, 2, 0, 0]) + _packet(0x32, b"\x00\x01t\x00\x07x") + _packet(0x34, b"\x00\x01t\x00\x08x") + _packet(0x62, b"\x00\x08"))
+        c.login()
+        c.subscribe(["a"])
+        c.poll(0.3)
+        c._last_send = 0
+        c.ping_if_due()
+        c.publish("t", b"x")
+        c.close()
+        self.assertEqual([self.read(b)[0] for _ in range(8)], [0x10, 0x82, 0x40, 0x50, 0x70, 0xC0, 0x30, 0xE0])
+
+    def test_bad_packets_close_the_connection(self):
+        """A packet from the broker with flags the standard doesn't give it [MQTT-2.2.2-2], or that breaks the protocol (one
+        only a client sends, a second CONNACK, a DISCONNECT, which 3.1.1's broker never sends, a Remaining Length of more than
+        four bytes, a PUBLISH cut short): the connection is closed [MQTT-4.8.0-1]."""
+        from plexcache.mqttclient import MQTTError, _packet
+        for bad in (_packet(0x60, b"\x00\x01"), _packet(0x91, b"\x00\x01\x00"), _packet(0xD1, b""), _packet(0x10, b""),
+                    _packet(0x82, b"\x00\x01"), _packet(0xC0, b""), _packet(0x20, b"\x00\x00"), _packet(0xE0, b""),
+                    b"\x30\xff\xff\xff\xff\x01", _packet(0x30, b"\x00")):
+            c, b = self.pair()
+            b.sendall(bytes([0x20, 2, 0, 0]))
+            c.login()
+            self.read(b)
+            b.sendall(bad)
+            b.shutdown(socket.SHUT_WR)  # (the broker's done: the client's close needn't wait for it)
+            with self.assertRaises(MQTTError, msg=bad):
+                c.poll(0.5)
+            self.assertIsNone(c.sock, bad)
+            self.assertEqual(self.read(b), (0xE0, b""), bad)
+            self.assertEqual(b.recv(10), b"", bad)
+
+    def test_an_answer_that_cant_go_closes_the_connection(self):
+        """A QoS 1 message whose PUBACK can't be sent (a Transient Error while processing it): the connection is closed
+        [MQTT-4.8.0-2]."""
+        from plexcache.mqttclient import MQTTError, _packet
+        c, b = self.pair()
+        b.sendall(_packet(0x32, b"\x00\x01t\x00\x07one"))
+        b.close()  # (the message has arrived, but the way back is gone: its PUBACK can't be sent)
+        with self.assertRaises(MQTTError):
+            c.poll(0.5)
+        self.assertIsNone(c.sock)
+
+    def test_clean_session(self):
+        """CleanSession 1 discards any earlier session, and nothing of it is used again [MQTT-3.1.2-6]: a 5.0 session this
+        client held with the broker is ended by a 3.1.1 connection, so the next 5.0 one starts clean too."""
+        from plexcache import mqttclient
+        mqttclient.forget_versions()
+        self.addCleanup(mqttclient.forget_versions)
+        c, b = self.pair(protocol=5, client_id="pc1", session_expiry=60)
+        b.sendall(bytes([0x20, 3, 0, 0, 0]))
+        c.login()
+        self.read(b)
+        c, b = self.pair(protocol=4, client_id="pc1")
+        b.sendall(bytes([0x20, 2, 0, 0]))
+        c.login()
+        self.assertEqual(self.read(b)[1][7] & 0x02, 0x02)
+        c, b = self.pair(protocol=5, client_id="pc1", session_expiry=60)
+        b.sendall(bytes([0x20, 3, 0, 0, 0]))
+        c.login()
+        self.assertEqual(self.read(b)[1][7] & 0x02, 0x02)                              # Clean Start: no session held
+
+    def test_over_tcp_with_a_plain_broker(self):
+        """Over TCP, an ordered, lossless, two-way byte stream [MQTT-7.1.2-1] [MQTT5-4.2.0-1], to a broker that knows only
+        the standard (the fake one): connected, published, subscribed and answered, with nothing outside the standard
+        asked for [MQTT-7.0.0-2]."""
+        from plexcache import mqttclient
+        from plexcache.mqttclient import MQTTClient
+        mqttclient.forget_versions()
+        self.addCleanup(mqttclient.forget_versions)
+        for version in (4, 5):
+            broker = fakes.FakeMQTTBroker(versions=(version,))
+            self.addCleanup(broker.close)
+            c = MQTTClient("127.0.0.1", broker.port, username="ha", password="secret", protocol=version, timeout=3)
+            self.addCleanup(c._drop)
+            c.connect()
+            c.subscribe(["pc/echo"])
+            c.publish("pc/echo", b"hello")
+            self.assertEqual(c.poll(1.0), [("pc/echo", b"hello")], version)
+            c.close()
+            self.assertTrue(wait_for(lambda broker=broker: broker.packets[-1][2] == 0xE0, timeout=3))
+            self.assertEqual([k for _, _, k, _ in broker.packets], [0x10, 0x82, 0x30, 0xE0], version)
+            self.assertEqual(broker.protocols, [version])
 
     def test_answers_as_the_qos_says(self):
         from plexcache.mqttclient import MQTTError, _packet
         c, b = self.pair()
-        # QoS 1: PUBACK; QoS 2: PUBREC, then PUBCOMP for the PUBREL — each with the same identifier [MQTT-3.3.4-1, MQTT-2.3.1-6]
+        # QoS 1: PUBACK; QoS 2: PUBREC, then PUBCOMP for the PUBREL — each with the same identifier [MQTT-3.3.4-1, MQTT-2.3.1-6],
+        # whatever the client then does with the message [MQTT-4.5.0-2] (poll hands every one on; what's not wanted is left)
         b.sendall(_packet(0x32, b"\x00\x01t\x00\x07one") + _packet(0x34, b"\x00\x01t\x00\x08two") + _packet(0x62, b"\x00\x08"))
         self.assertEqual(c.poll(0.5), [("t", b"one"), ("t", b"two")])
         self.assertEqual(self.read(b), (0x40, b"\x00\x07"))
         self.assertEqual(self.read(b), (0x50, b"\x00\x08"))
         self.assertEqual(self.read(b), (0x70, b"\x00\x08"))
+        # A byte order mark in a topic is U+FEFF, kept, never stripped [MQTT-1.5.3-3]
+        b.sendall(_packet(0x30, b"\x00\x05\xef\xbb\xbfpcx"))
+        self.assertEqual(c.poll(0.5), [("\ufeffpc", b"x")])
         # Both QoS bits set [MQTT-3.3.1-4], ill-formed UTF-8 [MQTT-1.5.3-1] or U+0000 [MQTT-1.5.3-2]: the connection is closed
         for bad in (_packet(0x36, b"\x00\x01t\x00\x01x"), _packet(0x30, b"\x00\x02\xff\xfex"), _packet(0x30, b"\x00\x02a\x00x")):
             c, b = self.pair()
@@ -15748,11 +19242,12 @@ class MQTT5StandardsTests(unittest.TestCase):
     read = staticmethod(MQTTStandardsTests.read)
 
     def test_connect(self):
-        """CONNECT first: "MQTT" [MQTT5-3.1.2-1], version 5 [MQTT5-3.1.2-2], the reserved flag 0 [MQTT5-3.1.2-3], Clean Start
+        """CONNECT first [MQTT5-3.1.0-1]: "MQTT" [MQTT5-3.1.2-1], version 5 [MQTT5-3.1.2-2], the reserved flag 0 [MQTT5-3.1.2-3], Clean Start
         with no session held [MQTT5-3.1.2-4]; its properties (Session Expiry Interval, Maximum Packet Size
         [MQTT5-3.1.2-24], no Topic Alias Maximum: no aliases come [MQTT5-3.1.2-27]); the client ID first in the payload
         [MQTT5-3.1.3-3], then the will's properties (Will Delay Interval), topic and message, username, password
-        [MQTT5-3.1.3-1], each flag saying what's there [MQTT5-3.1.2-16, -17, -18, -19], the will retained [MQTT5-3.1.2-15]."""
+        [MQTT5-3.1.3-1], each flag saying what's there [MQTT5-3.1.2-16, -17, -18, -19], the will retained [MQTT5-3.1.2-15]: with
+        the will flag, its properties, topic and message are there [MQTT5-3.1.2-9], its QoS one of 0, 1, 2 (0) [MQTT5-3.1.2-12]."""
         from plexcache.mqttclient import read_props
         c, b = self.pair(client_id="plexcache1a2b", username="ha", password="pw", will=("pc/availability", "offline", True), keepalive=60,
                          will_delay=30, session_expiry=60)
@@ -15782,7 +19277,7 @@ class MQTT5StandardsTests(unittest.TestCase):
         self.assertEqual(body[10:], b"\x05\x27\x00\x10\x00\x00" + b"\x00\x01x")          # (Maximum Packet Size only), then the ID
 
     def test_connack(self):
-        """The broker's CONNACK: its Server Keep Alive replaces the client's [MQTT5-3.2.2-21]; Retain Available 0 and nothing
+        """The broker's CONNACK: its Server Keep Alive replaces the client's, and pings go by it [MQTT5-3.2.2-21, MQTT5-3.1.2-21]; Retain Available 0 and nothing
         goes out retained [MQTT5-3.2.2-14]; its Maximum Packet Size and nothing bigger goes out [MQTT5-3.2.2-15]; reserved
         flag bits set [MQTT5-3.2.2-1] or a session this client doesn't hold [MQTT5-3.2.2-4]: the connection is closed."""
         from plexcache.mqttclient import MQTTError
@@ -15792,6 +19287,9 @@ class MQTT5StandardsTests(unittest.TestCase):
         c.login()
         self.read(b)
         self.assertEqual((c.keepalive, c.retain_ok, c.max_send), (10, False, 64))
+        c._last_send = time.monotonic() - 6
+        c.ping_if_due()
+        self.assertEqual(self.read(b), (0xC0, b""))                                      # (half of 10 seconds, not of 60)
         c.publish("pc/state", b"{}", retain=True)
         self.assertEqual(self.read(b), (0x30, b"\x00\x08pc/state\x00{}"))                # not retained
         with self.assertRaises(MQTTError):
@@ -15804,7 +19302,7 @@ class MQTT5StandardsTests(unittest.TestCase):
             self.assertIsNone(c.sock)
 
     def test_refusals_say_why(self):
-        """A Reason Code of 0x80 or more refuses the connection [MQTT5-3.2.2-7], one of CONNACK's [MQTT5-3.2.2-8]: each said
+        """A Reason Code of 0x80 or more refuses the connection, and it's closed [MQTT5-3.2.2-7, MQTT5-4.13.2-1], one of CONNACK's [MQTT5-3.2.2-8]: each said
         plainly, at the step it belongs to, with the broker's Reason String (one line, no link marks) and, for another
         broker, its Server Reference. 0x84 (Unsupported Protocol Version [MQTT5-3.1.2-2]) is the one a fallback starts from."""
         from plexcache.mqttclient import MQTTError
@@ -15871,8 +19369,11 @@ class MQTT5StandardsTests(unittest.TestCase):
         c.close()
 
     def test_publish_and_subscribe(self):
-        """PUBLISH at QoS 0: no packet identifier [MQTT5-2.2.1-2], DUP 0 [MQTT5-3.3.1-2], a Property Length of 0
-        [MQTT5-2.2.2-1]. SUBSCRIBE: flags 0010 [MQTT5-3.8.1-1], a non-zero identifier [MQTT5-2.2.1-3], at least one filter
+        """PUBLISH at QoS 0: no packet identifier [MQTT5-2.2.1-2], QoS 0 and DUP 0 [MQTT5-3.3.1-2, MQTT5-4.3.1-1], the topic
+        name first, a UTF-8 Encoded String [MQTT5-3.3.2-1] with no wildcards [MQTT5-3.3.2-2], a Property Length of 0
+        [MQTT5-2.2.2-1]: no Subscription Identifier [MQTT5-3.3.4-6], no Topic Alias — not 0 [MQTT5-3.3.2-8], none above the
+        broker's Topic Alias Maximum [MQTT5-3.2.2-17, MQTT5-3.3.2-9], none where it gives none [MQTT5-3.2.2-18]. Filters are
+        UTF-8 Encoded Strings [MQTT5-3.8.3-1]. SUBSCRIBE: flags 0010 [MQTT5-3.8.1-1], a non-zero identifier [MQTT5-2.2.1-3], at least one filter
         [MQTT5-3.8.3-2], no properties, each filter's options No Local [MQTT5-3.8.3-3], QoS 0, the reserved bits 0 [MQTT5-3.8.3-5]."""
         c, b = self.spoken()
         c.publish("pc/state", b"{}", retain=True)
@@ -15888,6 +19389,90 @@ class MQTT5StandardsTests(unittest.TestCase):
             self.assertEqual(options & 0x03, 0)
         with self.assertRaises(ValueError):
             c.subscribe([])
+        c.publish("pc/état", b"1")
+        self.assertEqual(self.read(b), (0x30, b"\x00\x08pc/\xc3\xa9tat\x001"))
+        with self.assertRaises(ValueError):
+            c.publish("pc/+/state", b"1")
+        c.subscribe(["pc/é/#"])
+        self.assertEqual(self.read(b)[1][2:], b"\x00\x00\x07pc/\xc3\xa9/#\x04")
+        c, b = self.pair()  # (a broker that takes up to 10 Topic Aliases: none is sent all the same)
+        b.sendall(bytes([0x20, 6, 0, 0, 3, 0x22, 0, 10]))
+        c.login()
+        self.read(b)
+        c.publish("pc/state", b"{}")
+        self.assertEqual(self.read(b), (0x30, b"\x00\x08pc/state\x00{}"))
+
+    def test_connect_strings(self):
+        """CONNECT's strings are UTF-8 Encoded Strings: the client ID [MQTT5-3.1.3-4], the will topic [MQTT5-3.1.3-11], the
+        user name [MQTT5-3.1.3-12]; one with U+0000 isn't sent."""
+        from plexcache.mqttclient import read_props
+        c, b = self.pair(client_id="plexcaché", username="hä", password="pw", will=("pc/verfügbar", "offline", True))
+        b.sendall(bytes([0x20, 3, 0, 0, 0]))
+        c.login()
+        body = self.read(b)[1]
+        _, i = read_props(body, 10)
+        self.assertEqual(body[i:i + 12], b"\x00\x0aplexcach\xc3\xa9")
+        _, j = read_props(body, i + 12)
+        self.assertEqual(MQTTStandardsTests.fields(body, j, 3), ["pc/verfügbar", "offline", "hä"])
+        self.assertIn(b"\x00\x0dpc/verf\xc3\xbcgbar", body)
+        self.assertIn(b"\x00\x03h\xc3\xa4", body)
+        for kw in ({"client_id": "a\x00b"}, {"username": "h\x00a"}, {"will": ("pc/\x00", "offline", True)}):
+            c, b = self.pair(**kw)
+            with self.assertRaises(ValueError, msg=kw):
+                c.login()
+
+    def test_the_session_is_the_client_ids(self):
+        """The session this client holds with the broker is its client ID's [MQTT5-3.1.3-2]: a reconnect with that ID asks
+        to resume it (Clean Start 0), one with another ID starts clean. A broker that answers Session Present 0 all the same
+        starts the client afresh, the connection going on, with nothing of the old session kept [MQTT5-3.2.2-5]."""
+        c, b = self.spoken(client_id="pc1", session_expiry=60)
+        c, b = self.pair(client_id="pc2", session_expiry=60)
+        b.sendall(bytes([0x20, 3, 0, 0, 0]))
+        c.login()
+        self.assertEqual(self.read(b)[1][7] & 0x02, 0x02)                              # another ID: Clean Start
+        c, b = self.pair(client_id="pc1", session_expiry=60)
+        c._subs[9] = ["from before"]
+        b.sendall(bytes([0x20, 3, 0, 0, 0]))                                             # Session Present 0
+        c.login()
+        self.assertEqual(self.read(b)[1][7] & 0x02, 0)                                  # pc1's: resume it
+        self.assertIsNotNone(c.sock)
+        self.assertFalse(c.session_resumed)
+        self.assertEqual(c._subs, {})
+        c.publish("pc/state", b"{}")
+        self.assertEqual(self.read(b), (0x30, b"\x00\x08pc/state\x00{}"))
+
+    def test_reserved_flags(self):
+        """Every packet the client sends has the flags the standard gives it [MQTT5-2.1.3-1]: CONNECT, SUBSCRIBE (0010),
+        PINGREQ, DISCONNECT, and the answers to QoS 1 and 2 (PUBACK, PUBREC, PUBCOMP)."""
+        from plexcache.mqttclient import _packet
+        c, b = self.pair()
+        b.sendall(bytes([0x20, 3, 0, 0, 0]) + _packet(0x32, b"\x00\x01t\x00\x07\x00x") + _packet(0x34, b"\x00\x01t\x00\x08\x00x")
+                  + _packet(0x62, b"\x00\x08"))
+        c.login()
+        c.subscribe(["a"])
+        c.poll(0.3)
+        c._last_send = 0
+        c.ping_if_due()
+        c.publish("t", b"x")
+        c.close()
+        self.assertEqual([self.read(b)[0] for _ in range(8)], [0x10, 0x82, 0x40, 0x50, 0x70, 0xC0, 0x30, 0xE0])
+
+    def test_bad_packets_close_the_connection(self):
+        """A packet from the broker with reserved bits that aren't the standard's — a DISCONNECT's [MQTT5-3.14.1-1], a
+        SUBACK's, a PINGRESP's — is malformed: the client's DISCONNECT says so (0x81); one that breaks the protocol (a
+        CONNECT, a second CONNACK, an AUTH none was asked for) is a protocol error (0x82). Either way, a Reason Code of
+        0x80 or more: the connection is closed after it [MQTT5-4.13.2-1]."""
+        from plexcache.mqttclient import MQTTError, _packet
+        for bad, code in ((_packet(0xE1, b"\x00"), 0x81), (_packet(0x91, b"\x00\x01\x00\x00"), 0x81), (_packet(0xD2, b""), 0x81),
+                          (_packet(0x10, b""), 0x82), (_packet(0x20, b"\x00\x00\x00"), 0x82), (_packet(0xF0, b"\x00"), 0x82)):
+            c, b = self.spoken()
+            b.sendall(bad)
+            b.shutdown(socket.SHUT_WR)  # (the broker's done: the client's close needn't wait for it)
+            with self.assertRaises(MQTTError, msg=bad):
+                c.poll(0.5)
+            self.assertIsNone(c.sock, bad)
+            self.assertEqual(self.read(b), (0xE0, bytes([code])), bad)                  # (no properties [MQTT5-3.14.2-3, -4])
+            self.assertEqual(b.recv(10), b"", bad)
 
     def test_suback_reason_codes(self):
         """SUBACK: a Reason Code for each filter, in the SUBSCRIBE's order [MQTT5-3.9.3-1, -2]; one of 0x80 or more is a
@@ -15907,15 +19492,20 @@ class MQTT5StandardsTests(unittest.TestCase):
         self.assertEqual([(t, str(w)) for t, w in c.refused], [("b", "refused")])
 
     def test_incoming_messages(self):
-        """A PUBLISH from the broker: its properties read past; QoS 1 answered with PUBACK, the identifier alone (Remaining
-        Length 2: Success) [MQTT5-3.3.4-1]; a Topic Alias, never asked for [MQTT5-3.1.2-27], malformed properties, both QoS
+        """A PUBLISH from the broker: its properties read past, a User Property's two strings good UTF-8 [MQTT5-1.5.7-1];
+        QoS 1 answered with PUBACK, the identifier alone (Remaining Length 2: Success) [MQTT5-3.3.4-1], whatever the client
+        then does with the message [MQTT5-4.5.0-2]; a byte order mark in a topic kept as U+FEFF [MQTT5-1.5.4-3]; a Topic Alias, never asked for [MQTT5-3.1.2-27], malformed properties, both QoS
         bits [MQTT5-3.3.1-4], ill-formed UTF-8 [MQTT5-1.5.4-1] or U+0000 [MQTT5-1.5.4-2]: the connection is closed."""
         from plexcache.mqttclient import MQTTError, _packet
         c, b = self.spoken()
         b.sendall(_packet(0x30, b"\x00\x01t" + b"\x02\x01\x01" + b"one") + _packet(0x32, b"\x00\x01t\x00\x07" + b"\x00" + b"two"))
         self.assertEqual(c.poll(0.5), [("t", b"one"), ("t", b"two")])
         self.assertEqual(self.read(b), (0x40, b"\x00\x07"))
-        for bad in (_packet(0x30, b"\x00\x01t\x03\x23\x00\x01x"), _packet(0x30, b"\x00\x01t\x05\x01"), _packet(0x36, b"\x00\x01t\x00\x01\x00x"),
+        user = b"\x26\x00\x01k\x00\x01v"
+        b.sendall(_packet(0x30, b"\x00\x05\xef\xbb\xbfpc" + bytes([len(user)]) + user + b"x"))
+        self.assertEqual(c.poll(0.5), [("\ufeffpc", b"x")])
+        for bad in (_packet(0x30, b"\x00\x01t\x07\x26\x00\x01k\x00\x01\xff" + b"x"), _packet(0x30, b"\x00\x01t\x07\x26\x00\x01\x00\x00\x01v" + b"x"),
+                    _packet(0x30, b"\x00\x01t\x03\x23\x00\x01x"), _packet(0x30, b"\x00\x01t\x05\x01"), _packet(0x36, b"\x00\x01t\x00\x01\x00x"),
                     _packet(0x30, b"\x00\x02\xff\xfe\x00x"), _packet(0x30, b"\x00\x02a\x00\x00x"), _packet(0x30, b"\x00\x00\x00x")):
             c, b = self.spoken()
             b.sendall(bad)
@@ -15925,7 +19515,8 @@ class MQTT5StandardsTests(unittest.TestCase):
 
     def test_disconnect(self):
         """The client's DISCONNECT: Normal disconnection (no Reason Code: 0x00) [MQTT5-3.14.2-1], so the will is dropped
-        [MQTT5-3.14.4-3], then nothing more and the connection closed [MQTT5-3.14.4-1, -2]. The broker's: its reason said."""
+        [MQTT5-3.14.4-3], with no properties, so never bigger than the broker takes [MQTT5-3.14.2-3, -4], then nothing more
+        and the connection closed [MQTT5-3.14.4-1, -2]. The broker's: its reason said, and the connection closed [MQTT5-4.13.2-1]."""
         from plexcache.mqttclient import MQTTError, _packet
         c, b = self.spoken()
         c.close()
@@ -16832,7 +20423,7 @@ class IntegrationStandardTests(unittest.TestCase):
     def test_every_integration_follows_the_standard(self):
         from plexcache import integrations
         from plexcache.integrations import ALL, STEPS
-        self.assertEqual([c.name for c in ALL], ["plex", "truenas", "syncthing", "peer"])
+        self.assertEqual([c.name for c in ALL], ["plex", "server", "truenas", "syncthing", "peer"])
         app, tt = PageStructureTests()._tools_library(mirror=True)
         app.test_connections()
         snap = jsonable(app.state())["integrations"]
@@ -16863,7 +20454,7 @@ class IntegrationStandardTests(unittest.TestCase):
                 self.assertEqual(snap[cls.name]["steps"], steps)
                 # how its connection is verified (tlspin.py), for the certificate light: the keyed services carry it
                 tls = snap[cls.name]["tls"]
-                if cls.name in ("plex", "truenas", "syncthing"):
+                if cls.name in ("plex", "server", "truenas", "syncthing"):
                     self.assertEqual(set(some(tls)), {"verify", "pin", "changed"})
                     self.assertIn(tls["verify"], ("ca", "pin", "tofu"))
                 else:
@@ -16887,9 +20478,9 @@ class IntegrationStandardTests(unittest.TestCase):
         self.assertEqual((snap["truenas"]["identity"]["id"], snap["truenas"]["identity"]["source"]), ("d41d8cd98f00b204e9800998ecf8427e", "truenas"))
         html = PageStructureTests()._render(jsonable(app.state()), "system")["html"]
         for name, short in (("plex", "ABC"), ("truenas", "D41D8CD")):
-            card = html[html.index('id="' + name + '"') - 20:]
+            card = html[html.index('id="' + name + '"') - 25:]
             card = card[:card.index("</section>")]
-            self.assertRegex(card, r'class="card hasfp" id="' + name + r'"><div class="fpmark own"><div class="fpstack"><svg class="identicon".*?<span class="fpcode" title="[^"]+">' + short + "</span>")
+            self.assertRegex(card, r'class="card fold hasfp" id="' + name + r'"><details[^>]*><summary>.*?</summary><div class="foldbody"><div class="fpmark own"><div class="fpstack"><svg class="identicon".*?<span class="fpcode" title="[^"]+">' + short + "</span>")
         self.assertEqual(en(integrations.api_light([], [], 9, "v1")["text"]), "API compatibility: all 9 calls known")
         self.assertEqual(en(integrations.api_light(["status (v2 here, v1 there)"], [], 7, "Dionysus 0.16.21", "commands")["text"]), "API compatibility: 1 of 7 commands missing")
         self.assertIn("until both sides run the same version", en(integrations.api_light(["x"], [], 7, "v", "commands")["detail"]))
@@ -16978,29 +20569,72 @@ class IntegrationStandardTests(unittest.TestCase):
         self.assertEqual((light()["status"], en(light()["text"])), ("warn", "A custom access URL isn’t this server’s: nonsense"))
         PLEX.prefs["customConnections"] = PLEX.url
         self.assertEqual((light()["status"], en(light()["text"])), ("ok", "Custom access URLs are this server’s"))
+        self.assertEqual([(x["url"], x["status"], x["advice"]) for x in light()["each"]], [(PLEX.url, "ok", [])])  # (each URL with its own light: one reached has nothing to check)
         PLEX.prefs["customConnections"] = PLEX.url + ",http://127.0.0.1:1"
-        self.assertEqual((light()["status"], en(light()["text"])), ("ok", "Custom access URLs are this server’s; 1 not reached from here"))
+        got = light()  # (one answering is enough: green, each URL listed with its own light)
+        self.assertEqual((got["status"], en(got["text"])), ("ok", "Plex answers at 1 of 2 custom access URLs"))
+        self.assertEqual([(x["url"], x["status"]) for x in got["each"]], [(PLEX.url, "ok"), ("http://127.0.0.1:1", "warn")])
+        self.assertTrue(got["each"][1]["advice"])
+        st = jsonable(app.state())  # (drawn: each address its own light, and the card folded by the check's light, not an address's)
+        fine = {"status": "ok", "text": "fine", "detail": ""}
+        st["testing"] = False
+        st["connections"].update(plex_urls=jsonable(got), plex_lan=fine)
+        st["integrations"]["plex"]["lights"] = {k: fine for k in st["integrations"]["plex"]["lights"]}
+        st["integrations"]["plex"]["lights"]["urls"] = jsonable(got)
+        drawn = PageStructureTests()._render(st, "system")["html"]
+        each_card = drawn[drawn.index('id="plex"'):]
+        each_card = each_card[:each_card.index("</section>")]
+        self.assertIn('<span class="light l-ok" data-each aria-hidden="true"></span>', each_card)
+        self.assertIn('<span class="light l-warn" data-each aria-hidden="true"></span>', each_card)
+        self.assertNotIn('data-key="reach-' + PLEX.url + '"', each_card)  # (one reached: nothing to check)
+        self.assertRegex(each_card, r'<span class="foldstat"><span class="light l-ok" aria-hidden="true"></span>')
+        PLEX.prefs["customConnections"] = "http://127.0.0.1:1"
+        self.assertEqual((light()["status"], en(light()["text"])), ("warn", "Plex wasn’t reached from this NAS at 1 custom access URL"))
+        PLEX.prefs["customConnections"] = PLEX.url + ",http://127.0.0.1:1"
+        from plexcache.plex import PlexError as _PE
+        with mock.patch.object(_PC, "identity", mock.Mock(side_effect=_PE(M("Plex returned HTTP {code} for {path}", code="403", path="/identity"), 403, "cloudflare"))):
+            got = light()  # (Cloudflare's proxy turned the check away: none reached, said as Cloudflare's, never green)
+            self.assertEqual((got["status"], en(got["text"])), ("warn", "Plex wasn’t reached from this NAS at 2 custom access URLs"))
+            self.assertIn("Cloudflare answered HTTP 403, not Plex — from this NAS", en(got["detail"]))
         from plexcache.peerlink import PeerLinks as _PL
         with mock.patch.object(_PL, "reach", lambda self, urls, mid: ("Cabin", {u: {"ok": True, "why": ""} for u in urls})):
             got = light()  # (the other site reaches it: fine)
             self.assertEqual((got["status"], en(got["text"])), ("ok", "Custom access URLs are this server’s"))
-            self.assertIn("http://127.0.0.1:1 (not from this NAS, but from Cabin)", en(got["detail"]))
+            self.assertEqual([(x["url"], x["status"], en(x["why"])) for x in got["each"]][1], ("http://127.0.0.1:1", "ok", "not from this NAS, but from Cabin"))
+        PLEX.prefs["customConnections"] = "http://127.0.0.1:1"
         with mock.patch.object(_PL, "reach", lambda self, urls, mid: ("Cabin", {u: {"ok": False, "why": "Name or service not known"} for u in urls})):
             got = light()  # (from neither: a client given it can't reach the server)
             self.assertEqual((got["status"], en(got["text"])), ("warn", "Plex can’t be reached at http://127.0.0.1:1"))
             self.assertIn("from this NAS, and from Cabin too (Name or service not known)", en(got["detail"]))
+            # (each address told by the service it goes through, with what to check there: drawn under the light, with its picture)
+            self.assertEqual([(x["url"], x["via"], en(x["service"])) for x in got["each"]], [("http://127.0.0.1:1", "lan", "Home network")])
+            self.assertTrue(any("publish port 1 on every address of the host" in en(a) for a in got["each"][0]["advice"]))
+            st = jsonable(app.state())
+            st["testing"], st["connections"]["plex_urls"], st["integrations"]["plex"]["lights"]["urls"] = False, jsonable(got), jsonable(got)
+            row = PageStructureTests()._render(st, "system")["html"]
+            row = row[row.index("Plex can’t be reached at"):]
+            row = row[:row.index("</section>")]
+            self.assertRegex(row, r'<div class="lightrow"><span class="light l-warn" data-each aria-hidden="true"></span><div class="grow"><div class="det"><svg class="ico pic"[^>]*>.*?</svg><strong>Home network</strong> · <code>http://127\.0\.0\.1:1</code> — ')
+            self.assertRegex(row, r'<details data-key="reach-http://127\.0\.0\.1:1"[^>]* open><summary>What to Check</summary><ul class="s-m8-0-0_pl20"><li>')
+        PLEX.prefs["customConnections"] = PLEX.url + ",http://127.0.0.1:1"
         with mock.patch.object(_PC, "identity", lambda self: {"machine_id": "someone-else", "version": "1", "ms": 1}):
             self.assertEqual(en(light()["text"]), f"A custom access URL isn’t this server’s: {PLEX.url}, http://127.0.0.1:1")
+            self.assertEqual({x["status"] for x in light()["each"]}, {"fail"})
         TRUENAS.interfaces = [{"name": "eno1", "aliases": [{"type": "INET", "address": "192.168.50.222", "netmask": 24}], "state": {"aliases": []}},
-                              {"name": "tailscale0", "aliases": [], "state": {"aliases": [{"type": "INET", "address": "100.101.102.103", "netmask": 32}]}}]
+                              {"name": "tailscale0", "aliases": [], "state": {"aliases": [{"type": "INET", "address": "100.101.102.103", "netmask": 32},
+                                                                                         {"type": "INET6", "address": "fd7a:115c:a1e0::1234", "netmask": 128},
+                                                                                         {"type": "INET6", "address": "fe80::1", "netmask": 64}]}}]
         try:
             self.enterContext(mock.patch.object(app, "_host_addresses", None))
-            self.assertEqual(app.host_addresses(), {"lan": ["192.168.50.222"], "tailnet": ["100.101.102.103"]})
+            # (IPv6 kept apart, the local ones only: what wants IPv4 — Plex's URLs, the /24s at home — has it alone)
+            self.assertEqual(app.host_addresses(), {"lan": ["192.168.50.222"], "tailnet": ["100.101.102.103"], "lan6": [], "tailnet6": ["fd7a:115c:a1e0::1234"]})
             self.assertIn(ipaddress.ip_network("192.168.50.0/24"), app.local_networks())
             PLEX.prefs["customConnections"] = PLEX.url
             port = urllib.parse.urlsplit(PLEX.url).port
             got = light()
-            self.assertEqual((got["status"], en(got["text"]), got["add"]), ("warn", "Custom access URLs leave out this NAS’s tailnet address", [f"http://100.101.102.103:{port}"]))
+            # (the tailnet's address left out: offered and said, never orange — a tailnet isn't always run)
+            self.assertEqual((got["status"], en(got["text"]), got["add"]), ("ok", "Custom access URLs are this server’s", [f"http://100.101.102.103:{port}"]))
+            self.assertIn(f"unless Plex advertises http://100.101.102.103:{port}", en(got["detail"]))
             self.assertEqual(app.plex_add_custom_urls(), [PLEX.url, f"http://100.101.102.103:{port}"])
             self.assertEqual(PLEX.prefs["customConnections"], f"{PLEX.url},http://100.101.102.103:{port}")
             self.assertTrue(any("custom access URLs given" in str(e["message"]) for e in app.activity.snapshot()["events"]))
@@ -17018,14 +20652,15 @@ class IntegrationStandardTests(unittest.TestCase):
         import ipaddress
         mine = {"id": "abc", "connections": [{"uri": "http://100.101.102.103:32400", "relay": False}, {"uri": "https://relay.plex.direct:8443", "relay": True}]}
         with mock.patch.object(_plexmod, "servers", lambda cid, tok: [mine]), mock.patch.object(App, "_plex_answers", staticmethod(lambda url, mid: "100.101.102.103" in url)):
-            self.assertEqual(app.plex_reach([ipaddress.ip_network("100.64.0.0/10")], "abc"), {"100.64.0.0/10": {"status": "ok", "address": "100.101.102.103"}})
+            self.assertEqual(app.plex_reach([ipaddress.ip_network("100.64.0.0/10")], "abc"), {"100.64.0.0/10": {"status": "ok", "address": "100.101.102.103", "url": "http://100.101.102.103:32400"}})
             r = app._lan_light("", "abc")
             self.assertEqual((r["status"], r["add"]), ("warn", ["100.64.0.0/10"]))
             self.assertIn("Plex answers at 100.101.102.103 (100.64.0.0/10).", en(r["detail"]))
+            self.assertEqual([(x["url"], x["status"], x["advice"]) for x in r["each"]], [("http://100.101.102.103:32400", "ok", [])])
             app.test_connections()
             html = PageStructureTests()._render(dict(jsonable(app.state()), testing=False), "system")["html"]  # (the button in the check's row, beside it; not the retest the add started)
             row = html[html.index("Plex’s LAN networks leave out"):]
-            row = row[:row.index("</section>")].split('class="lightrow"')[0]
+            row = row[:row.index("</section>")]
             self.assertRegex(row, r'</div></div><button class="btn" type="button" data-act="plex-lan" title="[^"]+">Add Subnets to Plex LAN</button></div>')
         from plexcache.peerlink import PeerLinks
         tried_there = []
@@ -17045,6 +20680,8 @@ class IntegrationStandardTests(unittest.TestCase):
             with mock.patch.object(PeerLinks, "reach", there(False)):  # (from neither: not added, the light says so — and with one interface, the fix)
                 r = app._lan_light("", "abc")
                 self.assertEqual((r["status"], en(r["text"]), r.get("add"), r.get("iface")), ("warn", "Plex doesn’t answer on 100.64.0.0/10", None, None))
+                self.assertEqual([(x["url"], x["via"]) for x in r["each"]], [("http://100.101.102.103:32400", "tailscale")])  # (the tailnet's address: Tailscale's, and what to check there)
+                self.assertTrue(any("tailscale status" in en(a) for a in r["each"][0]["advice"]))
                 self.assertIn("didn’t answer there from this NAS or from Cabin", en(r["detail"]))
                 self.assertIn("Plex listens on every network", en(r["detail"]))
                 self.assertEqual(app.plex_add_lan_networks(), [])
@@ -17061,6 +20698,13 @@ class IntegrationStandardTests(unittest.TestCase):
                     self.assertEqual(PLEX.prefs["PreferredNetworkInterface"], "")
                 finally:
                     PLEX.prefs.pop("PreferredNetworkInterface", None)
+        both = dict(mine, connections=[{"uri": "http://192.168.50.222:32400", "relay": False}] + mine["connections"])
+        with mock.patch.object(_plexmod, "servers", lambda cid, tok: [both]), mock.patch.object(App, "_plex_answers", staticmethod(lambda url, mid: "192.168.50.222" in url)), \
+                mock.patch.object(app, "local_networks", lambda: [ipaddress.ip_network("192.168.50.0/24")]):
+            r = app._lan_light("192.168.50.0/24", "abc")  # (Plex answering at home, not on the tailnet: green, the tailnet said and still offered)
+            self.assertEqual((r["status"], en(r["text"]), r.get("add")), ("ok", "Plex answers on 1 of 2 networks", ["100.64.0.0/10"]))
+            self.assertEqual([(x["url"], x["status"]) for x in r["each"]], [("http://192.168.50.222:32400", "ok"), ("http://100.101.102.103:32400", "warn")])
+            self.assertIn("Plex has 100.101.102.103 on 100.64.0.0/10, but didn’t answer there", en(r["detail"]))
         with mock.patch.object(_plexmod, "servers", lambda cid, tok: [dict(mine, connections=[])]):
             r = app._lan_light("", "abc")  # (Plex not on the tailnet: left out, the light green)
             self.assertEqual((r["status"], r.get("add")), ("ok", None))
@@ -17222,9 +20866,6 @@ class TranslationTests(unittest.TestCase):
         "Couldn’t tell whether the media pool has an L2ARC": "caching mode",
         # an audio or subtitle track's "default" flag in the file
         "default": "a track's flag",
-        # the login's built-in password
-        "sign-in refused: the default password": "the built-in password",
-        "The default password can’t be used": "the built-in password",
     }
 
     def test_texts_dont_say_the_default(self):
@@ -17751,7 +21392,7 @@ class WebBuildTests(unittest.TestCase):
     browser out in the last five years ("browserslist"), which moves on by itself."""
 
     VENDOR = re.compile(r"(?<![\w-])-(?:webkit|moz|ms|o)-[a-z]")
-    SCRIPTS = ("app.js", "decor.js", "i18n.js", "login.js")
+    SCRIPTS = ("app.js", "bubble.js", "decor.js", "i18n.js", "login.js", "prove.js", "trust.js")
 
     def _web_js(self, *args, timeout=180, env=None):
         node = shutil.which("node")
@@ -17792,7 +21433,7 @@ class WebBuildTests(unittest.TestCase):
         graceful = self._settings()["graceful"]
         self.assertEqual(set(graceful), {"css-focus-visible", "css-has", "css3-cursors", "css-touch-action",
                                          "html.global_attributes.autofocus", "html.global_attributes.autocapitalize",
-                                         "html.elements.img.loading", "js.trustedTypes"})
+                                         "html.elements.img.loading", "js.trustedTypes", "js.navigator.serviceWorker"})
         for feature, why in graceful.items():
             self.assertGreater(len(why), 20, feature)
         # what an old Safari can't read throws out a whole rule: a selector it lacks (:focus-visible before 15.4, :has()
@@ -17846,7 +21487,7 @@ class WebBuildTests(unittest.TestCase):
             self.assertEqual(got.returncode, 0, got.stderr)
             self.assertEqual(got.stdout, _read(os.path.join(web, "login.js"), encoding="utf-8"))
             words = lambda html: re.sub(r"\s+", " ", re.sub(r">\s+<", "><", html)).strip()
-            for name in ("index.html", "login.html"):
+            for name in ("index.html", "login.html", "trust.html"):
                 got = self._web_js("build", os.path.join(web, name), os.path.join(d, name))
                 self.assertEqual(got.returncode, 0, got.stderr)
                 src, built = _read(os.path.join(web, name), encoding="utf-8"), _read(os.path.join(d, name), encoding="utf-8")
@@ -21015,7 +24656,7 @@ class MirrorLinkTests(unittest.TestCase):
         # the mirror's fingerprint at the top right of its lights, its picture before its name, and this one's own under the lights
         self.assertRegex(html, r'<legend><svg class="identicon sm"[^>]*>.*?</svg>[^<]*</legend><div class="lights marked"><div class="fpmark"><div class="fpstack"><svg class="identicon"')
         # this one's own at the top right of the card, named after its Plex, and in the menu beside the app's name
-        self.assertRegex(html, r'<section class="card hasfp" id="peer"><div class="fpmark own"><div class="fpstack"><svg class="identicon".*?<span class="fpcode" title="[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}">[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}</span><span class="fpname">[^<]+</span></div><button type="button" class="info"')
+        self.assertRegex(html, r'<section class="card fold hasfp" id="peer"><details[^>]*><summary>.*?</summary><div class="foldbody"><div class="fpmark own"><div class="fpstack"><svg class="identicon".*?<span class="fpcode" title="[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}">[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}</span><span class="fpname">[^<]+</span></div><button type="button" class="info"')
         self.assertEqual(html.count('<span class="fpcode" title='), 2)
         self.assertIn('<button class="btn" type="button" data-act="peer-unpair"', html)
         link.paired = None
@@ -22724,6 +26365,66 @@ class PeerLinkEdgeTests(unittest.TestCase):
         self.assertTrue(b.mirror_link.talking())
         return a, ua, b, ub
 
+    def test_a_pairing_that_answers_nowhere_isnt_shown_as_found(self):
+        """Paired, and the other side doesn't answer where it was paired, nor at any address tried after: the Found light
+        is yellow (not found where it was paired, with the addresses tried), not green beside a red Not answering. Before
+        the first look it shows where it was paired; found again, or talking, it's green."""
+        from plexcache import peerlink as pl
+        app = _new_app()
+        lk = pl.PeerLink(app.peerlinks, "srv")
+        lk.wanted, lk.mirror_id = (lambda: True), (lambda: "srv")
+        lk.paired = {"instance": "x", "name": "Cabin", "url": "http://192.168.60.222:8642", "public": "", "at": 0, "proven": "code"}
+        self.assertEqual(lk.lights()["found"]["status"], "ok")                                   # (not looked for yet)
+        lk.tried, lk.found = ["http://192.168.60.222:8642", "http://192.168.60.222:8643"], None   # (looked for, nowhere)
+        found = lk.lights()["found"]
+        self.assertEqual((found["status"], en(found["text"])), ("warn", "Cabin not found where it was paired"))
+        self.assertIn("http://192.168.60.222:8642 doesn’t answer", en(found["detail"]))
+        self.assertIn("192.168.60.222: 8642–8643", en(found["detail"]))
+        lk.found = {"url": "http://192.168.60.223:8642", "hello": {"name": "Cabin", "version": "1"}, "at": time.time()}
+        self.assertEqual(lk.lights()["found"]["status"], "ok")                                   # (found again elsewhere)
+        lk.found, lk.last_ok = None, time.time()
+        self.assertEqual(lk.lights()["found"]["status"], "ok")                                   # (talking)
+
+    def test_the_link_talks_https_checked_against_the_authority_learnt(self):
+        """Paired, the other side's certificate authority is asked for (a signed answer) and kept with the pairing: the
+        link is HTTPS from then on, checked against that authority alone, and its answers signed with the pairing's key.
+        A certificate from another authority is refused, never sent on over plain HTTP; asked again later, a new authority
+        there is learnt. An answer that isn't signed is refused once the side has signed one."""
+        from plexcache import peerlink as pl
+        a, ua, b, ub = self._paired()
+        lk = a.mirror_link
+        lk.request("GET", "/peer/v1/status")
+        p, own_a, own_b = lk.paired, a.https, b.https
+        assert p is not None and own_a is not None and own_b is not None
+        self.assertEqual((p.get("https"), lk.secure, p.get("signs")), (True, True, True))
+        self.assertEqual(p["authority"].encode(), own_b.authority())
+        self.assertTrue(p["url"].startswith("http://"))                                   # (the address kept as paired: HTTPS on the same port)
+        self.assertEqual((lk.lights()["talking"]["status"], en(lk.lights()["talking"]["text"])), ("ok", "Talking over HTTPS"))
+        theirs = p["authority"]
+        p["authority"], lk.authority_at = own_a.authority().decode(), time.time()        # (another authority, just asked)
+        with self.assertRaisesRegex(pl.PeerError, "isn’t from the certificate authority"):
+            lk.request("GET", "/peer/v1/status")
+        lk.authority_at = 0.0                                                                      # (a minute on: asked again, signed)
+        lk.request("GET", "/peer/v1/status")
+        self.assertEqual((p["authority"], lk.secure), (theirs, True))
+        with mock.patch.object(pl, "answer_signature", return_value="0" * 64), self.assertRaisesRegex(pl.PeerError, "isn’t signed"):
+            lk.request("GET", "/peer/v1/status")
+
+    def test_a_link_over_plain_http_says_why(self):
+        """Talking, but not over HTTPS: yellow, with why — the Dionysus there is older (no authority command), or its own
+        HTTPS is off."""
+        from plexcache import peerlink as pl
+        app = _new_app()
+        lk = pl.PeerLink(app.peerlinks, "srv")
+        lk.wanted, lk.mirror_id = (lambda: True), (lambda: "srv")
+        lk.paired = {"instance": "x", "name": "Cabin", "url": "http://cabin:8642", "public": "", "at": 0, "proven": "code"}
+        lk.last_ok, lk.status = time.time(), {"version": "1.0", "commands": {c: v for c, v in pl.COMMANDS.items() if c != "authority"}}
+        light = lk.lights()["talking"]
+        self.assertEqual((light["status"], en(light["text"])), ("warn", "Talking over plain HTTP"))
+        self.assertIn("Dionysus there (1.0) is older", en(light["detail"]))
+        lk.status, lk.paired["signs"] = {"version": "2.0", "commands": dict(pl.COMMANDS)}, True
+        self.assertIn("Its own HTTPS is off", en(lk.lights()["talking"]["detail"]))
+
     def test_a_mirror_on_the_relay_is_tried_where_its_dionysus_answers(self):
         """A mirror's Plex that only Plex's relay reached: tried at the hosts its site's Dionysus is reached or advertised at
         (as its plex.direct names, so its token goes nowhere else), on its listed ports and Plex's own — while the link
@@ -23349,6 +27050,7 @@ class PeerLinkEdgeTests(unittest.TestCase):
             got.setdefault("status", set()).update(a.mirror_link.status or {})
             libs = {k for lib in (a.mirror_link.status or {}).get("libraries", {}).values() for k in lib}
             a.mirror_link.files("7")
+            a.mirror_link.request("GET", "/peer/v1/authority")
             a.mirror_link.request("POST", "/peer/v1/carry", {"library": "7", "mirrors": "1", "marker": {"at": 1.0}, "claims": []})
             a.mirror_link.request("POST", "/peer/v1/update", {"version": a.version, "commit": "", "channel": pl.CHANNEL})
             reached = a.mirror_link.request("POST", "/peer/v1/reach", {"urls": [PLEX.url, "ftp://x", "http://10.0.0.99:1"], "machine": "plexA"})
@@ -25316,6 +29018,13 @@ class TlsPinTests(unittest.TestCase):
                 app.mirrors.run("m1", lambda c: c.identity(), timeout=1)
             return go
 
+        def server(kind, url):   # (a media server added beside the first Plex: its API key, a Plex's token)
+            def go(app):
+                sid = app.settings.add_server(kind)
+                app.settings.update({"servers": {sid: {"url": url, "api_key": "key"}}})
+                app.media_server(timeout=1, server=sid).ping()
+            return go
+
         def truenas(url):
             return lambda app: (app.settings.update({"truenas": {"url": url, "api_key": "key"}}), app.truenas())
 
@@ -25340,6 +29049,14 @@ class TlsPinTests(unittest.TestCase):
             "plex token, https": (("plex", "token"), plex(f"https://{far}:32400")),
             "mirror token, http": (("plex2", "servers"), mirror(f"http://{far}:32400")),
             "mirror token, https": (("plex2", "servers"), mirror(f"https://{far}:32400")),
+            "jellyfin key, http": (("servers", "api_key"), server("jellyfin", f"http://{far}:8096")),
+            "jellyfin key, https": (("servers", "api_key"), server("jellyfin", f"https://{far}:8920")),
+            "emby key, http": (("servers", "api_key"), server("emby", f"http://{far}:8096")),
+            "emby key, https": (("servers", "api_key"), server("emby", f"https://{far}:8920")),
+            "audiobookshelf key, http": (("servers", "api_key"), server("audiobookshelf", f"http://{far}:13378")),
+            "audiobookshelf key, https": (("servers", "api_key"), server("audiobookshelf", f"https://{far}")),
+            "added plex token, http": (("servers", "api_key"), server("plex", f"http://{far}:32400")),
+            "added plex token, https": (("servers", "api_key"), server("plex", f"https://{far}:32400")),
             "truenas key, http": (("truenas", "api_key"), truenas(f"http://{far}")),
             "truenas key, https": (("truenas", "api_key"), truenas(f"https://{far}")),
             "syncthing key, http": (("syncthing", "api_key"), syncthing(f"http://{far}:8384")),
@@ -25779,3 +29496,310 @@ class UpdateEdgeTests(unittest.TestCase):
         with mock.patch.object(app, "truenas", tn):
             self.assertIsNone(up.pulled_check())
         self.assertTrue(os.path.exists(note))
+
+
+class ReachViaTests(unittest.TestCase):
+    """An address a server wasn't reached at, told by the service it goes through (reachvia): Cloudflare's proxy, a Tailscale
+    tailnet, the home network or the open internet, each with what to check there."""
+
+    def test_the_service_an_address_goes_through(self):
+        from plexcache import reachvia
+        self.assertEqual(reachvia.service("https://100.125.116.89:32400"), "tailscale")
+        self.assertEqual(reachvia.service("https://nas.tail1234.ts.net:32400"), "tailscale")
+        self.assertEqual(reachvia.service("http://192.168.1.5:32400"), "lan")
+        self.assertEqual(reachvia.service("http://localhost:32400"), "lan")
+        self.assertEqual(reachvia.service("https://104.16.1.1"), "cloudflare")
+        self.assertEqual(reachvia.service("https://[2606:4700::1]"), "cloudflare")
+        self.assertEqual(reachvia.service("https://8.8.8.8:32400"), "internet")
+        self.assertEqual(reachvia.service("https://8.8.8.8", "cloudflare"), "cloudflare")  # (its answer said so)
+        found = lambda ip: lambda *a, **k: [(0, 0, 0, "", (ip, 0))]
+        with mock.patch.object(reachvia.socket, "getaddrinfo", found("172.67.10.10")):  # (a name Cloudflare proxies: one of its addresses)
+            self.assertEqual(reachvia.service("https://plex.example.com"), "cloudflare")
+        with mock.patch.object(reachvia.socket, "getaddrinfo", found("93.184.215.14")):
+            self.assertEqual(reachvia.service("https://plex.example.com:32400"), "internet")
+        with mock.patch.object(reachvia.socket, "getaddrinfo", mock.Mock(side_effect=OSError("no such name"))):
+            self.assertEqual(reachvia.service("https://plex.example.com"), "internet")
+
+    def test_cloudflare_told_by_the_answer(self):
+        import email.message
+        import urllib.error
+
+        from plexcache import reachvia
+        from plexcache.plex import PlexClient, PlexError
+        self.assertEqual(reachvia.edge({"Server": "cloudflare", "CF-RAY": "8f00-YYZ"}), "cloudflare")
+        self.assertEqual(reachvia.edge({"cf-ray": "8f00-YYZ"}), "cloudflare")
+        self.assertEqual(reachvia.edge({"Server": "nginx"}), "")
+        self.assertEqual(reachvia.edge(None), "")
+        headers = email.message.Message()
+        headers["Server"], headers["CF-RAY"] = "cloudflare", "8f00-YYZ"
+
+        def refused(*_a, **_k):
+            raise urllib.error.HTTPError("https://plex.example.com/identity", 403, "Forbidden", headers, None)
+        with mock.patch("urllib.request.urlopen", refused), self.assertRaises(PlexError) as got:
+            PlexClient("https://plex.example.com", "").identity()
+        self.assertEqual((got.exception.code, got.exception.seen), (403, "cloudflare"))
+
+    def test_what_to_check_for_each_service(self):
+        from plexcache import reachvia
+        said = lambda via, url, code=0: " | ".join(en(a) for a in reachvia.advice(via, url, code))
+        cf = said("cloudflare", "https://plex.example.com:443", 403)
+        for part in ("Security → Analytics → Events", "Bot Fight Mode", "Bypass policy", "DNS only (grey cloud)"):
+            self.assertIn(part, cf)
+        self.assertNotIn("only passes ports", cf)
+        self.assertIn("port 32400 on plex.example.com never reaches the server", said("cloudflare", "https://plex.example.com:32400", 403))
+        self.assertIn("SSL/TLS mode", said("cloudflare", "https://plex.example.com", 522))
+        self.assertIn("DNS record in Cloudflare", said("cloudflare", "https://plex.example.com"))
+        ts = said("tailscale", "https://100.125.116.89:32400")
+        for part in ("‘tailscale status’", "ACLs or grants", "port 32400", "tailscale0"):
+            self.assertIn(part, ts)
+        self.assertIn("Preferred network interface", said("lan", "http://192.168.1.5:32400"))
+        self.assertIn("CGNAT", said("internet", "https://plex.example.com:32400"))
+        self.assertIn("reverse proxy’s access rules", said("internet", "https://plex.example.com", 403))
+        got = reachvia.item("https://100.125.116.89:32400", "timed out")
+        self.assertEqual((got["url"], got["via"], en(got["service"]), got["why"]), ("https://100.125.116.89:32400", "tailscale", "Tailscale", "timed out"))
+        self.assertEqual(set(reachvia.SERVICES), {"cloudflare", "tailscale", "lan", "internet"})
+
+    def test_each_service_has_its_picture(self):
+        """Every service is drawn with a picture: its logo (app.js BRANDS) or the app's own (VIA_ICONS → ICONS)."""
+        from plexcache import reachvia
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        src = _read(os.path.join(root, "plexcache", "web", "app.js"), encoding="utf-8")
+        brands = src[src.index("const BRANDS = {"):src.index("function brand(")]
+        icons = src[src.index("const ICONS = {"):]
+        icons = icons[:icons.index("};")]
+        via = dict(re.findall(r'(\w+): "(\w+)"', src[src.index("const VIA_ICONS = {"):].split("}")[0]))
+        for k in reachvia.SERVICES:
+            self.assertTrue(re.search(r"\n\s+" + k + r": '<", brands) or re.search(r"\n\s+" + via.get(k, "-") + r": '<", icons), k)
+
+
+class InstructionTests(unittest.TestCase):
+    """Every instruction in other software (TrueNAS, Plex, Syncthing, Cloudflare…) is in one table, plexcache/howto.py,
+    each text under the first version of its software it's right for; the one said follows the version read from the
+    software (the closest where none matches, quietly); and the table is checked against each software's newest release
+    (howto-releases.json, which callboard's Instructions check keeps: callboard tool guides)."""
+
+    # Dionysus's own places: a path that starts at one of them is the way round this app, not another program
+    OWN_PLACES = ("System", "Tools", "Health", "Metrics", "Caching", "SSD Cache", "Mirror", "Activity", "Updates", "Optimizer")
+
+    @classmethod
+    def setUpClass(cls):
+        from plexcache import howto
+        cls.howto = howto
+
+    def setUp(self):
+        self.howto._seen.clear()
+        self.addCleanup(self.howto._seen.clear)
+
+    def _used(self) -> dict[str, list[str]]:
+        """Each instruction's id the code says, and where: howto.say("…") in the Python, howtoH/howto("…") in the scripts,
+        data-howto="…" in the pages."""
+        out: dict[str, list[str]] = {}
+        for folder, _dirs, files in os.walk(os.path.join(ROOT, "plexcache")):
+            for f in files:
+                path = os.path.join(folder, f)
+                if f.endswith(".py") and f != "howto.py":
+                    pat = r'howto\.say\(\s*["\']([\w.]+)["\']'
+                elif f.endswith(".js"):
+                    pat = r'\bhowtoH?\(\s*"([\w.]+)"'
+                elif f.endswith(".html"):
+                    pat = r'data-howto="([\w.]+)"'
+                else:
+                    continue
+                for gid in re.findall(pat, _read(path, encoding="utf-8")):
+                    out.setdefault(gid, []).append(os.path.relpath(path, ROOT))
+        return out
+
+    def test_every_instruction_said_is_in_the_table_and_every_one_is_said(self):
+        used = self._used()
+        self.assertEqual(sorted(set(used) - set(self.howto.GUIDES)), [], "said, but not in howto.GUIDES")
+        self.assertEqual(sorted(set(self.howto.GUIDES) - set(used)), [], "in howto.GUIDES, but nothing says it")
+
+    def test_no_instruction_in_other_software_outside_the_table(self):
+        """No text the app says, outside howto.py, takes someone along another program's menus (“Apps → plex-cache →
+        Edit”, “Settings → Network”): a path, one place → the next, that doesn't start at one of Dionysus's own places.
+        (A value turned into another, “{kind} → MKV”, “{start} → {end}”, isn't a path.)"""
+        from callboard import i18n as tool
+        tool._setup()
+        keys = tool.all_keys([])
+        mine = {t.tmpl for texts in self.howto.GUIDES.values() for t in texts.values()}
+        own = "|".join(re.escape(p) for p in self.OWN_PLACES)
+
+        def a_path(k: str) -> bool:
+            s = re.sub(r"\[([^\]]*)\]\(/[^)]*\)", r"\1", k)                 # (a link to a page of this app: its words)
+            s = re.sub(r"<a [^>]*data-nav[^>]*>(.*?)</a>", r"\1", s)         # (the same, drawn)
+            s = re.sub(r"\(?\{\w+\} → (\{\w+\}|\w+)\)?", "", s)              # (a value turned into another)
+            s = re.sub(r"\b(?:" + own + r")(?: page)?(?: → (?:\{\w+\}|[A-Z][\w’-]*(?: [A-Z][\w’-]*)*))+", "", s)   # (this app's own places)
+            return "→" in s or "›" in s
+
+        # (what it finds, and what it doesn't)
+        for k in ("In TrueNAS, Apps → {app} → Edit.", "Plex’s LAN Networks (Settings → Network)", "Syncthing → Actions → Settings"):
+            self.assertTrue(a_path(k), k)
+        for k in ("Open [System → Plex](/system#plex).", "update it ([System → Updates](/system#updates) → Update Now)",
+                  "{kind} → MKV", "Folders ({server} → here)", "Health → Libraries shows each one", "Open System → {server}."):
+            self.assertFalse(a_path(k), k)
+        stray = [k for k in keys if k not in mine and a_path(k)]
+        self.assertEqual(stray, [], "an instruction in other software: put it in plexcache/howto.py and say it with howto.say / howtoH")
+
+    # Dionysus's own places the texts name: a path from a page of the menu ("System → Access"), linked to it or not
+    _PLACE_PART = r"(?:\{\w+\}|[A-Z0-9][\w’-]*(?:\.\w+)*(?: (?:[A-Z0-9][\w’-]*(?:\.\w+)*|to|of)\b)*(?<! to)(?<! of))"
+    _PLACE_LINK = re.compile(r"\[([^\]]*→[^\]]*)\]\((/[^)]*)\)|<a href=\\?\"(/[^\"\\]*)\\?\"[^>]*data-nav[^>]*>([^<]*→[^<]*)</a>")
+
+    def _menu(self) -> dict[str, str]:
+        """The menu's pages: each one's label → its path ("System" → "system")."""
+        html = _read(os.path.join(ROOT, "plexcache", "web", "index.html"), encoding="utf-8")
+        return {label: page for page, label in re.findall(r'href="/(\w+)">.*?<span class="lb[^"]*"[^>]*>([^<]+)', html)}
+
+    def _places_named(self) -> dict[str, list[tuple[str, str]]]:
+        """Each of this app's places a text names: its path → [(the page it links to, "" where it isn't a link; the text)].
+        (Another program's instructions, howto.GUIDES' other texts, are left to their own checks unless they link here.)"""
+        from callboard import i18n as tool
+        tool._setup()
+        others = {t.tmpl for texts in self.howto.GUIDES.values() for t in texts.values()}
+        path = re.compile(r"\b(?:" + "|".join(re.escape(p) for p in self._menu()) + r")(?: → " + self._PLACE_PART + r")+")
+        out: dict[str, list[tuple[str, str]]] = {}
+        for k in tool.all_keys([]):
+            for m in self._PLACE_LINK.finditer(k):
+                said, url = (m.group(1), m.group(2)) if m.group(1) else (m.group(4), m.group(3))
+                out.setdefault(said.strip(), []).append((url, k))
+            if k not in others:
+                for m in path.finditer(self._PLACE_LINK.sub(" ", k)):
+                    out.setdefault(m.group(0), []).append(("", k))
+        return out
+
+    def test_every_place_of_this_app_a_text_names_is_in_the_table(self):
+        """Every path to a place of Dionysus a text names ("open System → Access") is in howto.toml's [places], linked to
+        the page and card there — and every place there is still named: the list is what the texts say, all of it."""
+        named = self._places_named()
+        # (what it finds, and what it doesn't)
+        menu = "|".join(re.escape(p) for p in self._menu())
+        path = re.compile(r"\b(?:" + menu + r")(?: → " + self._PLACE_PART + r")+")
+        self.assertEqual([m.group(0) for m in path.finditer("Turn it on under System → Access. Then Caching → Lead-in Cache shows it.")],
+                         ["System → Access", "Caching → Lead-in Cache"])
+        self.assertEqual([m.group(0) for m in path.finditer("Tools → Convert Folder to Child Dataset and System → Local network only")],
+                         ["Tools → Convert Folder to Child Dataset", "System → Local"])        # (only “to” and “of” join a name's words)
+        self.assertTrue(named)
+        stray = {p: [k for _, k in said][:3] for p, said in named.items() if p not in self.howto.PLACES}
+        self.assertEqual(stray, {}, "a place of this app a text names that isn't in howto.toml's [places] (renamed? point the text at the place as it is now)")
+        wrong = {p: sorted({u for u, _ in said if u and u != self.howto.PLACES[p]}) for p, said in named.items() if p in self.howto.PLACES}
+        self.assertEqual({p: u for p, u in wrong.items() if u}, {}, "linked somewhere other than its place in howto.toml's [places]")
+        self.assertEqual(sorted(set(self.howto.PLACES) - set(named)), [], "in howto.toml's [places], but no text names it any more")
+
+    def test_every_place_in_the_table_is_in_the_app(self):
+        """Each place in howto.toml's [places] is in the app as it is now: its first step a page of the menu, its second
+        the heading of the card it links to on that page (or, for a tool, the tool's own name), and any step after it
+        a part of that card, said there."""
+        menu = self._menu()
+        js = _read(os.path.join(ROOT, "plexcache", "web", "app.js"), encoding="utf-8")
+        drawn = "".join(_read(os.path.join(ROOT, "plexcache", f), encoding="utf-8") for f in sorted(os.listdir(os.path.join(ROOT, "plexcache"))) if f.endswith(".py"))
+        tools = dict(re.findall(r'\{ page: "(\w+)", name: N\("([^"]+)"\)', js))
+        for place, url in self.howto.PLACES.items():
+            with self.subTest(place=place):
+                steps = place.split(" → ")
+                page, _, card = url.lstrip("/").partition("#")
+                self.assertIn(steps[0], menu, "its first step isn't a page of the menu")
+                if steps[0] == "Tools" and page in tools:
+                    self.assertEqual(tools[page], steps[-1], "the tool is called something else now")
+                    continue
+                self.assertEqual(menu[steps[0]], page, "it links to another page than the one it names")
+                if "{" in card or "{" in steps[-1]:
+                    continue                                                        # (a card chosen by a value: the page is all there is to hold)
+                at = js.find(f'id="{card}"')
+                if at < 0:                                                          # (a card the server sends: Health's groups)
+                    self.assertRegex(drawn, r'"id": "' + re.escape(card) + r'", "title": M\("' + re.escape(steps[1]) + r'"\)', f"no card #{card} called “{steps[1]}”")
+                    continue
+                end = js.find('<section class="card', at + 1)
+                body = js[at:end if end > 0 else at + 20000]
+                h2 = re.search(r"<h2>(.*?)</h2>", body[:900], re.S)
+                self.assertTrue(re.search(r'[TH]\("' + re.escape(steps[1]) + r'"\)', body[:900]) or (h2 and re.search(r"(?<![\w-])" + re.escape(steps[1]) + r"(?![\w-])", h2.group(1))),
+                                f"#{card}'s heading isn't “{steps[1]}” any more")
+                for step in steps[2:]:
+                    self.assertRegex(body, r'[TH]\("' + re.escape(step) + r'"\)', f"#{card} has no “{step}” any more")
+
+    def test_every_software_has_instructions_and_a_source_for_its_releases(self):
+        sw = self.howto.SOFTWARE
+        self.assertEqual(sorted({g.split(".", 1)[0] for g in self.howto.GUIDES}), sorted(sw))
+        for k, s in sw.items():
+            self.assertTrue(s.dated or re.fullmatch(r"(github:[\w.-]+/[\w.-]+|pypi:[\w.-]+|npm:[\w@/.-]+|endoflife:[\w.-]+|page:https://\S+ /.+/)", s.releases), k)
+            self.assertTrue(s.notes.startswith("https://"), k)
+            for v, day in s.verified.items():
+                self.assertTrue(self.howto.version_key(v), (k, v))
+                self.assertRegex(day, r"^\d{4}-\d{2}-\d{2}$", (k, v))
+                if s.dated:
+                    self.assertRegex(v, r"^\d{4}-\d{2}$", (k, v))
+
+    def test_each_instructions_texts_take_the_same_values(self):
+        for gid, texts in self.howto.GUIDES.items():
+            self.assertTrue(texts, gid)
+            for v in texts:
+                self.assertTrue(v == "" or self.howto.version_key(v), (gid, v))
+            names = {frozenset(re.findall(r"\{(\w+)\}", t.tmpl)) for t in texts.values()}
+            self.assertEqual(len(names), 1, gid)
+
+    def test_the_text_said_is_the_closest_and_never_an_error(self):
+        h = self.howto
+        texts = {"": M("old way"), "24.10": M("Apps way {app}"), "26.0": M("Containers way {app}")}
+        with mock.patch.dict(h.GUIDES, {"truenas.example": texts}), \
+             mock.patch.dict(h.SOFTWARE, {"truenas": h.Software("TrueNAS", "github:a/b", {"24.10": "2026-01-01", "25.10": "2026-06-01", "26.0": "2026-12-01"}, detected=True, notes="https://x", major=2)}):
+            say = lambda v: str(h.say("truenas.example", v, app="x"))
+            self.assertEqual(say("TrueNAS-SCALE-25.10.1"), "Apps way x")      # newest at or below
+            self.assertEqual(say("26.0.1"), "Containers way x")
+            self.assertEqual(say("24.04"), "old way")
+            self.assertEqual(say("13.0-U6"), "old way")                       # below every text
+            self.assertEqual(say(""), "Containers way x")                     # not read: the newest
+            self.assertEqual(say("not a version"), "Containers way x")
+            h.seen("truenas", "TrueNAS-SCALE-24.10.2")                         # read from the software: followed
+            self.assertEqual(str(h.say("truenas.example", app="y")), "Apps way y")
+            self.assertEqual(h.label("truenas"), {"basis": "yours", "version": "", "name": "TrueNAS"})
+            h.seen("truenas", "25.04.1")                                       # read, not checked: the closest checked, below
+            self.assertEqual(h.label("truenas"), {"basis": "closest", "version": "24.10", "name": "TrueNAS"})
+            h.seen("truenas", "25.10.4")                                       # a minor release: its major release's, checked
+            self.assertEqual(h.label("truenas")["basis"], "yours")
+            self.assertTrue(h._matches("2", (2, 2, 0)) and h._matches("2.0", (2, 9)))  # (major 1, the default: 2.x is 2's)
+            self.assertFalse(h._matches("2", (3, 0)) or h._matches("25.10", (25, 4), 2) or h._matches("2", ()))
+            h.seen("truenas", "13.0")                                          # older than every checked: the oldest
+            self.assertEqual(h.label("truenas")["version"], "24.10")
+            h.seen("truenas", "")                                              # not read
+            self.assertEqual(h.label("truenas"), {"basis": "latest", "version": "26.0", "name": "TrueNAS"})
+            self.assertEqual(h.choices("truenas.example"), ["26.0", "25.10", ""])
+            m = h.say("truenas.example", app="z")
+            self.assertEqual(m.json()["_g"]["id"], "truenas.example")          # the page says it for its own version too
+            self.assertEqual(copy.deepcopy(m).howto, m.howto)
+        self.assertEqual(str(h.say("no.such")), "")
+
+    def test_every_instruction_is_said_for_any_version(self):
+        for gid in self.howto.GUIDES:
+            for v in (None, "", "0", "1", "abc", "999.9.9", "TrueNAS-SCALE-24.10.2", "v2.0.14", "1.41.3.9314-a0bfb8370", "2026-12"):
+                got = self.howto.say(gid, v, **dict.fromkeys(re.findall(r"\{(\w+)\}", next(iter(self.howto.GUIDES[gid].values())).tmpl), "x"))
+                self.assertTrue(str(got).strip(), (gid, v))
+                assert got.howto is not None
+                self.assertIn(got.howto["basis"], ("yours", "closest", "latest"))
+
+    def test_the_newest_release_of_each_software_is_checked(self):
+        """Each software's newest release (howto-releases.json, as callboard's Instructions check last found it) is one the
+        instructions were checked against: a new release isn't left unchecked. A dated one (a web dashboard, no version
+        numbers) was checked within DATED_DAYS of when the releases were last looked at."""
+        with open(os.path.join(ROOT, "plexcache", "howto-releases.json"), encoding="utf-8") as fh:
+            rel = json.load(fh)
+        self.assertEqual(sorted(rel["software"]), sorted(self.howto.SOFTWARE), "howto-releases.json: run callboard tool guides --snapshot")
+        looked = dt.date.fromisoformat(rel["checked"])
+        for k, s in self.howto.SOFTWARE.items():
+            if s.dated:
+                newest = max((dt.date.fromisoformat(d) for d in s.verified.values()), default=dt.date.min)
+                self.assertLessEqual((looked - newest).days, self.howto.DATED_DAYS, f"{s.name}: check its instructions again")
+                continue
+            latest = rel["software"][k]["latest"]
+            newest = max(s.verified, key=self.howto.version_key, default="")
+            self.assertTrue(self.howto.label(k, latest)["basis"] == "yours" or self.howto.version_key(latest) < self.howto.version_key(newest),
+                            f"{s.name} {latest}: its instructions aren't checked against it (callboard tool guides says what to do)")
+
+    def test_the_page_gets_the_table_and_the_versions_only_signed_in(self):
+        self.howto.seen("truenas", "TrueNAS-SCALE-25.10.1")
+        block = self.howto.page_block(False)
+        self.assertTrue(block.startswith('<script type="application/json" id="howto">') and block.endswith("</script>"))
+        body = block[len('<script type="application/json" id="howto">'):-len("</script>")]
+        self.assertNotIn("<", body)                                            # (nothing in it ends the block early)
+        data = json.loads(body)
+        self.assertEqual(set(data["guides"]), set(self.howto.GUIDES))
+        self.assertNotIn("25.10.1", body)                                      # a page anyone may open never says which TrueNAS
+        self.assertEqual(json.loads(self.howto.page_block(True)[len('<script type="application/json" id="howto">'):-len("</script>")])["software"]["truenas"]["seen"],
+                         "TrueNAS-SCALE-25.10.1")

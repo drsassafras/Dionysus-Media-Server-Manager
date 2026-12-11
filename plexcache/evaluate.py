@@ -95,8 +95,8 @@ def total(counts: list[dict]) -> dict:
     return done(sum(c["n"] for c in live))
 
 
-READING = {"records": M("Reading the library’s records from Plex…"), "files": M("Reading the library’s files…"),
-           "details": M("Reading each item’s page from Plex…"), "mirror": M("Reading the library on the mirror…")}
+READING = {"records": M("Reading the library’s records from {server}…"), "files": M("Reading the library’s files…"),
+           "details": M("Reading each item’s page from {server}…"), "mirror": M("Reading the library on the mirror…")}
 DATA_NAMES = {"records": M("the library’s records"), "files": M("the library’s files"), "details": M("the items’ pages"), "mirror": M("the library on the mirror")}
 
 
@@ -192,7 +192,7 @@ class ToolUnit(Unit):
     def applies(self, key: str):
         """None when the tool works on the library, else why not: what the media server lacks of what the tool requires
         (mediaserver.py), the library's kind, or the tool's own reason."""
-        lacks = self.app.server_lacks(self.tool.requires)
+        lacks = self.app.server_lacks(self.tool.requires, library=str(key))
         if lacks is not None:
             return lacks
         if not self.tool.works_on(key):
@@ -228,7 +228,7 @@ class MirrorUnit(Unit):
     def applies(self, key: str):
         """None when Mirror Checks apply to the library, else why not (first: a media server whose account lists no
         other servers to mirror — mediaserver.MIRRORS)."""
-        return self.app.server_lacks((MIRRORS,)) or self.app.mirror_health.not_applicable(key)
+        return self.app.server_lacks((MIRRORS,), library=str(key)) or self.app.mirror_health.not_applicable(key)
 
     def waiting(self, key):
         """What Mirror Checks wait for besides the library's data (the mirror's Plex), or None."""
@@ -792,7 +792,7 @@ class Evaluator:
         out = {}
         if not libs and not getattr(self.app, "libraries_read", True):  # (Plex's libraries not read yet: nothing known, no dash)
             err = getattr(self.app, "scan_error", None)
-            c = failed(M("Plex’s libraries couldn’t be read: {why}", why=err)) if err else pending(M("Reading the libraries from Plex…"))
+            c = failed(M("{server}’s libraries couldn’t be read: {why}", why=err)) if err else pending(M("Reading the libraries from {server}…"))
             out = {page: {"libraries": {}, "total": dict(c)} for page in self.pages() + list(OTHER_COUNTS)}
             out["tools"] = {"libraries": {}, "total": dict(c)}
             return out

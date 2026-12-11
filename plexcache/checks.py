@@ -3,7 +3,7 @@
 import os
 import time
 
-from . import zfs
+from . import howto, zfs
 from .i18n import Fixed, M, join
 from .optimizing import HEALTHCHECK_YAML
 from .warmup import recommend_recordsize
@@ -33,16 +33,34 @@ def item(status: str, title: str, detail: str = "", fix: str = "", fix_cmd: str 
 STATUS_MAP = {"ok": "pass", "warn": "warn", "fail": "fail"}
 
 
+def server_card(app, server: dict | None = None) -> M:
+    """Where a media server is set up, as a link a check's fix gives: its card on the System page, by its name (the
+    first server's when none is said)."""
+    sv = server or _servers(app)[0]
+    return M("Open [System → {server}](/system#{card}).", server=sv["name"], card="plex" if sv["id"] == "plex" else "server" if sv["id"] == next((x["id"] for x in _servers(app) if x["id"] != "plex"), "") else f"server-{sv['id']}")
+
+
+def _servers(app) -> list[dict]:
+    """The media servers set up here (App.servers): Plex's entry for an app that doesn't say."""
+    servers = getattr(app, "servers", None)
+    return (servers() if servers else None) or [{"id": "plex", "kind": "plex", "product": "Plex", "name": "Plex", "configured": True}]
+
+
 def check_plex(app) -> dict:
-    """The Plex group of checks: the server and its token."""
+    """The media servers' group of checks: each server and its sign-in (Plex's token, another server's key), then the
+    libraries and the feed of what's playing."""
     c = app.connections or {}
     items = []
-    for key in ("plex_server", "plex_token"):
-        r = c.get(key)
-        if r and r["status"] in STATUS_MAP:
-            items.append(item(STATUS_MAP[r["status"]], r["text"], r["detail"],
-                              "" if r["status"] == "ok" else M("Open [System → Plex](/system#plex).")))
-    if c.get("plex_token", {}).get("status") == "ok":
+    signed = []
+    for sv in _servers(app):
+        added = (c.get("servers") or {}).get(sv["id"]) or {}
+        lights = (c.get("plex_server"), c.get("plex_token")) if sv["id"] == "plex" else (added.get("server"), added.get("key"))
+        for r in lights:
+            if r and r["status"] in STATUS_MAP:
+                items.append(item(STATUS_MAP[r["status"]], r["text"], r["detail"],
+                                  "" if r["status"] == "ok" else server_card(app, sv)))
+        signed.append((lights[1] or {}).get("status") == "ok")
+    if any(signed):
         if app.scan_error:
             items.append(item("fail", M("Couldn’t list libraries"), app.scan_error))
         elif app.libraries:
@@ -56,7 +74,7 @@ def check_plex(app) -> dict:
             poll = app.settings.section("general")["poll_seconds"]
             items.append(item("pass", M("Now-playing feed"),
                               M("Checking what’s playing every {n} s", n=poll)))
-    return {"id": "plex", "title": "Plex", "hint": M("Where the app finds your libraries and sees what’s playing."),
+    return {"id": "plex", "title": M("{server}"), "hint": M("Where the app finds your libraries and sees what’s playing."),
             "items": items}
 
 
@@ -107,7 +125,7 @@ def check_media(app) -> dict:
     for row in rows:
         row["record"] = library_record(app, row["key"])
     if not rows:
-        items.append(item("info", M("No libraries checked yet"), M("Connect Plex first.")))
+        items.append(item("info", M("No libraries checked yet"), M("Connect {server} first.")))
     return {"id": "media", "title": M("Libraries"),
             "hint": M("For each library folder, a real file is opened through this app’s mounts."),
             "items": items, "table": rows}
@@ -146,12 +164,11 @@ def _dataset_row(app, d: dict, pools: dict, tn_ok: bool) -> dict:
         # Its record size still does: that affects how well Plex itself reads the files.
         row["in_use"] = cell("info", M("{list} · caching off", list=d["off"]))
     else:
-        row["in_use"] = cell("warn", M("No Plex library"))
-        fixes.append(item("warn", M("{name} isn’t used by any Plex library", name=name),
-                          M("It’s mounted in this app at {path}, but none of Plex’s library folders are in it, "
+        row["in_use"] = cell("warn", M("No {server} library"))
+        fixes.append(item("warn", M("{name} isn’t used by any {server} library", name=name),
+                          M("It’s mounted in this app at {path}, but none of {server}’s library folders are in it, "
                             "so nothing there is ever cached.", path=d["mountpoint"]),
-                          M("If a library should be using it, check where that library’s folder is in [System → Media "
-                            "Mappings](/system#mappings). Otherwise remove the mount from this app’s volumes (Apps → plex-cache → Edit).")))
+                          howto.say("truenas.remove_mount")))
         return row
     libs = _libs(d) if d["libraries"] else M("{list}", list=d["off"])
     cached = bool(d["libraries"])
@@ -260,11 +277,10 @@ def _dataset_row(app, d: dict, pools: dict, tn_ok: bool) -> dict:
     if row["atime"]["status"] == "warn":
         fixes.append(item("warn", M("Access times on {dataset}", dataset=ds),
                           M("atime=on: ZFS writes to the disks each time a file on {dataset} is read, only to note when. "
-                            "Neither Plex nor Dionysus uses it, so it’s most likely on only because TrueNAS turns it on for new datasets. "
+                            "Neither {server} nor Dionysus uses it, so it’s most likely on only because TrueNAS turns it on for new datasets. "
                             "Turning it off rewrites nothing: the files stay as they are, and only when each was last read stops being noted.",
                             dataset=ds),
-                          M("Run in the TrueNAS shell (or edit the dataset in TrueNAS: Advanced Options → Atime → Off). "
-                            "If you do want access times, tick “Keep access times” in [System → TrueNAS](/system#truenas)."),
+                          howto.say("truenas.atime_off"),
                           f"sudo zfs set atime=off {ds}"))
 
     # --- L2ARC on this dataset's pool
@@ -279,7 +295,7 @@ def _dataset_row(app, d: dict, pools: dict, tn_ok: bool) -> dict:
         row["l2arc"] = cell("warn", M("Devices not ONLINE"))
         fixes.append(item("warn", M("L2ARC on pool {pool}", pool=pool["name"]),
                           M("Cache devices are attached to {pool} ({libraries}) but none are ONLINE.", pool=pool["name"], libraries=libs),
-                          M("Check the pool in TrueNAS → Storage.")))
+                          howto.say("truenas.check_pool")))
     else:
         # With no L2ARC anywhere the warning (and fix) is under "Caching mode", once for the whole NAS;
         # this cell only warns when other pools have one and this pool's libraries miss out.
@@ -300,9 +316,9 @@ def check_datasets(app) -> dict:
     items = []
     if not any(d["keys"] for d in datasets):
         why = (M("Can’t check — no library folder is readable yet, so there’s nothing to check.")
-               if app.libraries else M("Can’t check — Plex isn’t connected yet."))
+               if app.libraries else M("Can’t check — {server} isn’t connected yet."))
         items.append(item("info", M("Media Datasets: not checked yet"), why,
-                          M("Fix the problems under [Libraries](/health#media) first ([System → Media Mappings](/system#mappings)).") if app.libraries else M("Open [System → Plex](/system#plex).")))
+                          M("Fix the problems under [Libraries](/health#media) first ([System → Media Mappings](/system#mappings)).") if app.libraries else server_card(app)))
     elif not tn_ok:
         items.append(item("info", M("Dataset settings: not checked"),
                           M("Cache settings, record size and L2ARC devices need the TrueNAS API (see TrueNAS & ZFS).") if tn_set
@@ -390,8 +406,7 @@ def _ram_check(app) -> list[dict]:
     return [item("pass", M("RAM for Now Playing Cache and Prefetch"), M("{base}; with {reserve}, {limits}", base=base, reserve=reserve, limits=limits))]
 
 
-PERSIST_HINT = M("To keep it after a reboot, add it (without sudo — these run as root) in TrueNAS under System → Advanced Settings → "
-                 "Init/Shutdown Scripts (Type: Command, When: Post Init).")
+PERSIST_HINT = howto.say("truenas.init_script")
 
 
 def _files_note(blocks: dict | None, rs: int):
@@ -593,15 +608,14 @@ def check_cache_mode(app) -> dict:
         items.append(item("warn", M("No L2ARC on the media pool"),
                           M("Caching is planned around an SSD cache (L2ARC). Without one, settings use their RAM-only "
                             "defaults, SSD-only choices fall back, and warm-up can’t run."),
-                          M("Add an SSD to the pool as a Cache (L2ARC) vdev in TrueNAS → Storage — or, to run on RAM only, "
-                            "tick “I won’t use an L2ARC” on [the SSD Cache page](/ssd).")))
+                          howto.say("truenas.add_l2arc")))
     else:
         items.append(item("info", M("L2ARC not checked yet"),
                           M("Couldn’t tell whether the media pool has an L2ARC, so settings use their RAM-only defaults for now."),
                           M("Connect TrueNAS in [System → TrueNAS](/system#truenas) to check.")))
     fell = app.fallbacks.recent()
     fallback_help = M("Some choices only work with an SSD cache (L2ARC), because they read more than RAM can hold: every warm-up "
-                      "schedule ([Caching → Warm-up](/caching#leadin)), and Prefetch’s larger steps — Whole season, Next season, All seasons, Every "
+                      "schedule ([Caching → Lead-in Cache → Warm-up](/caching#leadin)), and Prefetch’s larger steps — Whole season, Next season, All seasons, Every "
                       "show, and Rest of the season near the end. They’re marked with the SSD icon.<br><br>"
                       "When the media pool has no L2ARC (or “I won’t use an L2ARC” is ticked on [the SSD Cache page](/ssd)), the app uses "
                       "that setting’s RAM-only default instead — so nothing breaks, but you get less than you chose — and lists it "
@@ -703,7 +717,7 @@ def _syncthing_items(app) -> list[dict]:
                           M("Paste its API key on [System → Syncthing](/system#syncthing).")), link=link)]
     if st.get("code") == "auth":
         return [dict(item("fail", M("Syncthing didn’t accept the API key"), M("The key on [System → Syncthing](/system#syncthing) isn’t the one Syncthing at {url} has now.", url=st.get("url") or ""),
-                          M("Copy the key again (Syncthing → Actions → Settings → General → API Key) and paste it on [System → Syncthing](/system#syncthing).")), link=link)]
+                          howto.say("syncthing.api_key_again")), link=link)]
     if not st.get("ok"):
         return [dict(item("warn", M("Syncthing isn’t answering"), M("{why} Nothing is known of the folder sync until it does.", why=st.get("error") or ""),
                           M("Check that Syncthing runs and that its address on [System → Syncthing](/system#syncthing) is the right one.")), link=link)]
@@ -744,7 +758,7 @@ def _link_items(app) -> list[dict]:
             counts[str(key)] = n
     names = {str(lib["key"]): lib.get("title") or lib["key"] for lib in getattr(app, "libraries", []) or []}
     return [dict(item("warn", M("{n} hard-linked files in {library}", one="{n} hard-linked file in {library}", n=n, library=names.get(key, key)),
-                      M("A hard link is one file under two paths. Plex lists one and ignores the other, so the folder looks to hold a file Plex hasn’t got; "
+                      M("A hard link is one file under two paths. {server} lists one and ignores the other, so the folder looks to hold a file {server} hasn’t got; "
                         "a folder sync can’t carry the link, so the other site gets two whole copies that drift apart once either changes, and show up as sync differences. "
                         "Untangle them with the tools, starting with [Unlink Files](/unlink): each link made a file of its own (or, on a library that isn’t synced, its extra paths removed), "
                         "then [Merge Duplicates](/merge) or [Duplicate Versions](/versions) to tidy the copies."),
@@ -853,7 +867,7 @@ def _migration_items(app) -> list[dict]:
     return [dict(item(level, M("Action needed to finish converting {title} to a child dataset", title=title),
                       M("Next: {what}. {more}", what=what, more=more),
                       help=M("Turning a library folder into a dataset of its own goes step by step, and some steps are yours — in "
-                             "TrueNAS, or a button on [the Optimizer page](/optimizer). Until then nothing moves on; the folder and Plex are as they were.")),
+                             "TrueNAS, or a button on [the Optimizer page](/optimizer). Until then nothing moves on; the folder and {server} are as they were.")),
                  link={"href": "/dataset", "text": M("Carry on, on its Tools page")})]
 
 
@@ -934,7 +948,7 @@ def _access_check(app) -> dict:
     return item("info" if lan else "warn", M("No sign-in"),
                 M("Any device on your local network can change settings and run the optimizer.") if lan
                 else M("Any device that can reach it can change settings and run the optimizer."),
-                M("To require a sign-in, set PLEXCACHE_USERNAME and PLEXCACHE_PASSWORD in the app’s YAML (Apps → plex-cache → Edit)."))
+                howto.say("truenas.signin_yaml"))
 
 
 def _optimizer_check(app) -> dict:

@@ -2,6 +2,7 @@
 every capability there is, since each was drawn from what Plex does."""
 
 import json
+import re
 import ssl
 import time
 import urllib.error
@@ -10,7 +11,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
 
-from . import __version__, mediaserver, tlspin
+from . import __version__, mediaserver, reachvia, tlspin
 from .i18n import M
 from .mediaserver import Library, MediaFile, MediaServer, MediaServerError, Session
 
@@ -150,6 +151,7 @@ class PlexClient(MediaServer):
     """A client for a Plex server's API."""
     kind = "plex"
     product = "Plex"
+    poster_path = re.compile(r"/library/metadata/\d+/(thumb|art)/\d+")
     capabilities = frozenset(mediaserver.CAPABILITIES)
     # asked before each change to Plex's records, with (client, op, rating keys): the backup of them (plexbackup.guard;
     # set by App.plex() and Mirrors.client())
@@ -209,7 +211,7 @@ class PlexClient(MediaServer):
                 self.after_tls(True)  # (an answer: the connection itself was made and verified)
             if e.code == 401:
                 raise PlexError(M("Plex rejected the token (401 Unauthorized)"), 401) from None
-            raise PlexError(M("Plex returned HTTP {code} for {path}", code=str(e.code), path=path), e.code) from None
+            raise PlexError(M("Plex returned HTTP {code} for {path}", code=str(e.code), path=path), e.code, reachvia.edge(e.headers)) from None
         except urllib.error.URLError as e:
             if self.after_tls is not None:
                 self.after_tls(False)

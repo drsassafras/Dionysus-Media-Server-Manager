@@ -172,3 +172,17 @@ func TestTheMiddlewareSaysTheRequestAndABreachIsKept(t *testing.T) {
 		t.Errorf("kept: %q", lines)
 	}
 }
+
+func TestReadingSaysARequestThatOnlyReads(t *testing.T) {
+	if Reading(context.Background()) {
+		t.Error("no request at all was said to be reading")
+	}
+	for method, want := range map[string]bool{"GET": true, "HEAD": true, "POST": false} {
+		var got bool
+		Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = Reading(r.Context()) })).
+			ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, "/page", nil))
+		if got != want {
+			t.Errorf("%s: reading %v, where %v", method, got, want)
+		}
+	}
+}

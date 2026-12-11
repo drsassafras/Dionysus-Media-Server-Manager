@@ -28,8 +28,10 @@
   "plexcache/optimize/server.py": "the optimizer's own scratch folders, cleared when a job is cancelled",
   "plexcache/optimize/tools.py": "runs MKVToolNix, ffmpeg and the image tools on media files",
   "plexcache/optimizing.py": "the record of what the optimizer did, and the jobs sent to it",
+  "plexcache/ownhttps.py": "the names the app's own HTTPS certificate was told to use or learnt from the network (learnt.json beside it), kept so a restart keeps them",
   "plexcache/peerlink.py": "the links to mirror sites: their keys kept, and requests sent to them",
   "plexcache/plex.py": "asks Plex Media Server to do things (its API, by any method)",
+  "plexcache/restserver.py": "asks Jellyfin, Emby or Audiobookshelf to do things (the server's REST API, by any method)",
   "plexcache/syncthing.py": "asks Syncthing to do things (its REST API, by any method)",
   "plexcache/tools/rewrite_blocks.py": "media files rewritten to the dataset's record size (a command of its own)",
   "plexcache/updates.py": "the update check's own marker file, and its requests to GitHub"

@@ -141,7 +141,8 @@ class TrueNASClient:
             return ""
 
     def addresses(self) -> list[str]:
-        """Every IPv4 address on the host's interfaces (interface.query: what's configured, and what's up), Tailscale's among them."""
+        """Every address on the host's interfaces (interface.query: what's configured, and what's up), IPv4 and IPv6,
+        Tailscale's among them (where TrueNAS lists tailscale0)."""
         try:
             rows = self.call("interface.query") or []
         except TrueNASError:
@@ -149,7 +150,7 @@ class TrueNASClient:
         out: list[str] = []
         for r in rows:
             for alias in list(r.get("aliases") or []) + list(((r.get("state") or {}).get("aliases")) or []):
-                if str(alias.get("type") or "").upper() == "INET" and alias.get("address") and alias["address"] not in out:
+                if str(alias.get("type") or "").upper() in ("INET", "INET6") and alias.get("address") and alias["address"] not in out:
                     out.append(str(alias["address"]))
         return out
 

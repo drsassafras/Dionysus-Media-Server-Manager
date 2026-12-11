@@ -23,6 +23,7 @@ import json
 import os
 import re
 import threading
+from collections.abc import Callable
 from typing import Any
 
 I18N_DIR = os.path.join(os.path.dirname(__file__), "web", "i18n")
@@ -39,6 +40,18 @@ CODES = [c for c, _ in LANGUAGES]
 
 _PLACEHOLDER = re.compile(r"\{(\w+)\}")
 
+# The names a message may leave to stand: a placeholder it isn't given a value for is filled from here, as things are
+# when the message is said. One today, {server}: the media servers something applies to, named — "Plex", "Jellyfin",
+# "Plex and Audiobookshelf" — which is the ones set up here unless the message gives its own (App.server_names says
+# them, once there's an app; Plex until then, and with none set up). So no text says "Plex" for what any server does:
+# it says {server}, and reads right whichever is there. The page fills the same name the same way (i18n.js, standing).
+STANDING: dict[str, Callable[[], object]] = {"server": lambda: "Plex"}
+
+
+def stand(name: str, says: Callable[[], object]) -> None:
+    """A standing name given what it says from now on (``says``: asked each time a message leaves the name to stand)."""
+    STANDING[name] = says
+
 
 class M(str):
     """A message to translate. Its ``str`` value is the English text.
@@ -50,18 +63,22 @@ class M(str):
     tmpl: str
     one: str | None
     params: dict
+    live: bool
+    howto: dict | None   # an instruction in other software: which, and for what version (howto.say)
 
     def __new__(cls, tmpl: str = "", one: str | None = None, **params):
         """The message: its English text, with its template, singular and parameters kept to translate."""
         n = params.get("n")
         text = one if one is not None and plural_category("en", n) == "one" else tmpl
         self = super().__new__(cls, fill(text, params, "en"))
-        self.tmpl, self.one, self.params = tmpl, one, params
+        self.tmpl, self.one, self.params, self.howto = tmpl, one, params, None
+        # (a standing name it wasn't given — {server} — is read again each time it's said, not kept as it stood now)
+        self.live = any(name in STANDING and name not in params for name in _PLACEHOLDER.findall(text))
         return self
 
     def __reduce__(self):  # copy / pickle keep the template
-        """Copied or pickled as its template."""
-        return (_rebuild, (self.tmpl, self.one, self.params))
+        """Copied or pickled as its template (and, for an instruction in other software, which one: howto.say)."""
+        return (_rebuild, (self.tmpl, self.one, self.params, self.howto))
 
     def json(self) -> dict:
         """The message as JSON the page translates: its template and parameters."""
@@ -70,11 +87,16 @@ class M(str):
             out["_p"] = {k: jsonable(v) for k, v in self.params.items()}
         if self.one is not None:
             out["_one"] = self.one
+        if self.howto:  # (an instruction in other software: the page says it for the version there — howto.py)
+            out["_g"] = self.howto
         return out
 
 
-def _rebuild(tmpl, one, params):
-    return M(tmpl, one=one, **params)
+def _rebuild(tmpl, one, params, howto=None):
+    out = M(tmpl, one=one, **params)
+    if howto:
+        out.howto = howto
+    return out
 
 
 class Fixed(float):
@@ -215,11 +237,14 @@ def number(v, lang: str) -> str:
 
 
 def fill(text: str, params: dict, lang: str) -> str:
-    """A template's {params} filled in, each in the language's style."""
+    """A template's {params} filled in, each in the language's style — one it wasn't given, with its standing name
+    (STANDING) where it has one, and left as it is where it hasn't."""
     def sub(m):
-        if m.group(1) not in params:
-            return m.group(0)
-        return value(params[m.group(1)], lang)
+        if m.group(1) in params:
+            return value(params[m.group(1)], lang)
+        if m.group(1) in STANDING:
+            return value(STANDING[m.group(1)](), lang)
+        return m.group(0)
     return _PLACEHOLDER.sub(sub, text)
 
 
@@ -272,6 +297,8 @@ def render(m, lang: str = "en") -> str:
     if not isinstance(m, M):
         return "" if m is None else str(m)
     if lang == "en" or lang not in CODES:
+        if getattr(m, "live", False):  # (a standing name in it: said as things are now)
+            return fill(m.one if m.one is not None and plural_category("en", m.params.get("n")) == "one" else m.tmpl, m.params, "en")
         return str(m)
     entry = lookup(m.tmpl, lang)
     if m.one is not None:

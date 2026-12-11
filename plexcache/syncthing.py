@@ -36,7 +36,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 
-from . import tlspin, zfs
+from . import howto, tlspin, zfs
 from .i18n import M
 
 
@@ -607,6 +607,7 @@ class Syncthing:
             conns = ((tried("the connections", c.connections) or {}).get("connections") or {})
             my = str(st.get("myID") or "")
             devs = {str(d.get("deviceID")): d for d in cfg.get("devices") or []}
+            howto.seen("syncthing", str(v.get("version") or ""))  # (Syncthing's instructions follow its version: howto.py)
             got.update(ok=True, version=str(v.get("version") or ""), device={"id": my, "name": str((devs.get(my) or {}).get("name") or "")})
             folders = []
             for f in cfg.get("folders") or []:
@@ -785,7 +786,7 @@ class Syncthing:
                         action=(M("Smallest First"), M("Sets the folder’s pull order to Smallest First in Syncthing.")))
             if f.get("ignores") and ignored_by(f["ignores"], mark):
                 finding(item, label, "mirror_syncthing_ignores",
-                        M("Syncthing’s ignore patterns for this folder leave out this library’s .plexcache, so the markers and claims don’t reach the other site. Remove the pattern in Syncthing (Edit → Ignore Patterns):"),
+                        howto.say("syncthing.ignore_plexcache_library"),
                         lines=[ln for ln in f["ignores"] if ignored_by([ln], mark)])
             if f["devices"] and not any(d["connected"] for d in f["devices"]):
                 finding(item, label, "mirror_syncthing_disconnected",
@@ -1407,7 +1408,7 @@ class Syncthing:
         if not self.wanted():
             looked = self.found.get("at")
             return dict({"found": {"status": "warn" if looked else "off", "text": M("Syncthing not found on this network") if looked else M("Syncthing"),
-                                   "detail": self._not_found() if looked else M("Looked for by itself: among TrueNAS’s apps, on ports 8384 and 20910 of the TrueNAS host and 8384 of the Plex host, and by its announcements on the LAN.")},
+                                   "detail": self._not_found() if looked else M("Looked for by itself: among TrueNAS’s apps, on ports 8384 and 20910 of the TrueNAS host and 8384 of the {server} host, and by its announcements on the LAN.")},
                          "server": {"status": "warn", "text": M("Syncthing not set up (optional)"),
                                     "detail": M("Without it, Mirror Checks can’t see that the folder sync runs and is set up well, and Convert Folder to Child Dataset asks you to pause it and add its ignore patterns yourself.")}}, **rest)
         found = {"status": "ok", "text": M("Syncthing found at {url} by itself", url=self.found["url"]), "detail": M("Its address was filled in from the look; the API key is yours to paste.")} \
@@ -1418,7 +1419,7 @@ class Syncthing:
             if st.get("code") == "nokey":
                 return dict(rest, found=found,
                             server={"status": "ok", "text": M("Syncthing answers"), "detail": st["url"]} if st.get("health") else {"status": "fail", "text": M("Syncthing not answering"), "detail": M("Nothing answered at {url}.", url=st["url"])},
-                            key={"status": "warn", "text": M("Syncthing API key needed"), "detail": M("Paste its key below: in Syncthing, Actions → Settings → General → API Key. It only reads until you press a button here.")},
+                            key={"status": "warn", "text": M("Syncthing API key needed"), "detail": howto.say("syncthing.api_key")},
                             folders=off(M("Folders"), M("Read once the key is in.")))
             if st.get("code") == "auth":
                 return dict(rest, found=found, server={"status": "ok", "text": M("Syncthing answers"), "detail": st["url"]},
@@ -1464,7 +1465,7 @@ class Syncthing:
         f = self.found
         why = f.get("why") or {}
         tried = [M("{url} ({why})", url=u, why=why[u]) if u in why else u for u in f.get("tried") or []] \
-            or M("no address: set up TrueNAS or Plex first")
+            or M("no address: set up TrueNAS or {server} first")
         lan = M("Listening for Syncthing’s LAN announcements") if self._listening else self.lan_said or M("Not listened for on the LAN yet")
         return M("{apps}. {lan}. Tried {tried}. Enter its address below when it runs elsewhere.", apps=f.get("apps") or M("TrueNAS’s apps weren’t looked at"), lan=lan, tried=tried)
 

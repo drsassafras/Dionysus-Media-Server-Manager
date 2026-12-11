@@ -40,6 +40,12 @@
   "manifest": {
    "'self'": "the web app's manifest, for the home screen"
   },
+  "worker": {
+   "'self'": {
+    "why": "the trust check registers the app's own do-nothing service worker (/trust/sw.js) over HTTPS and takes it away again: a browser refuses it on a page whose certificate it doesn't trust",
+    "used": "a page over HTTPS whose certificate the browser trusts: the page checks draw the pages over HTTPS with the tests' own certificate, which their browser takes without trusting it, so it registers no worker"
+   }
+  },
   "form": {
    "'self'": {
     "why": "the sign-in form, sent to the app itself",
@@ -56,13 +62,25 @@
     "used": "the Dionysus theme, with its decorations on: the page checks draw the classic theme",
     "takes": "only the SVG drawings decor.js itself works out from a theme's colours and a seed: no text from the server or a person"
    },
+   "dionysus-trust": {
+    "why": "the trust check hands the service worker's address to register (app.js, login.js)",
+    "takes": "only the address /trust/sw.js: createScriptURL hands back that one address and refuses every other"
+   },
    "dionysus-theme": {
     "why": "the theme loads the decorations' script (theme.js)",
     "used": "the Dionysus theme, with its decorations on: the page checks draw the classic theme"
    }
   },
   "features": {
-   "clipboard-write": "copying a command or an address to paste elsewhere"
+   "clipboard-write": "copying a command or an address to paste elsewhere",
+   "publickey-credentials-create": {
+    "why": "System → Access's Add a Passkey: the browser's own box makes a passkey (fingerprint or Face ID) for the app",
+    "used": "a page over HTTPS at the app's name in a browser that trusts its certificate, where the passkey buttons are drawn: the page checks' browser doesn't trust the tests' certificate, so it draws neither"
+   },
+   "publickey-credentials-get": {
+    "why": "the sign-in page's Sign In with a Passkey: the browser's own box signs in with a passkey",
+    "used": "a page over HTTPS at the app's name in a browser that trusts its certificate, where the passkey buttons are drawn: the page checks' browser doesn't trust the tests' certificate, so it draws neither"
+   }
   }
  },
  "secrets": {

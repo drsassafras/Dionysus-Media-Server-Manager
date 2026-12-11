@@ -35,6 +35,11 @@ CATALOGUED: object = object()   # (a default settings.toml says: filled in from 
 
 DEFAULTS: dict = {
     "plex": {"url": "", "token": "", "verify_tls": CATALOGUED, "pin_tls": True},
+    # The media servers added beside the Plex above (mediaserver.py, servers.py), each under an id the app gives it
+    # ("s1", "s2"…): its id -> {"kind": "plex" | "jellyfin" | "emby" | "audiobookshelf", "name": yours for it ("": the
+    # server's own), "url", "api_key" (Plex's: its token), "verify_tls"}. Added and removed from the System page
+    # (Settings.add_server, remove_server); its fields are settings.toml's servers set.
+    "servers": {},
     # The mirrors (plex2.py): the other Plex servers with the same files (another site's, kept in step by syncing the
     # folders), one or several, chosen per library. "account_token": from signing in (lists the account's servers; "" uses
     # this server's own sign-in); "servers": the account's servers as reached — its machine id -> {"name", "url": the
@@ -69,7 +74,7 @@ DEFAULTS: dict = {
     # (an ISP that pools up and down).
     "syncthing": {"url": "", "api_key": "", "verify_tls": CATALOGUED, "pin_tls": True, "throttle": CATALOGUED, "throttle_kbps": CATALOGUED, "throttle_busy": CATALOGUED, "throttle_calm": CATALOGUED, "folders": {},
                   "giveway": CATALOGUED, "giveway_up_mbps": CATALOGUED, "giveway_floor_kbps": CATALOGUED, "giveway_both": CATALOGUED},
-    # The certificates pinned on first use (tlspin.py), by service — "truenas", "syncthing", "plex", or a mirrored Plex's
+    # The certificates pinned on first use (tlspin.py), by service — "truenas", "syncthing", "plex", an added media server's "server:<its id>", or a mirrored Plex's
     # "plex2:<machine id>" — each the SHA-256 of the certificate the service answered with. Written by the app (the first
     # successful connection, or Trust New Certificate on the System page), never from the settings form.
     "tls": {"pins": {}},
@@ -218,6 +223,8 @@ CHOICES: dict[tuple[str, str], tuple] = {   # (a choice setting's values: settin
 # choices put where the rest of this module looks for them. settings.toml names only keys the app keeps.
 SETTING_IDS: dict[tuple[str, str], str] = {}
 for _id, _setting in CATALOG.settings.items():
+    if _setting.get("each"):  # (one for each member of a set — an added media server's: kept under the member, held by _server())
+        continue
     _section, _key = CATALOG.where_saved(_id)[1]
     if _key not in DEFAULTS.get(_section, {}):
         raise settingslib.SettingsError(f"settings.toml: [settings.{_id}] is saved at {_section}.{_key}, which isn't a setting in DEFAULTS")
@@ -274,7 +281,8 @@ def normalize_url(section: str, value: str) -> str:
     """Fill in what people usually leave out.
 
     Plex: ``192.168.1.10`` -> ``https://192.168.1.10:32400`` (its token needs https; port added unless https was typed).
-    TrueNAS: ``192.168.1.10`` -> ``https://192.168.1.10`` (API keys need https).
+    TrueNAS: ``192.168.1.10`` -> ``https://192.168.1.10`` (API keys need https). An added media server (servers):
+    ``192.168.1.10:8096`` -> ``https://192.168.1.10:8096`` (its key needs https; the port is yours to give, each kind has its own).
     The other Dionysus (peer): ``192.168.1.20`` -> ``http://192.168.1.20:8642``. Syncthing: ``192.168.1.10`` -> ``http://192.168.1.10:8384``.
     """
     value = value.strip().rstrip("/")
@@ -282,7 +290,7 @@ def normalize_url(section: str, value: str) -> str:
         return ""
     bare = not re.match(r"^https?://", value, re.I)
     if bare:
-        value = ("https://" if section in ("truenas", "plex", "plex2") else "http://") + value
+        value = ("https://" if section in ("truenas", "plex", "plex2", "servers") else "http://") + value
     if (bare and section in ("plex", "plex2")) or (section in ("plex", "plex2", "peer", "syncthing") and value.lower().startswith("http://")):
         # (an https:// address is usually a reverse proxy on 443, so leave it alone)
         scheme, rest = value.split("://", 1)
@@ -587,7 +595,46 @@ def _keep_secrets_home(old: dict, new: dict, patch: dict) -> list[str]:
         sv["token"] = ""
         new["tls"]["pins"].pop(f"plex2:{sid}", None)
         moved.append(f"plex2:{sid}")
+    for sid, sv in new["servers"].items():  # (an added media server: the same rule, its pin "server:<id>")
+        was = old["servers"].get(sid) or {}
+        if not was.get("api_key") or _host_of("servers", "url", sv.get("url") or "") == _host_of("servers", "url", was.get("url") or ""):
+            continue
+        v = (patch.get("servers") or {}).get(sid)
+        if isinstance(v, dict) and v.get("api_key") and v["api_key"] != SECRET_MASK:
+            continue
+        sv["api_key"] = ""
+        new["tls"]["pins"].pop(f"server:{sid}", None)
+        moved.append(f"server:{sid}")
     return moved
+
+
+SERVER_KINDS = ("plex", "jellyfin", "emby", "audiobookshelf")   # (mediaserver.KINDS: the kinds of media server there are)
+MAX_SERVERS = 12
+SERVER_ID = re.compile(r"s[1-9][0-9]{0,3}")
+SERVER_FIELDS = {"kind": "", "name": "", "url": "", "api_key": "", "verify_tls": False}
+
+
+def _server(sid: str, value, current: dict | None) -> dict:
+    """An added media server's settings held to the rules: ``value`` (all of them, or only those changed) over what it
+    has now (``current``; None for a new one, which says its kind). Its kind is said once, when it's added."""
+    if not SERVER_ID.fullmatch(str(sid)) or not isinstance(value, dict) or any(k not in SERVER_FIELDS and not k.endswith("_set") for k in value):
+        raise SettingsError(M("{setting} must map each server’s id to its settings", setting="servers"))
+    out = dict(SERVER_FIELDS, **(current or {}))
+    kind = value.get("kind", out["kind"])
+    if kind not in SERVER_KINDS or (current and kind != current.get("kind")):
+        raise SettingsError(M("{setting} isn’t valid", setting=f"servers.{sid}.kind"))
+    out["kind"] = kind
+    if "name" in value:
+        out["name"] = _text("servers", "name", value["name"] or "", 60).strip()
+    if "url" in value:
+        out["url"] = _url("servers", value["url"] or "")
+    if "api_key" in value and value["api_key"] != SECRET_MASK:
+        out["api_key"] = _text("servers", "api_key", value["api_key"] or "", 255, spaces=False)
+    if "verify_tls" in value:
+        if not isinstance(value["verify_tls"], bool):
+            raise SettingsError(M("{setting} must be on or off", setting=f"servers.{sid}.verify_tls"))
+        out["verify_tls"] = value["verify_tls"]
+    return out
 
 
 class _Saved:
@@ -629,6 +676,16 @@ class Settings:
         self._data = self._load()
         changed = False
         for sec, values in DEFAULTS.items():
+            if sec == "servers":  # (its keys are the servers added, not settings: each held to _server() instead)
+                kept = {}
+                for sid, sv in (self._data.get(sec) or {}).items():
+                    try:
+                        kept[sid] = _server(sid, {k: v for k, v in sv.items() if k in SERVER_FIELDS} if isinstance(sv, dict) else sv, None)
+                    except SettingsError:
+                        pass
+                changed = changed or kept != self._data.get(sec)
+                self._data[sec] = kept
+                continue
             for key in [k for k in self._data.get(sec, {}) if k not in values]:
                 del self._data[sec][key]  # settings retired in a later version
                 changed = True
@@ -696,6 +753,8 @@ class Settings:
         self._catalog.answer("themes", lambda member: [[t["id"], t.get("name") or t["id"]] for t in everything(self._data["themes"].get("custom"))])
         self._catalog.answer("languages", lambda member: [[code, name] for code, name in LANGUAGES])
         self._catalog.answer("plex_https", https("plex"))
+        self._catalog.answer("server_https", lambda member: str((self._data["servers"].get(str(member[-1] if isinstance(member, (list, tuple)) and member else member)) or {}).get("url") or "").lower().startswith("https://"))
+        self._catalog.answer("servers", lambda member: [{"id": sid, "name": sv.get("name") or sid} for sid, sv in self._data["servers"].items()])
         self._catalog.answer("syncthing_https", https("syncthing"))
         # (automatic pacing off; the page also falls back to it while it can't read how fast ZFS fills the L2ARC)
         self._catalog.answer("pacing_by_share", lambda member: not self._data["warmup"].get("pacing_auto"))
@@ -726,6 +785,9 @@ class Settings:
         data["plex2"]["account_token"] = SECRET_MASK if data["plex2"]["account_token"] else ""
         for sv in data["plex2"]["servers"].values():  # (each mirror's own token: never shown)
             sv["token"] = SECRET_MASK if sv.get("token") else ""
+        for sv in data["servers"].values():  # (each added media server's key: never shown)
+            sv["api_key_set"] = bool(sv.get("api_key"))
+            sv["api_key"] = SECRET_MASK if sv.get("api_key") else ""
         return data
 
     def update(self, patch: dict, *, api: bool = False) -> dict:
@@ -739,6 +801,12 @@ class Settings:
             for sec, values in patch.items():
                 if sec not in DEFAULTS or not isinstance(values, dict):
                     raise SettingsError(M("unknown settings section: {section}", section=str(sec)))
+                if sec == "servers":  # (the added media servers, by id: one that's there changed; added and removed by add_server, remove_server)
+                    for sid, value in values.items():
+                        if sid not in new[sec]:
+                            raise SettingsError(M("unknown setting: {setting}", setting=f"servers.{sid}"))
+                        new[sec][sid] = _server(sid, value, new[sec][sid])
+                    continue
                 if sec == "tls" and api:  # (app-written: Trust New Certificate is the one way to change a pin, F-1-2026-035)
                     raise SettingsError(M("tls.pins can’t be set here: trust a service’s new certificate from its card"))
                 for key, value in values.items():
@@ -770,4 +838,47 @@ class Settings:
         data["plex2"]["account_token"] = ""
         for sv in data["plex2"]["servers"].values():
             sv["token"] = ""
+        for sv in data["servers"].values():
+            sv["api_key"] = ""
         return data
+
+    def add_server(self, kind: str) -> str:
+        """A media server of ``kind`` added beside the others, nothing known of it yet: its id ("s1", "s2"… — the first
+        number no server here has), which its libraries' keys carry from then on."""
+        with self._lock:
+            if len(self._data["servers"]) >= MAX_SERVERS:
+                raise SettingsError(M("No more than {n} media servers can be added.", n=MAX_SERVERS))
+            n = 1
+            while f"s{n}" in self._data["servers"]:
+                n += 1
+            sid = f"s{n}"
+            new = copy.deepcopy(self._data)
+            new["servers"][sid] = _server(sid, {"kind": kind}, None)
+            new["tls"]["pins"].pop(f"server:{sid}", None)  # (a pin left by a server that had this id: never the new one's)
+            self._data = new
+            self.rev += 1
+            self._save()
+            return sid
+
+    def remove_server(self, sid: str) -> dict:
+        """A media server taken away, its key and its pin with it — one added, or the first Plex ("plex"): what it was
+        (its settings)."""
+        with self._lock:
+            if sid == "plex":  # (the first Plex: its address, its token and its pin gone, its section as a new install has it)
+                new = copy.deepcopy(self._data)
+                was = dict(new["plex"], kind="plex")
+                new["plex"].update(url="", token="")
+                new["tls"]["pins"].pop("plex", None)
+                self._data = new
+                self.rev += 1
+                self._save()
+                return was
+            if sid not in self._data["servers"]:
+                raise SettingsError(M("unknown setting: {setting}", setting=f"servers.{sid}"))
+            new = copy.deepcopy(self._data)
+            was = new["servers"].pop(sid)
+            new["tls"]["pins"].pop(f"server:{sid}", None)
+            self._data = new
+            self.rev += 1
+            self._save()
+            return was

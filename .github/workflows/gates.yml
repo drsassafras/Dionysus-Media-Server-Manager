@@ -63,8 +63,8 @@ jobs:
         with:
           python-version: "3.15"
       # what checks and builds the web app (dev/web.js), for the DHTML block; the browser its accessibility check draws in
-      - run: npm ci --prefix dev --no-audit --no-fund
-      - run: npx --prefix dev playwright install --with-deps chromium
+      - run: npm ci --prefix dev --ignore-scripts --no-audit --no-fund
+      - run: npx --no --prefix dev playwright install --with-deps chromium
       # the gate: every block callboard.toml turns on, as the board runs them, a line per block and what each found
       # above it; the exit code the verdict (with --ci a "warn" gate reports and exits 0)
       - name: Run the gate

@@ -9,7 +9,9 @@
 //     node pagechecks.js -h, --help | --version
 //
 // pagechecks.json: {"servers": {name: {"cmd": [...], "env": {...}, "ready": "/path"}} (each given a free port as
-// {port}, and a temp folder of its own as TMPDIR, where what it keeps is looked at before and after a read; "data":
+// {port}, and a temp folder of its own as TMPDIR, where what it keeps is looked at before and after a read; "https":
+// true, it answers HTTPS at that port, and is drawn and asked over it (its certificate isn't checked as a browser would,
+// the tests' own as it is: tls_modern holds it to what a sound one is); "data":
 // other folders it keeps things in, from the project's folder; "routes_from": the files of its code that name the
 // addresses it answers, as globs, and "routes": addresses besides — each is asked with a GET; "routes_skip":
 // {address: why} the ones not to ask; "table": the file of its table of routes, from the project's folder (MyStandards'
@@ -32,6 +34,17 @@
 const fs = require("fs");
 const path = require("path");
 
+// How a server of the plan is reached by this file's own requests and sockets: over TLS where its address is https:
+// (its plan's "https"), else plain. Its certificate is the tests' own, so it isn't checked here (tls_modern looks at it).
+function wire(at) {
+  const tls = new URL(String(at)).protocol === "https:";
+  const trust = tls ? { rejectUnauthorized: false } : {};
+  return {
+    http: require(tls ? "https" : "http"), trust,
+    connect: (o, done) => (tls ? require("tls").connect({ ...o, ...trust, ALPNProtocols: ["http/1.1"] }, done) : require("net").connect(o, done)),
+  };
+}
+
 async function startServer(name, spec, root, guard = {}) {
   const net = require("net"), { spawn } = require("child_process");
   // (a temp folder of the server's own, where the reads are held: what a demo keeps it keeps there (TMPDIR), so it can be
@@ -53,7 +66,7 @@ async function startServer(name, spec, root, guard = {}) {
   let printed = "", spawned = "", tried = "", all = "";   // (all: what it's printed since it started, its last two million characters — read by secrets_unsaid)
   for (const out of [proc.stdout, proc.stderr]) out.on("data", (d) => { printed = (printed + d).slice(-4000); all = (all + d).slice(-2e6); });
   proc.on("error", (e) => { spawned = e.message; });   // (the command itself couldn't be run: not found, not allowed)
-  const url = `http://127.0.0.1:${port}`, ready = spec.ready || "/";
+  const url = `${spec.https === true ? "https" : "http"}://127.0.0.1:${port}`, ready = spec.ready || "/";
   const stop = () => {
     try { proc.kill(); } catch { /* gone */ }
     if (tmp) try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 2 }); } catch { /* still in use: the system's to clear */ }
@@ -64,7 +77,7 @@ async function startServer(name, spec, root, guard = {}) {
   for (; i < 120; i++) {
     if (spawned || proc.exitCode !== null || proc.signalCode) break;
     const up = await new Promise((ok) => {
-      const req = require("http").get(url + ready, (res) => { res.resume(); tried = `${ready} answered ${res.statusCode}`; ok(res.statusCode < 500); });
+      const req = wire(url).http.get(url + ready, wire(url).trust, (res) => { res.resume(); tried = `${ready} answered ${res.statusCode}`; ok(res.statusCode < 500); });
       req.on("error", (e) => { tried = `nothing answered at ${url}${ready} (${e.code || e.message})`; ok(false); });
       req.setTimeout(10000, () => req.destroy(Object.assign(new Error("no answer in 10 seconds"), { code: "no answer in 10 seconds" })));
     });
@@ -261,6 +274,11 @@ async function startServer(name, spec, root, guard = {}) {
 //                       isn't HTTP
 //   errors_stay_plain   and what's answered to each of those is the app's own word, never a trace of where the code
 //                       failed (a traceback, a panic's stack) nor the serving software's stock error page
+//   tls_modern          a server drawn over HTTPS (its plan's "https") takes TLS 1.2 and up only (TLS 1.0 and 1.1
+//                       offered alone are refused), no key exchange without forward secrecy (only RSA's offered:
+//                       refused), and its certificate is a sound one: an RSA key of 2048 bits or an elliptic curve of
+//                       P-256 at least, not signed with SHA-1 or MD5, lasting 398 days at most and not ended, and
+//                       naming the address it was asked by. A server over plain HTTP has none to hold
 //   slow_senders_dropped  no sender holds a server by sending nothing: a connection that says nothing, a request whose
 //                       head comes a byte at a time and one whose body stops arriving are each closed (or answered)
 //                       within the server's patience (its "patience" in the plan, seconds: 10 unless said), and five
@@ -338,6 +356,7 @@ const PROBE_SAYS = {
   secrets_unsaid: "where a password and a session are never said back, printed or logged",
   software_unnamed: "names the software that serves it, where no answer says what serves it or which version (a Server header that's a bare name at most, no X-Powered-By)",
   errors_stay_plain: "was answered with more than the app's own word, where an answer to what can't be served holds no trace of the code and no stock error page of the serving software",
+  tls_modern: "where a server reached over HTTPS takes TLS 1.2 and up only, with forward secrecy, and its certificate is a sound one (an RSA key of 2048 bits or a curve of P-256 at least, not signed with SHA-1 or MD5, lasting 398 days at most, naming the address it's asked by)",
   slow_senders_dropped: "where a server drops a sender that sends nothing, or a byte at a time, within its patience",
   connections_capped: "where a server holds no more connections at once than its most, and answers again when they've gone",
   undeclared_refused: "wasn't refused, where what the server's table of routes doesn't declare is refused at its door",
@@ -695,7 +714,10 @@ async function run(plan, opts = {}) {
   const { chromium } = opts.playwright || require("playwright");
   let browser;
   try {
-    browser = await chromium.launch(opts.chromium ? { executablePath: opts.chromium } : {});
+    // (a server drawn over HTTPS has the tests' own certificate: the browser's own sending, the Reporting API's, takes it
+    // too, and sends what it has at once rather than in a minute's batch — reports_arrive waits for it)
+    const sealed = Object.values(plan.servers || {}).some((s) => s && s.https === true);
+    browser = await chromium.launch({ ...(opts.chromium ? { executablePath: opts.chromium } : {}), ...(sealed ? { args: ["--ignore-certificate-errors", "--short-reporting-delay"] } : {}) });
   } catch (e) {
     return { error: `Chromium won't start for Playwright (npx playwright install chromium): ${String(e.message || e).split("\n")[0]}` };
   }
@@ -714,7 +736,8 @@ async function run(plan, opts = {}) {
   const declared = opts.declared ? declaredAllow(opts.declared) : null;   // (none: a project that declares nothing, and the two checks of it aren't run)
   if (!declared) for (const k of DECLARED_CHECKS) want.delete(k);
   const asks = REQUEST_CHECKS.some((k) => want.has(k)), told = DECLARED_CHECKS.some((k) => want.has(k));
-  const reads = READ_CHECKS.some((k) => want.has(k)), signs = SIGNIN_CHECKS.some((k) => want.has(k)), quiets = QUIET_CHECKS.some((k) => want.has(k)), doors = DOOR_CHECKS.some((k) => want.has(k)) || want.has("text_stays_text");   // (text_stays_text: a table's routes are sent the marker too)
+  const reads = READ_CHECKS.some((k) => want.has(k)), signs = [...SIGNIN_CHECKS, "cookies_httponly", "cookies_samesite", "cookies_secure"].some((k) => want.has(k)),   // (a sign-in's cookies are held too)
+     quiets = QUIET_CHECKS.some((k) => want.has(k)), doors = DOOR_CHECKS.some((k) => want.has(k)) || want.has("text_stays_text");   // (text_stays_text: a table's routes are sent the marker too)
   const doorOf = new Map();   // (what was tried at the door of the page's server, by page: how many asks, how many refused)
   const sent = SENT_CHECKS.some((k) => want.has(k)) || asks || told, blocked = want.has("nothing_blocked"), dated = want.has("deprecated_unused");
   const usedByAny = new Set(), security = {};   // (what any page used, for nothing_spare; and what was heard of each page, by its label)
@@ -722,7 +745,8 @@ async function run(plan, opts = {}) {
   const ears = (job) => { if (!heardOf.has(job)) heardOf.set(job, { responses: [], origins: new Set(), blocked: new Map(), asked: new Set(), used: new Set(), loose: new Set(), changes: new Map(), foreign: new Map(), neighbour: new Map(), wrong_host: new Map(), cors: new Map(), path: "", scans: [], deprecated: new Map() }); return heardOf.get(job); };
   const short = (url) => { try { const u = new URL(url); return u.pathname.split("/").pop() || u.pathname; } catch { return String(url); } };
   const fresh = async (job, servers) => {
-    const ctx = await browser.newContext({ colorScheme: job.scheme === "dark" ? "dark" : "light", viewport: { width: 1280, height: 900 } });
+    const ctx = await browser.newContext({ colorScheme: job.scheme === "dark" ? "dark" : "light", viewport: { width: 1280, height: 900 },
+      ignoreHTTPSErrors: Object.values(servers || {}).some((s) => /^https:/.test(s.url)) });   // (the tests' own certificate: tls_modern looks at it)
     if (job.storage) await ctx.addInitScript((o) => { try { for (const [k, v] of Object.entries(o)) localStorage.setItem(k, v); } catch { /* none */ } }, job.storage);
     await ctx.addInitScript(inPage, opts.leave || []);
     const ear = ears(job);
@@ -1412,7 +1436,7 @@ async function run(plan, opts = {}) {
   const reach = async (s, at, ctx, label, count, own = {}) => {
     const files = want.has("outside_files_kept"), calls = want.has("no_fetch_on_read"), marks = want.has("text_stays_text"), cmds = want.has("no_command_on_read"), sends = want.has("no_open_redirect");
     if (!files && !calls && !marks && !cmds && !sends) return;
-    const http = require("http"), os = require("os"), crypto = require("crypto");
+    const http = require("http"), os = require("os"), crypto = require("crypto"), way = wire(at);
     const word = "cb-outside-" + crypto.randomBytes(12).toString("hex");
     const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "cb-outside-")), file = path.join(dir, "kept.txt");
     fs.writeFileSync(file, word + "\n");
@@ -1430,7 +1454,7 @@ async function run(plan, opts = {}) {
     const drawnIn = (body) => (!type || /html|xml|svg/i.test(type)) && body.includes(tag);
     const get = (target) => new Promise((ok) => {
       type = ""; sent = "";
-      const req = http.request({ host: to.hostname, port: to.port, method: "GET", path: target, headers: { Host: to.host, ...(cookie ? { Cookie: cookie } : {}), ...own }, timeout: 15000 }, (res) => {
+      const req = way.http.request({ host: to.hostname, port: to.port, method: "GET", path: target, headers: { Host: to.host, ...(cookie ? { Cookie: cookie } : {}), ...own }, timeout: 15000, ...way.trust }, (res) => {
         const parts = []; let n = 0;
         res.on("data", (d) => { if (n < 1e6) { parts.push(d); n += d.length; } });
         res.on("end", () => {
@@ -1516,10 +1540,10 @@ async function run(plan, opts = {}) {
     signed.add(s.name);
     if (!how || (typeof how === "string" && !how.trim())) { if (want.has("signin_said")) say("signin_said", `the server ${s.name}`, label); return; }
     if (typeof how !== "object") return;   // (why there's none, said)
-    const http = require("http"), to = new URL(s.url);
+    const way = wire(s.url), to = new URL(s.url);
     const send = (method, target, body, cookie) => new Promise((ok) => {
       const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
-      const req = http.request({ host: to.hostname, port: to.port, method, path: target, timeout: 30000,
+      const req = way.http.request({ host: to.hostname, port: to.port, method, path: target, timeout: 30000, ...way.trust,
         headers: { Host: to.host, Origin: to.origin, "Sec-Fetch-Site": "same-origin", ...(data ? { "Content-Type": "application/json", "Content-Length": data.length } : {}), ...(cookie ? { Cookie: cookie } : {}) } }, (res) => {
         const parts = []; let n = 0;
         res.on("data", (d) => { if (n < 2e5) { parts.push(d); n += d.length; } });
@@ -1549,6 +1573,18 @@ async function run(plan, opts = {}) {
     const second = await send("POST", how.path, right, made.join("; ")), theirs = pairs(second.set);
     if (second.status < 300 && made.some((c) => !theirs.some((t) => t.split("=")[0] === c.split("=")[0]) || theirs.includes(c))) say1("session_renewed", "a cookie held before signing in was kept as the session's,");
     if (theirs.some((c) => mine.includes(c))) say1("session_renewed", "two sign-ins were given the same session,");
+    // (the session's cookies, held as every cookie a page is sent is: no page is drawn from a server that has a sign-in to
+    // try, so these are the ones its pages would be given)
+    const said = new Set();
+    for (const c of [...first.set, ...second.set]) {
+      const parts = String(c).split(";").map((x) => x.trim()), cookie = parts[0].split("=")[0], same = (parts.slice(1).find((x) => /^samesite=/i.test(x)) || "").split("=")[1] || "";
+      const what = (more = "") => `"${cookie}"${more}, set by the sign-in (POST ${how.path}),`;
+      if (said.has(cookie)) continue;
+      said.add(cookie);
+      if (!parts.slice(1).some((x) => /^httponly$/i.test(x))) say1("cookies_httponly", what());
+      if (!/^(strict|lax)$/i.test(same)) say1("cookies_samesite", what(` (${same ? `it says SameSite=${same}` : "no SameSite"})`));
+      if (to.protocol === "https:" && !(parts.slice(1).some((x) => /^secure$/i.test(x)) && cookie.startsWith("__Host-"))) say1("cookies_secure", what());
+    }
     for (const c of first.set) {
       if (!pairs([c]).length) continue;
       const age = /;\s*max-age=(\d+)/i.exec(c), until = /;\s*expires=([^;]+)/i.exec(c);
@@ -1587,6 +1623,49 @@ async function run(plan, opts = {}) {
       for (const f of [...found].sort()) say("secrets_unsaid", f, label);
     }
   };
+  // How a server drawn over HTTPS takes a connection (once for each such server of the plan, with the first page's):
+  // asked by TLS sockets of this file's own, which offer what a browser no longer does (TLS 1.0 and 1.1, RSA's key
+  // exchange) to see it refused, then look at the certificate the server hands a browser. A version this computer's
+  // OpenSSL can't offer at all is refused by it before it's sent: nothing found, as nothing could be.
+  const sealed = new Set();
+  const WEAK_SIGNED = [["MD5", "2a864886f70d010104"], ["SHA-1", "2a864886f70d010105"], ["SHA-1", "2a8648ce3d0401"], ["SHA-1", "2a8648ce380403"], ["MD2", "2a864886f70d010102"]];
+  const askTls = async (servers, label) => {
+    for (const s of Object.values(servers)) {
+      const to = new URL(s.url);
+      if (to.protocol !== "https:" || sealed.has(s.name)) continue;
+      sealed.add(s.name);
+      const hello = (o) => new Promise((ok) => {
+        let over = false;
+        const done = (got) => { if (!over) { over = true; sock.destroy(); ok(got); } };
+        const sock = require("tls").connect({ host: to.hostname, port: Number(to.port), rejectUnauthorized: false, ALPNProtocols: ["http/1.1"], ...o },
+          () => done({ version: sock.getProtocol(), cipher: (sock.getCipher() || {}).name || "", cert: sock.getPeerX509Certificate() }));
+        sock.setTimeout(10000, () => done({ error: "no answer in 10 seconds" }));
+        sock.on("error", (e) => done({ error: e.code || e.message }));
+      });
+      const bad = (what) => say("tls_modern", `the server ${s.name}, which ${what},`, label);
+      for (const v of ["TLSv1", "TLSv1.1"]) {
+        const got = await hello({ minVersion: v, maxVersion: v, ciphers: "DEFAULT@SECLEVEL=0" });
+        if (got.version) bad(`took a connection over ${v === "TLSv1" ? "TLS 1.0" : "TLS 1.1"}`);
+      }
+      const rsa = await hello({ maxVersion: "TLSv1.2", ciphers: "AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA256:AES256-SHA256:AES128-SHA:AES256-SHA:DES-CBC3-SHA@SECLEVEL=0" });
+      if (rsa.version) bad(`took ${rsa.cipher}, a key exchange without forward secrecy`);
+      const got = await hello({});
+      if (!got.version) { bad(`couldn't be reached over TLS 1.2 or 1.3 (${got.error})`); continue; }
+      const c = got.cert;
+      if (!c) { bad("handed over no certificate"); continue; }
+      const key = c.publicKey.asymmetricKeyDetails || {}, type = c.publicKey.asymmetricKeyType;
+      if (/^rsa/.test(type) && (key.modulusLength || 0) < 2048) bad(`has a certificate with an RSA key of ${key.modulusLength} bits (2048 at least)`);
+      else if (type === "ec" && !["prime256v1", "secp384r1", "secp521r1"].includes(key.namedCurve)) bad(`has a certificate on the curve ${key.namedCurve} (P-256, P-384 or P-521)`);
+      else if (!/^rsa/.test(type) && !["ec", "ed25519", "ed448"].includes(type)) bad(`has a certificate with a ${type} key`);
+      const raw = c.raw.toString("hex");
+      for (const [hash, oid] of WEAK_SIGNED) if (raw.includes("06" + (oid.length / 2).toString(16).padStart(2, "0") + oid)) { bad(`has a certificate signed with ${hash}`); break; }
+      const from = Date.parse(c.validFrom), until = Date.parse(c.validTo);
+      if ((until - from) / 86400000 > 398) bad(`has a certificate that lasts ${Math.round((until - from) / 86400000)} days (398 at most)`);
+      if (until < Date.now()) bad(`has a certificate that ended ${c.validTo}`);
+      const host = to.hostname.replace(/^\[|\]$/g, "");
+      if (!(require("net").isIP(host) ? c.checkIP(host) : c.checkHost(host))) bad(`has a certificate that doesn't name ${host}, the address it was asked by`);
+    }
+  };
   // What a server's answers give away of what serves it (once for each server of the plan, with the first page's):
   // asked by a socket of this file's own, since two of the asks are ones no browser sends. An answer not given at all
   // (the socket closed) gives nothing away.
@@ -1598,10 +1677,10 @@ async function run(plan, opts = {}) {
     for (const s of Object.values(servers)) {
       if (quieted.has(s.name)) continue;
       quieted.add(s.name);
-      const net = require("net"), to = new URL(s.url), nope = "/cb-no-such-" + require("crypto").randomBytes(6).toString("hex");
+      const way = wire(s.url), to = new URL(s.url), nope = "/cb-no-such-" + require("crypto").randomBytes(6).toString("hex");
       const raw = (text) => new Promise((ok) => {
         const parts = []; let n = 0;
-        const sock = net.connect({ host: to.hostname, port: Number(to.port) }, () => sock.write(text));
+        const sock = way.connect({ host: to.hostname, port: Number(to.port) }, () => sock.write(text));
         const done = () => { sock.destroy(); ok(Buffer.concat(parts).toString("latin1")); };
         sock.setTimeout(10000, done);
         sock.on("data", (d) => { if (n < 1e6) { parts.push(d); n += d.length; } });
@@ -1638,9 +1717,36 @@ async function run(plan, opts = {}) {
     try {
       if (!/^https?:$/.test(new URL(p.url()).protocol)) return;
       const to = new URL(p.url()).origin + REPORTS;
-      const answer = p.waitForResponse((r) => r.request().method() === "POST" && r.url().split("?")[0] === to, { timeout: 8000 }).then((r) => r.status(), () => null);
+      // (over HTTPS the browser reports by the Reporting API alone, report-uri silenced: sent by the browser itself, not
+      // the page, so it's heard of from Chromium's own account of its reports — delivered is the server's 2xx)
+      const api = new URL(p.url()).protocol === "https:" ? await ctx.newCDPSession(p).catch(() => null) : null;
+      // (over HTTPS the browser reports by the Reporting API alone, report-uri silenced, and sends what it's queued when
+      // it chooses: a headless shell may hold it past any wait. So it's heard of from Chromium's own account of its
+      // reports — queued for the server, or sent — and the server is then sent that report as the browser would send
+      // it, to the address its Reporting-Endpoints names, to see it taken)
+      const answer = api ? new Promise((ok) => {
+        const late = setTimeout(() => ok(null), 20000);
+        const heard = (e) => {
+          const r = e.report || {};
+          if (r.type !== "csp-violation" || !String(JSON.stringify(r.body || {})).includes(REPORT_MARK)) return;
+          clearTimeout(late);
+          ok(r.status === "Success" ? 204 : { queued: r });
+        };
+        api.on("Network.reportingApiReportAdded", heard);
+        api.on("Network.reportingApiReportUpdated", heard);
+      }) : p.waitForResponse((r) => r.request().method() === "POST" && r.url().split("?")[0] === to, { timeout: 8000 }).then((r) => r.status(), () => null);
+      if (api) await api.send("Network.enableReportingApi", { enable: true }).catch(() => {});   // (before the rule's broken: its first word isn't missed)
       await p.evaluate((mark) => { new Image().src = `http://127.0.0.1:9/${mark}.png`; }, REPORT_MARK);
-      const status = await answer;
+      let status = await answer;
+      if (status && typeof status === "object") {
+        const r = status.queued, at = new URL(p.url()).origin;
+        const where = await ctx.request.get(p.url(), { maxRedirects: 0, failOnStatusCode: false, timeout: 15000 }).then((res) => res.headers()["reporting-endpoints"] || "", () => "");
+        const named = (/csp="([^"]+)"/.exec(where) || [])[1] || "";
+        const sent = named ? new URL(named, at).href : to;
+        status = await ctx.request.post(sent, { headers: { "Content-Type": "application/reports+json", Origin: at }, maxRedirects: 0, failOnStatusCode: false, timeout: 15000,
+          data: JSON.stringify([{ type: r.type, age: 0, url: r.initiatorUrl || p.url(), user_agent: "", body: r.body || {} }]) }).then((res) => res.status(), () => null);
+        if (status === null) { say("reports_arrive", `the server ${s.name}, whose page broke a rule (a picture asked of another address) and whose browser queued its report for ${sent}, where nothing answered it,`, label); return; }
+      }
       if (status === null) say("reports_arrive", `the server ${s.name}, whose page broke a rule (a picture asked of another address) and no report of it was sent to ${REPORTS} and answered,`, label);
       else if (status !== 200 && status !== 204) say("reports_arrive", `the server ${s.name}, which answered its browser's report of a rule broken (${REPORTS}) with ${status},`, label);
     } finally { await ctx.close(); }
@@ -1666,12 +1772,12 @@ async function run(plan, opts = {}) {
       await p.reload().catch(() => {});
       await p.waitForTimeout(Math.min(live, 3000));
       const cookie = (await ctx.cookies(at.origin).catch(() => [])).map((c) => `${c.name}=${c.value}`).join("; ");
-      const net = require("net");
+      const way = wire(at);
       const send = (method, target, body, length) => new Promise((ok) => {
         const parts = []; let n = 0, over = false;
         const head = [`${method} ${target} HTTP/1.1`, `Host: ${at.host}`, `Origin: ${at.origin}`, "Sec-Fetch-Site: same-origin", "Connection: close", ...(cookie ? [`Cookie: ${cookie}`] : []), ...Object.entries(own).map(([k, v]) => `${k}: ${v}`),
           ...(body === undefined ? [] : ["Content-Type: application/json", `Content-Length: ${length === undefined ? body.length : length}`])].join("\r\n") + "\r\n\r\n";
-        const sock = net.connect({ host: at.hostname, port: Number(at.port) }, () => { sock.write(head, "latin1"); if (body !== undefined) sock.write(body); });
+        const sock = way.connect({ host: at.hostname, port: Number(at.port) }, () => { sock.write(head, "latin1"); if (body !== undefined) sock.write(body); });
         const done = () => { if (over) return; over = true; sock.destroy(); const got = Buffer.concat(parts).toString("latin1"), m = /^HTTP\/1\.[01] (\d{3})/.exec(got); ok({ status: m ? Number(m[1]) : 0, body: got }); };
         sock.setTimeout(15000, done);
         sock.on("data", (d) => { if (n < 1e6) { parts.push(d); n += d.length; } });
@@ -1725,12 +1831,12 @@ async function run(plan, opts = {}) {
       let to = new URL(s.url);
       const { ctx, p } = await fresh(job, servers);
       try { if (/^https?:$/.test(new URL(p.url()).protocol)) to = new URL(p.url()); } finally { await ctx.close(); }
-      const net = require("net");
+      const net = require("net"), way = wire(to);
       const patience = Number(s.spec.patience) > 0 ? Number(s.spec.patience) : 10, most = Number(s.spec.connections) > 0 ? Number(s.spec.connections) : 256;
       // (a connection of its own: what it's sent first, a byte more each second where ``drip``; how long till the server ended it or answered — null: neither, in the time)
       const held = (first, drip, within) => new Promise((ok) => {
         const start = Date.now(); let over = false, timer = null;
-        const sock = net.connect({ host: to.hostname, port: Number(to.port) }, () => { if (first) sock.write(first); if (drip) timer = setInterval(() => { if (!sock.destroyed) sock.write("a"); }, 1000); });
+        const sock = way.connect({ host: to.hostname, port: Number(to.port) }, () => { if (first) sock.write(first); if (drip) timer = setInterval(() => { if (!sock.destroyed) sock.write("a"); }, 1000); });
         const done = (took) => { if (over) return; over = true; clearInterval(timer); clearTimeout(late); sock.destroy(); ok(took); };
         const late = setTimeout(() => done(null), within * 1000);   // (its whole time, not time since it last sent: a byte each second would never run out)
         sock.on("data", () => done((Date.now() - start) / 1000)); sock.on("end", () => done((Date.now() - start) / 1000)); sock.on("close", () => done((Date.now() - start) / 1000)); sock.on("error", () => done((Date.now() - start) / 1000));
@@ -1757,7 +1863,7 @@ async function run(plan, opts = {}) {
         if (n > most) say("connections_capped", `the server ${s.name}, which held ${n} connections at once (its most: ${most}),`, label);
         const back = await new Promise((ok) => {
           const end = Date.now() + 8000;
-          const again = () => { const req = require("http").get({ host: to.hostname, port: to.port, path: "/", headers: { Host: to.host }, timeout: 3000 }, (res) => { res.resume(); ok(true); }); req.on("timeout", () => req.destroy()); req.on("error", () => (Date.now() < end ? setTimeout(again, 300) : ok(false))); };
+          const again = () => { const req = way.http.get({ host: to.hostname, port: to.port, path: "/", headers: { Host: to.host }, timeout: 3000, ...way.trust }, (res) => { res.resume(); ok(true); }); req.on("timeout", () => req.destroy()); req.on("error", () => (Date.now() < end ? setTimeout(again, 300) : ok(false))); };
           again();
         });
         if (!back) say("connections_capped", `the server ${s.name}, which stopped answering after ${most + 20} connections were opened and closed,`, label);
@@ -1956,6 +2062,7 @@ async function run(plan, opts = {}) {
                 if (doors && job.server) await task.run([i + 1, run.length], async () => { sayDoor(servers, label); await askTable(job, servers, label); await askMalformed(job, servers, label); });
                 if (signs && job.server) await task.run([i + 1, run.length], () => askSignIn(servers, label));
                 if (quiets && job.server) await task.run([i + 1, run.length], () => askQuiet(servers, label));
+                if (want.has("tls_modern") && job.server) await task.run([i + 1, run.length], () => askTls(servers, label));
                 if (LIMIT_CHECKS.some((k) => want.has(k)) && job.server) await task.run([i + 1, run.length], () => askLimits(job, servers, label));
                 if (want.has("reports_arrive") && job.server) await task.run([i + 1, run.length], () => askReports(job, servers, label));
                 if ((reads || want.has("foreign_routes_refused")) && job.server) await task.run([i + 1, run.length], async () => { await askRoutes(job, servers, label); sayKept(servers, label); });

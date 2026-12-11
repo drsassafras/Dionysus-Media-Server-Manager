@@ -10,6 +10,10 @@ app = "dionysus"
 title = "Plex"
 page = "system"
 
+[groups.mediaserver]
+title = "Media server"
+page = "system"
+
 [groups.truenas]
 title = "TrueNAS"
 page = "system"
@@ -78,6 +82,12 @@ page = "ssd"
 title = "Warm-up"
 page = "ssd"
 
+[sets.servers]
+title = "Media servers"
+member = "server"
+saved = { file = "settings", key = "servers" }
+members_from = "servers"
+
 [settings.plex_url]
 label = "Server address"
 summary = "Where this app reaches your Plex server"
@@ -124,6 +134,72 @@ shown_when = { feature = "plex_https" }
 does = "Checks Plex's certificate against the certificate authorities your system trusts, instead of pinning the certificate Plex answered with the first time it was reached."
 when = "Turn it on behind a reverse proxy with a real certificate, such as one from Let's Encrypt. Leave it off for Plex's own self-signed one; a plex.direct address is always fully verified."
 
+[settings.server_name]
+label = "Name"
+summary = "What this server is called on the pages"
+kind = "text"
+group = "mediaserver"
+each = "servers"
+saved = { key = "name" }
+default_from = "unset"
+default_says = "None: the server's own name once it's connected"
+revert = false
+revert_why = "A name is yours to give: clear the field to go by the server's own."
+
+[settings.server_name.info]
+does = "Names this media server on its card and in the library lists, so two servers of one kind, or two libraries called the same, are told apart at a glance."
+when = "Give one when you run several servers of a kind, such as a Plex at home and another at the cabin. Leave it empty to go by what the server calls itself."
+config = "Any short name, such as Cabin or Kids. It is only shown here and never sent to the server."
+
+[settings.server_url]
+label = "Server address"
+summary = "Where this app reaches the media server"
+kind = "text"
+type = "url"
+group = "mediaserver"
+each = "servers"
+saved = { key = "url" }
+default_from = "unset"
+default_says = "None: nothing is read from the server until it's given"
+revert = false
+revert_why = "An address is yours to give: there is no address to go back to."
+
+[settings.server_url.info]
+does = "Tells the app where to reach this Plex, Jellyfin, Emby or Audiobookshelf server. Every request the app makes of it, from the Library views to Now Playing Cache, goes to this address."
+when = "Give it when you add the server, and change it only when the server moves to another machine, port or reverse proxy."
+config = "The address you open the server's own web page at, with its port, such as 192.168.1.10:8096. https:// is added when you leave it off, because the key is never sent over plain http across the network; an http:// address works only on this machine."
+
+[settings.server_api_key]
+label = "API key or token"
+summary = "What the app signs in to the media server with"
+kind = "secret"
+group = "mediaserver"
+each = "servers"
+saved = { key = "api_key" }
+default_from = "unset"
+default_says = "None until you paste one"
+revert = false
+revert_why = "A key has nothing to go back to: make a new one on the server."
+
+[settings.server_api_key.info]
+does = "Proves to the media server that this app may read your libraries and what is playing. It is kept only in this app's config folder and never shown again."
+when = "Add one when you first connect the server, and replace it when you delete or renew the key there."
+config = "Jellyfin and Emby: Dashboard, then API Keys, add one named Dionysus. Audiobookshelf: Settings, then API Keys, add one for an admin user, since only an admin is told what is playing. Plex: its X-Plex-Token."
+
+[settings.server_verify_tls]
+label = "Verify the certificate against a CA"
+summary = "For an https:// address with a real certificate"
+kind = "switch"
+group = "mediaserver"
+each = "servers"
+saved = { key = "verify_tls" }
+default = false
+shown_when = { feature = "server_https" }
+
+[settings.server_verify_tls.info]
+does = "Checks the media server's certificate against the certificate authorities your system trusts, instead of pinning the certificate it answered with the first time it was reached."
+when = "Turn it on behind a reverse proxy with a real certificate, such as one from Let's Encrypt. Leave it off for a self-signed one, which is pinned once you confirm it instead."
+
 [settings.general_poll_seconds]
 label = "Check what's playing every"
 summary = "Drives Now Playing Cache and Prefetch"
@@ -135,7 +211,7 @@ saved = { file = "settings", key = "general.poll_seconds" }
 default = 5
 
 [settings.general_poll_seconds.info]
-does = "Sets how often the app asks Plex what is playing, and so how quickly it notices a stream starting, someone skipping, or a player buffering. Each check is one small request on your own network."
+does = "Sets how often the app asks {server} what is playing, and so how quickly it notices a stream starting, someone skipping, or a player buffering. Each check is one small request on your own network."
 when = "Shorter reacts sooner for music or viewers who skip around; longer suits films and TV watched straight through. Faster than 3 seconds gains little, since Now Playing Cache waits for Plex's own buffer anyway."
 config = "5 seconds fits most people. At 30 seconds a stream or a skip can be noticed up to half a minute late, short songs may be half over, and brief buffering can be missed."
 
@@ -877,21 +953,21 @@ default = false
 
 [settings.nowplaying_enabled.info]
 does = "Reads the file someone is watching into the RAM cache, the whole file when it fits and otherwise as much as fits ahead of them, so the disks can rest and skips land in cached data."
-when = "Turn it on once Plex is connected and the RAM limits above suit your NAS. It stays off until you choose it, and switches itself back on after a problem it waited out is fixed."
+when = "Turn it on once {server} is connected and the RAM limits above suit your NAS. It stays off until you choose it, and switches itself back on after a problem it waited out is fixed."
 
 [settings.nowplaying_delay_sec]
 label = "When to start"
-summary = "After Plex's own buffer, or a set time"
+summary = "After {server}'s own buffer, or a set time"
 kind = "choice"
-choices = [[0, "Automatic (after Plex's buffer)"], [15, "15 s after playback starts"], [30, "30 s after playback starts"], [60, "60 s after playback starts"]]
+choices = [[0, "Automatic (after {server}'s buffer)"], [15, "15 s after playback starts"], [30, "30 s after playback starts"], [60, "60 s after playback starts"]]
 group = "nowplaying"
 saved = { file = "settings", key = "nowplaying.delay_sec" }
 default = 0
 
 [settings.nowplaying_delay_sec.info]
-does = "Sets when Now Playing Cache starts reading after Plex reports a stream as playing, so it doesn't compete with Plex filling its own buffer."
-when = "Keep Automatic, which waits for the time the disks take to read Plex's buffer; pick a fixed wait when the automatic one starts too soon on your disks."
-config = "Automatic works the wait out from the buffer settings below and the dataset's measured speed. A fixed wait is counted from when Plex reports playing."
+does = "Sets when Now Playing Cache starts reading after {server} reports a stream as playing, so it doesn't compete with {server} filling its own buffer."
+when = "Keep Automatic, which waits for the time the disks take to read {server}'s buffer; pick a fixed wait when the automatic one starts too soon on your disks."
+config = "Automatic works the wait out from the buffer settings below and the dataset's measured speed. A fixed wait is counted from when {server} reports playing."
 
 [settings.nowplaying_max_streams]
 label = "Files to read at the same time"
@@ -910,7 +986,7 @@ config = "Suggested: 2 for hard drives, 4 for SATA SSDs and 8 for NVMe SSDs, fro
 
 [settings.nowplaying_buffer_direct_sec]
 label = "Direct Play: seconds of playback buffer"
-summary = "Plex's buffer for direct play"
+summary = "{server}'s buffer for direct play"
 kind = "number"
 min = 0
 max = 600
@@ -921,13 +997,13 @@ default = 10
 shown_when = { setting = "nowplaying_delay_sec", is = 0 }
 
 [settings.nowplaying_buffer_direct_sec.info]
-does = "Tells the automatic start how many seconds of playback Plex buffers for a stream it plays directly, so the wait is that buffer read at the disks' speed."
-when = "Change it only if Plex's buffering for direct play was changed, or the automatic start is clearly too early or late for direct play."
+does = "Tells the automatic start how many seconds of playback {server} buffers for a stream it plays directly, so the wait is that buffer read at the disks' speed."
+when = "Change it only if {server}'s buffering for direct play was changed, or the automatic start is clearly too early or late for direct play."
 config = "Seconds of playback, from 0 to 600. 10 matches Plex's usual buffer for direct play."
 
 [settings.nowplaying_buffer_transcode_sec]
 label = "Transcoding: seconds of playback buffer"
-summary = "Plex's buffer while transcoding"
+summary = "{server}'s buffer while transcoding"
 kind = "number"
 min = 0
 max = 600
@@ -938,7 +1014,7 @@ default = 60
 shown_when = { setting = "nowplaying_delay_sec", is = 0 }
 
 [settings.nowplaying_buffer_transcode_sec.info]
-does = "Tells the automatic start how many seconds of playback Plex buffers while it transcodes, so the wait covers that buffer read at the disks' speed."
+does = "Tells the automatic start how many seconds of playback {server} buffers while it transcodes, so the wait covers that buffer read at the disks' speed."
 when = "Change it to match Plex's Transcoder default throttle buffer if you changed that in Plex's settings."
 config = "Seconds of playback, from 0 to 600. 60 matches Plex's usual transcoder buffer."
 
@@ -1070,7 +1146,7 @@ saved = { file = "settings", key = "warmup.pause_buffering" }
 default = true
 
 [settings.warmup_pause_buffering.info]
-does = "Pauses L2ARC-only caching while Plex reports a stream waiting for data, and for three minutes after it clears, then carries on where it left off."
+does = "Pauses L2ARC-only caching while {server} reports a stream waiting for data, and for three minutes after it clears, then carries on where it left off."
 when = "Keep it on so a struggling stream gets the disks to itself; turn it off only if a player buffers for reasons the disks don't cause, such as a slow network."
 
 [settings.warmup_pause_preload]

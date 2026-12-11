@@ -12,7 +12,7 @@
   "cases.json": "252b3b2312f38064c62cc7583537d2c4f97365f82b572f5f00e43adabf03cfce",
   "routes.go": "6b4adee7a069ba51e29f492bd1a343942fb94a04f6a2eee20b7a6b1678ee8fe3",
   "routes.py": "ad100ab120a6fb60f152de998169cd808ce721e1ddbfe67b42fc9c963ec1cbc1",
-  "routes_test.go": "8f75d210f82d637f994ab35dafa8cbd0bf8d46676b1ae5914f2534b2ddf86891",
+  "routes_test.go": "e52a06e91469f12156f5a87969a173d7961d2078e2e6df36463d7bac5d9265e2",
   "template.toml": "b09d858af042ce1cc3e3cd87df170ae2a9ce1f264020ff92d9e59b062e900d20",
   "test_routes.py": "e0047b08026cabd7207ad0dab48dd12c4712923c2c38c7830794f87aadf2f08e"
  }

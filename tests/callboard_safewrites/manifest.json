@@ -12,7 +12,7 @@
   "cases.json": "6c4702d7ae9aa596586e8cb3994eb506c41c7545e1310911a53da85847ea4082",
   "safewrites.go": "8e652dd28cc6fe30985fdac9a67f70f68ab0005e2a0b44471c1233cee874c4c4",
   "safewrites.py": "c4ad6db2393b79922b996e2e24e191a6d24db636f8bcb2726e20eca364ea06d0",
-  "safewrites_test.go": "598953b9b51f57add452ffd1036ac5465b948d04721d864b58d0077e6d68a4ef",
+  "safewrites_test.go": "df0e7a4cd91796089e90e0d595ffa23e949ea9e31750e3feadb11492e4de24ce",
   "template.toml": "7258c3bf91e1495f7329f10582f33c54a391b2c4855a2a53fbce0e4ad14e37d8",
   "test_safewrites.py": "2b014bf6258eec20c517eeedfb1b4b24b98677f53ab8e4bb92831ba31ac433fc"
  }

@@ -1,0 +1,124 @@
+# The other software Dionysus tells people how to use (plexcache/howto.py has the instructions themselves): for each,
+# where its new releases are published and the versions its instructions were checked against. Read by howto.py and by
+# callboard's Instructions check (callboard tool guides, callboard.toml's [integrations.guides]), which says a release
+# newer than the newest checked, and a dated one due again, until it's checked and added here.
+#
+#   name      what the page calls it
+#   releases  where its releases are asked for, in callboard's Dependencies' words: github:<owner>/<repo>, pypi:<name>,
+#             npm:<name>, endoflife:<product> or page:<url> /<pattern>/ ("" for a dated one)
+#   detected  Dionysus reads its version from it (its API): its instructions follow that version
+#   dated     it has no version numbers (a web dashboard): a version is the month it was checked ("2026-12"), and it's
+#             checked again every 90 days (howto.DATED_DAYS)
+#   notes     its release notes, for whoever checks a new release
+#   major     how many of its numbers name a major release (1 where not set: "2" covers 2.0, 2.2 and 2.9.1; with 2, as
+#             TrueNAS's 25.04 and 25.10, "25.10" covers 25.10.2 and not 25.04). Minor releases are presumed to keep the
+#             same steps, so only a new major release asks for a check.
+#   verified  version = the day its instructions were checked against it (it covers its major release). Check every
+#             instruction of the software (howto.GUIDES, its id's prefix) against the release, add a text under the
+#             release where the steps changed, then add the release here.
+
+dated_days = 90   # a dated software's instructions are checked again within this many days
+
+[software.truenas]
+name = "TrueNAS"
+releases = "endoflife:truenas"
+detected = true
+major = 2
+notes = "https://www.truenas.com/docs/softwarereleases/"
+verified = { "24.10" = "2026-12-10", "25.04" = "2026-12-10", "25.10" = "2026-12-10", "27" = "2026-12-10" }
+
+[software.plex]
+name = "Plex Media Server"
+releases = 'page:https://plex.tv/api/downloads/5.json /"version":"(\d+\.\d+\.\d+)/'
+detected = true
+major = 2
+notes = "https://forums.plex.tv/t/plex-media-server/30447"
+verified = { "1.43" = "2026-12-10" }
+
+[software.syncthing]
+name = "Syncthing"
+releases = "github:syncthing/syncthing"
+detected = true
+notes = "https://github.com/syncthing/syncthing/releases"
+verified = { "2" = "2026-12-10" }
+
+[software.homeassistant]
+name = "Home Assistant"
+releases = "github:home-assistant/core"
+major = 2
+notes = "https://www.home-assistant.io/blog/categories/release-notes/"
+verified = { "2026.1" = "2026-12-10", "2026.12" = "2026-12-10" }
+
+[software.cloudflare]
+name = "Cloudflare"
+releases = ""
+dated = true
+notes = "https://developers.cloudflare.com/changelog/"
+verified = { "2026-12" = "2026-12-10" }
+
+[software.tailscale]
+name = "Tailscale"
+releases = ""
+dated = true
+notes = "https://tailscale.com/changelog"
+verified = { "2026-12" = "2026-12-10" }
+
+# the systems and browser the trust page's steps are for (trust.html): their own settings, not read from them
+[software.macos]
+name = "macOS"
+releases = "endoflife:macos"
+notes = "https://developer.apple.com/documentation/macos-release-notes"
+verified = { "26" = "2026-12-10", "27" = "2026-12-10" }
+
+[software.windows]
+name = "Windows"
+releases = "endoflife:windows"
+notes = "https://learn.microsoft.com/windows/release-health/"
+verified = { "11" = "2026-12-10" }
+
+[software.ios]
+name = "iOS"
+releases = "endoflife:ios"
+notes = "https://developer.apple.com/documentation/ios-ipados-release-notes"
+verified = { "26" = "2026-12-10", "27" = "2026-12-10" }
+
+[software.android]
+name = "Android"
+releases = "endoflife:android"
+notes = "https://source.android.com/docs/whatsnew/release-notes"
+verified = { "14" = "2026-12-10", "16" = "2026-12-10", "17" = "2026-12-10" }
+
+[software.firefox]
+name = "Firefox"
+releases = "endoflife:firefox"
+notes = "https://www.firefox.com/en-US/releases/"
+verified = { "148" = "2026-12-11", "153" = "2026-12-11" }   # (its settings' own words, each release's source: 149 renamed the button)
+
+# Dionysus's own places its texts send people to (“open System → Access”): each path as the texts write it, and the
+# page (and card) it is. No version: they follow this app as it is now. The tests (InstructionTests) hold every path a
+# text names to this list, and each place here to the app: its page in the menu, its card's heading on that page, or
+# the tool's name. A card renamed or moved fails them, naming the place and every text that still says the old one.
+[places]
+"Caching → Cache Settings" = "/caching#arc"
+"Caching → Lead-in Cache" = "/caching#leadin"
+"Caching → Now Playing Cache" = "/caching#nowplaying"
+"Caching → Lead-in Cache → Warm-up" = "/caching#leadin"
+"Health → Libraries" = "/health#media"
+"Metrics → How Long Cached Data Lasts" = "/activity#lasts"
+"Mirror → Mirrored Libraries" = "/mirrors#mirrorlibs"
+"SSD Cache → L2ARC Cache Settings" = "/ssd#l2arc-settings"
+"System → Access" = "/system#access"
+"System → Disk Speed" = "/system#disk-speed"
+"System → MQTT" = "/system#mqtt"
+"System → Media Mappings" = "/system#mappings"
+"System → Mirror Dionysus" = "/system#peer"
+"System → Plex" = "/system#plex"
+"System → Preferences" = "/system#prefs"
+"System → Syncthing" = "/system#syncthing"
+"System → TrueNAS" = "/system#truenas"
+"System → Updates" = "/system#updates"
+"System → {server}" = "/system#{card}"
+"Tools → Convert Folder to Child Dataset" = "/dataset"
+"Tools → Convert to MKV" = "/convert"
+"Tools → Mirror Checks" = "/mirrorchecks"
+"Tools → Sync Libraries" = "/sync"

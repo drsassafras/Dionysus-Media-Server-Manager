@@ -6,12 +6,16 @@ if (location.search === "?plexauth=done") window.close();
 PCI18N.ready.then(function () {
   "use strict";
 
-  const T = PCI18N.T, H = PCI18N.H, P = PCI18N.P, PH = PCI18N.PH, N = PCI18N.N, msg = PCI18N.msg;
+  const T = PCI18N.T, H = PCI18N.H, P = PCI18N.P, PH = PCI18N.PH, N = PCI18N.N, msg = PCI18N.msg, howto = PCI18N.howto, howtoH = PCI18N.howtoH;
   const LOCALE = PCI18N.locale;
   let ST = null;            // last /api/state
   let S = null;             // settings (local copy, updated optimistically)
   let page = "health";
   const guides = { nowplaying: false, leadin: false, wholefile: false, lasts: false };
+  // System → Media Servers: whether the kinds to add are shown, and whether the first Plex's card is (asked for there,
+  // before it has an address); the kinds of media server there are (mediaserver.py KINDS), as a page names them
+  let addOpen = false, addPlex = false;
+  const SERVER_KINDS = { plex: "Plex", jellyfin: "Jellyfin", emby: "Emby", audiobookshelf: "Audiobookshelf" };
   const openDetails = {};  // which <details> boxes are open, so re-renders keep them open
   const mapPending = {};   // library folder -> time its mapping was saved (shows "Checking…")
   const otherOpen = {};    // library folders where "Other path…" was chosen
@@ -109,8 +113,8 @@ PCI18N.ready.then(function () {
   // ------------------------------------------------------------------ utils
   // ---- Info buttons: longer explanations sit behind a small "i" next to what they explain.
   // Hover or focus shows them; a click (or tap) pins them open until you click elsewhere.
-  const INFO = {}, INLINE_MAX = 70;
-  window.PCINFO = INFO;  // (what's behind every ⓘ drawn: read by the tests, tests/render.js)
+  // (the bubble itself, and what's behind every ⓘ: bubble.js, shared with the sign-in page)
+  const INFO = PCBubble.INFO, INLINE_MAX = 70;
   function info(html, about) {
     if (!html) return "";
     let h = 0;
@@ -119,43 +123,6 @@ PCI18N.ready.then(function () {
     INFO[id] = html;
     return '<button type="button" class="info" data-info="' + id + '" aria-label="' + esc(about ? T("About {what}", { what: about }) : T("About this")) +
       '" aria-expanded="false" aria-controls="infopop"><span aria-hidden="true">i</span></button>';
-  }
-  // What a bubble says, each part a paragraph of its own led by its label in bold with a colon after it (the page checks'
-  // info_paragraphs, as every project's bubbles): a part is what's between blank lines (<br><br>), or ends at a list,
-  // which stays under its paragraph. A part that starts with its own bold label (<strong>What it checks</strong>: …) keeps
-  // it (a label run on after a sentence starts a part of its own); the first one without is the Content, the ones after
-  // it a Note, and a paragraph of its own (a link to read more) is More. The words are as written (and translated): only
-  // their paragraphs, the colon and a sentence's capital are added here.
-  function infoParas(html) {
-    if (!html) return "";
-    if (typeof html === "object") html = esc(html);   // (a message to translate: its words)
-    const parts = [];
-    let cur = { body: "", list: "" };
-    // (a part that runs the next one on — "… the recommended size. Pass: the second best …" — is two: split where a
-    // sentence ends and a label of a word or two and its colon begins)
-    const runOn = /([.!?])\s+((?:<(?:strong|b)>)?[A-Z][A-Za-z]*(?: [a-z]+)?(?::<\/(?:strong|b)>|<\/(?:strong|b)>:|:)\s)/g;
-    String(html).replace(runOn, "$1<br><br>$2").split(/(<br\s*\/?>\s*<br\s*\/?>|<(?:ul|ol)\b[\s\S]*?<\/(?:ul|ol)>|<p\b[^>]*>[\s\S]*?<\/p>)/).forEach(function (bit, i) {
-      if (i % 2 === 0) { cur.body += bit; return; }
-      if (/^<(ul|ol)/.test(bit)) cur.list += bit;
-      parts.push(cur); cur = { body: "", list: "" };
-      if (/^<p\b/.test(bit)) { parts.push({ body: bit.replace(/^<p\b[^>]*>|<\/p>$/g, ""), list: "", more: true }); }
-    });
-    parts.push(cur);
-    let seen = false;
-    return parts.map(function (pt) {
-      let body = pt.body.replace(/^(\s|<br\s*\/?>)+|(\s|<br\s*\/?>)+$/g, ""), label = "";
-      // (its label: bold, with its colon inside or after it — after a word in brackets too, "Remove the extra paths (no
-      // mirror):" — or on a line of its own)
-      const m = /^<(strong|b)>([^<]+?)(:?)<\/\1>(?:\s*\(([^)<]*)\))?/.exec(body), after = m ? body.slice(m[0].length) : "";
-      if (m && (m[3] || /^\s*(:|<br\s*\/?>|$)/.test(after))) { label = m[2].trim() + (m[4] ? " (" + m[4].trim() + ")" : ""); body = after.replace(/^\s*:?(\s|<br\s*\/?>)*/, ""); }
-      const plain = !label && /^([A-Z][\p{L}’']*(?: [\p{Ll}’']+)?):\s+/u.exec(body);   // (one in plain words: "Kept: its title…")
-      if (plain) { label = plain[1]; body = body.slice(plain[0].length); }
-      if (!body && !pt.list) return "";
-      if (!label) label = pt.more ? T("More") : seen ? T("Note") : T("Content");
-      seen = true;
-      body = body.replace(/^([^<\p{L}]*)(\p{Ll})/u, function (_, lead, c) { return lead + c.toUpperCase(); });   // (a sentence: its capital)
-      return '<p class="ipara"><b class="ilabel">' + esc(label) + ":</b>" + (body ? " " + body : "") + "</p>" + pt.list;
-    }).join("");
   }
   function plainLen(h) { return String(h).replace(/<[^>]*>/g, "").length; }
   // Field help is either a string (short stays under the field, long goes behind an info button)
@@ -265,16 +232,30 @@ PCI18N.ready.then(function () {
     return fetch(path, opts).then(function (r) {
       if (r.status === 401) { location.reload(); return new Promise(function () {}); }  // signed out: show the sign-in page
       return r.json().then(function (j) {
-        if (!r.ok) throw new Error(j.error ? msg(j.error) : "HTTP " + r.status);
+        // (again: a new recovery key's first four characters wrong too often — it's to be shown again)
+        if (!r.ok) throw Object.assign(new Error(j.error ? msg(j.error) : "HTTP " + r.status), { again: j.again === true });
         return j;
       });
     });
   }
-  // act: a button for what the check found (its HTML), beside it — left out while it's being checked
-  function light(status, title, detail, testing, act) {
+  // act: a button for what the check found (its HTML), beside it — left out while it's being checked; more: what follows
+  // the detail (lightEach's addresses), its HTML
+  function light(status, title, detail, testing, act, more) {
     const st = testing ? "testing" : status;
     return '<div class="lightrow"><span class="light l-' + esc(st) + '" aria-hidden="true"></span><div class="grow"><div class="what">' +
-      esc(testing ? T("Checking…") : title) + '</div>' + (detail && !testing ? '<div class="det">' + links(detail) + "</div>" : "") + "</div>" + (act && !testing ? act : "") + "</div>";
+      esc(testing ? T("Checking…") : title) + '</div>' + (detail && !testing ? '<div class="det">' + links(detail) + "</div>" : "") + (more && !testing ? more : "") + "</div>" + (act && !testing ? act : "") + "</div>";
+  }
+  // The addresses a light tried (its "each", reachvia.py), one under another: each its own light, the service it goes
+  // through — its logo (BRANDS, or the app's own picture for the home network and the open internet) and its name — the
+  // address, what happened there, and, where there's something to check for that service, that, open while it isn't green.
+  // (an address's light is marked data-each: the light above says for the check, and a folded card goes by that — foldCard)
+  const VIA_ICONS = { lan: "home", internet: "globe" };
+  function lightEach(r) {
+    return r && r.each && r.each.length ? r.each.map(function (x) {
+      const st = x.status || "warn", advice = x.advice || [];
+      return '<div class="lightrow"><span class="light l-' + esc(st) + '" data-each aria-hidden="true"></span><div class="grow"><div class="det">' + (BRANDS[x.via] ? brand(x.via) : icon(VIA_ICONS[x.via] || "globe")) + "<strong>" + esc(x.service) + "</strong> · <code>" + esc(x.url) + "</code> — " + links(msg(x.why)) +
+        (advice.length ? details("reach-" + x.url, H("What to Check"), '<ul class="s-m8-0-0_pl20">' + advice.map(function (a) { return "<li>" + links(msg(a)) + "</li>"; }).join("") + "</ul>", st !== "ok") : "") + "</div></div></div>";
+    }).join("") : "";
   }
   function banner(sum, testing) {
     if (testing) return '<div class="banner bn-testing" role="status"><span class="light l-testing" aria-hidden="true"></span>' + H("Checking your settings…") + "</div>";
@@ -285,6 +266,27 @@ PCI18N.ready.then(function () {
   function details(key, summary, body, openByDefault) {
     const open = key in openDetails ? openDetails[key] : !!openByDefault;
     return '<details data-key="' + esc(key) + '" data-def="' + (openByDefault ? 1 : 0) + '"' + (open ? " open" : "") + "><summary>" + summary + "</summary>" + body + "</details>";
+  }
+  // A card folded to its heading (System's connections): a card drawn whole — <section class="card…" id="…">, its
+  // identity mark, its <h2>, the rest — put in a <details> kept by its id (details), its heading the summary with one
+  // light for the card: the worst of its own (red, then orange, then one being checked, then green; none lit: off) and
+  // that light's word. A card that isn't green opens by itself until it's folded.
+  const FOLD_RANK = ["fail", "warn", "testing", "ok", "off"];
+  function foldWord(st) {
+    return st === "fail" ? T("Not working") : st === "warn" ? T("Needs a look") : st === "testing" ? T("Checking…") : st === "ok" ? T("All good") : T("Off");
+  }
+  function foldCard(html) {
+    const m = /^<section class="card([^"]*)" id="([^"]+)">([\s\S]*?)<h2>([\s\S]*?)<\/h2>([\s\S]*)<\/section>$/.exec(html);
+    if (!m) return html;
+    const seen = (m[5].match(/class="light l-[a-z]+"(?! data-each)/g) || []).map(function (x) { return x.slice(15, -1); });
+    const st = FOLD_RANK.filter(function (r) { return seen.indexOf(r) >= 0; })[0] || "off";
+    const head = '<span class="chev" aria-hidden="true"></span><h2>' + m[4] + '</h2><span class="foldstat"><span class="light l-' + st + '" aria-hidden="true"></span>' + esc(foldWord(st)) + "</span>";
+    return '<section class="card fold' + m[1] + '" id="' + m[2] + '">' + details("card-" + m[2], head, '<div class="foldbody">' + m[3] + m[5] + "</div>", st === "fail" || st === "warn") + "</section>";
+  }
+  // a link to a folded card (/system#syncthing), or to something in one, opens it first
+  function unfold(el) {
+    const box = el.matches && el.matches(".card.fold") ? el.querySelector("details") : null;
+    for (let d = box || el; d; d = d.parentElement) if (d.tagName === "DETAILS" && !d.open) { d.open = true; if (d.dataset.key) openDetails[d.dataset.key] = true; }
   }
   // Something being worked out (.spinning: a count still to come, a badge for a step completing by itself, a button whose
   // check runs) has a comet run along its edge: drawn here after every render, an SVG measured to the element (app.css
@@ -368,7 +370,7 @@ PCI18N.ready.then(function () {
   }
   function pageHealth() {
     const h = ST.health;
-    if (!h) return top(T("Health"), H("Running the first checks…"), "") + '<p class="muted">' + H("Checking Plex, your media mounts and ZFS. This takes a few seconds.") + "</p>";
+    if (!h) return top(T("Health"), H("Running the first checks…"), "") + '<p class="muted">' + H("Checking {server}, your media mounts and ZFS. This takes a few seconds.") + "</p>";
     const c = h.counts;
     let out = top(T("Health"),
       H("Checks run on startup, every 6 hours, and whenever settings change. Last run {when}.", { when: ago(h.at) }),
@@ -387,7 +389,7 @@ PCI18N.ready.then(function () {
     h.groups.forEach(function (g) {
       out += '<section class="card" id="' + esc(g.id) + '">' + heading(groupTitle(g), esc(g.hint));
       if (g.table && g.table.length) {
-        out += '<div class="tbl-wrap"><table class="tbl"><thead><tr><th scope="col">' + H("Library") + '</th><th scope="col">' + H("Folders (Plex → here)") +
+        out += '<div class="tbl-wrap"><table class="tbl"><thead><tr><th scope="col">' + H("Library") + '</th><th scope="col">' + H("Folders ({server} → here)") +
           '</th><th scope="col">' + H("Items") + '</th><th scope="col">' + H("Readable here") + '</th><th scope="col">' + H("Record size") + info(RS_HELP, T("Record size")) + "</th></tr></thead><tbody>";
         g.table.forEach(function (r) {
           const folders = r.folders.length ? r.folders.map(function (f) {
@@ -426,16 +428,14 @@ PCI18N.ready.then(function () {
     "<li><strong>128K</strong>: files under 1 MB, which fit in a block or two anyway</li></ul>" +
     "<strong>Second best</strong>: the neighbour on the side the bitrate leans to. <strong>Ideal</strong>: the dataset uses the recommended size. <strong>Pass</strong>: it uses the second best — " +
     "fine too, so a library near the line between two doesn’t flip back and forth. <strong>Warning</strong>: neither.<br><br>" +
-    "<strong>To fix a warning</strong>: in TrueNAS, Datasets → the library’s dataset → Edit → Advanced Options → <strong>Record Size</strong>: the recommended size. " +
+    "<strong>To fix a warning</strong>:") + " " + howtoH("truenas.record_size_library") + " " + H(
     "It only applies to files written afterwards; on <a href=\"/optimizer\" data-nav>the Optimizer page</a>, <strong>TrueNAS compression &amp; record size</strong> writes the existing ones again. " +
     "If other libraries on the same dataset need a different size, see Media Datasets below.");
   const DS_RS_HELP = H("<strong>What it checks</strong>: that the dataset’s record size — the largest block ZFS writes a file in — suits every library on it. " +
     "Each library’s recommended size and second best come from its average bitrate (see Libraries above); one of them is <strong>Pass</strong>.<br><br>" +
     "<strong>Why it matters</strong>: ZFS reads, caches and compresses whole records. Too small, and big video files take many more reads and use more RAM to track in the cache; " +
     "too large, and small files (music, audiobooks) waste cache space on data nobody asked for.<br><br>" +
-    "<strong>To fix a warning</strong>: in TrueNAS, Datasets → the dataset → Edit → Advanced Options → <strong>Record Size</strong>. " +
-    "If no one size suits every library, give the library named a dataset of its own (TrueNAS → Datasets → Add Dataset), move its files there, " +
-    "then point its folder in Plex and in <a href=\"/system#mappings\" data-nav>System → Media Mappings</a> at the new place.");
+    "<strong>To fix a warning</strong>:") + " " + howtoH("truenas.record_size") + " " + howtoH("truenas.own_dataset");
   const FILE_RS_HELP = H("<strong>What it checks</strong>: that every file on the dataset is written in blocks of the dataset’s record size. Each health check looks at every file " +
     "(their details, not their contents — a fraction of a second). Files smaller than one record don’t count: they’re a single block of their own size.<br><br>" +
     "<strong>Why it matters</strong>: ZFS uses a record size only for files written after it’s set. Files written before keep their old block size — and with it the slower reads " +
@@ -445,12 +445,12 @@ PCI18N.ready.then(function () {
     "<strong>Pass</strong>: ZSTD at levels 3 to 19. <strong>ZSTD-3</strong> (plain “ZSTD” in TrueNAS) is recommended. From level 3, ZFS gives up early on what won’t compress, so video costs almost nothing to try. " +
     "Higher levels make marginally smaller files but use more CPU when writing (imports, the optimizer); reading is no slower at any level. On a mostly idle NAS, a higher level is fine — your choice.<br><br>" +
     "<strong>Warning</strong>: ZSTD-1 and 2 (slightly less compression, and no faster in practice), LZ4 and ZSTD-FAST (less compression), and anything else (off, GZIP — also slower to read —, ZLE, LZJB).<br><br>" +
-    "<strong>To fix a warning</strong>: in TrueNAS, Datasets → the dataset → Edit → Advanced Options → <strong>Compression Level</strong>: ZSTD. " +
+    "<strong>To fix a warning</strong>:") + " " + howtoH("truenas.compression") + " " + H(
     "Files keep the compression they were written with; on <a href=\"/optimizer\" data-nav>the Optimizer page</a>, <strong>TrueNAS compression &amp; record size</strong> writes them again. Files already written with ZSTD 3 to 19 are never written again just because the level changed.");
   const ATIME_HELP = H("<strong>What it checks</strong>: whether ZFS notes when each file was last read (atime). With it on, every read of a film or an episode " +
     "also writes to the disks, only to note the time. Neither Plex nor Dionysus uses it, and TrueNAS turns it on for new datasets, so it’s taken to be on by mistake.<br><br>" +
     "<strong>Pass</strong>: off. <strong>Warning</strong>: on — unless <strong>Keep access times</strong> is ticked in <a href=\"/system#truenas\" data-nav>System → TrueNAS</a>, for when something else needs it.<br><br>" +
-    "<strong>To fix a warning</strong>: in TrueNAS, Datasets → the dataset → Edit → Advanced Options → <strong>Atime</strong>: Off, or run <code>sudo zfs set atime=off</code> and the dataset’s name in the TrueNAS shell. " +
+    "<strong>To fix a warning</strong>:") + " " + howtoH("truenas.atime_dataset") + " " + H(
     "Nothing is rewritten: the files stay as they are, and only when each was last read stops being noted.");
   function recordCell(record) {
     if (!record || !record.best) return '<span class="muted">—</span>';
@@ -469,7 +469,7 @@ PCI18N.ready.then(function () {
 
   // Media Datasets table: each column's explanation sits behind an ⓘ in its header.
   const DS_COLUMNS = [
-    [H("In use"), H("Which libraries are on the dataset. A dataset mounted in this app with no Plex library on it is flagged, " +
+    [H("In use"), H("Which libraries are on the dataset. A dataset mounted in this app with no {server} library on it is flagged, " +
       "in case a mount is pointing at the wrong place. Libraries unticked in <a href=\"/system#mappings\" data-nav>System → Media Mappings</a> show as “caching off”: " +
       "only their record size is checked.")],
     [H("Cache settings"), H("<strong>primarycache=all</strong> is needed for any caching: ZFS only keeps in RAM, and only copies to the SSD, " +
@@ -610,13 +610,28 @@ PCI18N.ready.then(function () {
   const SWITCHES = { nowplaying: "nowplaying_enabled" };   // (the switches drawn in a card's heading, by their card)
 
   function savedAt(id) { return CATALOG.settings[id].saved_says.key.split("."); }
-  function settingValue(id) {
+  // a setting that's one for each member of a set (an added media server's: settings.toml's servers set): the member it's
+  // drawn for ("" for a setting in no set), and what's saved for that member — S.servers[member]
+  function memberOf(member) { return Array.isArray(member) ? String(member[0] || "") : member ? String(member) : ""; }
+  function memberSaved(id, member) { const p = savedAt(id); return ((S && S[p[0]]) || {})[memberOf(member)] || {}; }
+  function settingValue(id, member) {
     const p = savedAt(id), sec = S && S[p[0]];
+    if (memberOf(member)) return CATALOG.settings[id].kind === "secret" ? undefined : memberSaved(id, member)[p[p.length - 1]];
     return !sec || CATALOG.settings[id].kind === "secret" ? undefined : sec[p[1]];   // (a secret: never on the page, only whether one is set)
   }
   function saveSetting(id, member, value) {
-    const p = savedAt(id), v = value === undefined ? ((ST.defaults || {})[p[0]] || {})[p[1]] : value;   // (undefined: back to its default)
-    const body = {};
+    const p = savedAt(id), m = memberOf(member), body = {};
+    if (m) {   // (one server's setting: sent under its id, the rest of it kept)
+      const k = p[p.length - 1], mv = value === undefined ? (CATALOG.settings[id].default === undefined ? "" : CATALOG.settings[id].default) : value;
+      body[p[0]] = {}; body[p[0]][m] = {}; body[p[0]][m][k] = mv;
+      if (S[p[0]][m] && CATALOG.settings[id].kind !== "secret") S[p[0]][m][k] = mv;
+      return api("/api/settings", body).then(function (r) {
+        S = r.settings; if (ST) ST.settings = S;
+        toast(T("Saved"));
+        return Promise.all([load(), loadCatalog()]);
+      }).catch(function (e) { load(); throw e; });
+    }
+    const v = value === undefined ? ((ST.defaults || {})[p[0]] || {})[p[1]] : value;   // (undefined: back to its default)
     body[p[0]] = {};
     body[p[0]][p[1]] = v === undefined ? "" : v;
     setLocal(p[0], p[1], body[p[0]][p[1]]);
@@ -633,6 +648,7 @@ PCI18N.ready.then(function () {
         catalog: c, t: T, save: saveSetting,
         change: function (id, member, value) {   // (as it's moved: the lines worked out from it follow)
           const p = savedAt(id);
+          if (memberOf(member)) return;   // (a server's own setting: nothing on the page is worked out from it)
           if (value === undefined || !S) { setTimeout(function () { markDefaults(main); }, 0); return; }
           setLocal(p[0], p[1], value);
           markDefaults(main);
@@ -657,9 +673,10 @@ PCI18N.ready.then(function () {
           return [[T("Here now"), words]];
         },
         classes: { info: "info set-info", revert: "revert set-revert", pop: "infopop set-pop", para: "ipara set-para", saved: "mono set-saved" },   // (the bubble: the app's own)
-        value: function (id) { return settingValue(id); },
-        state: function (id) {
+        value: function (id, member) { return settingValue(id, member); },
+        state: function (id, member) {
           const p = savedAt(id);
+          if (memberOf(member)) return CATALOG.settings[id].kind === "secret" && S ? { set: !!memberSaved(id, member)[p[p.length - 1] + "_set"] } : null;
           if (id === "warmup_pacing_percent" && S && ST) return { shown: !S.warmup.pacing_auto || !ST.l2arc_rate };   // (automatic pacing that can't read ZFS's rate falls back to it)
           return CATALOG.settings[id].kind === "secret" && S ? { set: !!S[p[0]][p[1] + "_set"] } : null;
         },
@@ -692,13 +709,26 @@ PCI18N.ready.then(function () {
       { pct: S[feature].ram_percent, usable: fmtBytes(r.usable), avail: fmtBytes(r.available), reserve: fmtBytes(r.reserve) });
   }
   function note(id) { return ST && NOTES[id] ? NOTES[id]() : {}; }
-  function setRow(id) {
+  // The media servers set up here, named as a sentence says them — "Plex", "Jellyfin", "Plex and Audiobookshelf" — Plex
+  // with none to name: what {server} says in any text that isn't given one (i18n.js standing; the server's own messages
+  // say it the same way: App.server_names). So text about what any server does says {server}, never "Plex".
+  // @testable: serverNames — pure: the names of ``servers`` (the state's "servers") as a sentence says them, joined by ``say``
+  function serverNames(servers, say) {
+    const names = (servers || []).map(function (s) { return s.product; }).filter(function (n, i, all) { return n && all.indexOf(n) === i; });   // (each kind once, however many of it)
+    return names.length < 2 ? names[0] || "Plex" : say("{list} and {last}", { list: names.slice(0, -1), last: names[names.length - 1] });
+  }
+  // @end
+  PCI18N.standing.server = function () { return serverNames((ST || {}).servers, T); };
+  // whether a media server set up here has its address and its secret (Plex's token, another's API key)
+  function serverSet() { return (ST.servers || []).some(function (s) { return s.configured; }); }
+  function setRow(id, member) {
     const s = note(id).s;
-    return '<div data-setrow="' + esc(id) + '"></div>' + (s ? '<div class="chkblk"><div class="help">' + s + "</div></div>" : "");
+    return '<div data-setrow="' + esc(id) + '"' + (member ? ' data-setmember="' + esc(member) + '"' : "") + "></div>" + (s ? '<div class="chkblk"><div class="help">' + s + "</div></div>" : "");
   }
   function fillRows(root) {
     root.querySelectorAll("[data-setrow]").forEach(function (slot) {
-      const r = DRAW && DRAW.draw(slot.getAttribute("data-setrow"));
+      const m = slot.getAttribute("data-setmember"), known = !m || (CATALOG && CATALOG.states[slot.getAttribute("data-setrow") + "|" + m]);   // (a server added a moment ago: drawn once the catalog has it)
+      const r = DRAW && known && (m ? DRAW.draw(slot.getAttribute("data-setrow"), m) : DRAW.draw(slot.getAttribute("data-setrow")));
       if (r) slot.replaceWith(r); else slot.remove();
     });
     markDefaults(root);
@@ -710,9 +740,10 @@ PCI18N.ready.then(function () {
     root.querySelectorAll("[data-setting]").forEach(function (r) {
       const def = CATALOG.settings[r.getAttribute("data-setting")];
       if (!def) return;
+      const m = r.getAttribute("data-member") || "";
       const at = [def.id].concat(def.subs || []).every(function (id) {
-        const p = savedAt(id), d = ((ST.defaults || {})[p[0]] || {})[p[1]];
-        return d !== undefined && String(settingValue(id)) === String(d);
+        const p = savedAt(id), d = m ? CATALOG.settings[id].default : ((ST.defaults || {})[p[0]] || {})[p[1]];
+        return d !== undefined && String(settingValue(id, m)) === String(d);
       });
       r.classList.toggle("set-at-default", at);
     });
@@ -720,7 +751,7 @@ PCI18N.ready.then(function () {
 
   function estimateHtml() {
     const st = ST.library.stats, p = ST.plan;
-    if (!st.scanned_at || !p) return '<div class="est"><div class="muted">' + (ST.library.scanning ? H("Reading your libraries to estimate space…") : H("Connect Plex to see a space estimate.")) + "</div></div>";
+    if (!st.scanned_at || !p) return '<div class="est"><div class="muted">' + (ST.library.scanning ? H("Reading your libraries to estimate space…") : H("Connect {server} to see a space estimate.")) + "</div></div>";
     const need = p.need_max + p.reserve, l2 = p.l2_total, used = p.planned_by_kind;
     const total = Math.max(l2 || 0, need, 1);
     function pct(x) { return Math.max(0, Math.min(100, x / total * 100)).toFixed(2); }
@@ -800,7 +831,7 @@ PCI18N.ready.then(function () {
   function sizingHtml(standalone) {
     const st = ST.library.stats, p = ST.plan, w = S.warmup;
     if (!st || !st.scanned_at || !p) return standalone ? '<div class="sizing"><p class="muted s-m14-0-0">' +
-      (ST.library.scanning ? H("Reading your libraries to work out how big an L2ARC you’d need…") : H("Connect Plex to see how big an L2ARC you’d need.")) + "</p></div>" : "";
+      (ST.library.scanning ? H("Reading your libraries to work out how big an L2ARC you’d need…") : H("Connect {server} to see how big an L2ARC you’d need.")) + "</p></div>" : "";
     const rows = p.libraries, buffer = p.reserve, tot = sizeTotals();
     const kbps = function (v) { return v >= 1000 ? T("{n} Mbps", { n: dec(v / 1000, 1) }) : T("{n} kbps", { n: Math.round(v) }); };
     const notChecked = '<span class="muted">' + H("Not checked") + "</span>";
@@ -983,7 +1014,7 @@ PCI18N.ready.then(function () {
       guide("nowplaying", [
         [H("When it helps"), H("Skipping intros, scrubbing, jumping back. Works even with no SSDs, as long as file data can stay in RAM.")],
         [H("What it needs"), H("<span class=\"mono\">primarycache=all</span> on the media dataset, so what’s read stays in RAM. With <span class=\"mono\">metadata</span> nothing is cached and this has no effect.")],
-        [H("How it reads"), H("Once Plex reports the stream playing and its start-up buffer has had time to fill, it reads from the play position to the end, then the beginning — the whole file if it fits the RAM limit, otherwise as much as fits ahead of the viewer. If they jump past that, it starts again from there. " +
+        [H("How it reads"), H("Once {server} reports the stream playing and its start-up buffer has had time to fill, it reads from the play position to the end, then the beginning — the whole file if it fits the RAM limit, otherwise as much as fits ahead of the viewer. If they jump past that, it starts again from there. " +
           "A file already in the Whole File Cache (Prefetch read it near the end of the last one) isn’t read again within its cooldown.")],
         [H("Cost"), H("RAM (the ZFS cache), up to its limit in <a href=\"/caching#arc\" data-nav>Cache Settings</a> for all streams together. Older one-off reads are what make room; data other apps use often stays.")]]);
     if (unavailable("nowplaying")) out += unavailableNote("nowplaying", esc(unavailable("nowplaying")));
@@ -1000,7 +1031,7 @@ PCI18N.ready.then(function () {
         "</div>";
       if (!n.delay_sec) {
         out += details("np-timing", H("Automatic start timing"),
-          '<p class="help s-m8-0-12">' + H("The wait is Plex’s buffer read at the disks’ speed.") + info(H("Plex keeps filling its buffer after playback starts. The wait is that buffer — some seconds of playback at the file’s bitrate — read at the measured speed of its dataset (<a href=\"/system#disk-speed\" data-nav>System → Disk Speed</a>). " +
+          '<p class="help s-m8-0-12">' + H("The wait is {server}’s buffer read at the disks’ speed.") + info(H("{server} keeps filling its buffer after playback starts. The wait is that buffer — some seconds of playback at the file’s bitrate — read at the measured speed of its dataset (<a href=\"/system#disk-speed\" data-nav>System → Disk Speed</a>). " +
           "For example, 60 s of an 80 Mbps remux is 600 MB: about {s} s at {speed} MB/s.", { s: Math.max(n.min_delay_sec, Math.round(600 / speedGuess())), speed: speedGuess() }), T("automatic timing")) + "</p>" +
           '<div class="grid s-mt0">' +
           setRow("nowplaying_buffer_direct_sec") +
@@ -1112,7 +1143,7 @@ PCI18N.ready.then(function () {
   // Each library's choices, as optimizing.py reads them (DEFAULTS there: sync on, MKV off, Plex's
   // cover art only for unmatched items).
   // ↺ back to the default for one of a library's optimizer choices (when it isn't the default)
-  const OPT_NAMES = { images: { unmatched: N("Plex poster, unmatched items only"), remove: N("Strip it"), compress: N("Keep it, compressed"), plex: N("Plex poster, every item") },
+  const OPT_NAMES = { images: { unmatched: N("{server} poster, unmatched items only"), remove: N("Strip it"), compress: N("Keep it, compressed"), plex: N("{server} poster, every item") },
     tags: { keep: N("Keep tags"), excessive: N("Strip excessive tags"), strip: N("Strip tags") } };
   function optRevert(key, field) {
     const d = ((ST.optimizer_defaults || {}).library || {})[field];
@@ -1126,19 +1157,19 @@ PCI18N.ready.then(function () {
     return { sync: lib.sync !== false, mkv: lib.mkv === true, images: { remove: 1, compress: 1, plex: 1 }[lib.images] ? lib.images : "unmatched",
       tags: { excessive: 1, strip: 1 }[lib.tags] ? lib.tags : "keep" };
   }
-  const AUDIO_COVER_HELP = H("In music and audiobooks, cover art belongs in the file: it’s what music players, phones, car stereos and other libraries (iTunes among them) show, and Plex’s own artwork lookups for music are limited. So for an audio library the optimizer always keeps it, compressed losslessly where that makes it smaller — every pixel the same. Plex’s posters aren’t put into audio files.");
+  const AUDIO_COVER_HELP = H("In music and audiobooks, cover art belongs in the file: it’s what music players, phones, car stereos and other libraries (iTunes among them) show, and {server}’s own artwork lookups for music are limited. So for an audio library the optimizer always keeps it, compressed losslessly where that makes it smaller — every pixel the same. {server}’s posters aren’t put into audio files.");
   // The tag choice (optimizer.strips_tags): what tags are, who reads them, and what each choice gives up
   const TAGS_HELP = H("Tags are notes stored inside an MKV file: titles, credits, encoder settings, and the statistics MKVToolNix writes for each track (its duration, bitrate and size). " +
     "<strong>Plex doesn’t read them</strong>: it takes its titles and details from its own agents. They’re cached with the rest of the metadata at the end of the file, so they cost cache room on every file.") +
     "<br><br><strong>" + H("Keep tags") + "</strong><ul>" +
-    "<li>" + H("Up: other players and tools keep what they read from them — ffprobe, Jellyfin and MediaInfo show track durations and bitrates from the statistics tags; home videos Plex can’t match keep their titles and notes; anything you noted in a file stays.") + "</li>" +
+    "<li>" + H("Up: other players and tools keep what they read from them — ffprobe, Jellyfin and MediaInfo show track durations and bitrates from the statistics tags; home videos {server} can’t match keep their titles and notes; anything you noted in a file stays.") + "</li>" +
     "<li>" + H("Down: usually a few KB, but some tools write very large tags (hundreds of KB or more), cached with every file.") + "</li></ul>" +
     "<strong>" + H("Strip excessive tags") + "</strong><ul>" +
     "<li>" + H("Up: only the files whose tags are over 256 KB — the ones Library Health warns of — lose them; the rest keep theirs.") + "</li>" +
     "<li>" + H("Down: those files lose everything their tags held, statistics and notes alike.") + "</li></ul>" +
     "<strong>" + H("Strip tags") + "</strong><ul>" +
     "<li>" + H("Up: the least metadata to cache, on every file.") + "</li>" +
-    "<li>" + H("Down: other players show less (durations and bitrates from the statistics tags go; MKVToolNix can add them again); titles and notes in home videos go. Plex is unaffected.") + "</li></ul>" +
+    "<li>" + H("Down: other players show less (durations and bitrates from the statistics tags go; MKVToolNix can add them again); titles and notes in home videos go. {server} is unaffected.") + "</li></ul>" +
     H("Whichever you choose, the optimizer’s own tag (its mark, and the cover art’s source) is always written back: it’s how a file is known to be done. Tags on tracks go with the rest when they’re stripped.");
   const COVER_HELP = H("What happens to the cover art in MKV files — the images some DLNA players and TVs show — when they’re first optimized. Fonts and other attachments are always kept. " +
     "A Plex poster already in a file is kept (unless you choose “Strip it”); <strong>Sync Cover Art</strong> updates optimized files later.<br><br>" +
@@ -1148,7 +1179,7 @@ PCI18N.ready.then(function () {
     "<strong>Strip it</strong> takes it out of every file. <strong>Keep it, compressed</strong> keeps what’s there, losslessly compressed " +
     "(PNG with oxipng, JPEG with jpegtran: every pixel stays the same). <strong>Plex poster, every item</strong> puts Plex’s poster in every file — the movie’s, " +
     "or for an episode its season’s — and writes the file again whenever the poster in Plex changes.");
-  const SYNC_COVER_HELP = H("Cover art is set once, when a file is first optimized: a later change of choice, or a new poster in Plex, doesn’t touch optimized files. " +
+  const SYNC_COVER_HELP = H("Cover art is set once, when a file is first optimized: a later change of choice, or a new poster in {server}, doesn’t touch optimized files. " +
     "<strong>Sync Cover Art</strong> does, when you ask: files whose Plex poster has changed get the new one, and with <strong>Strip it</strong> chosen, cover art is taken out. " +
     "Each Plex poster in a file is marked with a checksum of the poster as Plex has it, so only the ones that changed are written again.");
   const SORT_HELP = H("The last record of a file is usually only partly filled: with a 1M record size, the end of a file might hold only 500K. " +
@@ -1180,8 +1211,7 @@ PCI18N.ready.then(function () {
   let OPT_CONFIRM = null;  // the library whose Optimize Selected is waiting for "Optimize Anyway" (ZFS settings off)
   const ZFS_CFG_HELP = H("Whether the library’s dataset is set up for the best result: its record size (see <a href=\"/health#media\" data-nav>Health → Libraries</a>) and its compression. " +
     "<strong>Ideal</strong>: the recommended record size and ZSTD-3. <strong>Pass</strong>: the second-best record size, or ZSTD at levels 4 to 19. " +
-    "<strong>Warning</strong>: either is off.<br><br>Files take their dataset’s settings when they’re written, so change these first, in TrueNAS " +
-    "(Datasets → the dataset → Edit → Advanced Options): optimizing before that means writing every file twice.");
+    "<strong>Warning</strong>: either is off.") + "<br><br>" + howtoH("truenas.dataset_settings_first");
   // Is a file activity running (an optimizer job, or a folder being copied to its own dataset)? Only one at a time.
   function fileBusy() {
     const job = ST.job, mig = ((ST.migration || {}).state) || {};
@@ -1342,13 +1372,13 @@ PCI18N.ready.then(function () {
   function optFileCard(f, sm, c, op) {
     const z = sm.zfs || {}, issues = z.issues || [], probs = f.problems || [], has = function (p) { return probs.indexOf(p) >= 0; };
     /** @type {Row[]} */ const now = [{ id: "file", status: "grey", label: T("File {n}", { n: 1 }), text: H("This is the file as it is now: the optimizer writes it again in its place, at the same path."), lines: ['<span class="mono">' + esc(f.path) + "</span>"] }];
-    /** @type {Row[]} */ const after = [{ id: "file", status: "grey", label: T("File {n}", { n: 1 }), text: H("The same file at the same path, written again: Plex sees the same file, and keeps its metadata and watched state.") }];
+    /** @type {Row[]} */ const after = [{ id: "file", status: "grey", label: T("File {n}", { n: 1 }), text: H("The same file at the same path, written again: {server} sees the same file, and keeps its metadata and watched state.") }];
     if (c.mkv && f.mkv) {
       const lay = ["new", "version", "layout"].filter(has)[0];
       now.push(lay ? { id: "layout", status: "warn", label: T(OPT_WHY[lay]), text: H(OPT_WHY_HELP[lay]) }
         : { id: "layout", status: "pass", label: T("Metadata at the end"), text: H("Laid out by this optimizer already: the cover art, fonts, chapters, index and tags at the end of the file.") });
       if (has("tags")) now.push({ id: "tags", status: "warn", label: T(OPT_WHY.tags), text: H(OPT_WHY_HELP.tags) });
-      const cover = { unmatched: T("Plex poster, unmatched items only"), remove: T("Strip it"), compress: T("Keep it, compressed"), plex: T("Plex poster, every item") }[c.images];
+      const cover = { unmatched: T("{server} poster, unmatched items only"), remove: T("Strip it"), compress: T("Keep it, compressed"), plex: T("{server} poster, every item") }[c.images];
       const tags = { keep: T("Keep tags"), excessive: T("Strip excessive tags"), strip: T("Strip tags") }[c.tags];
       after.push({ id: "layout", status: "pass", label: T("Metadata at the end") + " · " + T("Ideal"), text: H("The cover art, fonts, chapters, index and tags moved to the end of the file and sorted, so the start of the file is all content.") });
       after.push({ id: "cover", status: "pass", label: T("Cover art") + ": " + cover, text: H("As chosen for this library above.") });
@@ -1413,7 +1443,7 @@ PCI18N.ready.then(function () {
       c.images = "compress";  // (optimizing.options: an audio library's cover art stays in the file)
       rows.push(optionRow({ help: AUDIO_COVER_HELP, title: T("Cover art"), label: H("Cover art") + ': <span class="det">' + H("Kept in the file, compressed") + "</span>" }));
     } else if (c.mkv) {
-      rows.push(pick("images", T("Cover art"), COVER_HELP, [["unmatched", H("Plex poster, unmatched items only")], ["remove", H("Strip it")], ["compress", H("Keep it, compressed")], ["plex", H("Plex poster, every item")]], null));
+      rows.push(pick("images", T("Cover art"), COVER_HELP, [["unmatched", H("{server} poster, unmatched items only")], ["remove", H("Strip it")], ["compress", H("Keep it, compressed")], ["plex", H("{server} poster, every item")]], null));
       rows.push(pick("tags", T("Tags"), TAGS_HELP, [["keep", H("Keep tags")], ["excessive", H("Strip excessive tags")], ["strip", H("Strip tags")]], sm ? why.tags || 0 : null));
     }
     let out = optionGrid(rows); const z = (sm || {}).zfs;
@@ -1427,8 +1457,8 @@ PCI18N.ready.then(function () {
     "<li>" + H("moves the cover art, fonts, chapters, index and tags to the end of the file") + "</li>" +
     "<li>" + H("sorts them so the parts not needed to play the file can be skipped, and the most compressible sit nearest the end — which maximizes how much TrueNAS can cache, sometimes significantly") + "</li>" +
     "<li>" + H("compresses image subtitles (PGS, VobSub) with zlib, as MKVToolNix does; video, audio and text subtitles are copied as they are") + "</li>" +
-    "<li>" + H("handles cover art as you choose: keeps it, compressed losslessly, puts Plex’s poster in, or takes it out") + "</li>" +
-    "<li>" + H("handles the file’s own tags as you choose: keeps them, or strips the excessive ones or all of them (Plex doesn’t read them; other players do)") + "</li>" +
+    "<li>" + H("handles cover art as you choose: keeps it, compressed losslessly, puts {server}’s poster in, or takes it out") + "</li>" +
+    "<li>" + H("handles the file’s own tags as you choose: keeps them, or strips the excessive ones or all of them ({server} doesn’t read them; other players do)") + "</li>" +
     "<li>" + H("marks each file it optimizes with a tag inside the file (the optimizer’s version), so a file copied or synced to another system isn’t done again there") + "</li></ul>";
   // Sync Cover Art: cover art is set when a file is first optimized; this brings optimized files in line with the choice and Plex now
   function optCovers(key, c, sm, op) {
@@ -1447,7 +1477,7 @@ PCI18N.ready.then(function () {
     const pageIds = cards.filter(function (x) { return x.sev.live && !x.sev.blocked; }).map(function (x) { return x.id; }), pageAll = pageIds.length && pageIds.every(function (p) { return u.sel[p]; });
     const q = queuedFor("optimize", { library: key, mode: "optimize" }), j = ST.job, runs = !!(j && j.running && j.kind === "optimize" && j.library === key && j.mode === "optimize");
     const gate = q || runs ? { ready: true, html: "" } : readinessPanel(key, "largest", "optimizer", "", 0);
-    let out = gate.html + applyBox({ does: H("Each ticked file is written again in its place: its metadata laid out and its tags and cover art as chosen above (MKV files), in the dataset’s record size and compression. Plex sees the same files."),
+    let out = gate.html + applyBox({ does: H("Each ticked file is written again in its place: its metadata laid out and its tags and cover art as chosen above (MKV files), in the dataset’s record size and compression. {server} sees the same files."),
       changes: H("The ticked files in this library’s folders. Plex records are left as they are.") }, gate);
     out += '<div class="row s-aic_gap12_wrap_mt10">' +
       '<label class="det"><input type="checkbox" data-act="opt-all" data-key="' + esc(key) + '"' + (all ? " checked" : "") + "> " + H("All {n} (every page)", { n: fmtNum(can.length) }) + "</label>" +
@@ -1495,9 +1525,9 @@ PCI18N.ready.then(function () {
     const libs = ((ST.library || {}).libraries || []).filter(function (l) { return l.kind && !l.excluded; });
     if (!libs.length) {
       // Right after a start the libraries haven't been read from Plex yet: say so, rather than "no libraries"
-      const lib0 = ST.library || {}, plexSet = S.plex && S.plex.url && S.plex.token_set;
+      const lib0 = ST.library || {}, plexSet = serverSet();
       const why = lib0.error ? esc(lib0.error) :
-        (lib0.scanning || plexSet) ? H("Reading your libraries from Plex…") : H("No libraries yet. Connect Plex in <a href=\"/system\" data-nav>System</a>.");
+        (lib0.scanning || plexSet) ? H("Reading your libraries from {server}…") : H("No libraries yet. Connect {server} in <a href=\"/system\" data-nav>System</a>.");
       return out + '<p class="muted">' + why + "</p></section></div>";
     }
     const tabs = optLibTabs(libs);
@@ -1560,7 +1590,7 @@ PCI18N.ready.then(function () {
   // to copy). Never the whole file: the app's YAML holds the web UI's password too.
   function swapBox(w) {
     return '<div class="fix"><strong>' + H("Optional: so this is never needed again") + '</strong><ol class="s-m4-0-0-18">' +
-      "<li>" + H("In TrueNAS: Apps → {app} → Edit.", { app: w.app }) + "</li>" +
+      "<li>" + howtoH("truenas.app_edit_step", { app: w.app }) + "</li>" +
       "<li>" + (w.service ? H("Find the optimizer’s service, {service}:, and its volumes: list.", { service: w.service }) : H("Find the optimizer’s service and its volumes: list.")) + "</li>" +
       "<li>" + (w.before ? H("In that list, find the entry under Before, and replace it with the lines under After: the first one starts where its dash was. Leave the other volumes as they are.")
         : H("In that list, find the entry for {target} (it ends in :{target}, or has target: {target}), and replace it with the lines under After: the first one starts where its dash was. Leave the other volumes as they are.", { target: w.target })) + "</li>" +
@@ -1669,7 +1699,7 @@ PCI18N.ready.then(function () {
     ["3gp", N("3GP"), N("Old phone video."),
       [N("The styling of its text subtitles (the text is kept, as SRT)."), N("The phone’s details: where and when it was filmed.")],
       N("Subtitles become SRT; a file with location or date details is left as it is.")],
-    ["mp4", N("MP4 / M4V"), N("Apple’s TV app, iTunes and some TVs play MP4 directly — Plex plays MKV everywhere, repackaging it on the fly where needed, at next to no cost."),
+    ["mp4", N("MP4 / M4V"), N("Apple’s TV app, iTunes and some TVs play MP4 directly — {server} plays MKV everywhere, repackaging it on the fly where needed, at next to no cost."),
       [N("iTunes details: show, season, episode, description, rating, HD flag."), N("Cover art in the file."), N("The styling of text subtitles (the text is kept, as SRT)."),
        N("A separate closed-caption track."), N("Store-bought (DRM) files can’t be read at all."), N("iTunes itself loses track of files in a library it manages.")],
       N("A file with iTunes details, cover art, a caption track or DRM is left as it is. Kept: its title, chapters (as MKV chapters) and every audio track.")],
@@ -1677,14 +1707,14 @@ PCI18N.ready.then(function () {
       [N("The timecode track: dropped — nothing you watch."), N("Camera details: where and when it was filmed, make and model."), N("Trims made without re-encoding (edit lists) — kept as far as MKV can; worth a look after.")],
       N("A file with camera details is left as it is; the timecode track is dropped.")]];
   const CONVERT_HELP = H("Each file is inspected first: what MKVToolNix reads of it against everything in it. If anything wouldn’t be kept — a track, chapters, cover art, details like an iTunes show and episode — or it’s protected by DRM, it’s left as it is, with the reason on its row, and isn’t tried again while it stays as it is. Converted, the MKV is checked against the original (every video and audio track with the same number of packets, every subtitle track, captions in the video), then optimized like any MKV.") +
-    "<br><br>" + H("<strong>Plex keeps its metadata.</strong> The MKV is written next to the original, and Plex is asked to scan that folder (needed when libraries are scanned by hand). Plex adds it as a second version of the same item; once it has — on the library’s mirror too, where it has one (<a href=\"/mirrors\" data-nav>Mirror</a>) — the original is deleted and the folder scanned again: the item keeps its edits, watch history and collections. If Plex makes the MKV an item of its own instead, nothing is deleted: merge the two in Plex, or keep both.") +
+    "<br><br>" + H("<strong>{server} keeps its metadata.</strong> The MKV is written next to the original, and {server} is asked to scan that folder (needed when libraries are scanned by hand). {server} adds it as a second version of the same item; once it has — on the library’s mirror too, where it has one (<a href=\"/mirrors\" data-nav>Mirror</a>) — the original is deleted and the folder scanned again: the item keeps its edits, watch history and collections. If {server} makes the MKV an item of its own instead, nothing is deleted: merge the two in {server}, or keep both.") +
     "<br><br>" + H("<strong>The way back.</strong> The run backs up first, like every tool that changes files; while the backup lasts, Revert on the run removes the MKVs and puts back any original that has gone, and the run is on the <a href=\"/processes\" data-nav>Processes page</a> like any other.");
   // Where each Plex server is with a converted file: this one, and the second one if it's watched
   function serversLine(e) {
     const sv = e.servers || {};
     if (!sv.there) return "";
     const words = { same: T("has it"), other: T("an item of its own"), absent: T("doesn’t have this file"), waiting: T("waiting"),
-      unpaired: T("paths don’t line up ([Mirror → Second Plex Server](/mirrors))") };
+      unpaired: T("paths don’t line up ([Mirror → Mirrored Libraries](/mirrors#mirrorlibs))") };
     return '<div class="det">' + links(T("This server: {here} · {name}: {there}", { here: words[sv.here] || sv.here, name: (ST.plex2 || {}).name || T("the other server"), there: words[sv.there] || sv.there })) + "</div>";
   }
   // Each kind's ⓘ on the Convert to MKV page's options (the standard block draws the tool's options; this is the help it shows)
@@ -1698,9 +1728,9 @@ PCI18N.ready.then(function () {
     const items = (t || {}).conversions || [];
     if (!items.length) return "";
     const state = function (e) {
-      if (e.state === "waiting") return badge("info", T("Waiting for Plex")) + '<div class="det">' + H("Its folder was scanned; Plex hasn’t added the MKV yet.") + "</div>" + serversLine(e);
-      if (e.state === "seen") return badge("pass", T("In Plex")) + '<div class="det">' + H("A version of the same item: the original goes next.") + "</div>";
-      if (e.state === "separate") return badge("warn", T("A separate item")) + '<div class="det">' + H("Plex added the MKV as an item of its own. Merge the two in Plex (select both → Merge) and this carries on — or keep both files.") + "</div>" + serversLine(e);
+      if (e.state === "waiting") return badge("info", T("Waiting for {server}")) + '<div class="det">' + H("Its folder was scanned; {server} hasn’t added the MKV yet.") + "</div>" + serversLine(e);
+      if (e.state === "seen") return badge("pass", T("In {server}")) + '<div class="det">' + H("A version of the same item: the original goes next.") + "</div>";
+      if (e.state === "separate") return badge("warn", T("A separate item")) + '<div class="det">' + howtoH("plex.merge_items") + "</div>" + serversLine(e);
       if (e.state === "missing") return badge("warn", T("MKV missing")) + '<div class="det">' + H("The MKV isn’t there any more: the original stays.") + "</div>";
       if (e.state === "deleted") return badge("pass", T("Done")) + '<div class="det">' + H("Original deleted {when}.", { when: fmtWhen(e.deleted) }) + "</div>";
       return esc(e.state);
@@ -1708,8 +1738,8 @@ PCI18N.ready.then(function () {
     const act = function (e, a, label) {
       return '<button class="btn sm" type="button" data-act="conv" data-conv="' + a + '" data-orig="' + esc(e.original) + '">' + label + "</button> ";
     };
-    return '<section class="card" id="conversions">' + heading(esc(T("Converted Files in Plex")),
-      H("Each converted file, and where Plex is with it: the original is deleted only once Plex has the MKV as a version of the same item — on the library’s mirror too, where it has one. <strong>Check Again</strong> asks Plex now; <strong>Keep Both</strong> stops following the file, both staying; <strong>Delete Original Now</strong> is there when Plex has the MKV but the original couldn’t go yet (it was playing, say).")) +
+    return '<section class="card" id="conversions">' + heading(esc(T("Converted Files in {server}")),
+      H("Each converted file, and where {server} is with it: the original is deleted only once {server} has the MKV as a version of the same item — on the library’s mirror too, where it has one. <strong>Check Again</strong> asks {server} now; <strong>Keep Both</strong> stops following the file, both staying; <strong>Delete Original Now</strong> is there when {server} has the MKV but the original couldn’t go yet (it was playing, say).")) +
       '<div class="tbl-wrap"><table class="tbl"><thead><tr><th scope="col">' + H("Converted") + '</th><th scope="col">' + H("Now") + '</th><th scope="col"><span class="sr-only">' + H("Actions") + '</span></th></tr></thead><tbody>' +
       items.map(function (e) {
         return "<tr><td>" + esc(e.title) + '<div class="det mono">' + esc(e.original.split("/").pop()) + " → " + esc(e.new.split("/").pop()) + "</div></td><td>" + state(e) +
@@ -1732,12 +1762,12 @@ PCI18N.ready.then(function () {
     let out = '<section class="card" id="child-dataset">' + heading(icon("dataset") + esc(T("Convert Folder to Child Dataset")),
       H("A record size suits some media better than others, and a dataset has just one. A library folder that needs a different one than the rest of its dataset can become a dataset of its own — a child dataset, at the same path, with the record size that suits it.") +
       "<br><br>" + H("<strong>Ideal already</strong>: its dataset has the record size recommended for it. <strong>Sufficient</strong>: the second best — fine as it is. <strong>Split dataset</strong>: neither; converting the folder lets it read in the size that suits it.") +
-      "<br><br>" + H("How: a new dataset is made next to the folder, the files are copied into it (which also gives them its record size and compression), and it takes the folder’s place. Plex keeps every file’s metadata, and is restarted once, at the end. You’ll need room for a second copy until the old one is deleted; snapshots keep the old copy’s space until they expire."));
+      "<br><br>" + H("How: a new dataset is made next to the folder, the files are copied into it (which also gives them its record size and compression), and it takes the folder’s place. {server} keeps every file’s metadata, and is restarted once, at the end. You’ll need room for a second copy until the old one is deleted; snapshots keep the old copy’s space until they expire."));
     out += migMirror(mg.mirror);
     const cx = mg.cancelled;  // a conversion just cancelled: what that did, and what's left to do (migrating.py cancel)
     if (!st && cx) out += '<div class="note">' + H("Cancelled: converting {folder} to a dataset. The folder is as it was: nothing in it was changed.", { folder: cx.host_folder || cx.folder }) +
       (cx.copy_stopped ? " " + H("The copy was stopped.") : "") +
-      (cx.left ? " " + H("The new dataset {name} is still there, with what was copied: delete it in TrueNAS (Datasets → select it → Delete) to free its space — or Pick Up This Conversion, below, carries on from it.", { name: cx.temp || (cx.temp_folder || "").split("/").pop() }) : "") +
+      (cx.left ? " " + howtoH("truenas.delete_dataset", { name: cx.temp || (cx.temp_folder || "").split("/").pop() }) : "") +
       ' <button class="link" type="button" data-act="mig" data-mig="dismiss">' + H("Close") + "</button></div>";
     if (!st || st.step === "done") {
       if (st && st.step === "done") {
@@ -1750,7 +1780,7 @@ PCI18N.ready.then(function () {
       }
       const cands = mg.candidates || [], dc = countOf("dataset");
       if (dc.s !== "done") return out + countBox(dc) + "</section>";  // (what each folder would become: once the datasets are looked at — or why it doesn't apply)
-      if (!cands.length) return out + '<p class="muted">' + (librariesPending() ? H("Reading your libraries from Plex…") : H("No library folders yet.")) + "</p></section>";
+      if (!cands.length) return out + '<p class="muted">' + (librariesPending() ? H("Reading your libraries from {server}…") : H("No library folders yet.")) + "</p></section>";
       const mv = mg.mirror && mg.mirror.watched ? mg.mirror : null;  // with a mirror watched: each folder as it is there (migrating.py mirror_view)
       out += '<div class="tbl-wrap"><table class="tbl"><thead><tr><th scope="col">' + H("Library folder") + '</th><th scope="col">' + H("Would become") +
         '</th><th scope="col">' + H("Size") + "</th>" + (mv ? '<th scope="col">' + esc(mv.name) + "</th>" : "") + '<th scope="col"><span class="sr-only">' + H("Actions") + '</span></th></tr></thead><tbody>';
@@ -1770,7 +1800,7 @@ PCI18N.ready.then(function () {
     const steps = [["create", T("Create the dataset")], ["copy", T("Copy")], ["switch", T("Switch")], ["verify", T("Verify")]];
     const at = steps.map(function (s) { return s[0]; }).indexOf(st.step);
     // what changes: the folder (as TrueNAS sees it) becomes a dataset of its own — nothing moves to another place
-    out += '<div class="det"><strong>' + esc(st.title) + "</strong>: " + H("the folder {folder} becomes the dataset {dataset}. Its path stays the same, so Plex and this app see the same files.",
+    out += '<div class="det"><strong>' + esc(st.title) + "</strong>: " + H("the folder {folder} becomes the dataset {dataset}. Its path stays the same, so {server} and this app see the same files.",
       { folder: st.host_folder || st.folder, dataset: st.child }) + "</div>";
     out += '<div class="det s-m8-0">' + steps.map(function (s, i) {
       return (i < at ? "✓ " : i === at ? "▶ " : "") + (i === at ? "<strong>" + esc(s[1]) + "</strong>" : esc(s[1]));
@@ -1800,9 +1830,9 @@ PCI18N.ready.then(function () {
         '<div class="fix"><strong>' + H("In the TrueNAS shell") + "</strong>" + cmdBox("sudo zfs create -o recordsize=" + rs + " -o compression=zstd " + shq(temp) + "\n" +
           "sudo chown " + (owner.uid != null ? Number(owner.uid) + ":" + Number(owner.gid) : "568:568") + " " + shq(st.temp_host)) + "</div>" +
         '<div class="fix"><strong>' + H("Or in the TrueNAS web UI") + "</strong><ol class=\"s-m4-0-0-18\">" +
-        "<li>" + H("Datasets → select {parent} → Add Dataset.", { parent: st.dataset }) + "</li>" +
-        "<li>" + H("Name: {name}. Under Advanced Options: Record Size {size}, Compression Level ZSTD. Save.", { name: temp.split("/").pop(), size: rs }) + "</li>" +
-        "<li>" + H("Select it → Edit Permissions: owner {uid}, group {gid} (the folder’s). Save.", { uid: owner.uid != null ? owner.uid : 568, gid: owner.gid != null ? owner.gid : 568 }) + "</li></ol></div>";
+        "<li>" + howtoH("truenas.add_dataset_step", { parent: st.dataset }) + "</li>" +
+        "<li>" + howtoH("truenas.add_dataset_settings", { name: temp.split("/").pop(), size: rs }) + "</li>" +
+        "<li>" + howtoH("truenas.dataset_permissions", { uid: owner.uid != null ? owner.uid : 568, gid: owner.gid != null ? owner.gid : 568 }) + "</li></ol></div>";
       const plan = migSteps(checks, function (c) { return c.id === "dataset" && !c.ok ? create : null; }, looked(btn("cancel", H("Cancel"))));
       plan.push(guideLast(plan, H("Start copying"), gateM.html + '<div class="s-mt10">' + btn("copy", H("Start Copying"), true, !ready || !gateM.ready) + btn("cancel", H("Cancel")) + "</div>"));
       out += guideSteps(plan);
@@ -1842,7 +1872,7 @@ PCI18N.ready.then(function () {
           sum: H("Now {name}, in the same place. Nothing is deleted until after Verify. Dionysus’s other file jobs wait until the dataset is renamed.", { name: (st.old_path || aside).split("/").pop() }) +
             ' <button class="link" type="button" data-act="mig" data-mig="undo_rename">' + H("Undo: Put the Old Folder Back") + "</button>",
           body: H("The new dataset needs the folder’s name, so the folder is renamed to {name}, in the same place. Nothing is deleted (that’s at the very end, after Verify), and Put Back undoes it.", { name: aside }) +
-            '<div class="det">' + H("First, in Plex, turn off <strong>Empty trash automatically after every scan</strong> (Settings → Library) until the end, so files briefly out of sight don’t lose their metadata. Pause anything else that writes to this folder: downloads, Sonarr or Readarr.") + "</div>" +
+            '<div class="det">' + howtoH("plex.empty_trash") + "</div>" +
             '<div class="det">' + H("The button runs the last pass again first: anything changed since is copied and both copies are compared, and only if they’re the same is the folder set aside.") + "</div>" +
             migChecks(gates.concat(rest)) + (st.move_error ? '<div class="det bad">' + esc(st.move_error) + "</div>" : "") +
             '<div class="s-mt10">' + btn("pass_then_move", H("Compare, Then Set the Old Folder Aside"), true, gated) + checkBtn() + btn("cancel", H("Cancel")) + "</div>" +
@@ -1851,7 +1881,7 @@ PCI18N.ready.then(function () {
           sum: H("The dataset is now {name}.", { name: st.child }),
           chip: migChip(byId("dataset") || {}),
           body: H("In the TrueNAS shell:") + cmdBox("sudo zfs rename " + shq(temp) + " " + shq(st.child)) +
-              '<div class="det">' + H("Or in the TrueNAS web UI, if your version offers it: Datasets → select {name} → Rename.", { name: temp.split("/").pop() }) + "</div>" +
+              '<div class="det">' + howtoH("truenas.rename_dataset", { name: temp.split("/").pop() }) + "</div>" +
               migChecks(rest) + looked(),
           why: H("Not yet: after step 2. Dionysus moves on to Verify by itself once it’s done.") }
       ];
@@ -2097,7 +2127,7 @@ PCI18N.ready.then(function () {
     if (t.disk_saved) bits.push(T("{size} saved on disk", { size: mb(t.disk_saved) }));
     if (t.size_saved) bits.push(T("files {size} smaller", { size: mb(t.size_saved) }));
     if (t.posters_removed) bits.push(P(t.posters_removed, "{n} poster removed", "{n} posters removed", { n: fmtNum(t.posters_removed) }));
-    if (t.posters_added) bits.push(P(t.posters_added, "{n} Plex poster added", "{n} Plex posters added", { n: fmtNum(t.posters_added) }));
+    if (t.posters_added) bits.push(P(t.posters_added, "{n} {server} poster added", "{n} {server} posters added", { n: fmtNum(t.posters_added) }));
     if (t.posters_saved) bits.push(T("posters compressed: {size} saved", { size: fmtBytesShort(t.posters_saved) }));
     return '<div class="det tally">' + esc(bits.join(" · ")) + "</div>";
   }
@@ -2190,7 +2220,7 @@ PCI18N.ready.then(function () {
       // cover art: the images it had; then what happened (removed, Plex's poster added, compressed: how much smaller)
       const cov1 = f.images_before == null ? "" : f.images_before ? esc(P(f.images_before, "{n} image", "{n} images", { n: f.images_before })) : esc(T("None"));
       const cov2 = f.images_before == null ? (f.cover ? esc(f.cover) : null)
-        : f.poster_added ? esc(T("Plex poster added"))
+        : f.poster_added ? esc(T("{server} poster added"))
         : (f.images_after || 0) < f.images_before ? esc(f.images_after ? T("{n} removed", { n: f.images_before - f.images_after }) : T("Removed"))
         : f.images_saved ? '<span class="good">' + esc(T("Compressed, −{size}", { size: fmtBytesShort(f.images_saved) })) + "</span>"
         : f.cover ? esc(f.cover) : null;
@@ -2241,7 +2271,7 @@ PCI18N.ready.then(function () {
     tracks: N("Each track’s codec, language, name and the settings its decoder needs. Required: nothing plays without it."),
     chapters: N("Chapter names and where each starts. Optional."),
     attachments: N("The attachments’ own list: a few bytes saying where they start and how much room they take. MKVToolNix doesn’t show it, as it isn’t a file. Optional, with the attachments."),
-    image: N("A picture some players and TVs show for the file. Optional: Plex has its own posters."),
+    image: N("A picture some players and TVs show for the file. Optional: {server} has its own posters."),
     font: N("A font styled (ASS) subtitles need to look right. Optional, but those subtitles need it."),
     attachment: N("Some other file carried inside this one. Optional."),
     index: N("Where each keyframe is, so a player can seek. Optional, but without it seeking is slow or impossible."),
@@ -2460,7 +2490,7 @@ PCI18N.ready.then(function () {
     }
     return out + "</div>";
   }
-  const PROJ_HELP = H("Estimated from what inspecting each file measured — nothing is read or changed. The optimizer takes out the metadata the library’s choices strip (cover art, tags), moves the rest to the end of the file where it compresses, and writes the file in the dataset’s record size. Plex’s poster, where it’s put in, counts at its real size once that’s known — fetched when you open a file, and learnt in the background for a library; until then the file’s own cover art stands in.");
+  const PROJ_HELP = H("Estimated from what inspecting each file measured — nothing is read or changed. The optimizer takes out the metadata the library’s choices strip (cover art, tags), moves the rest to the end of the file where it compresses, and writes the file in the dataset’s record size. {server}’s poster, where it’s put in, counts at its real size once that’s known — fetched when you open a file, and learnt in the background for a library; until then the file’s own cover art stands in.");
   function blocksLine(now, after) {
     return '<div class="det lgains">' + esc(T("Blocks always cached: {now} → {after}", { now: fmtNum(now || 0), after: fmtNum(after || 0) })) + "</div>";
   }
@@ -3071,9 +3101,9 @@ PCI18N.ready.then(function () {
       " " + H("Files are inspected when the page opens: only ones new or changed since."), LIB.view !== "caching" ? "" : btn);
     out += '<div class="stack"><section class="card">';
     if (!LIB.key) {  // (until the first scan: Plex's libraries are still being read)
-      const plexSet = S.plex && S.plex.url && S.plex.token_set;
-      return out + '<p class="muted">' + ((ST.library || {}).scanning || plexSet ? H("Reading your libraries from Plex…")
-        : H("No libraries yet. Connect Plex in <a href=\"/system\" data-nav>System</a>.")) + "</p></section></div>";
+      const plexSet = serverSet();
+      return out + '<p class="muted">' + ((ST.library || {}).scanning || plexSet ? H("Reading your libraries from {server}…")
+        : H("No libraries yet. Connect {server} in <a href=\"/system\" data-nav>System</a>.")) + "</p></section></div>";
     }
     out += '<div class="lctl"><div class="seg small strong" role="tablist" aria-label="' + H("Library") + '">' + libs.map(function (l) {
       return '<button role="tab" type="button" aria-selected="' + (String(l.key) === String(LIB.key)) + '" data-act="lib-tab" data-key="' + esc(l.key) + '">' + libIcon(l.key) + esc(l.title) + "</button>";
@@ -3140,7 +3170,7 @@ PCI18N.ready.then(function () {
       (rows ? '<div class="tbl-wrap"><table class="tbl mid"><thead><tr><th scope="col">' + H("Pool") + '</th><th scope="col">' + H("Cache devices") + '</th><th scope="col">' + H("Size") + "</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
         : '<p class="muted">' + (ST.pending || ST.checking ? H("Checking the pools…") : ST.l2arc === "unknown" ? H("Couldn’t check the pools yet. <a href=\"/system\" data-nav>Connect TrueNAS in System</a> to see them.") : H("No media pools found yet.")) + "</p>") +
       (arc && arc.l2_present ? '<p class="muted s-fs13_m10-0-0">' + H("L2ARC (SSD cache): {used} of {total} filled", { used: fmtBytes(arc.l2_asize), total: fmtBytes(ST.zfs.l2_total || arc.l2_size || 0) }) + "</p>" : "") +
-      (ST.l2arc === "absent" && !c.no_l2arc && !ST.pending ? '<div class="note">' + H("No L2ARC found. To add one in TrueNAS: Storage → your media pool → Manage Devices → Add VDEV → Cache, and pick an SSD.") + "</div>" : "") +
+      (ST.l2arc === "absent" && !c.no_l2arc && !ST.pending ? '<div class="note">' + howtoH("truenas.add_l2arc_vdev") + "</div>" : "") +
       '<div class="s-mt14">' + setRow("general_no_l2arc") + "</div>" +
       "</section>";
     out += l2arcSettingsCard();
@@ -3175,7 +3205,7 @@ PCI18N.ready.then(function () {
       next_group: T("To the SSD, in the background"), all_groups: T("To the SSD, in the background"), library: T("To the SSD, in the background") },
     end: { next: T("Straight away, into RAM"), rest: T("The next one into RAM; the rest to the SSD, in the background") }
   };
-  const PF_END_AT = [{ value: "80", label: T("At 80% watched") }, { value: "90", label: T("At 90% watched"), note: T("About when Plex marks it watched"), isDefault: true }];
+  const PF_END_AT = [{ value: "80", label: T("At 80% watched") }, { value: "90", label: T("At 90% watched"), note: T("About when {server} marks it watched"), isDefault: true }];
   function libChoice(key, field) {
     const libs = S.nextepisode.libraries || {}, c = (libs[key] || libs["*"] || {})[field];
     return c || (field === "end_at" ? "90" : "default");
@@ -3213,7 +3243,7 @@ PCI18N.ready.then(function () {
           "Press play on anything — especially titles nobody has watched in a while — and it starts at SSD speed. Large libraries on HDD pools gain the most. " +
           "Needs an L2ARC on the media pool, plus <span class=\"mono\">primarycache=all</span> and <span class=\"mono\">secondarycache=all</span> on the media dataset; Health checks all three. " +
           "If the lead-ins don’t fit the L2ARC, they’re shortened automatically (see <a href=\"/ssd\" data-nav>SSD Cache</a>).")],
-        [H("Prefetch"), H("Once Now Playing Cache is done, reads the lead-ins of what’s likely to play next, in Plex’s own order (across seasons and any folder layout): " +
+        [H("Prefetch"), H("Once Now Playing Cache is done, reads the lead-ins of what’s likely to play next, in {server}’s own order (across seasons and any folder layout): " +
           "next episode · rest of the season · whole season · next season · all seasons · the whole library. Music and audiobooks use the same ladder for tracks and chapters, albums and books; movies follow their Plex collections. " +
           "Each step includes the ones before it, read in order. The season is that of what plays next: at the last episode of season 1, “Rest of the season” means season 2.")],
         [H("L2ARC and cooldown"), L2ARC_NOTE + " " + H("Nothing is read again within its cooldown (<a href=\"/caching#ram-only\" data-nav>RAM Only Settings</a>, or with an L2ARC <a href=\"/ssd#l2arc-settings\" data-nav>L2ARC Cache Settings</a>). Without an L2ARC, lead-ins stay in RAM within Prefetch’s RAM limit.")]]);
@@ -3236,7 +3266,7 @@ PCI18N.ready.then(function () {
         "</div>" + estimateHtml() + "</div>";
     }
     const libs = cacheLibs();
-    if (!libs.length) return out + '<p class="muted">' + H("No libraries yet. Connect Plex in <a href=\"/system\" data-nav>System</a>.") + "</p></section>";
+    if (!libs.length) return out + '<p class="muted">' + H("No libraries yet. Connect {server} in <a href=\"/system\" data-nav>System</a>.") + "</p></section>";
     out += '<div class="pflibs">' + libs.map(function (l) {
       const kind = libKind(l), names = PF_NAMES[kind];
       const wk = WARM_KIND[kind], lim = SEC_LIMITS[wk], def = (ST.kind_seconds || {})[wk];
@@ -3267,14 +3297,14 @@ PCI18N.ready.then(function () {
       '<p class="lede">' + H("Whole files read near the end of what’s playing, so the next one plays entirely from cache.") + "</p>" +
       guide("wholefile", [
         [H("When it helps"), H("Binge watching, and listening to an album or audiobook straight through: no pause before the next episode or track, and skips in it land in cache.")],
-        [H("How it reads"), H("At 80% or 90% through, reads whole files in Plex’s own order: the next episode, or the rest of the season (tracks and albums, chapters and books, movies in a collection likewise). " +
+        [H("How it reads"), H("At 80% or 90% through, reads whole files in {server}’s own order: the next episode, or the rest of the season (tracks and albums, chapters and books, movies in a collection likewise). " +
           "The next one always comes first, straight into RAM; with “Rest of the season” the others follow to the SSD in the background. The season is that of what plays next. “Nothing” turns it off for a library. " +
           "Episodes already watched aren’t offered: reading them in full would only push lead-ins off the SSD.")],
         [H("Cost"), H("The next one counts against Prefetch’s RAM limit (<a href=\"/caching#arc\" data-nav>Cache Settings</a>); the rest of the season only passes through RAM on its way to the SSD, where each episode takes the space of many lead-ins. " +
           "A file isn’t read again within its cooldown, and Now Playing Cache doesn’t re-read one that’s here.")],
         [H("L2ARC"), L2ARC_NOTE]]);
     const libs = cacheLibs();
-    if (!libs.length) return out + '<p class="muted">' + H("No libraries yet. Connect Plex in <a href=\"/system\" data-nav>System</a>.") + "</p></section>";
+    if (!libs.length) return out + '<p class="muted">' + H("No libraries yet. Connect {server} in <a href=\"/system\" data-nav>System</a>.") + "</p></section>";
     out += '<div class="pflibs">' + libs.map(function (l) {
       const kind = libKind(l), names = PF_NAMES[kind];
       const end = libChoice(l.key, "end"), endAt = libChoice(l.key, "end_at");
@@ -3378,7 +3408,7 @@ PCI18N.ready.then(function () {
   }
   function lastsFreshRows(route, fine, idx) {
     const libs = lastsLibs(route).filter(function (l) { return !l.all; });
-    if (!libs.length) return '<p class="muted s-m8-0-0">' + H("No libraries yet. They show up here once Plex has been scanned.") + "</p>";
+    if (!libs.length) return '<p class="muted s-m8-0-0">' + H("No libraries yet. They show up here once {server} has been scanned.") + "</p>";
     // "All libraries" here adds up the libraries (reads from before they were noted apart don't have the finer ages)
     const all = { name: T("All libraries"), all: true, fine: fine.map(function () { return [0, 0]; }), first: [0, 0] };
     libs.forEach(function (l) {
@@ -3962,10 +3992,19 @@ PCI18N.ready.then(function () {
     const p2 = ST.plex2 || {}, p = (p2.pairs || {})[key], st = (p2.states || {})[key] || {};
     return (p && p.name) || st.name || T("the mirror");
   }
-  // The mark of each thing Dionysus connects to, before its card's heading (System): TrueNAS, MQTT and Syncthing's from
-  // Simple Icons (CC0, simpleicons.org), in their own colours; Plex's chevron drawn here. Trademarks of their owners.
+  // The mark of each thing Dionysus connects to, before its card's heading (System) and beside an address reached through
+  // it (lightEach): from Simple Icons (CC0, simpleicons.org), in their own colours — a mark whose colour is near black or
+  // white on a tile of that colour, as its app icon is, so it shows in light and dark alike; Plex's chevron drawn here.
+  // Trademarks of their owners.
   const BRANDS = {
     plex: '<path fill="#E5A00D" d="M3.5 2h7.2L20 12l-9.3 10H3.5l9.3-10z"/>',
+    cloudflare: '<path fill="#F38020" d="M16.5088 16.8447c.1475-.5068.0908-.9707-.1553-1.3154-.2246-.3164-.6045-.499-1.0615-.5205l-8.6592-.1123a.1559.1559 0 0 1-.1333-.0713c-.0283-.042-.0351-.0986-.021-.1553.0278-.084.1123-.1484.2036-.1562l8.7359-.1123c1.0351-.0489 2.1601-.8868 2.5537-1.9136l.499-1.3013c.0215-.0561.0293-.1128.0147-.168-.5625-2.5463-2.835-4.4453-5.5499-4.4453-2.5039 0-4.6284 1.6177-5.3876 3.8614-.4927-.3658-1.1187-.5625-1.794-.499-1.2026.119-2.1665 1.083-2.2861 2.2856-.0283.31-.0069.6128.0635.894C1.5683 13.171 0 14.7754 0 16.752c0 .1748.0142.3515.0352.5273.0141.083.0844.1475.1689.1475h15.9814c.0909 0 .1758-.0645.2032-.1553l.12-.4268zm2.7568-5.5634c-.0771 0-.1611 0-.2383.0112-.0566 0-.1054.0415-.127.0976l-.3378 1.1744c-.1475.5068-.0918.9707.1543 1.3164.2256.3164.6055.498 1.0625.5195l1.8437.1133c.0557 0 .1055.0263.1329.0703.0283.043.0351.1074.0214.1562-.0283.084-.1132.1485-.204.1553l-1.921.1123c-1.041.0488-2.1582.8867-2.5527 1.914l-.1406.3585c-.0283.0713.0215.1416.0986.1416h6.5977c.0771 0 .1474-.0489.169-.126.1122-.4082.1757-.837.1757-1.2803 0-2.6025-2.125-4.727-4.7344-4.727"/>',
+    // (Tailscale's mark is near black, lost on a dark page: drawn as its app icon is — white dots on its own dark tile —
+    // so it reads on any ground, without leaning on the page's colours)
+    tailscale: '<rect width="24" height="24" rx="5" fill="#242424"/><path fill="#FFF" transform="translate(4 4) scale(.6667)" d="M24 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm-9 9a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm0-9a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm6-6a3 3 0 1 1 0-6 3 3 0 0 1 0 6zm0-.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM3 24a3 3 0 1 1 0-6 3 3 0 0 1 0 6zm0-.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zm18 .5a3 3 0 1 1 0-6 3 3 0 0 1 0 6zm0-.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM6 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm9-9a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm-3 2.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM6 3a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM3 5.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z"/>',
+    jellyfin: '<path fill="#00A4DC" d="M12 .002C8.826.002-1.398 18.537.16 21.666c1.56 3.129 22.14 3.094 23.682 0C25.384 18.573 15.177 0 12 0zm7.76 18.949c-1.008 2.028-14.493 2.05-15.514 0C3.224 16.9 9.92 4.755 12.003 4.755c2.081 0 8.77 12.166 7.759 14.196zM12 9.198c-1.054 0-4.446 6.15-3.93 7.189.518 1.04 7.348 1.027 7.86 0 .511-1.027-2.874-7.19-3.93-7.19z"/>',
+    emby: '<path fill="#52B54B" d="M11.041 0c-.007 0-1.456 1.43-3.219 3.176L4.615 6.352l.512.513.512.512-2.819 2.791L0 12.961l1.83 1.848c1.006 1.016 2.438 2.46 3.182 3.209l1.351 1.359.508-.496c.28-.273.515-.498.524-.498.008 0 1.266 1.264 2.794 2.808L12.97 24l.187-.182c.23-.225 5.007-4.95 5.717-5.656l.52-.516-.502-.513c-.276-.282-.5-.52-.496-.53.003-.009 1.264-1.26 2.802-2.783 1.538-1.522 2.8-2.776 2.803-2.785.005-.012-3.617-3.684-6.107-6.193L17.65 4.6l-.505.505c-.279.278-.517.501-.53.497-.013-.005-1.27-1.267-2.793-2.805A449.655 449.655 0 0011.041 0zM9.223 7.367c.091.038 7.951 4.608 7.957 4.627.003.013-1.781 1.056-3.965 2.32a999.898 999.898 0 01-3.996 2.307c-.019.006-.026-1.266-.026-4.629 0-3.7.007-4.634.03-4.625Z"/>',
+    audiobookshelf: '<path fill="#82612C" d="M12 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0Zm-.023.402A11.598 11.598 0 0 1 23.575 12a11.598 11.598 0 0 1-11.598 11.598A11.598 11.598 0 0 1 .378 12 11.598 11.598 0 0 1 11.977.402Zm0 1.776a7.093 7.093 0 0 0-7.092 7.093v1.536a6.395 6.395 0 0 0-.439.33.35.35 0 0 0-.126.27v1.84a.36.36 0 0 0 .126.272c.22.182.722.564 1.504.956v.179c0 .483.31.873.694.873.384 0 .694-.392.694-.873v-4.415c0-.483-.31-.873-.694-.873-.369 0-.67.359-.694.812h-.002v-.91a6.027 6.027 0 1 1 12.054.003v.91c-.025-.454-.326-.813-.695-.813-.384 0-.694.391-.694.873v4.415c0 .483.31.873.694.873.384 0 .695-.392.695-.873v-.179a7.964 7.964 0 0 0 1.503-.956.35.35 0 0 0 .126-.272v-1.843a.342.342 0 0 0-.124-.27 5.932 5.932 0 0 0-.438-.329V9.271a7.093 7.093 0 0 0-7.092-7.093zm-3.34 5.548a.84.84 0 0 0-.84.84v9.405c0 .464.376.84.84.84h.866a.84.84 0 0 0 .84-.84V8.566a.84.84 0 0 0-.84-.84Zm2.905 0a.84.84 0 0 0-.84.84v9.405c0 .464.377.84.84.84h.867a.84.84 0 0 0 .84-.84V8.566a.84.84 0 0 0-.84-.84zm2.908 0a.84.84 0 0 0-.84.84v9.405c0 .464.376.84.84.84h.867a.84.84 0 0 0 .84-.84V8.566a.84.84 0 0 0-.84-.84zM8.112 9.983h1.915v.2H8.112Zm2.906 0h1.915v.2h-1.915Zm2.908 0h1.915v.2h-1.915zm-7.58 9.119a.633.633 0 0 0 0 1.265h11.26a.632.632 0 0 0 0-1.265z"/>',
     truenas: '<path fill="#0095D5" d="M24 10.049v5.114l-10.949 6.324v-5.114L24 10.049zm-24 0v5.114l10.956 6.324v-5.114L0 10.049zm12.004-.605l-4.433 2.559 4.433 2.559 4.429-2.559-4.429-2.559zm10.952-1.207l-9.905-5.723v5.118l5.473 3.164 4.432-2.559zm-12-.605V2.513L1.044 8.236l4.432 2.555 5.48-3.159z"/>',
     mqtt: '<path fill="#660066" d="M10.657 23.994h-9.45A1.212 1.212 0 0 1 0 22.788v-9.18h.071c5.784 0 10.504 4.65 10.586 10.386Zm7.606 0h-4.045C14.135 16.246 7.795 9.977 0 9.942V6.038h.071c9.983 0 18.121 8.044 18.192 17.956Zm4.53 0h-.97C21.754 12.071 11.995 2.407 0 2.372v-1.16C0 .55.544.006 1.207.006h7.64C15.733 2.49 21.257 7.789 24 14.508v8.291c0 .663-.544 1.195-1.207 1.195ZM16.713.006h6.092A1.19 1.19 0 0 1 24 1.2v5.914c-.91-1.242-2.046-2.65-3.158-3.762C19.588 2.11 18.122.987 16.714.005Z"/>',
     homeassistant: '<path fill="#18BCF2" d="M22.939 10.627 13.061.749a1.505 1.505 0 0 0-2.121 0l-9.879 9.878C.478 11.21 0 12.363 0 13.187v9c0 .826.675 1.5 1.5 1.5h9.227l-4.063-4.062a2.034 2.034 0 0 1-.664.113c-1.13 0-2.05-.92-2.05-2.05s.92-2.05 2.05-2.05 2.05.92 2.05 2.05c0 .233-.041.456-.113.665l3.163 3.163V9.928a2.05 2.05 0 0 1-1.15-1.84c0-1.13.92-2.05 2.05-2.05s2.05.92 2.05 2.05a2.05 2.05 0 0 1-1.15 1.84v8.127l3.146-3.146A2.051 2.051 0 0 1 18 12.239c1.13 0 2.05.92 2.05 2.05s-.92 2.05-2.05 2.05c-.25 0-.488-.047-.709-.13L12.9 20.602v3.088h9.6c.825 0 1.5-.675 1.5-1.5v-9c0-.825-.477-1.977-1.061-2.561z"/>',
@@ -3989,6 +4028,8 @@ PCI18N.ready.then(function () {
     updates: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
     speed: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
     mappings: '<path d="m16 3 4 4-4 4M20 7H4M8 21l-4-4 4-4M4 17h16"/>',
+    home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9v11h14V9"/><path d="M10 20v-6h4v6"/>',
+    globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z"/>',
     themes: '<path d="M12 22a10 10 0 1 1 10-10c0 2.8-2.2 4-4.5 4H15a2 2 0 0 0-1.5 3.3c.4.5.5 1 .5 1.5 0 .7-.6 1.2-2 1.2z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10.5" cy="7" r="1.2"/><circle cx="15.5" cy="7.5" r="1.2"/>'
   };
   // a place's icon by its name: a tool's from its definition, the rest from ICONS — the one way an icon is drawn
@@ -4029,9 +4070,9 @@ PCI18N.ready.then(function () {
     let out = '<fieldset class="sub"><legend>' + (peerSign ? identicon(lk.fingerprint, "sm") : "") + esc(lk.name) + "</legend>" +
       '<div class="lights' + (peerSign ? " marked" : "") + '">' + peerSign + integrationLights("peer", false, null, null, { found: lt.found, key: lt.paired, api: lt.api, talking: lt.talking, folders: lt.folders, version: lt.version }) + "</div>" +
       '<div class="grid"><div class="fld"><label for="s-peerurl-' + esc(sid) + '">' + H("Its address") + '</label>' +
-      '<input id="s-peerurl-' + esc(sid) + '" type="text" value="' + esc(url.url || "") + '" placeholder="' + esc(lk.detected || "http://192.168.1.20:8642") + '" data-peerurl="' + esc(sid) + '">' +
+      '<input id="s-peerurl-' + esc(sid) + '" type="text" value="' + esc(url.url || "") + '" placeholder="' + esc(lk.detected || "192.168.1.20:8642") + '" data-peerurl="' + esc(sid) + '">' +
       (url.url ? ' <button type="button" class="revert" data-peerurl-revert="' + esc(sid) + '" title="' + H("Back to the default ({value})", { value: T("found by itself") }) + '">↺</button>' : "") +
-      '<div class="help">' + H("Found by itself. Enter it when the other one runs on another port, or is reached at another address.") + "</div></div></div>";
+      '<div class="help">' + H("Found by itself. Enter it when the other one runs on another port, or is reached at another address: host:port is enough. Once paired, the two move to HTTPS by themselves.") + "</div></div></div>";
     if (lk.window) {  // (open here: this side's one-time code, and a link to the other one's Pair Now, where it's known)
       const there = (lk.detected || (lk.paired || {}).url || url.url || "").replace(/\/+$/, "");
       const code = (lk.code || "").replace(/^(.{4})(.{4})$/, "$1-$2");
@@ -4064,7 +4105,10 @@ PCI18N.ready.then(function () {
     out += setRow("peer_auto_pair");
     out += setRow("peer_remote_update");
     out += '<div class="grid">' + setRow("peer_port") + "</div>";
-    if ((own.addresses || []).length) out += '<div class="det">' + H("This one answers at {addresses}, port {port}.", { addresses: own.addresses.join(", "), port: String(own.port) }) + "</div>";
+    // (and over HTTPS where its own is on: a paired Dionysus learns its certificate authority over the pairing, nothing to trust by hand)
+    if ((own.addresses || []).length) out += '<div class="det">' + ((ST.https || {}).on
+      ? H("This one answers at {addresses}, port {port}, over HTTPS: a paired Dionysus learns its certificate authority through the pairing.", { addresses: own.addresses.join(", "), port: String(own.port) })
+      : H("This one answers at {addresses}, port {port}.", { addresses: own.addresses.join(", "), port: String(own.port) })) + "</div>";
     if (!peerLinks.length) return out + '<div class="det muted">' + H("No library is mirrored yet: the Dionysus at a mirror’s site is looked for once one is (<a href=\"/mirrors\" data-nav>Mirror</a>).") + "</div></section>";
     out += peerLinks.map(function (lk) { return peerServerBlock(lk, pe); }).join("") +
       '<div class="acts"><button class="btn' + (pe.busy ? " spinning" : "") + '" type="button" data-act="peer-test"' + (pe.busy ? " disabled" : "") + ">" + (pe.busy ? H("Testing…") : H("Test Again")) + "</button></div>";
@@ -4088,8 +4132,8 @@ PCI18N.ready.then(function () {
       '<div class="grid">' + setRow("syncthing_url") +
       setRow("syncthing_api_key") + "</div>" +
       details("stkey", H("How to find the API key"),
-        "<ol class=\"s-m8-0-0_pl20\"><li>" + H("In Syncthing, open <strong>Actions → Settings</strong> (top right).") + "</li>" +
-        "<li>" + H("On the <strong>General</strong> tab, copy the <strong>API Key</strong>.") + "</li>" +
+        "<ol class=\"s-m8-0-0_pl20\"><li>" + howtoH("syncthing.key_open_settings") + "</li>" +
+        "<li>" + howtoH("syncthing.key_copy") + "</li>" +
         "<li>" + H("Paste it above.") + "</li></ol>",
         !!(S.syncthing || {}).url && !(lt.key && lt.key.status === "ok")) +
       '<div class="s-mt12">' + setRow("syncthing_verify_tls") + "</div>" +   // (shown for an https:// address alone: settings.toml's shown_when)
@@ -4238,7 +4282,7 @@ PCI18N.ready.then(function () {
       if (!c.url) out += '<div class="det muted">' + esc(T("{name}: can’t be reached from here.", { name: c.name })) + "</div>";
       else if (c.error) out += '<div class="det bad">' + esc(c.name) + ": " + esc(c.error) + "</div>";
     });
-    if (!libs.length) return out + '<p class="muted">' + (librariesPending() ? H("Reading your libraries from Plex…") : H("No libraries yet.")) + "</p></section>";
+    if (!libs.length) return out + '<p class="muted">' + (librariesPending() ? H("Reading your libraries from {server}…") : H("No libraries yet.")) + "</p></section>";
     const states = p2.states || {}, found = sy.libraries || {}, pairs = p2.pairs || {};
     out += '<div class="tbl-wrap"><table class="tbl mid"><thead><tr><th scope="col">' + H("Library here") + '</th><th scope="col">' + H("Mirrored by") + '</th><th scope="col"><span class="sr-only">' + H("Actions") + '</span></th></tr></thead><tbody>' +
       libs.map(function (l) {
@@ -4359,6 +4403,323 @@ PCI18N.ready.then(function () {
     }
     window.PCTHEME.use(sel, about);
   }
+  // The four lights of how this browser reaches Dionysus: plain HTTP, HTTPS (encrypted, with the app's own certificate),
+  // trusted HTTPS (this browser trusts the app's authority: no warning — green only where this page's own test says so,
+  // trustsThisPage), and HTTPS on a domain (the aim: passkeys and browser notifications need a name). The last two are
+  // wayIn's, for this page's address as for each way in.
+  // Whether this browser trusts the certificate this page came with (System → Access's Trusted HTTPS): a service worker
+  // registered (and taken away again) — a browser registers none on a page it warned about, even one gone on past the
+  // warning, which the trust page's probe can't tell from trusted. true, false, or null where it can't tell (no service
+  // workers here, as in Brave with some Shields settings; a refusal worded some other way): never trusted then — the
+  // trust page's probe can't tell trusted from gone on past a warning. undefined: not asked yet.
+  let trustSeen, trustAsking = false, trustPolicy = null, trustSteps = false;
+  // How to trust it, open under Access's Trusted HTTPS light (trustSteps): this device's steps (PCI18N.system), as the
+  // sign-in page's box says them, and the authority's fingerprint to compare. Over HTTPS only: the certificate it names
+  // is fetched over the page.
+  function trustBox(tls) {
+    const sys = PCI18N.system(), ids = { mac: ["macos.trust_certificate", "macos.trust_certificate_terminal"], windows: ["windows.trust_certificate"],
+      ios: ["ios.trust_certificate"], android: ["android.trust_certificate"] }[sys.os] || [];
+    const steps = ids.map(function (id) { return "<p>" + howtoH(id) + "</p>"; }).join("") +
+      (sys.os === "other" ? "<p>" + H("Download the certificate and add it to this device’s trusted certificate authorities.") + "</p>" : "") +
+      (sys.firefox ? "<p>" + howtoH("firefox.trust_certificate") + "</p>" : "");
+    return '<div class="login-help" id="access-steps">' + steps +
+      "<p>" + H("Its fingerprint (SHA-256):") + ' <code class="mono">' + esc(tls.fingerprint || "") + "</code></p></div>";
+  }
+  // (a registration refused for the certificate: the script couldn't be fetched — Chromium says "An unknown error
+  // occurred when fetching the script" or "An SSL certificate error…", Firefox "The operation is insecure" — and not
+  // for an answer the server gave, which says its HTTP response)
+  function refused(e) {
+    const said = String(e && e.message || "");
+    return /SSL|certificate|insecure|fetching the script/i.test(said) && !/HTTP response|MIME/i.test(said);
+  }
+  function trustsThisPage() {
+    if (location.protocol !== "https:" || !navigator.serviceWorker) return Promise.resolve(null);
+    let url = "/trust/sw.js";
+    try {
+      if (window.trustedTypes) {
+        trustPolicy = trustPolicy || window.trustedTypes.createPolicy("dionysus-trust", { createScriptURL: function () { return "/trust/sw.js"; } });
+        url = trustPolicy.createScriptURL("/trust/sw.js");
+      }
+    } catch { return Promise.resolve(null); }
+    return navigator.serviceWorker.register(url, { scope: "/trust/" }).then(function (reg) {
+      return reg.unregister().catch(function () { return null; }).then(function () { return true; });
+    }, function (e) { return refused(e) ? false : null; });
+  }
+  function checkTrust() {
+    if (trustAsking) return;
+    trustAsking = true;
+    trustsThisPage().catch(function () { return null; }).then(function (seen) { trustSeen = seen; render(); });
+  }
+  // How one way into Dionysus stands, for System → Access's Trusted HTTPS and HTTPS on a domain (this page's address)
+  // and for each row of its Ways in (waysList): {host, byName, covered, trusted, domain, fix}. way: {host, secure
+  // (opened over https://), seen (its trust test: true, false, null where it can't tell, undefined not asked yet),
+  // signs (whether Dionysus's certificate authority signs for it, as the server says)}.
+  // trusted: "off" (no HTTPS), "plain" (opened over http://), "uncovered" (the certificate isn't for host: every
+  // browser warns), "asking", "yes" (the test passed: nothing else makes it green), "no" (refused for the certificate),
+  // "unsure" (no test here). domain: "off", "address" (opened by an address, not a name), "uncovered", "asking",
+  // "untrusted" (by a name the certificate is for, but not trusted HTTPS), "yes" (by name, covered and trusted). fix:
+  // "" (covered), "add" (the authority signs for it: Add puts it in the certificate), "new" (it doesn't: Use {name}
+  // makes a new one, and each device trusts it once more).
+  function wayIn(tls, way) {
+    const host = String(way.host || "").replace(/^\[|\]$/g, "").toLowerCase();
+    const byName = host.indexOf(":") < 0 && !/^[0-9.]+$/.test(host) && host !== "localhost";
+    const covered = (tls.names || []).indexOf(host) >= 0;
+    const trusted = !tls.on ? "off" : !way.secure ? "plain" : !covered ? "uncovered" : way.seen === undefined ? "asking"
+      : way.seen === true ? "yes" : way.seen === false ? "no" : "unsure";
+    const domain = !tls.on ? "off" : !byName ? "address" : !covered ? "uncovered" : trusted === "yes" ? "yes" : trusted === "asking" ? "asking" : "untrusted";
+    return { host: host, byName: byName, covered: covered, trusted: trusted, domain: domain, fix: covered ? "" : way.signs ? "add" : "new" };
+  }
+  // System → Access's Ways in, under the four lights: one row for each address and name Dionysus knows it's reached by
+  // (the server's tls.ways: the NAS's LAN and tailnet addresses, IPv6 too, the router's and Tailscale's names for it,
+  // the YAML's, and those browsers used), each as wayIn says it stands — covered, Add, or Use {name} with why — and a
+  // line first where any isn't covered.
+  function waysList(tls) {
+    const ways = tls.on ? tls.ways || [] : [];
+    if (!ways.length) return "";
+    const kinds = { lan: T("Network address"), tailnet: T("Tailscale address"), router: T("Your router’s name for this NAS"),
+      magicdns: T("Tailscale’s name for this NAS (MagicDNS)"), yaml: T("Named in the app’s YAML"), browser: T("A name a browser used") };
+    let open = 0, rows = "";
+    ways.forEach(function (w) {
+      const way = wayIn(tls, { host: w.host, secure: true, signs: w.signs }), kind = kinds[w.kind] || kinds.browser;
+      if (way.fix) open++;
+      if (!way.fix) rows += light("ok", way.host, kind + ". " + T("The certificate covers it."));
+      else if (way.fix === "add") rows += light("warn", way.host, kind + ". " + T("The certificate isn’t made for it yet. Dionysus’s certificate authority signs for it, so Add puts it in the certificate with nothing to trust again."), false,
+        '<button class="btn" type="button" data-act="https-add" data-name="' + esc(way.host) + '">' + H("Add") + "</button>");
+      else rows += light("warn", way.host, kind + ". " + T("Dionysus’s certificate authority can’t sign for {name}, so every browser warns there. Use {name} makes a new authority that signs for it too, keeping the rest; each device then trusts it once more.", { name: way.host }), false,
+        '<button class="btn" type="button" data-act="https-remake" data-name="' + esc(way.host) + '">' + H("Use {name}", { name: way.host }) + "</button>");
+    });
+    const sum = open ? light("warn", T("Ways in"), T("The certificate doesn’t cover {n} of the {all} ways in Dionysus knows of: a browser warns there.", { n: open, all: ways.length })) : "";
+    return '<fieldset class="sub"><legend>' + H("Ways In") + '</legend><div class="lights">' + sum + rows + "</div></fieldset>";
+  }
+  // System → Access, the account: what's left in the app's YAML to take out (the lines from before the app kept the
+  // password itself, a temporary password that's done its work), and one still waiting, which chooses a new password.
+  function accountLights(au) {
+    let out = "";
+    if (au.legacy) out += light("warn", T("Old sign-in lines"), T("The app’s YAML still has the username and password from before, as plain text. They’re no longer read.") + " " + howto("truenas.signin_old_lines"));
+    if (au.temporary === "waiting" && au.password) out += light("warn", T("A temporary password is waiting"), T("For an hour after the app started, whoever types it on the sign-in page chooses a new password."));
+    if (au.temporary === "used" || au.temporary === "expired") out += light("off", T("Temporary password"), (au.temporary === "used" ? T("It’s been used, and won’t work again.") : T("It ran out, and won’t work again.")) + " " + howto("truenas.temporary_remove"));
+    return out ? '<div class="lights s-mt10">' + out + "</div>" : "";
+  }
+  // System → Access: Change Password (the password itself, and the new one), and every other step that changes who may
+  // sign in — Turn Sign-in Off, the recovery key's, the authenticator's, the passkeys' — opened only by its button (STEP:
+  // "account-remove", "recovery-new", "totp-setup", "totp-off", "passkey-add" or "passkey-remove", with the passkey's id in STEP_ID). Then
+  // it asks you to prove it's you, as the sign-in page does (prove.js, the same fields): any one way that can be used
+  // there (proofWays), the step's own button again to do it, and Cancel. What's typed is kept (ACCT) while the page is
+  // drawn again under it, and forgotten once it's sent; nothing at rest asks for a password a password manager fills.
+  let ACCT = { current: "", new_password: "", proof_current: "", proof_code: "", totp_current: "", key_typed: "" };
+  let STEP = "", STEP_ID = "", PROVE = "";   // (PROVE: the way shown, "password" or "code": the code where it can be used, till the password's picked)
+  // (the sign-in's name, as the sign-in page's form saves it with the password: a password manager matches the saved login,
+  // and the authenticator code kept with it, by it; out of sight, as on the sign-in page — once, ahead of the card's fields)
+  const ACCT_USER = '<input id="acct-user" class="sr-only" name="username" type="text" autocomplete="username" value="Dionysus" tabindex="-1" aria-hidden="true">';
+  const PROOF_IDS = { password: "acct-proof-pw", passwordFld: "acct-proof-pw-fld", code: "acct-proof-code", codeFld: "acct-proof-code-fld" };
+  // What proves it's you for a step (the server's rule, server.py _proof): the authenticator's setup takes the password
+  // itself; the rest any one of the password (or the recovery key in its field), the authenticator's code with it on and codes taken, and a passkey
+  // kept that can be used here — but not for adding a passkey, whose own box opens on the step's press.
+  function proofWays(au, tls, step) {
+    const code = !!au.totp && au.codes === "ok" && step !== "totp-setup";   // (not while wrong ones have paused or stopped codes)
+    return { password: true, code: code,
+      passkey: step !== "totp-setup" && step !== "passkey-add" && (au.passkeys || []).length > 0 && passkeyCan(tls) };
+  }
+  function proofMode(ways) { return ways.code && PROVE !== "password" ? "code" : "password"; }
+  // A step open: its fields, its own button, a passkey's where one can be used, and Cancel
+  function challenge(au, tls, act, label, id) {
+    const ways = proofWays(au, tls, act);
+    if (ways.passkey && !proofAsking && Date.now() - proofAt > 240000) proofReady();
+    // (as narrow as the sign-in page's card, its switches under the field they switch, the same wherever it's asked)
+    return '<div class="s-maxw420">' + PCPROVE.fields({ ids: PROOF_IDS, ways: ways, mode: proofMode(ways), values: { password: ACCT.proof_current, code: ACCT.proof_code },
+      labels: { password: H("Your password") }, others: true }) + "</div>" +
+      '<div class="acts"><button class="btn pri" type="button" data-act="' + act + '"' + (id ? ' data-id="' + esc(id) + '"' : "") + ">" + label + "</button>" +
+      (ways.passkey ? PCPROVE.passkeyButton({ id: "acct-proof-passkey", label: H("Use a Passkey (Fingerprint or Face ID)"), shown: true }) : "") +
+      '<button class="btn" type="button" data-act="acct-cancel">' + H("Cancel") + "</button></div>";
+  }
+  // What's sent as the proof: the way shown's (the password, or the code), or a passkey's answer
+  function proofSent(au, tls, step, said) {
+    if (said) return { current: "", code: "", passkey: said };
+    const mode = proofMode(proofWays(au, tls, step));
+    return mode === "password" ? { current: ACCT.proof_current, code: "" } : { current: "", code: ACCT.proof_code };
+  }
+  function proofGiven(au, tls, step) { const p = proofSent(au, tls, step); return !!(p.current || p.code); }
+  // (a passkey's challenge for a step, fetched ahead so Use a Passkey opens the browser's box straight from its press)
+  let proofAsk = null, proofAt = 0, proofAsking = false;
+  function proofReady() {
+    proofAsking = true;
+    return api("/api/account/passkey/proof", {}).then(function (o) { proofAsk = o; proofAt = Date.now(); return o; })
+      .catch(function () { proofAsk = null; proofAt = Date.now(); return null; })
+      .then(function (o) { proofAsking = false; return o; });
+  }
+  // A step done with its proof (or a passkey's answer, said): Turn Sign-in Off, a new recovery key, the authenticator
+  // turned off, a passkey removed
+  function stepDo(step, id, said) {
+    const sent = proofSent(ST.auth || {}, ST.https || {}, step, said);
+    const path = { "account-remove": "/api/account/remove", "recovery-new": "/api/account/recovery", "totp-off": "/api/account/totp/off",
+      "passkey-remove": "/api/account/passkey/remove" }[step];
+    return api(path, step === "passkey-remove" ? Object.assign(sent, { id: id }) : sent).then(function (got) {
+      ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "" });
+      STEP = ""; STEP_ID = ""; PROVE = "";
+      if (step === "account-remove") { location.reload(); return; }
+      if (step === "recovery-new") { RKEY = got.key ? { key: got.key, back: false } : null; ACCT.key_typed = ""; }
+      if (step !== "recovery-new") toast(step === "totp-off" ? T("Authenticator off: your password alone signs in.") : T("Passkey removed."));
+      return load().then(function () { render(); });
+    }, function (e) { toast(e.message, true); throw e; });
+  }
+  // (what a step says when pressed with nothing to prove it: the ways it takes)
+  function proofAsked(step) {
+    const ways = proofWays(ST.auth || {}, ST.https || {}, step);
+    return ways.code ? T("Type your password, or a code from your authenticator app.") : T("Type your password first.");
+  }
+  function stepBtn(step, label, id) {
+    return '<button class="btn" type="button" data-act="acct-step" data-step="' + step + '"' + (id ? ' data-id="' + esc(id) + '"' : "") + ">" + label + "</button>";
+  }
+  // The Access card held as it is over the page's own refresh (render's): a step open, the setup or its codes showing —
+  // its fields stay the very ones typed or filled in, and aren't drawn anew under the person (or their password manager)
+  // every few seconds
+  function accessHeld() { return page === "system" && !!(STEP || TOTP || RKEY); }
+  function accountForm(au, tls) {
+    let out = '<fieldset class="sub"><legend>' + H("Change Password") + "</legend>";
+    if (STEP === "account-remove") {
+      out += '<p class="hint">' + H("Asks for your password. The web UI then opens without one, for anyone on your network.") + "</p>" + challenge(au, tls, "account-remove", H("Turn Sign-in Off"));
+    } else {
+      out += '<div class="grid"><div class="fld"><label for="acct-current">' + H("Your password") + '</label><input id="acct-current" name="password" type="password" autocomplete="current-password" value="' + esc(ACCT.current) + '"></div>' +
+        '<div class="fld"><label for="acct-new">' + H("New password") + '</label><input id="acct-new" name="new-password" type="password" autocomplete="new-password" value="' + esc(ACCT.new_password) + '">' +
+        '<div class="help">' + H("At least 8 characters. A new password signs every other browser out.") + "</div></div></div>" +
+        '<div class="acts"><button class="btn" type="button" data-act="account-password">' + H("Change Password") + "</button>" + stepBtn("account-remove", H("Turn Sign-in Off")) + "</div>";
+    }
+    return out + (location.protocol === "https:" ? "" : '<div class="det muted">' + H("A password is taken over HTTPS only: open Dionysus by its https:// address to change it.") + "</div>") + "</fieldset>";
+  }
+  // System → Access, the recovery key: the account's own, whatever signs in (the password alone, the authenticator,
+  // passkeys) — typed in the password's field on the sign-in page, it sets a way in anew and signs in, once. Make a
+  // (New) Recovery Key, with any one proof, shows the new key (Copy, Download), then I've Saved It asks for its first four
+  // characters, the key not shown (Back shows it again; a few wrong and the server says to look again), which keeps it in
+  // the old one's place. Cancel, or leaving the page, keeps the old one (RKEY: {key, back (the typing-back page)}, held
+  // still under the page's refresh while it's up).
+  let RKEY = null;
+  function recoveryForm(au, tls) {
+    let out = '<fieldset class="sub"><legend>' + H("Recovery Key") + "</legend>";
+    if (RKEY && RKEY.back) {
+      out += '<p class="hint">' + H("Type the first four characters of the recovery key you saved. Back shows it again.") + "</p>" +
+        '<div class="grid s-maxw420"><div class="fld"><label for="acct-key">' + H("First four characters of your recovery key") + "</label>" +
+        '<input id="acct-key" name="recovery-key" type="text" autocomplete="off" spellcheck="false" autocapitalize="characters" value="' + esc(ACCT.key_typed) + '"></div></div>' +
+        '<div class="acts"><button class="btn pri" type="button" data-act="recovery-keep">' + H("Keep This Key") + "</button>" +
+        '<button class="btn" type="button" data-act="recovery-back">' + H("Back") + "</button>" +
+        '<button class="btn" type="button" data-act="recovery-cancel">' + H("Cancel") + "</button></div>";
+    } else if (RKEY) {
+      out += '<div class="lights">' + light("warn", T("Your new recovery key"), T("Write it down or save it somewhere safe now: it isn’t shown again. If you forget your password or lose your phone, type it in the password’s field to sign in, once.")) + "</div>" +
+        '<div class="cmd"><code>' + PCPROVE.keyHtml(RKEY.key) + '</code><button class="btn" type="button" data-copy="' + esc(RKEY.key) + '">' + H("Copy") + "</button>" +
+        '<button class="btn" type="button" data-act="recovery-download">' + H("Download") + "</button></div>" +
+        '<div class="acts"><button class="btn pri" type="button" data-act="recovery-next">' + H("I’ve Saved It") + "</button>" +
+        '<button class="btn" type="button" data-act="recovery-cancel">' + H("Cancel") + "</button></div>";
+    } else {
+      out += '<div class="lights">' + (au.recovery === "ok" ? light("ok", T("Recovery key kept"), T("If you forget your password or lose your phone, type your recovery key in the password’s field to sign in, once."))
+        : au.recovery === "unconfirmed" ? light("warn", T("Recovery key not confirmed"), T("It wasn’t typed back after it was shown, so it may not have been kept. Make a new one."))
+        : light("warn", T("No recovery key"), T("Make one: if you forget your password or lose your phone, it signs you in, once."))) + "</div>";
+      const label = au.recovery === "none" ? H("Make a Recovery Key") : H("Make a New Recovery Key");
+      out += STEP === "recovery-new" ? challenge(au, tls, "recovery-new", label) : '<div class="acts">' + stepBtn("recovery-new", label) + "</div>";
+    }
+    return out + (location.protocol === "https:" ? "" : '<div class="det muted">' + H("A recovery key is made over HTTPS only: open Dionysus by its https:// address.") + "</div>") + "</fieldset>";
+  }
+  // System → Access, the authenticator: a code from an authenticator app, which signs in in place of the password. Set up
+  // with the password: the setup (prove.js's) — Launch the app (Apple's Passwords on a Mac, iPhone or iPad) or Enter it
+  // manually, then the code it shows, which Turn Authenticator On takes to turn it on. Cancel forgets it (TOTP: the setup
+  // {secret, uri} while it's on the page: the card is held still under the page's refresh). The recovery key isn't part
+  // of it: it has a box of its own (recoveryForm).
+  let TOTP = null;
+  function totpForm(au, tls) {
+    let out = '<fieldset class="sub"><legend>' + H("Authenticator") + "</legend>";
+    if (TOTP) {
+      // (the password given to set it up is kept, sent again with the code: only the code is asked for here)
+      out += PCPROVE.setup({ secret: TOTP.secret, uri: TOTP.uri, ids: PROOF_IDS, code: ACCT.proof_code }) +
+        '<div class="acts"><button class="btn pri" type="button" data-act="totp-finish">' + H("Turn Authenticator On") + "</button>" +
+        '<button class="btn" type="button" data-act="totp-cancel">' + H("Cancel") + "</button></div>";
+    } else if (au.totp) {
+      out += '<div class="lights">' + light("ok", T("Authenticator on"), T("Sign in with a 6-digit code from your authenticator app in place of your password.")) +
+        (au.codes === "paused" ? light("warn", T("Codes paused for an hour"), T("Too many wrong codes were typed, so codes don’t sign in for an hour. Five more wrong ones after that stop them until you sign in another way."))
+          : au.codes === "stopped" ? light("bad", T("Codes stopped: sign in another way to turn them back on"), T("Too many wrong codes were typed. Sign in with your password or a passkey over HTTPS, or with a temporary password, and codes sign in again."))
+          : "") + "</div>";
+      out += STEP === "totp-off" ? challenge(au, tls, "totp-off", H("Turn Authenticator Off"))
+        : '<div class="acts">' + stepBtn("totp-off", H("Turn Authenticator Off")) + "</div>";
+    } else {
+      out += '<div class="lights">' + light("off", T("Authenticator off"), T("Sign in with a 6-digit code from an authenticator app (Apple’s Passwords, or any other) in place of your password.")) + "</div>" +
+        (STEP === "totp-setup" ? challenge(au, tls, "totp-setup", H("Set Up Authenticator")) : '<div class="acts">' + stepBtn("totp-setup", H("Set Up Authenticator")) + "</div>");
+    }
+    return out + (location.protocol === "https:" ? "" : '<div class="det muted">' + H("The authenticator is set up over HTTPS only: open Dionysus by its https:// address.") + "</div>") + "</fieldset>";
+  }
+  // System → Access, passkeys (a fingerprint or Face ID, through the browser's own box, in place of the password and
+  // code): the ones kept, each with Remove, and Add a Passkey — offered where a passkey can be made: opened by Dionysus's
+  // name over HTTPS this browser trusts (HTTPS on a domain's green: wayIn), in a browser with WebAuthn. The challenge for a
+  // new one is fetched ahead (passkeyReady), so the step's button opens the browser's box at once (Safari opens it only
+  // straight from a press); one older than four minutes is fetched again first.
+  let passkeyAsk = null, passkeyAt = 0, passkeyAsking = false;
+  function passkeyCan(tls) {
+    return wayIn(tls, { host: location.hostname, secure: location.protocol === "https:", seen: trustSeen }).domain === "yes" &&
+      !!window.PublicKeyCredential && !!navigator.credentials;
+  }
+  function passkeyReady() {
+    if (passkeyAsking) return Promise.resolve(null);
+    passkeyAsking = true;
+    return api("/api/account/passkey/options", {}).then(function (o) { passkeyAsk = o; passkeyAt = Date.now(); return o; })
+      .catch(function () { passkeyAsk = null; passkeyAt = Date.now(); return null; })
+      .then(function (o) { passkeyAsking = false; return o; });
+  }
+  function passkeyForm(au, tls) {
+    const can = passkeyCan(tls), keys = au.passkeys || [];
+    if (can && !passkeyAsking && Date.now() - passkeyAt > 240000) passkeyReady();
+    let out = '<fieldset class="sub"><legend>' + H("Passkeys") + '</legend><div class="lights">' +
+      light(keys.length ? "ok" : "off", T("Passkey (fingerprint or Face ID)"), keys.length ? T("Signing in can use your fingerprint or Face ID in place of your password and code.")
+        : T("Sign in with your fingerprint or Face ID in place of your password and code: your device keeps the passkey, and Dionysus keeps no secret of it."));
+    keys.forEach(function (k) {
+      out += light("ok", k.name, T("Added {when}.", { when: fmtTime(k.added) }) + " " + (k.used ? T("Last used {when}.", { when: fmtTime(k.used) }) : T("Not used yet.")), false,
+        stepBtn("passkey-remove", H("Remove"), k.id));
+    });
+    out += "</div>";
+    const adding = STEP === "passkey-add" && can, removing = STEP === "passkey-remove" && keys.some(function (k) { return k.id === STEP_ID; });
+    if (adding) out += challenge(au, tls, "passkey-add", H("Add a Passkey"));
+    else if (removing) out += challenge(au, tls, "passkey-remove", H("Remove"), STEP_ID);
+    else if (can) out += '<div class="acts">' + stepBtn("passkey-add", H("Add a Passkey")) + "</div>";
+    if (!can) out += '<div class="det muted">' + H("A passkey is added where Dionysus is opened by its name over HTTPS this browser trusts: see HTTPS on a domain, below.") + "</div>";
+    return out + "</fieldset>";
+  }
+  function reachLights(tls) {
+    const secure = location.protocol === "https:";
+    const way = wayIn(tls, { host: location.hostname, secure: secure, seen: trustSeen });
+    const port = location.port ? ":" + location.port : "";
+    const names = (tls.names || []).filter(function (n) { return n !== "localhost" && n.indexOf(":") < 0 && !/^[0-9.]+$/.test(n); });
+    // (the certificate is offered over HTTPS only, fetched over the page it's on; over plain HTTP, the way to the sign-in
+    // page over HTTPS, whose How to trust it has it — the browser warns once on the way)
+    const crt = '<a class="btn" href="/authority.crt" download="dionysus-authority.crt" data-fetch-download>' + H("Download the Certificate") + "</a>";
+    const steps = '<a class="btn" href="https://' + esc(location.host) + '/login#steps">' + H("Open the Secure Page") + "</a>";
+    const how = '<div class="fopts"><button class="link" type="button" data-act="trust-steps" aria-expanded="' + trustSteps + '" aria-controls="access-steps">' +
+      (trustSteps ? H("Hide how to trust it") : H("How to trust it")) + "</button></div>" + (trustSteps ? trustBox(tls) : "");
+    const use = '<button class="btn" type="button" data-act="https-remake" data-name="' + esc(way.host) + '">' + H("Use {name}", { name: way.host }) + "</button>";
+    const domain = T("HTTPS on a domain"), trusted = T("Trusted HTTPS");
+    let out;
+    if (!tls.asked) out = light("warn", T("HTTP only"), T("PLEXCACHE_HTTPS is off in the app’s YAML, so the password and the session cookie travel unencrypted on your network. Take that line out to turn HTTPS on."));
+    else if (!tls.on) out = light("warn", T("HTTP only"), T("HTTPS couldn’t be set up: {why}. Dionysus answers plain HTTP.", { why: tls.problem }));
+    else out = light("ok", T("HTTP"), T("An http:// address opens a page that checks this device trusts Dionysus, then sends it on to HTTPS. Nothing signed in is taken over plain HTTP."));
+    if (!tls.on) out += light("off", T("HTTPS"), T("Off."));
+    else if (secure) out += light("ok", T("HTTPS"), T("This browser reaches Dionysus over HTTPS, encrypted with a certificate of Dionysus’s own."));
+    else out += light("warn", T("HTTPS"), T("This browser reaches Dionysus over plain HTTP."), false, '<a class="btn" href="https://' + esc(location.host + location.pathname) + '">' + H("Switch to HTTPS") + "</a>");
+    if (way.trusted === "off") out += light("off", trusted, T("Needs HTTPS first."));
+    else if (way.trusted === "plain") out += light("warn", trusted, T("Its steps are on the secure page. The browser warns you once there: go on past the warning, and the steps download the certificate and trust it."), false, steps);
+    else if (way.trusted === "uncovered") out += light("warn", trusted, T("The certificate isn’t made for {name} yet, so the browser warns here whichever authority it trusts: see HTTPS on a domain.", { name: way.host }));
+    else if (way.trusted === "asking") { checkTrust(); out += light("testing", trusted, "", true); }
+    else if (way.trusted === "yes") out += light("ok", trusted, T("This browser trusts Dionysus’s certificate authority, so it shows no warning."));
+    else if (way.trusted === "no") out += light("warn", trusted, T("This browser doesn’t trust the certificate this page came with: it warned you before opening it. Download the certificate and trust it once, then open this page again."), false, crt, how);
+    else out += light("warn", trusted, T("Can’t confirm this browser trusts the certificate: it doesn’t let this page test it (some browsers, or their privacy settings, turn off what the test uses). If it warned you before opening this page, download the certificate and trust it once."), false, crt, how);
+    if (way.domain === "off") out += light("off", domain, T("Needs HTTPS first."));
+    else if (way.domain === "yes") out += light("ok", domain, T("Opened by name ({name}), with trusted HTTPS: passkeys and browser notifications can be used here.", { name: way.host }));
+    else if (way.domain === "asking") out += light("testing", domain, "", true);
+    else if (way.domain === "untrusted") out += light("warn", domain, way.trusted === "plain" ? T("Opened by name ({name}), but over plain HTTP: switch to HTTPS (above).", { name: way.host })
+      : T("Opened by name ({name}), but this browser hasn’t shown that it trusts the certificate: trust it once (Trusted HTTPS, above).", { name: way.host }));
+    else if (way.domain === "uncovered") out += light("warn", domain, T("Opened by name ({name}), but the certificate isn’t made for it yet, so every browser warns here. Use {name} makes it for {name} too; where Dionysus’s certificate authority can’t sign for it, a new one is made, and each device trusts it once.", { name: way.host }), false, use);
+    else if (names.length) out += light("warn", domain, T("Opened by an address. Open Dionysus by its name to use passkeys and browser notifications."), false,
+      names.slice(0, 2).map(function (n) { return '<a class="btn" href="https://' + esc(n + port) + '/system#access">' + H("Open {name}", { name: n }) + "</a>"; }).join(""));
+    else if ((tls.unsignable || []).length) out += light("warn", domain, T("Your network calls this NAS {name}, a name Dionysus’s certificate authority can’t sign for yet. Use {name} makes a new authority that can; each device then trusts it once.", { name: tls.unsignable[0] }), false,
+      '<button class="btn" type="button" data-act="https-remake" data-name="' + esc(tls.unsignable[0]) + '">' + H("Use {name}", { name: tls.unsignable[0] }) + "</button>");
+    else if (Object.keys(tls.looked || {}).length) out += light("off", domain, T("Dionysus asked your network’s DNS ({servers}) what {address} is called and got no name. It asks again every 10 minutes. Open Dionysus by its name once and sign in, and it offers that name here.",
+      { servers: ["Docker"].concat(tls.servers || []).join(", "), address: Object.keys(tls.looked)[0] }));
+    else out += light("off", domain, T("Your router hasn’t given this NAS a name yet. Most routers name a device that gets its address from them (such as truenas.lan); give the NAS a DHCP reservation, or a name in the router’s DNS settings, and this finds it."));
+    return out;
+  }
   function pageSystem() {
     const c = ST.connections || {}, testing = ST.testing;
     let out = top(T("System"), H("Connections and system-wide options. Stored in the app’s config folder, so they survive updates."),
@@ -4369,36 +4730,23 @@ PCI18N.ready.then(function () {
     // ---- Access: who may use the web UI and the API
     const au = ST.auth || {}, tls = ST.https || {};
     out += '<section class="card" id="access"><h2>' + icon("access") + H("Access") + '</h2><p class="hint">' + H("Who can open Dionysus and change its settings.") + "</p>" +
-      '<div class="det">' + (au.enabled ? badge("pass", T("Sign-in required")) + " " + H("Signed in as {user}.", { user: au.user })
+      '<div class="det">' + (au.enabled ? badge("pass", T("Sign-in required")) + " " + H("Dionysus keeps your password itself, hashed.")
         : badge(S.general.lan_only ? "info" : "warn", T("No sign-in")) + " " +
           (S.general.lan_only ? H("Any device on your local network can change settings and run the optimizer.") : H("Any device that can reach it can change settings and run the optimizer.")) + " " +
-          H("To require a sign-in, set PLEXCACHE_USERNAME and PLEXCACHE_PASSWORD in the app’s YAML (Apps → plex-cache → Edit).")) + "</div>" +
-      // (the app's own HTTPS, where the YAML asks for it: on, with the authority to trust; or why it's off)
-      (tls.on ? '<div class="det">' + badge("pass", T("HTTPS")) + " " + H("Dionysus answers over HTTPS with a certificate of its own. A browser warns about it until its device trusts the app’s certificate authority: download it, then add it to the device’s trusted certificates.") +
-          ' <a href="/authority.crt" download>' + H("Download the certificate authority") + "</a></div>"
-        : tls.asked ? '<div class="det">' + badge("warn", T("HTTPS off")) + " " + H("PLEXCACHE_HTTPS is set, but HTTPS couldn’t be set up: {why}. Dionysus answers plain HTTP.", { why: tls.problem }) + "</div>" : "") +
+          howtoH("truenas.signin_yaml")) + "</div>" +
+      accountLights(au) + (au.password ? ACCT_USER + accountForm(au, tls) + recoveryForm(au, tls) + totpForm(au, tls) + passkeyForm(au, tls) : "") +
+      // (how this browser reaches Dionysus: plain HTTP, HTTPS, and HTTPS on a domain — the aim: passkeys and notifications need it)
+      '<div class="lights s-mt10">' + reachLights(tls) + "</div>" + waysList(tls) +
       '<div class="s-mt10">' + setRow("general_lan_only") + "</div></section>";
 
-    // ---- Plex
-    const tokOk = c.plex_token && c.plex_token.status === "ok";
-    out += '<section class="card' + (integrationMark("plex", "Plex") ? " hasfp" : "") + '" id="plex">' + integrationMark("plex", "Plex") + "<h2>" + brand("plex") + 'Plex</h2><p class="hint">' + H("Used to list your libraries and see what’s playing.") + "</p>" +
-      '<div class="lights">' + integrationLights("plex", testing, { api: info(H("Plex publishes no list of its API, so this light tries every read the app makes — the server, its identity, the libraries, what’s playing, a library’s items and collections, an item, a show’s episodes — and is green when each one answers. The changes the tools make go to the same paths and aren’t tried."), T("API compatibility")) },
-        { lan: (c.plex_lan && c.plex_lan.add && c.plex_lan.add.length ? '<button class="btn" type="button" data-act="plex-lan" title="' + H("Adds the networks Plex answers on — this NAS’s, and Tailscale’s range when Plex is on your tailnet — to Plex’s LAN Networks (Settings → Network), keeping what’s there.") + '">' + H("Add Subnets to Plex LAN") + "</button>" : "") +
-            (c.plex_lan && c.plex_lan.iface ? '<button class="btn" type="button" data-act="plex-iface" title="' + H("Sets Plex’s Preferred network interface (Settings → Network) to any, so Plex answers on every network this NAS is on.") + '">' + H("Answer on All Networks") + "</button>" : ""),
-          urls: c.plex_urls && c.plex_urls.add && c.plex_urls.add.length ? '<button class="btn" type="button" data-act="plex-urls" title="' + H("Adds this NAS’s tailnet address, on Plex’s port, to Plex’s Custom server access URLs (Settings → Network), keeping what’s there.") + '">' + H("Add URLs to Plex") + "</button>" : "" }) + certLight("plex", "Plex", testing) + "</div>" +
-      '<div class="grid">' +
-      setRow("plex_url") +
-      setRow("plex_token") +
-      setRow("general_poll_seconds") + "</div>" +
-      (String((S.plex || {}).url || "").toLowerCase().indexOf("https://") === 0 ? '<div class="s-mt12">' + setRow("plex_verify_tls") + "</div>" : "") +
-      '<div class="acts"><button class="btn' + (tokOk ? "" : " pri") + '" data-act="plex-signin">' + (tokOk ? H("Sign In Again") : H("Sign In with Plex")) + "</button>" +
-      '<span class="muted s-fs13">' + H("Why sign in?") + info(H("Plex only shares your libraries and what’s playing with apps that hold a token for your account, so this step is required. " +
-      "“Sign In with Plex” opens plex.tv; once you approve “Dionysus”, Plex gives this app a token. It’s kept only in this app’s config folder and is used to read from your server — " +
-      "it can’t see your password. If you already have a token, you can paste it instead."), T("signing in")) + "</span></div></section>";
+    // ---- the connections to other services, together, most used first: each folds to its heading and one light
+    // (foldCard); Expand All and Collapse All set them all
+    out += '<div class="connhead"><h2>' + H("Connections") + '</h2><button class="btn" type="button" data-act="fold-all" data-open="1">' + H("Expand All") + "</button>" +
+      '<button class="btn" type="button" data-act="fold-all" data-open="0">' + H("Collapse All") + "</button></div>";
 
     // ---- TrueNAS
     const pf = ST.platform || {};
-    out += '<section class="card' + (integrationMark("truenas", "TrueNAS") ? " hasfp" : "") + '" id="truenas">' + integrationMark("truenas", "TrueNAS") + "<h2>" + brand("truenas") + 'TrueNAS <span class="muted s-fw400_fs14">· ' + H("optional, recommended") + "</span></h2>" +
+    out += foldCard('<section class="card' + (integrationMark("truenas", "TrueNAS") ? " hasfp" : "") + '" id="truenas">' + integrationMark("truenas", "TrueNAS") + "<h2>" + brand("truenas") + 'TrueNAS <span class="muted s-fw400_fs14">· ' + H("optional, recommended") + "</span></h2>" +
       // where this is running: TrueNAS for certain (the API, or the host's version file), or another Linux host
       '<div class="lights">' + light(pf.truenas ? "ok" : pf.truenas === false ? "off" : "warn", T("Platform"), esc(msg(pf.label || "")) +
         (pf.truenas === null || pf.truenas === undefined ? " · " + esc(T("Connect the API, or mount the host’s /etc/version at /host/etc/version in the app’s YAML, to be sure")) : pf.how === "kernel" ? " · " + esc(T("told by the kernel; the API would add the version")) : ""),
@@ -4414,17 +4762,59 @@ PCI18N.ready.then(function () {
       setRow("truenas_api_key") + "</div>" +
       '<div class="s-mt12">' + setRow("truenas_verify_tls") + setRow("truenas_keep_atime") + "</div>" +
       details("apikey", H("How to create an API key"),
-        "<ol class=\"s-m8-0-0_pl20\"><li>" + H("In TrueNAS, open your user menu (top right) → <strong>API Keys</strong>.") + "</li>" +
-        "<li>" + H("Choose <strong>Add</strong>, name it “plex-cache”, and save.") + "</li>" +
-        "<li>" + H("Copy the key it shows (it’s only shown once) and paste it above.") + "</li></ol>",
+        "<ol class=\"s-m8-0-0_pl20\"><li>" + howtoH("truenas.api_key_open") + "</li>" +
+        "<li>" + howtoH("truenas.api_key_add") + "</li>" +
+        "<li>" + howtoH("truenas.api_key_copy") + "</li></ol>",
         !(c.truenas_key && c.truenas_key.status === "ok")) +
-      "</fieldset></section>";
+      "</fieldset></section>");
 
-    // ---- the Dionysus at the mirror's site
-    out += peerCard();
+    // ---- Plex
+    const tokOk = c.plex_token && c.plex_token.status === "ok";
+    const listed = ST.servers || [{ id: "plex" }], plexListed = listed.some(function (x) { return x.id === "plex"; });
+    if (plexListed || addPlex) out += foldCard('<section class="card' + (integrationMark("plex", "Plex") ? " hasfp" : "") + '" id="plex">' + integrationMark("plex", "Plex") + "<h2>" + brand("plex") + 'Plex</h2><p class="hint">' + H("Used to list your libraries and see what’s playing.") + "</p>" +
+      '<div class="lights">' + integrationLights("plex", testing, { api: info(H("Plex publishes no list of its API, so this light tries every read the app makes — the server, its identity, the libraries, what’s playing, a library’s items and collections, an item, a show’s episodes — and is green when each one answers. The changes the tools make go to the same paths and aren’t tried."), T("API compatibility")) },
+        { lan: (c.plex_lan && c.plex_lan.add && c.plex_lan.add.length ? '<button class="btn" type="button" data-act="plex-lan" title="' + howtoH("plex.lan_button") + '">' + H("Add Subnets to Plex LAN") + "</button>" : "") +
+            (c.plex_lan && c.plex_lan.iface ? '<button class="btn" type="button" data-act="plex-iface" title="' + howtoH("plex.iface_button") + '">' + H("Answer on All Networks") + "</button>" : ""),
+          urls: c.plex_urls && c.plex_urls.add && c.plex_urls.add.length ? '<button class="btn" type="button" data-act="plex-urls" title="' + howtoH("plex.urls_button") + '">' + H("Add URLs to Plex") + "</button>" : "" }) + certLight("plex", "Plex", testing) + "</div>" +
+      '<div class="grid">' +
+      setRow("plex_url") +
+      setRow("plex_token") +
+      setRow("general_poll_seconds") + "</div>" +
+      (String((S.plex || {}).url || "").toLowerCase().indexOf("https://") === 0 ? '<div class="s-mt12">' + setRow("plex_verify_tls") + "</div>" : "") +
+      '<div class="acts"><button class="btn' + (tokOk ? "" : " pri") + '" data-act="plex-signin">' + (tokOk ? H("Sign In Again") : H("Sign In with Plex")) + "</button>" +
+      ((S.plex || {}).url || (S.plex || {}).token_set ? '<button class="btn" type="button" data-act="server-remove" data-server="plex" title="' + H("Takes this server, its key and its pinned certificate out of the settings. Nothing on the server changes.") + '">' + H("Remove {server}", { server: "Plex" }) + "</button>" : "") +
+      '<span class="muted s-fs13">' + H("Why sign in?") + info(H("Plex only shares your libraries and what’s playing with apps that hold a token for your account, so this step is required. " +
+      "“Sign In with Plex” opens plex.tv; once you approve “Dionysus”, Plex gives this app a token. It’s kept only in this app’s config folder and is used to read from your server — " +
+      "it can’t see your password. If you already have a token, you can paste it instead."), T("signing in")) + "</span></div></section>");
 
-    // ---- Syncthing (syncthing.py)
-    out += syncthingCard();
+    // ---- the media servers added beside the first Plex (settings "servers"): a card each, as Plex's is — its kind's
+    // logo, its identity at the top right, its own lights and settings (the state's "server_rows") — then the one place
+    // a server is added from. The first one's card is #server (where a check's fix links); the others' carry their id
+    const rows = ST.server_rows || {};
+    Object.keys(S.servers || {}).forEach(function (sid, i) {
+      const sv = S.servers[sid], row = rows[sid] || {}, product = SERVER_KINDS[sv.kind] || sv.kind, name = sv.name || row.name || product;
+      out += foldCard('<section class="card' + (integrationMark("server", name, row.identity || null) ? " hasfp" : "") + (i ? '" id="server-' + esc(sid) + '">' : '" id="server">') + integrationMark("server", name, row.identity || null) +
+        "<h2>" + brand(sv.kind) + esc(name) + (name !== product ? ' <span class="muted s-fw400_fs14">· ' + esc(product) + "</span>" : "") + '</h2><p class="hint">' + H("Used to list your libraries and see what’s playing.") +
+        info(H("Everything that caches works with this server as it does with the first Plex. The tools and checks built on Plex’s own records work on the first Plex only."), name) + "</p>" +
+        '<div class="lights">' + integrationLights("server", testing, { api: info(H("This light tries every read the app makes of {server} — the server, its libraries, a library’s items, an item, what’s playing — and is green when each one answers. <strong>If it’s orange, please report it on GitHub</strong> with the server’s version and the calls it names.", { server: product }), T("API compatibility")) }, null, row.lights || {}) +
+        certLight("server:" + sid, name, testing, { tls: row.tls, url: sv.url }) + "</div>" +
+        '<div class="grid">' + setRow("server_url", sid) + setRow("server_api_key", sid) + setRow("server_name", sid) + "</div>" +
+        (String(sv.url || "").toLowerCase().indexOf("https://") === 0 ? '<div class="s-mt12">' + setRow("server_verify_tls", sid) + "</div>" : "") +
+        '<div class="acts">' + (sv.kind === "plex" ? '<button class="btn' + (sv.api_key_set ? "" : " pri") + '" type="button" data-act="plex-signin" data-server="' + esc(sid) + '">' + (sv.api_key_set ? H("Sign In Again") : H("Sign In with Plex")) + "</button>" : "") +
+        '<button class="btn" type="button" data-act="server-remove" data-server="' + esc(sid) + '" title="' + H("Takes this server, its key and its pinned certificate out of the settings. Nothing on the server changes.") + '">' + H("Remove {server}", { server: name }) + "</button></div></section>");
+    });
+    out += '<section class="card" id="server-add"><h2>' + H("Media Servers") + '</h2><p class="hint">' + H("Add each server your libraries are on: several of a kind too.") +
+      info(H("What’s playing and the libraries of every server are read together, so caching follows whichever one someone is watching on. The tools and checks built on Plex’s own records work on the first Plex only."), T("Media Servers")) + "</p>" +
+      '<div class="acts">' + (addOpen ? Object.keys(SERVER_KINDS).map(function (k) {
+        return '<button class="btn" type="button" data-act="server-add" data-kind="' + esc(k) + '">' + brand(k) + esc(SERVER_KINDS[k]) + "</button>"; }).join("") +
+        '<button class="link" type="button" data-act="server-add-open">' + H("Cancel") + "</button>"
+        : '<button class="btn" type="button" data-act="server-add-open" title="' + H("Choose the kind of server to add.") + '">' + H("+ Add a Media Server") + "</button>") + "</div></section>";
+
+    // ---- Syncthing (syncthing.py), the Dionysus at the mirror's site, and MQTT
+    out += foldCard(syncthingCard());
+    out += foldCard(peerCard());
+    out += foldCard(mqttCard());
+
 
     // ---- Media Mappings
     out += mappingsCard();
@@ -4441,7 +4831,6 @@ PCI18N.ready.then(function () {
     out += '<section class="card" id="updates"><h2>' + icon("updates") + H("Updates") + '</h2>' +
       '<div class="s-mt8">' + setRow("general_update_check") + updateLine() + "</div>" + mirrorUpdates() + "</section>";
     out += diskSpeedCard();
-    out += mqttCard();
     out += "</div>";
     return out;
   }
@@ -4523,11 +4912,10 @@ PCI18N.ready.then(function () {
         "says <code>online</code>/<code>offline</code> on <code>{base}/availability</code>, and takes commands on <code>{base}/set/…</code>. " +
         "Node-RED, openHAB, ioBroker, Telegraf and others can read those directly.<br><br>" +
         "<strong>Home Assistant:</strong> with discovery on, a “Dionysus” device appears with sensors for health, streams, RAM, ARC/L2ARC, warm-up, " +
-        "the Metrics figures and lifetime totals, plus switches, buttons and selects. Install the <strong>Mosquitto broker</strong> add-on and the " +
-        "<strong>MQTT</strong> integration, add a Home Assistant user for this app (Settings → People → Users), and enter its name and password here.<br><br>" +
+        "the Metrics figures and lifetime totals, plus switches, buttons and selects.", { base: M.base_topic, n: M.interval }) + " " + howtoH("homeassistant.mqtt_setup") + "<br><br>" + H(
         "<strong>Security:</strong> the broker login is the lock. Use a separate login per device, use TLS if your broker offers it, and switch off " +
         "“Allow control” for a watch-only connection. Broker ACLs can limit this login to the <code>{base}/#</code> and <code>{prefix}/#</code> topics.",
-        { base: M.base_topic, n: M.interval, prefix: M.discovery_prefix }), "MQTT") + "</p>" +
+        { base: M.base_topic, prefix: M.discovery_prefix }), "MQTT") + "</p>" +
       '<div class="lights">' + mqttLights() + "</div>" + mqttRetryLine() +
       setRow("mqtt_enabled");
     if (!on) return out + "</section>";
@@ -4608,8 +4996,9 @@ PCI18N.ready.then(function () {
   // compatibility, then the service's own — from the state's "integrations". infos: an ⓘ's HTML by step (the API light's).
   // an integration's identity (integrations.py: Plex's machine identifier, TrueNAS's host id, Syncthing's device ID, the
   // link's server identity) as the mark at its card's top right — the same picture for the same server wherever it's shown
-  function integrationMark(name, title) {
-    const idn = ((ST.integrations || {})[name] || {}).identity;
+  // (own: one server's identity where the integration has several — an added media server's, from its row)
+  function integrationMark(name, title, own) {
+    const idn = own === undefined ? ((ST.integrations || {})[name] || {}).identity : own;
     if (!idn || !idn.id) return "";
     const label = idn.name || title;
     return '<div class="fpmark own"><div class="fpstack">' + identicon(idn.id) + '<span class="fpcode" title="' + esc(idn.id) + '">' + esc(idn.short) + '</span><span class="fpname">' + esc(label) + "</span></div>" +
@@ -4618,8 +5007,9 @@ PCI18N.ready.then(function () {
   // how a keyed service's TLS is verified (integrations "tls", from app.tls_state): one quiet light while all is well,
   // and a loud one with Trust New Certificate when it answers with another certificate than its pin — old and new drawn
   // as identicons, so what's being trusted is seen before it is (tlspin.py)
-  function certLight(name, title, testing) {
-    const tls = ((ST.integrations || {})[name] || {}).tls, url = String((S[name] || {}).url || "");
+  // (row: an added media server's own — {tls, url} — where the service is one of several under its integration)
+  function certLight(name, title, testing, row) {
+    const tls = row ? row.tls : ((ST.integrations || {})[name] || {}).tls, url = String(row ? row.url || "" : (S[name] || {}).url || "");
     if (!tls || url.toLowerCase().indexOf("https://") !== 0) return "";  // (no TLS in play: plain http, or nothing set)
     if (tls.changed) return certChanged(name, title, tls.changed, testing);
     if (tls.verify === "ca") return light("ok", T("Certificate fully verified"), T("Checked against your system’s certificate authorities on every connection, like a browser."), testing);
@@ -4653,13 +5043,13 @@ PCI18N.ready.then(function () {
   }
   function lightFor(r, title, testing, act) {
     if (!r) return light("off", title, T("Not tested yet"), testing);
-    return light(r.status, r.text, r.detail, testing, act);
+    return light(r.status, r.text, r.detail, testing, act, lightEach(r));
   }
   // a light with an ⓘ after its title: what the check looks at
   function lightInfo(r, title, testing, infoHtml, act) {
     const st = testing ? "testing" : r ? r.status : "off", text = testing ? T("Checking…") : r ? r.text : title, detail = r ? r.detail : T("Not tested yet");
     return '<div class="lightrow"><span class="light l-' + esc(st) + '" aria-hidden="true"></span><div class="grow"><div class="what">' + esc(text) + infoHtml + "</div>" +
-      (detail && !testing ? '<div class="det">' + links(detail) + "</div>" : "") + "</div>" + (r && act && !testing ? act : "") + "</div>";
+      (detail && !testing ? '<div class="det">' + links(detail) + "</div>" : "") + (testing ? "" : lightEach(r)) + "</div>" + (r && act && !testing ? act : "") + "</div>";
   }
 
   function currentMapping(plexPath) {
@@ -4681,9 +5071,9 @@ PCI18N.ready.then(function () {
       '<p class="hint">' + H("Tick the libraries to cache.") + info(H("Unticked libraries are skipped by every feature and by the health checks. " +
       "Plex lists each library’s folders as it sees them inside its own app; if this app has a folder mounted somewhere else, choose where. " +
       "Folders marked ✓ contain that library’s files. A library is only cached once all its folders are found."), T("media mappings")) + "</p>";
-    if (!locs.length) return out + '<p class="muted s-m0">' + (librariesPending() || ST.checking ? H("Reading your libraries from Plex…") : H("Your library folders appear here once Plex is connected.")) + "</p></section>";
+    if (!locs.length) return out + '<p class="muted s-m0">' + (librariesPending() || ST.checking ? H("Reading your libraries from {server}…") : H("Your library folders appear here once {server} is connected.")) + "</p></section>";
     const healthAt = ST.health ? ST.health.at : 0;
-    out += '<div class="tbl-wrap"><table class="tbl"><thead><tr>' + [N("Cache"), N("Library"), N("Plex folder"), N("In this app")].map(function (c) {
+    out += '<div class="tbl-wrap"><table class="tbl"><thead><tr>' + [N("Cache"), N("Library"), N("{server} folder"), N("In this app")].map(function (c) {
       return '<th scope="col">' + H(c) + "</th>"; }).join("") + "</tr></thead><tbody>";
     const firstOfLib = {};
     locs.forEach(function (l) {
@@ -4703,7 +5093,7 @@ PCI18N.ready.then(function () {
       const mapBusy = mapPending[l.plex_path] && mapPending[l.plex_path] >= healthAt;
       let st = { ok: "ok", missing: "fail", empty: "fail", unreadable: "fail" }[l.status];
       const found = l.found_at || [];
-      let opts = '<option value=""' + (cur === "" ? " selected" : "") + ">" + H("Same path as Plex ({path})", { path: l.plex_path }) + "</option>";
+      let opts = '<option value=""' + (cur === "" ? " selected" : "") + ">" + H("Same path as {server} ({path})", { path: l.plex_path }) + "</option>";
       const seen = {};
       seen[l.plex_path] = 1;
       found.forEach(function (f) { seen[f] = 1; opts += '<option value="' + esc(f) + '"' + (cur === f ? " selected" : "") + ">✓ " + esc(f) + "</option>"; });
@@ -4740,8 +5130,8 @@ PCI18N.ready.then(function () {
     out += "</tbody></table></div>";
     out += details("mounting", H("Mounting media in this app"),
       "<p class=\"s-m8-0-0\">" + H("Each library folder needs to be mounted (read-only) into this app. You can mount one shared folder that holds everything, " +
-      "or each library separately. If you use the same container paths as your Plex app, nothing needs choosing here. " +
-      "Mounts are set in TrueNAS: Apps → this app → Edit.") + "</p>");
+      "or each library separately. If you use the same container paths as your Plex app, nothing needs choosing here.") + " " +
+      howtoH("truenas.mounts") + "</p>");
     return out + "</section>";
   }
 
@@ -4759,7 +5149,7 @@ PCI18N.ready.then(function () {
     { page: "optimizer", name: N("Optimizer"), icon: '<path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8 19 13M17.8 6.2 19 5M12.2 6.2 11 5M3 21l9-9"/>',
       blurb: N("Rewrites media files so they suit caching: the dataset’s record size and compression, and MKV files laid out with their metadata at the end.") },
     { page: "convert", name: N("Convert to MKV"), icon: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 16h4M17 8h4M17 16h4M7 12h10"/>',
-      blurb: N("Converts other containers (AVI, MPEG-TS, VOB…) to MKV when nothing in them would be lost — backed up first, revertable after — and sees the new file into Plex on every server before the original goes.") },
+      blurb: N("Converts other containers (AVI, MPEG-TS, VOB…) to MKV when nothing in them would be lost — backed up first, revertable after — and sees the new file into {server} on every server before the original goes.") },
     { page: "dataset", name: N("Convert Folder to Child Dataset"), short: N("Child Dataset"), card: N("Folder to Child Dataset"), icon: '<path fill="currentColor" stroke="none" d="M6 8C5.72 8 5.48 7.9 5.29 7.71C5.1 7.52 5 7.28 5 7C5 6.72 5.1 6.48 5.29 6.29C5.48 6.1 5.72 6 6 6H18C18.28 6 18.52 6.1 18.71 6.29C18.9 6.48 19 6.72 19 7C19 7.28 18.9 7.52 18.71 7.71C18.52 7.9 18.28 8 18 8H6ZM8 5C7.72 5 7.48 4.9 7.29 4.71C7.1 4.52 7 4.28 7 4C7 3.72 7.1 3.48 7.29 3.29C7.48 3.1 7.72 3 8 3H16C16.28 3 16.52 3.1 16.71 3.29C16.9 3.48 17 3.72 17 4C17 4.28 16.9 4.52 16.71 4.71C16.52 4.9 16.28 5 16 5H8ZM3 9L5 21H19L21 9H3ZM14.71 15.1C14.52 15.29 14.28 15.39 14 15.39H10C9.72 15.39 9.48 15.29 9.29 15.1C9.1 14.91 9 14.67 9 14.39C9 14.11 9.1 13.87 9.29 13.68C9.48 13.49 9.72 13.39 10 13.39H14C14.28 13.39 14.52 13.49 14.71 13.68C14.9 13.87 15 14.11 15 14.39C15 14.67 14.9 14.91 14.71 15.1Z"/>',
       blurb: N("Turns a library folder into a dataset of its own, at the same path, with the record size that suits it.") },
     { page: "merge", name: N("Merge Duplicates"), icon: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
@@ -4866,7 +5256,7 @@ PCI18N.ready.then(function () {
   function toolLibs(name, types) {
     const u = TOOL[name], libs = ((ST.library || {}).libraries || []).filter(function (l) { return l.kind && (!types || types.indexOf(l.type) >= 0); });
     if (!u.key || !libs.some(function (l) { return String(l.key) === String(u.key); })) u.key = libs.length ? String(libs[0].key) : null;
-    if (!libs.length) return '<p class="muted">' + (librariesPending() ? H("Reading your libraries from Plex…") : H("No library of the kind this tool works on.")) + "</p>";
+    if (!libs.length) return '<p class="muted">' + (librariesPending() ? H("Reading your libraries from {server}…") : H("No library of the kind this tool works on.")) + "</p>";
     return libTabs({ tool: name, libs: libs, key: u.key, attrs: function (l) { return 'data-act="tool-lib" data-tool="' + name + '" data-key="' + esc(l.key) + '"'; } });
   }
   // ---- The library tabs, drawn one way on every tool's page and the check pages: a tab per library — its icon, its name,
@@ -4893,7 +5283,7 @@ PCI18N.ready.then(function () {
     if (!t.running || !pg) return "";
     if (pg.what === "scan") {
       const spct = pg.total ? Math.round(100 * (pg.done || 0) / pg.total) : null;
-      return '<div class="migprog"><div class="what">' + H("Scanning…") + '</div><div class="det">' + H("Reading the library from Plex (and its mirror’s, if it has one).") +
+      return '<div class="migprog"><div class="what">' + H("Scanning…") + '</div><div class="det">' + H("Reading the library from {server} (and its mirror’s, if it has one).") +
         (spct != null ? " " + H("{done} of {total} · {pct}%", { done: fmtNum(pg.done || 0), total: fmtNum(pg.total), pct: spct }) : "") + "</div>" +
         (spct != null ? '<div class="meter thin" role="progressbar" aria-label="' + esc(T("Progress")) + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + spct + '"><div data-css="width:' + spct + '%"></div></div>'
           : '<div class="meter thin busy" role="progressbar" aria-label="' + esc(T("Progress")) + '" aria-busy="true"><div></div></div>') + "</div>";
@@ -5306,7 +5696,8 @@ PCI18N.ready.then(function () {
     if (!d) return { ready: false, label: "backup", html: loadingBar(T("Checking room and the backup plan…")) };
     const bp = d.backup || {};
     const change = "";
-    const about = info(H("<strong>A snapshot</strong> is the whole dataset as it is this minute, taken through TrueNAS as the process’s first step and named for what it’s for, so you can tell it apart in TrueNAS → Datasets → Snapshots. The app deletes it after <strong>{n} days</strong> (the days are yours to set in <a href=\"/system#prefs\" data-nav>System → Preferences</a>); until then Revert on the <a href=\"/processes\" data-nav>Processes page</a> puts the changed files back from it, and it holds the space those files took.<br><br>" +
+    const about = info(H("<strong>A snapshot</strong> is the whole dataset as it is this minute, taken through TrueNAS as the process’s first step and named for what it’s for.") + " " +
+      howtoH("truenas.snapshots_list") + " " + H("The app deletes it after <strong>{n} days</strong> (the days are yours to set in <a href=\"/system#prefs\" data-nav>System → Preferences</a>); until then Revert on the <a href=\"/processes\" data-nav>Processes page</a> puts the changed files back from it, and it holds the space those files took.<br><br>" +
       "<strong>The copies an action keeps</strong> are its own: files it sets aside rather than deletes, kept for the same days and put back from its page. An action that keeps none takes a snapshot instead.<br><br>" +
       "<strong>A backup you make yourself</strong>: the process goes ahead without one, and Apply says so.<br><br>" +
       "Which it is, is set once, in <a href=\"/system#prefs\" data-nav>System → Preferences</a>, for every action that changes files.", { n: d.life_days }), T("Backup"));
@@ -5588,7 +5979,7 @@ PCI18N.ready.then(function () {
   }
   function pageUnlink() {
     return toolPage({ name: "unlink", title: "Unlink Files",
-      help: UNLINK_HELP + "<br><br>" + H("Why: a link looks like a second file to you but not to Plex, which lists one path and ignores the other — and not to the folder sync, which turns it into separate copies at the other site that drift apart. Making each a file of its own puts every site on the same footing; then the duplicate tools can remove the extra copies the same way everywhere."),
+      help: UNLINK_HELP + "<br><br>" + H("Why: a link looks like a second file to you but not to {server}, which lists one path and ignores the other — and not to the folder sync, which turns it into separate copies at the other site that drift apart. Making each a file of its own puts every site on the same footing; then the duplicate tools can remove the extra copies the same way everywhere."),
       read: function (sc) { return sc.files == null ? null : { n: sc.files, text: P(sc.files, "{n} file read", "{n} files read", { n: fmtNum(sc.files) }) }; },
       empty: H("Every file is a file of its own."),
       // the comparison card, its direction fixed, labelled with what Apply does: the file kept (the arrow points at it),
@@ -5599,31 +5990,31 @@ PCI18N.ready.then(function () {
         const files = [r.path].concat(others.map(function (o) { return o.path; })).concat(sym && r.target ? [r.target] : []), fidx = {};
         files.forEach(function (f, k) { fidx[f] = k + 1; });
         const chip = function (path, text) { return { id: "f" + fidx[path], pair: "file", status: "grey", label: T("File {n}", { n: fidx[path] }), text: text, lines: ['<span class="mono">' + esc(path) + "</span>"] }; };
-        const listed = function (o) { return o.listed ? { id: "l" + fidx[o.path], pair: "plex", status: "info", label: T("In Plex"), text: H("Another path to the same file that Plex lists as an item of its own: two records of one file. Made a file of its own, it’s a copy for Merge Duplicates.") }
-          : { id: "l" + fidx[o.path], pair: "plex", status: "info", label: T("Not in Plex"), text: H("Another path to the same file that Plex doesn’t list: it looks like a file to you, not to Plex.") }; };
+        const listed = function (o) { return o.listed ? { id: "l" + fidx[o.path], pair: "plex", status: "info", label: T("In {server}"), text: H("Another path to the same file that {server} lists as an item of its own: two records of one file. Made a file of its own, it’s a copy for Merge Duplicates.") }
+          : { id: "l" + fidx[o.path], pair: "plex", status: "info", label: T("Not in {server}"), text: H("Another path to the same file that {server} doesn’t list: it looks like a file to you, not to {server}.") }; };
         const side = function (kind, label, path, checks) {
           return { kind: kind, label: label, poster: r.poster, what: esc(r.title), lines: ['<span class="mono">' + esc(String(path).split("/").pop()) + "</span> · " + fmtBytes(r.size)], checks: checks };
         };
         let keep, drop;
         if (removes) {  // the path Plex has (and any other it lists) kept; each path it doesn't list deleted
-          keep = [side("keep", T("File kept"), r.path, [chip(r.path, H("This is the existing file, where Plex has it: it will be kept, as it is."))].concat(
-            others.filter(function (o) { return gone.indexOf(o) < 0; }).map(function (o) { return chip(o.path, H("Another path to the file that Plex lists: it will be kept, as it is.")); })))];
-          drop = gone.map(function (o) { return side("drop", T("This hardlink deleted"), o.path, [chip(o.path, H("This path to the file will be deleted: the file stays, under the path Plex has. Nothing is copied.")), listed(o)]); });
+          keep = [side("keep", T("File kept"), r.path, [chip(r.path, H("This is the existing file, where {server} has it: it will be kept, as it is."))].concat(
+            others.filter(function (o) { return gone.indexOf(o) < 0; }).map(function (o) { return chip(o.path, H("Another path to the file that {server} lists: it will be kept, as it is.")); })))];
+          drop = gone.map(function (o) { return side("drop", T("This hardlink deleted"), o.path, [chip(o.path, H("This path to the file will be deleted: the file stays, under the path {server} has. Nothing is copied.")), listed(o)]); });
         } else if (sym) {  // the file the symlink points at kept; the symlink replaced with a copy of it
           keep = [side("keep", T("File kept"), r.target || r.path, r.target ? [chip(r.target, H("This is the existing file the symlink points at: it will be kept, as it is."))] : [])];
-          drop = [side("drop", T("Symlink replaced with file"), r.path, [chip(r.path, H("This symlink will be replaced with a file of its own: the bytes it points at copied under the same path, the dates kept, so Plex and the folder sync see a file."))])];
+          drop = [side("drop", T("Symlink replaced with file"), r.path, [chip(r.path, H("This symlink will be replaced with a file of its own: the bytes it points at copied under the same path, the dates kept, so {server} and the folder sync see a file."))])];
         } else {  // the other paths keep the file; this one becomes a file of its own
           keep = [side("keep", T("File kept"), (others[0] || {}).path || r.path, others.map(function (o) { return chip(o.path, H("This is the existing file: it will be kept, as it is, under this path.")); }).concat(others.map(listed)))];
-          drop = [side("drop", T("Hardlink replaced with file"), r.path, [chip(r.path, H("This hard link will be replaced with a file of its own: the same bytes copied under the same path, the dates kept, so Plex and the folder sync see the same file."))])];
+          drop = [side("drop", T("Hardlink replaced with file"), r.path, [chip(r.path, H("This hard link will be replaced with a file of its own: the same bytes copied under the same path, the dates kept, so {server} and the folder sync see the same file."))])];
         }
         return { checks: [sym
-            ? { id: "link", issue: "symlink", label: T("Symlink"), text: H("A path that points at another file: Plex and the folder sync see the link, not the file it points at."), lines: ['<span class="mono">' + esc(r.target) + "</span>"] }
-            : { id: "link", issue: "hardlink", label: T("Hard link"), text: H("One file under {n} paths. Plex lists one and ignores the others; a folder sync can’t carry the link, and makes whole copies at the other site.", { n: r.links }) }],
+            ? { id: "link", issue: "symlink", label: T("Symlink"), text: H("A path that points at another file: {server} and the folder sync see the link, not the file it points at."), lines: ['<span class="mono">' + esc(r.target) + "</span>"] }
+            : { id: "link", issue: "hardlink", label: T("Hard link"), text: H("One file under {n} paths. {server} lists one and ignores the others; a folder sync can’t carry the link, and makes whole copies at the other site.", { n: r.links }) }],
           left: keep, right: drop, files: files };
       },
       confirm: function (n) {
         const sc = toolRows("unlink", toolState("unlink")) || {};
-        return unlinkRemoves(sc) ? P(n, "Untangle {n} linked file? The paths Plex doesn’t list are removed; a link Plex lists under every path is made a file of its own.", "Untangle {n} linked files? The paths Plex doesn’t list are removed; a link Plex lists under every path is made a file of its own.", { n: n })
+        return unlinkRemoves(sc) ? P(n, "Untangle {n} linked file? The paths {server} doesn’t list are removed; a link {server} lists under every path is made a file of its own.", "Untangle {n} linked files? The paths {server} doesn’t list are removed; a link {server} lists under every path is made a file of its own.", { n: n })
           : P(n, "Make {n} linked file a file of its own? Its bytes are copied under the same path; nothing else changes.", "Make {n} linked files files of their own? Their bytes are copied under the same paths; nothing else changes.", { n: n });
       },
       applies: function (sc) {
@@ -5631,9 +6022,9 @@ PCI18N.ready.then(function () {
         const how = { watched: T("the mirror chosen on [the Mirror page](/mirrors)"), suspected: T("a server of your account whose files are here too — a mirror until you say otherwise on [the Mirror page](/mirrors)"), peer: T("another Dionysus sharing these folders") }[sc.mirror && sc.mirror.how];
         const out = sc.mirror
           ? navLinks(H("<strong>These files look mirrored on {name}</strong>{how}. Syncing files — Syncthing and the like — doesn’t carry a hard link: at the other site each path is a whole copy of its own. So here each link is made a file of its own, which copies the original into a duplicate; the sync then carries the same copies across. Afterwards, make sure your file sync and both Plex servers have caught up with the changes, then run <a href=\"/merge\" data-nav>Merge Duplicates</a> on each side. Removing the extra paths instead would delete the other site’s only copy, and Plex there would lose the item’s metadata.", { name: sc.mirror.name, how: how ? " (" + how + ")" : "" }))
-          : H("No mirror is known: <strong>removing the extra paths</strong> is the clean way — the file stays where Plex has it and nowhere else. Making each link a file of its own, then merging, is the safer way if these files are mirrored somewhere the app can’t see: a duplicate survives a sync, a removed path doesn’t.");
+          : H("No mirror is known: <strong>removing the extra paths</strong> is the clean way — the file stays where {server} has it and nowhere else. Making each link a file of its own, then merging, is the safer way if these files are mirrored somewhere the app can’t see: a duplicate survives a sync, a removed path doesn’t.");
         return { warn: !!sc.mirror, more: out,
-          does: unlinkRemoves(sc) ? H("For each ticked file, the paths Plex doesn’t list are removed; a link whose every path Plex lists is made a file of its own instead.") : H("Each ticked link is made a file of its own: its bytes copied under the same path, the dates kept."),
+          does: unlinkRemoves(sc) ? H("For each ticked file, the paths {server} doesn’t list are removed; a link whose every path {server} lists is made a file of its own instead.") : H("Each ticked link is made a file of its own: its bytes copied under the same path, the dates kept."),
           changes: H("Linked files in this library’s folders. Plex records are left as they are.") };
       },
       choiceOff: function (id, value, sc) { return id === "remove" && value === "remove" && !!sc.mirror; } });
@@ -5752,7 +6143,7 @@ PCI18N.ready.then(function () {
     const libs = ((ST.library || {}).libraries || []).filter(function (l) { return l.kind; });
     if (!LIB.key || !libs.some(function (l) { return String(l.key) === String(LIB.key); })) LIB.key = libs.length ? String(libs[0].key) : null;
     const out = top(T(title), toolBlurb(name), "") + '<div class="stack">' + toolsNav(name) + '<section class="card">' + toolHead(name, T(title), help);
-    if (!libs.length) return out + '<p class="muted">' + (librariesPending() ? H("Reading your libraries from Plex…") : H("No libraries yet.")) + "</p></section></div>";
+    if (!libs.length) return out + '<p class="muted">' + (librariesPending() ? H("Reading your libraries from {server}…") : H("No libraries yet.")) + "</p></section></div>";
     // the tabs, as every tool's: each with the page's count there (what its checks found, ignored items left out)
     const tabs = libTabs({ tool: name, libs: libs, key: LIB.key, attrs: function (l) { return 'data-act="lib-tab" data-key="' + esc(l.key) + '"'; } });
     return out + libHealthView(only, tabs) + "</section></div>";
@@ -5777,8 +6168,8 @@ PCI18N.ready.then(function () {
     return toolPage({ name: "convert", title: "Convert to MKV", types: ["movie", "show"],
       help: CONVERT_HELP + "<br><br>" + H("Why: MKV is the container the optimizer can lay out for caching — the index and metadata after the video, so the start of a file is all content — and it keeps every stream, chapter and subtitle the old containers hold. A converted file plays as before; it just caches better. Which kinds of file convert is ticked above, per library; a kind unticked still lists its files, grey."),
       read: function (sc) { return sc.files == null ? null : { n: sc.files, text: P(sc.files, "{n} file read", "{n} files read", { n: fmtNum(sc.files) }) }; },
-      extra: function (sc) { return sc.waiting ? [statChip("grey", P(sc.waiting, "{n} on its way into Plex", "{n} on their way into Plex", { n: fmtNum(sc.waiting) }), T("Converted: the MKV is next to the original, waiting for Plex to list it."))] : []; },
-      empty: H("Every video file is MKV already, or its MKV is on its way into Plex."),
+      extra: function (sc) { return sc.waiting ? [statChip("grey", P(sc.waiting, "{n} on its way into {server}", "{n} on their way into {server}", { n: fmtNum(sc.waiting) }), T("Converted: the MKV is next to the original, waiting for {server} to list it."))] : []; },
+      empty: H("Every video file is MKV already, or its MKV is on its way into {server}."),
       // the comparison card, its direction fixed: the original, deleted once Plex has the MKV, and the MKV written beside it
       card: function (r) {
         // the MKV's name as it will be written: "<name> MKV-<EXT>.mkv", or the next free one, no two rows the same (r.new_name, from the scan)
@@ -5787,16 +6178,16 @@ PCI18N.ready.then(function () {
         if (r.skipped) checks.push({ id: "skip", status: "info", label: T("Left as it is"), text: H("Converting would lose something, so the file was left as it is last time: {why}. It isn’t tried again while it stays as it is — untick it, or leave it ticked to try once more.", { why: msg(r.skipped) }) });
         return { checks: checks,
           left: [{ kind: "drop", label: T("Original file deleted"), poster: r.poster, what: esc(r.title), lines: ['<span class="mono">' + esc(r.name) + "</span>"],
-            checks: [{ id: "file", pair: "file", status: "grey", label: T("File {n}", { n: 1 }), text: H("This is the original file: it will be deleted once Plex has the new MKV as a version of the same item."), lines: ['<span class="mono">' + esc(r.path) + "</span>"] },
+            checks: [{ id: "file", pair: "file", status: "grey", label: T("File {n}", { n: 1 }), text: H("This is the original file: it will be deleted once {server} has the new MKV as a version of the same item."), lines: ['<span class="mono">' + esc(r.path) + "</span>"] },
               { id: "box", pair: "box", status: "grey", label: T(t[1]), text: H(t[2]) }, { id: "size", status: "grey", label: fmtBytes(r.size), text: H("Its size now: the MKV comes out about the same.") }] }],
           right: [{ kind: "keep", label: T("New MKV created"), poster: r.poster, what: esc(r.title), lines: ['<span class="mono">' + esc(mkv) + "</span>"],
-            checks: [{ id: "file", pair: "file", status: "grey", label: T("File {n}", { n: 2 }), text: H("This MKV will be written next to the original, and Plex adds it as a version of the same item: the item keeps its metadata and watched state."), lines: ['<span class="mono">' + esc(mkvPath) + "</span>"] },
+            checks: [{ id: "file", pair: "file", status: "grey", label: T("File {n}", { n: 2 }), text: H("This MKV will be written next to the original, and {server} adds it as a version of the same item: the item keeps its metadata and watched state."), lines: ['<span class="mono">' + esc(mkvPath) + "</span>"] },
               { id: "box", pair: "box", status: "grey", label: "MKV", text: H("Every stream, chapter and subtitle kept, checked against the original, then optimized like any MKV.") }] }],
           files: [r.path, mkvPath] };
       },
-      confirm: function (n) { return P(n, "Convert {n} file to MKV? The MKV is written next to it and seen into Plex; the original goes once Plex has the MKV.", "Convert {n} files to MKV? Each MKV is written next to its original and seen into Plex; the originals go once Plex has the MKVs.", { n: n }); },
+      confirm: function (n) { return P(n, "Convert {n} file to MKV? The MKV is written next to it and seen into {server}; the original goes once {server} has the MKV.", "Convert {n} files to MKV? Each MKV is written next to its original and seen into {server}; the originals go once {server} has the MKVs.", { n: n }); },
       applies: function (sc) {
-        return { does: H("Each ticked file is converted to MKV, written next to it and seen into Plex; the original goes once Plex has the MKV."),
+        return { does: H("Each ticked file is converted to MKV, written next to it and seen into {server}; the original goes once {server} has the MKV."),
           changes: H("Files in this library’s folders, and this server’s Plex records of them.") + (sc.mirror ? " " + H("{name} is watched: an original goes only once its Plex has the MKV too.", { name: sc.mirror.name }) : "") };
       },
       after: function (t) { return convertWaiting(t); } });
@@ -5951,8 +6342,7 @@ PCI18N.ready.then(function () {
       bar.appendChild(PCI18N.picker());
       if (ST.auth && ST.auth.enabled) {
         const who = document.createElement("span");
-        // The user name only shows on hover, so the bar stays short.
-        setHtml(who, '<button type="button" class="signout" title="' + H("Sign out {user}", { user: ST.auth.user }) + '" aria-label="' + H("Sign out {user}", { user: ST.auth.user }) + '">' +
+        setHtml(who, '<button type="button" class="signout" title="' + H("Sign Out") + '" aria-label="' + H("Sign Out") + '">' +
           '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/></svg></button>');
         who.className = "whobox";
         who.querySelector("button").addEventListener("click", function () { api("/logout", {}).then(function () { location.reload(); }); });
@@ -5963,7 +6353,13 @@ PCI18N.ready.then(function () {
     applyTheme();
     const held = middle();
     const y = window.scrollY, keep = refresh && held && held.clicked && Date.now() - CLICKED_AT < HOLD_BACK ? Array.prototype.slice.call(main.childNodes) : null;
+    // (System → Access held over the page's own refresh while a step of it is open: accessHeld — the card as it is, put
+    // back in place of the one drawn now)
+    const heldCard = refresh && accessHeld() ? main.querySelector("#access") : null;
+    const heldAt = heldCard ? { parent: heldCard.parentNode, next: heldCard.nextSibling } : null;
     setHtml(main, PAGES[page]());
+    const fresh = heldCard && main.querySelector("#access");
+    if (fresh) fresh.replaceWith(heldCard);
     fillRows(main);
     fitBars();
     fitPosters();
@@ -5974,6 +6370,7 @@ PCI18N.ready.then(function () {
     const again = held && held.again();
     if (again) window.scrollBy(0, again.getBoundingClientRect().top - held.at);
     if (keep && again && Math.abs(again.getBoundingClientRect().top - held.at) > 1) {  // (couldn't be kept still: as it was, for now)
+      if (fresh && heldAt) heldAt.parent.insertBefore(heldCard, heldAt.next);   // (the held card back in the page as it was)
       main.replaceChildren.apply(main, keep);
       window.scrollTo(window.scrollX, y);
       reattachInfo();
@@ -6006,7 +6403,7 @@ PCI18N.ready.then(function () {
   }
   function scrollToSoon(id, tries) {
     const target = document.getElementById(id);
-    if (target) { if (REVEAL && REVEAL.id === id) setTimeout(function () { REVEAL = null; }, 2500); return target.scrollIntoView({ block: "start" }); }
+    if (target) { if (REVEAL && REVEAL.id === id) setTimeout(function () { REVEAL = null; }, 2500); unfold(target); return target.scrollIntoView({ block: "start" }); }
     if ((tries || 0) < 30) setTimeout(function () { scrollToSoon(id, (tries || 0) + 1); }, 100);
   }
   // A click under way (the button pressed, not yet released — and a moment after, while its click lands): redrawing
@@ -6043,8 +6440,14 @@ PCI18N.ready.then(function () {
     const key = TOOL[page] ? TOOL[page].key : HEALTH_PAGES[page] ? LIB.key : "";
     return "?focus=" + encodeURIComponent(page + ":" + (key || ""));
   }
+  // (the page's own refresh asks only once the last answer is in: a slow server's answers aren't stacked up, each drawn
+  // in turn once they all come in — but one that never comes doesn't stop it: after LOAD_WAIT it asks again)
+  let loadAsked = 0, loadNo = 0;
+  const LOAD_WAIT = 30000;
   function load() {
-    return api("/api/state" + focusQuery()).then(function (st) {
+    const no = ++loadNo;
+    loadAsked = Date.now();
+    return api("/api/state" + focusQuery()).finally(function () { if (no === loadNo) loadAsked = 0; }).then(function (st) {
       // A new version of the web UI (after an update or devtools): reload so this tab runs it.
       // Unsaved changes are sent first; the next refresh reloads.
       if (build && st.build && st.build !== build && !Object.keys(pending).length) { location.reload(); return; }
@@ -6101,84 +6504,13 @@ PCI18N.ready.then(function () {
     tip.style.top = "0px";
   });
 
-  // ---- info popover: one shared bubble, placed under whichever "i" is active. Where the browser has popovers, the bubble
-  // is one (a manual one: opened and closed here, as before), so it's shown in the top layer, above everything: no card,
-  // scroll box, menu or dialog covers or clips it. Without them, it's the page's own bubble, as it always was.
-  const pop = document.createElement("div"); let popFor = null, popPinned = false;
-  pop.id = "infopop"; pop.className = "infopop"; pop.setAttribute("role", "tooltip"); pop.hidden = true;
-  const topLayer = typeof pop.showPopover === "function"; let popUp = false;
-  if (topLayer) pop.setAttribute("popover", "manual");
-  document.body.appendChild(pop);
-  function showInfo(btn, pinned) {
-    if (popFor && popFor !== btn.dataset.info) document.querySelectorAll('.info[aria-expanded="true"]').forEach(function (b) { b.setAttribute("aria-expanded", "false"); });
-    popFor = btn.dataset.info; popPinned = !!pinned;
-    setHtml(pop, infoParas(INFO[popFor]));
-    pop.hidden = false;
-    if (topLayer && !popUp) { pop.showPopover(); popUp = true; }
-    btn.setAttribute("aria-expanded", "true");
-    btn.setAttribute("aria-describedby", "infopop");
-    placeInfo(btn);
-  }
-  function placeInfo(btn) {
-    const y = window.scrollY, r = btn.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
-    const left = Math.max(8, Math.min(document.documentElement.clientWidth - w - 8, r.left + r.width / 2 - w / 2));
-    let below = r.bottom + 8 + h < window.innerHeight || r.top < h + 16;
-    // (never past the end of the page, where it fits above: a bubble that made the page longer took that away again as it
-    // closed, or as a shorter one opened, and the page jumped under the button just clicked; the page's own length is
-    // read with the bubble at its top, where it adds none)
-    pop.style.top = "0px";
-    if (below && r.bottom + 8 + h + y > document.documentElement.scrollHeight && r.top - h - 8 + y >= 8) below = false;
-    pop.style.left = (left + window.scrollX) + "px";
-    pop.style.top = ((below ? r.bottom + 8 : r.top - h - 8) + y) + "px";
-    // (where the open bubble had made the page longer and it was scrolled into that, reading its own length shortened it
-    // for a moment and the browser scrolled it back: put where it was, before anything is drawn — a redraw under an open
-    // bubble, or another bubble opened, never moves the page)
-    if (window.scrollY !== y) window.scrollTo(window.scrollX, y);
-  }
-  function hideInfo() {
-    if (!popFor) return;
-    document.querySelectorAll('.info[data-info="' + popFor + '"]').forEach(function (b) { b.setAttribute("aria-expanded", "false"); b.removeAttribute("aria-describedby"); });
-    popFor = null; popPinned = false; pop.hidden = true;
-    if (popUp) { pop.hidePopover(); popUp = false; }
-  }
-  // The page redraws every few seconds; keep an open bubble on its (new) button.
-  function reattachInfo() {
-    if (!popFor) return;
-    const b = document.querySelector('.info[data-info="' + popFor + '"]');
-    if (!b) { hideInfo(); return; }
-    b.setAttribute("aria-expanded", "true");
-    b.setAttribute("aria-describedby", "infopop");
-    setHtml(pop, infoParas(INFO[popFor]));
-    placeInfo(b);
-  }
-  const hoverable = window.matchMedia && window.matchMedia("(hover: hover)").matches;
-  // (only the page's own ⓘ, data-info: a setting's ⓘ, data-set-info, opens the settings drawer's bubble, never this one —
-  // opened for one, this bubble came up empty under it, a white dot, and stayed, since it had nothing to close by)
-  const ownInfo = function (t) { return t && t.closest ? t.closest(".info[data-info]") : null; };
-  document.addEventListener("mouseover", /** @param {On<MouseEvent>} e */ function (e) {
-    if (!hoverable || popPinned) return;
-    const b = ownInfo(e.target);
-    if (b) showInfo(b, false);
-  });
-  document.addEventListener("mouseout", /** @param {On<MouseEvent>} e */ function (e) {
-    if (!hoverable || popPinned) return;
-    const b = ownInfo(e.target);
-    if (b && !(e.relatedTarget && b.contains(e.relatedTarget))) hideInfo();
-  });
-  document.addEventListener("focusin", /** @param {On<FocusEvent>} e */ function (e) {
-    const b = ownInfo(e.target);
-    if (b && !popPinned) showInfo(b, false);
-  });
-  document.addEventListener("focusout", /** @param {On<FocusEvent>} e */ function (e) {
-    const b = ownInfo(e.target);
-    if (b && !popPinned && !(e.relatedTarget && ownInfo(e.relatedTarget) === b)) hideInfo();
-  });
+  // ---- the ⓘ's bubble (bubble.js), its message to translate said and its HTML put in the app's own way
+  PCBubble.use({ words: esc, set: setHtml });
+  function reattachInfo() { PCBubble.reattach(); }
   document.addEventListener("keydown", /** @param {On<KeyboardEvent>} e */ function (e) {
-    if (e.key === "Escape") hideInfo();
     // Tiles that open a detailed view work from the keyboard too
     if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches("[data-goto]")) { e.preventDefault(); e.target.click(); }
   });
-  window.addEventListener("resize", function () { if (popFor) reattachInfo(); });
 
   document.addEventListener("click", /** @param {On<MouseEvent>} e */ function (e) {
     // ↺ on the Optimizer page and the second server's pairs: back to the default
@@ -6221,13 +6553,7 @@ PCI18N.ready.then(function () {
       render();
       return;
     }
-    const ib = ownInfo(e.target);
-    if (ib) {
-      e.preventDefault();  // inside a <label>, don't also toggle its checkbox
-      if (popFor === ib.dataset.info && popPinned) hideInfo(); else showInfo(ib, true);
-      return;
-    }
-    if (popPinned && !e.target.closest(".infopop")) hideInfo();
+    if (PCBubble.click(e)) return;   // (an ⓘ: its bubble, and nothing more)
     const goTile = e.target.closest("[data-goto]");  // (not "go": that's the page switcher, used below)
     if (goTile && !e.target.closest(".info")) {
       const where = goTile.dataset.goto.split(":");
@@ -6289,6 +6615,9 @@ PCI18N.ready.then(function () {
       if (parts[1]) { if (toRecord) history.replaceState({}, "", location.pathname + "#" + parts[1]); scrollToSoon(parts[1], toRecord ? -70 : 0); }  // (a record: up to 10 s, for its list to come in)
       return;
     }
+    // (proving who you are in a step, prove.js's buttons: another way picked, or a passkey's)
+    const pv = e.target.closest("#access [data-prove], #access [data-prove-passkey]");
+    if (pv) { action(pv.hasAttribute("data-prove") ? "prove-mode" : "prove-passkey", pv); return; }
     const t = e.target.closest("[data-toggle],[data-guide],[data-act],[data-copy]");
     if (!t) return;
     if (t.dataset.toggle) {
@@ -6514,6 +6843,7 @@ PCI18N.ready.then(function () {
       }).catch(function (e) { toast(e.message); el.disabled = false; });
     }
     else if (act === "proc-chart") { procChart[el.dataset.key] = !procChart[el.dataset.key]; renderStill(); }
+    else if (act === "trust-steps") { trustSteps = !trustSteps; renderStill(); }   // (System → Access: How to trust it)
     else if (act === "file-toggle") { SHOWFILE[el.dataset.file] = !SHOWFILE[el.dataset.file]; renderStill(); }
     else if (act === "lib-view") { LIB.view = el.dataset.view; LIB_DRIVE.at = 0; if (LIB.view === "caching") libFetch(true); render(); }
     else if (act === "lh-open") { const lk = el.dataset.key + ":" + el.dataset.id; LH_OPEN[lk] = !LH_OPEN[lk]; renderStill(); }
@@ -6575,8 +6905,151 @@ PCI18N.ready.then(function () {
         ST.mqtt = Object.assign({}, ST.mqtt, { state: "connecting", next_retry: null }); render(); setTimeout(load, 1500);
       });
     }
+    else if (act === "https-add") {
+      // System → Access's Ways in: Add — a way in this authority already signs for, put in the certificate (nothing to
+      // trust again, so this page stays)
+      el.disabled = true;
+      api("/api/https/remake", { name: el.dataset.name || "" }).then(function (r) {
+        if (!r.ok) toast(T("The certificate couldn’t be made for {name}.", { name: el.dataset.name || "" }), true);
+        load();
+      }).catch(function (e) { toast(e.message, true); load(); });
+    }
+    else if (act === "https-remake") {
+      // System → Access: Use {name} — a new authority for the NAS's name on the network's domain; this browser doesn't
+      // trust it yet, so it's sent to the trust page at that name (plain HTTP), which helps it trust it and sends it on
+      el.disabled = true;
+      api("/api/https/remake", { name: el.dataset.name || "" }).then(function (r) {
+        const name = el.dataset.name || "";
+        if (r.ok && name) location.href = "http://" + name + (location.port ? ":" + location.port : "") + "/system#access";
+        else { toast(T("A new certificate authority couldn’t be made for {name}.", { name: name }), true); load(); }
+      }).catch(function (e) { toast(e.message, true); load(); });
+    }
+    else if (act === "account-password") {
+      api("/api/account/password", { current: ACCT.current, new_password: ACCT.new_password }).then(function () {
+        ACCT = Object.assign(ACCT, { current: "", new_password: "" });
+        toast(T("Password changed. Every other browser is signed out."));
+        load().then(function () { render(); });
+      }).catch(function (e) { toast(e.message, true); });
+    }
+    else if (act === "acct-step") {
+      // System → Access: a step opened (STEP), another one shut, and its first field ready to type in (or be filled)
+      STEP = el.dataset.step || ""; STEP_ID = el.dataset.id || ""; PROVE = "";
+      ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "" });
+      render();
+      const first = document.getElementById(PROOF_IDS.code) || document.getElementById(PROOF_IDS.password);
+      if (first) first.focus();
+    }
+    else if (act === "acct-cancel") {
+      STEP = ""; STEP_ID = ""; PROVE = "";
+      ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "" });
+      render();
+    }
+    else if (act === "prove-mode") {
+      // (a step's other way to prove it's you, picked: its field in place of the one shown)
+      PROVE = el.dataset.prove || "";
+      render();
+      const f = document.getElementById(PROVE === "password" ? PROOF_IDS.password : PROOF_IDS.code);
+      if (f) f.focus();
+    }
+    else if (act === "prove-passkey") {
+      // (Use a Passkey in a step: the browser's box straight from the press, its challenge fetched ahead; its answer the proof)
+      const o = proofAsk && Date.now() - proofAt < 240000 ? proofAsk : null;
+      proofAsk = null; proofAt = 0;
+      if (!o) { toast(T("Can’t reach Dionysus."), true); proofReady(); return; }
+      el.disabled = true;
+      const step = STEP, id = STEP_ID;
+      PCPROVE.passkey(o).then(function (said) { return stepDo(step, id, said); }).catch(function (e) {
+        if (!e || (e.name !== "NotAllowedError" && e.name !== "AbortError")) toast(String(e && e.message || e), true);
+        el.disabled = false;
+        proofReady();
+      });
+    }
+    else if (act === "account-remove" || act === "recovery-new" || act === "totp-off" || act === "passkey-remove") {
+      if (!proofGiven(ST.auth || {}, ST.https || {}, act)) { toast(proofAsked(act), true); return; }
+      el.disabled = true;
+      stepDo(act, el.dataset.id || "").catch(function () { el.disabled = false; });
+    }
+    else if (act === "totp-setup") {
+      // the authenticator's setup: the password itself (kept, and sent again with its code)
+      el.disabled = true;
+      ACCT.totp_current = ACCT.proof_current;
+      api("/api/account/totp/setup", { current: ACCT.totp_current }).then(function (got) {
+        ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "" });
+        STEP = ""; PROVE = "";
+        TOTP = { secret: got.secret, uri: got.uri };
+        return load().then(function () { render(); });
+      }).catch(function (e) { toast(e.message, true); el.disabled = false; });
+    }
+    else if (act === "totp-finish" && TOTP) {
+      // its code, which turns it on
+      const code = PCPROVE.digits(ACCT.proof_code);
+      if (code.length !== PCPROVE.LEN) { toast(T("Type the 6-digit code your authenticator app shows."), true); return; }
+      el.disabled = true;
+      api("/api/account/totp/finish", { current: ACCT.totp_current, code: code }).then(function () {
+        TOTP = null;
+        ACCT = Object.assign(ACCT, { totp_current: "", proof_current: "", proof_code: "" });
+        toast(T("Authenticator on: sign in with a code from it."));
+        return load().then(function () { render(); });
+      }).catch(function (e) { toast(e.message, true); el.disabled = false; });
+    }
+    else if (act === "passkey-add") {
+      // System → Access: Add a Passkey — the proof asked for first, so the box isn't opened for nothing; then the
+      // browser's box (the challenge fetched ahead, so it opens straight from the press), and what it made sent with it
+      const au = ST.auth || {}, tls = ST.https || {};
+      if (!proofGiven(au, tls, act)) { toast(proofAsked(act), true); return; }
+      el.disabled = true;
+      const fresh = passkeyAsk && Date.now() - passkeyAt < 240000 ? passkeyAsk : null;
+      passkeyAsk = null;
+      passkeyAt = 0;
+      const make = function (o) {
+        if (!o) throw new Error(T("Can’t reach Dionysus."));
+        return PCPROVE.create(o);
+      };
+      (fresh ? Promise.resolve(make(fresh)) : passkeyReady().then(make)).then(function (made) {
+        return api("/api/account/passkey/add", Object.assign(proofSent(au, tls, act), made));
+      }).then(function () {
+        ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "" });
+        STEP = ""; STEP_ID = ""; PROVE = "";
+        toast(T("Passkey added: sign in with your fingerprint or Face ID."));
+        return load().then(function () { render(); });
+      }).catch(function (e) {
+        // (the box closed without a fingerprint or face, NotAllowedError, says nothing; InvalidStateError: this device's is added already)
+        if (e && e.name === "InvalidStateError") toast(T("This device’s passkey is added already."), true);
+        else if (!e || (e.name !== "NotAllowedError" && e.name !== "AbortError")) toast(String(e && e.message || e), true);
+        el.disabled = false;
+        render();
+      });
+    }
+    else if (act === "totp-cancel") {
+      // (the setup forgotten, here and on the server: nothing was turned on)
+      if (TOTP) api("/api/account/totp/cancel", {}).catch(function () { return null; });
+      TOTP = null; STEP = ""; PROVE = ""; ACCT = Object.assign(ACCT, { totp_current: "", proof_current: "", proof_code: "" }); render();
+    }
+    else if (act === "recovery-next" && RKEY) {
+      // the new key's own page: its first four characters asked for, the key not shown
+      RKEY.back = true; render();
+      const f = document.getElementById("acct-key");
+      if (f) f.focus();
+    }
+    else if (act === "recovery-back" && RKEY) { RKEY.back = false; render(); }
+    else if (act === "recovery-cancel") { RKEY = null; ACCT.key_typed = ""; render(); }   // (the old key, if any, still works)
+    else if (act === "recovery-keep" && RKEY) {
+      // its first four characters typed back: kept in the old one's place (too many wrong: shown again, to look)
+      el.disabled = true;
+      api("/api/account/recovery/confirm", { key: ACCT.key_typed }).then(function () {
+        RKEY = null; ACCT.key_typed = "";
+        toast(T("Recovery key kept."));
+        return load().then(function () { render(); });
+      }).catch(function (e) {
+        toast(e.message, true);
+        if (e.again && RKEY) { RKEY.back = false; ACCT.key_typed = ""; render(); } else el.disabled = false;
+      });
+    }
+    else if (act === "recovery-download" && RKEY) {
+      PCI18N.save(new Blob([T("Dionysus recovery key: if you forget your password or lose your phone, type it in the password’s field to sign in, once.") + "\n\n" + RKEY.key + "\n"], { type: "text/plain" }), "dionysus-recovery-key.txt");
+    }
     else if (act === "retest") { flush().then(function () { return api("/api/test", {}); }).then(function () { ST.testing = true; render(); load(); }); }
-    else if (act === "plex-signin") { signIn(); }
+    else if (act === "plex-signin") { signIn(el.dataset.server ? "server:" + el.dataset.server : undefined); }   // (the first Plex's, or an added Plex's own)
     else if (act === "plex-lan") {  // System → Plex: Add Subnets to Plex LAN — the networks Plex answers on into its LAN Networks
       el.disabled = true;
       api("/api/plex/lan", {}).then(function () { ST.testing = true; render(); setTimeout(load, 1500); }).catch(function (e) { toast(e.message, true); load(); });
@@ -6598,6 +7071,30 @@ PCI18N.ready.then(function () {
       const inp = document.querySelector('[data-p2addr="' + el.dataset.server + '"]');
       el.disabled = true;
       api("/api/plex2/address", { server: el.dataset.server, url: inp ? inp.value.trim() : "" }).then(function () { load(); }).catch(function (e) { toast(e.message, true); load(); });
+    }
+    else if (act === "fold-all") {  // System → Connections: every card opened or folded
+      const on = el.dataset.open === "1";
+      document.querySelectorAll(".card.fold>details").forEach(function (d) { openDetails[d.dataset.key] = on; });
+      render();
+    }
+    else if (act === "server-add-open") { addOpen = !addOpen; render(); }   // System → Media Servers: the kinds to add, shown or put away
+    else if (act === "server-add") {   // a server of that kind added: its card, to be filled in (the first Plex: the Plex card itself)
+      addOpen = false;
+      if (el.dataset.kind === "plex" && !(ST.servers || []).some(function (x) { return x.id === "plex"; })) { addPlex = true; render(); return; }
+      el.disabled = true;
+      api("/api/servers/add", { kind: el.dataset.kind || "" }).then(function (r) {
+        S = r.settings; if (ST) ST.settings = S;
+        return Promise.all([load(), loadCatalog()]);
+      }).catch(function (e) { toast(e.message, true); load(); });
+    }
+    else if (act === "server-remove") {   // its card's Remove: the server, its key and its pin out of the settings (the first Plex too)
+      el.disabled = true;
+      if (el.dataset.server === "plex") addPlex = false;
+      api("/api/servers/remove", { id: el.dataset.server || "" }).then(function (r) {
+        S = r.settings; if (ST) ST.settings = S;
+        toast(T("Removed"));
+        return Promise.all([load(), loadCatalog()]);
+      }).catch(function (e) { toast(e.message, true); load(); });
     }
     else if (act === "tls-trust") {  // a service's new certificate pinned in the old one's place (tlspin.py)
       el.disabled = true;
@@ -6656,16 +7153,24 @@ PCI18N.ready.then(function () {
     // Only remember a choice: the box opening itself by default isn't one.
     if (d.tagName === "DETAILS" && d.dataset.key && (d.dataset.key in openDetails || d.open !== (d.dataset.def === "1"))) openDetails[d.dataset.key] = d.open;
   }, true);
+  // Typing in a box is a choice to have it open: a box only open by default (a card open while its light is red) stays
+  // open when its light changes (the address just typed being checked), on the refreshes and after a reload (KEPT).
+  document.addEventListener("input", /** @param {On<Event>} e */ function (e) {
+    for (let d = e.target.closest ? e.target.closest("details[data-key]") : null; d; d = d.parentElement && d.parentElement.closest("details[data-key]")) {
+      if (d.open) openDetails[d.dataset.key] = true;
+    }
+  }, true);
 
   function signIn(target) {
     const base = target === "plex2" ? "/api/plex2/pin" : "/api/plex/pin";  // (the second server's sign-in keeps its own token)
+    const asked = String(target || "").indexOf("server:") === 0 ? { server: String(target).slice(7) } : {};   // (a Plex added beside the first: its card's token)
     const win = window.open("about:blank", "plexauth", "width=800,height=720");
     api(base, {}).then(function (pin) {
       if (win) win.location = pin.auth_url; else window.open(pin.auth_url, "_blank");
       let tries = 0;
       const timer = setInterval(function () {
         if (++tries > 90) { clearInterval(timer); toast(T("Sign-in timed out")); return; }
-        api(base + "/" + pin.id, {}).then(function (r) {
+        api(base + "/" + pin.id, asked).then(function (r) {
           if (r.done) {
             clearInterval(timer);
             if (win) try { win.close(); } catch { /* ignore */ }   // (one still on a page of the app's: at plex.tv it closes itself, as above)
@@ -6702,6 +7207,8 @@ PCI18N.ready.then(function () {
 
   main.addEventListener("input", /** @param {On<Event>} e */ function (e) {
     const el = e.target;
+    const acct = { "acct-current": "current", "acct-new": "new_password", "acct-proof-pw": "proof_current", "acct-proof-code": "proof_code", "acct-key": "key_typed" }[el.id];
+    if (acct) { ACCT[acct] = el.value; return; }   // (System → Access's password form: kept while the page is drawn again)
     if (el.dataset.lastsStale !== undefined) { lastsFreshUpdate(Number(el.value)); return; }
     if (el.dataset.covRange !== undefined) {
       covRange = Number(el.value);
@@ -6952,7 +7459,7 @@ PCI18N.ready.then(function () {
     // A link straight to a card (/ssd#l2arc-settings)
     if (reveal(location.hash.slice(1))) { render(); scrollToSoon(location.hash.slice(1), -70); }  // (a record: once its list is in)
     const target = location.hash && document.getElementById(location.hash.slice(1));
-    if (target) target.scrollIntoView({ block: "start" });
+    if (target) { unfold(target); target.scrollIntoView({ block: "start" }); }
   });
-  setInterval(function () { if (!document.hidden) load(); }, 4000);
+  setInterval(function () { if (!document.hidden && (!loadAsked || Date.now() - loadAsked > LOAD_WAIT)) load(); }, 4000);
 });

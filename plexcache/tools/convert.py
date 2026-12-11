@@ -45,7 +45,7 @@ class ConvertToMkv(Tool):
     requires = (SCAN,)   # (the MKV is added beside the original and the server asked to scan the folder: how it keeps the item)
     options = [{"id": k, "name": OPTION_NAMES[k], "help": M("Files of this kind are converted."), "kinds": ("movie", "tv"), "default": convert.DEFAULT_TYPES[k]}
                for k in convert.TYPES]
-    flag_help = M("A video file in another container than MKV (AVI, MPEG-TS, VOB…). Convert to MKV writes an MKV next to it — only when nothing in the file would be lost — sees it into Plex as a version of the same item, then removes the original; the item keeps its edits and watch history.")
+    flag_help = M("A video file in another container than MKV (AVI, MPEG-TS, VOB…). Convert to MKV writes an MKV next to it — only when nothing in the file would be lost — sees it into {server} as a version of the same item, then removes the original; the item keeps its edits and watch history.")
 
     def flag_lines(self, rows):
         """Each row's line for Library Health."""
@@ -95,7 +95,7 @@ class ConvertToMkv(Tool):
     def history_row(self, row: dict, outcome: dict) -> dict:
         """A row as its history shows it."""
         return {"what": M("{kind} → MKV", kind=kind_name(row.get("kind"))), "written": int(outcome.get("bytes") or 0),
-                "original": M("Stays until Plex has the MKV")}
+                "original": M("Stays until {server} has the MKV")}
 
     def needed_bytes(self, rows: list[dict]) -> int:
         """The space Apply needs: an MKV about each original's size."""
@@ -108,15 +108,15 @@ class ConvertToMkv(Tool):
     def apply_row(self, row: dict, log) -> dict:
         """A file converted by the optimizer."""
         if self._converted(row["local"], set()):
-            return {"result": "failed", "reason": M("Converted already: its MKV is on its way into Plex")}
+            return {"result": "failed", "reason": M("Converted already: its MKV is on its way into {server}")}
         r = self.app.optimizing.convert_one(row["local"], row["library"], row.get("poster") or "", log, name=row.get("new_name") or "")
         res = r.get("result")
         if res == "converted" and r.get("new"):
             new = r["new"]
             log(M("{file} written and checked against the original: every track with the same packets", file=os.path.basename(new)))
             self.app.conversions.add(row["library"], row["path"], row["local"], new, str(row.get("rk") or ""), row.get("title") or row["name"])
-            log(M("Plex asked to scan the folder: the original goes once Plex has the MKV as a version of the same item"))
-            self.app.activity.event("tools", M("{file} converted to MKV ({kind}); the original stays until Plex has the MKV", file=row["name"], kind=kind_name(row.get("kind"))))
+            log(M("{server} asked to scan the folder: the original goes once {server} has the MKV as a version of the same item"))
+            self.app.activity.event("tools", M("{file} converted to MKV ({kind}); the original stays until {server} has the MKV", file=row["name"], kind=kind_name(row.get("kind"))))
             return {"result": "done", "new": new, "bytes": int(r.get("after") or 0)}
         if res == "skipped":
             return {"result": "failed", "reason": M("Left as it is: {why}", why=r.get("reason") or M("something in it wouldn’t be kept"))}

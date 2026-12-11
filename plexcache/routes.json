@@ -84,6 +84,24 @@
   "GET /authority.crt": {
    "serves": "the app's own HTTPS (PLEXCACHE_HTTPS): its authority's certificate, for a browser's computer to trust; never a key"
   },
+  "GET /authority.mobileconfig": {
+   "serves": "the same authority as an Apple configuration profile, for an iPhone or iPad to install; never a key"
+  },
+  "GET /trust/probe": {
+   "query": {
+    "n": "text 64"
+   },
+   "serves": "nothing (204): asked for over HTTPS by the trust page, it arrives only from a browser that trusts the app's certificate, which the page then asks after"
+  },
+  "GET /trust/sw.js": {
+   "serves": "a service worker that does nothing, registered and taken away again by a page over HTTPS to tell whether its browser trusts the certificate"
+  },
+  "GET /trust/seen": {
+   "query": {
+    "n": "text 64"
+   },
+   "serves": "whether the trust page's probe arrived over HTTPS lately, and the authority's fingerprint"
+  },
   "GET /healthz": {
    "serves": "that the app is up, and its version: the container's health check"
   },
@@ -107,6 +125,9 @@
   },
   "GET /peer/v1/status": {
    "serves": "this side's state, for the paired Dionysus (signed with the pairing's key)"
+  },
+  "GET /peer/v1/authority": {
+   "serves": "this side's certificate authority, for the paired Dionysus to trust its HTTPS by (signed, its answer signed too)"
   },
   "GET /peer/v1/files": {
    "query": {
@@ -249,18 +270,128 @@
   "POST /login": {
    "body": {
     "username": "text 256",
-    "password": "text 1024"
+    "password": "text 1024",
+    "new_password": "text 1024",
+    "code": "text 1024",
+    "totp_off": "bool",
+    "recover": "one of key|totp|totp-code|passkey-options|passkey|done",
+    "key": "text 1024",
+    "client": "text 5600",
+    "attestation": "text 21900",
+    "name": "text 256",
+    "others_out": "bool",
+    "coded": "bool"
    },
-   "changes": "starts a signed-in session where the username and password are right"
+   "changes": "starts a signed-in session where any one way in is given: the password, or a code of the authenticator (taken once; wrong ones counted for every address together, which pause codes for an hour and then stop them until a sign-in another way); with the recovery key over HTTPS, in steps that keep nothing till the last: a new key, a new authenticator secret and a code of it taken ahead, a passkey made (each kept in memory a few minutes), then, with the new key's first four characters typed back (a few wrong and it's to be shown again) and at least one of a new password, the new authenticator's code (or the one taken ahead) or the passkey, all kept at once (hashed), the old key spent (a new password ends every other session); over plain HTTP the temporary password or a code, for the visit; with the YAML's temporary password, keeps the password chosen with it (hashed), ends every other session, and may turn the authenticator off and remove the passkeys (a lost device)"
+  },
+  "POST /login/passkey/options": {
+   "body": {},
+   "changes": "over HTTPS at the app's name: a challenge for a passkey's sign-in, kept in memory a few minutes for this address (nothing written)"
+  },
+  "POST /login/passkey": {
+   "body": {
+    "id!": "text 1400",
+    "client!": "text 5600",
+    "auth!": "text 21900",
+    "signature!": "text 1400",
+    "user": "text 100"
+   },
+   "changes": "starts a signed-in session where a passkey's answer checks out (its challenge used up; its counter and when it was last used kept)"
+  },
+  "POST /trust/name": {
+   "body": {},
+   "changes": "over plain HTTP, from the trust page: the certificate made for the name or address the device opened the app by, where the authority already signs for it (a few such at most)"
   },
   "POST /logout": {
    "body": {},
    "changes": "ends the session"
   },
+  "POST /api/account/password": {
+   "body": {
+    "current!": "text 1024",
+    "new_password!": "text 1024"
+   },
+   "changes": "keeps a new password for the sign-in (hashed) where the current one is given; every other session ends"
+  },
+  "POST /api/account/remove": {
+   "body": {
+    "current": "text 1024",
+    "code": "text 1024",
+    "passkey": "object"
+   },
+   "changes": "turns the sign-in off where any one proof is given (the password or recovery key, a code of the authenticator, or a passkey's answer): the password, the authenticator, the passkeys and the recovery key forgotten, every session ended"
+  },
+  "POST /api/account/recovery": {
+   "body": {
+    "current": "text 1024",
+    "code": "text 1024",
+    "passkey": "object"
+   },
+   "changes": "where any one proof is given (the password or recovery key, a code, or a passkey's answer): a new recovery key, shown once and waiting in memory for its first four characters typed back (nothing kept yet; the old key still works)"
+  },
+  "POST /api/account/recovery/confirm": {
+   "body": {
+    "key!": "text 1024"
+   },
+   "changes": "where the first four characters of the new recovery key just shown are typed back: keeps it (hashed) in place of the old one, which stops working; a few wrong tries and it's to be shown again"
+  },
+  "POST /api/account/totp/setup": {
+   "body": {
+    "current!": "text 1024"
+   },
+   "changes": "where the current password is given: keeps a new authenticator secret, waiting 15 minutes for a code of it"
+  },
+  "POST /api/account/totp/finish": {
+   "body": {
+    "current!": "text 1024",
+    "code!": "text 1024"
+   },
+   "changes": "turns the authenticator on where the password and a code of the secret set up are given; ends every other session (the recovery key is left as it is)"
+  },
+  "POST /api/account/totp/cancel": {
+   "body": {},
+   "changes": "forgets the authenticator set up and not finished"
+  },
+  "POST /api/account/totp/off": {
+   "body": {
+    "current": "text 1024",
+    "code": "text 1024",
+    "passkey": "object"
+   },
+   "changes": "turns the authenticator off where any one proof is given (the password or recovery key, a code of the authenticator, or a passkey's answer); the recovery key is left as it is"
+  },
+  "POST /api/account/passkey/options": {
+   "body": {},
+   "changes": "over HTTPS at the app's name, for someone signed in: a challenge for a new passkey, kept in memory a few minutes (and the account's passkey user handle, made once and kept)"
+  },
+  "POST /api/account/passkey/proof": {
+   "body": {},
+   "changes": "over HTTPS at the app's name, for someone signed in with a passkey kept: a challenge for a passkey's answer proving it's them in a step, kept in memory a few minutes (nothing written)"
+  },
+  "POST /api/account/passkey/add": {
+   "body": {
+    "current": "text 1024",
+    "code": "text 1024",
+    "client!": "text 5600",
+    "attestation!": "text 21900",
+    "name": "text 256"
+   },
+   "changes": "keeps a passkey made in the browser (its public key, counter and name) where the password (or recovery key), or a code of the authenticator, is given"
+  },
+  "POST /api/account/passkey/remove": {
+   "body": {
+    "current": "text 1024",
+    "code": "text 1024",
+    "passkey": "object",
+    "id!": "text 1400"
+   },
+   "changes": "removes a passkey where any one proof is given (the password or recovery key, a code, or a passkey's answer)"
+  },
   "POST /api/settings": {
    "body": {
     "plex": "object",
     "plex2": "object",
+    "servers": "object",
     "library_health": "object",
     "sync": "object",
     "truenas": "object",
@@ -294,12 +425,30 @@
    "body": {},
    "changes": "tests the connections again and re-runs the checks"
   },
+  "POST /api/https/remake": {
+   "body": {
+    "name": "text 253"
+   },
+   "changes": "puts the name in the certificate, or makes a new certificate authority for the NAS's name on the network's domain (each device trusts it again)"
+  },
   "POST /api/tls/trust": {
    "body": {
     "service!": "text 80",
     "fingerprint!": "text 64"
    },
    "changes": "pins the certificate a service answers with now"
+  },
+  "POST /api/servers/add": {
+   "body": {
+    "kind!": "text 30"
+   },
+   "changes": "adds a media server to the settings, nothing known of it yet"
+  },
+  "POST /api/servers/remove": {
+   "body": {
+    "id!": "text 8"
+   },
+   "changes": "takes an added media server, its key and its pin out of the settings"
   },
   "POST /api/checks": {
    "body": {
@@ -495,8 +644,10 @@
   },
   "POST /api/plex/pin/*": {
    "rest": "int 0..999999999999",
-   "body": {},
-   "changes": "saves the Plex token once the PIN's sign-in is approved (the path names the PIN)"
+   "body": {
+    "server": "text 8"
+   },
+   "changes": "saves the Plex token once the PIN's sign-in is approved (the path names the PIN), for the first Plex or the added one named"
   },
   "POST /api/plex2/pin": {
    "body": {},

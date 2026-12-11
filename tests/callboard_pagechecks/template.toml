@@ -4,7 +4,7 @@
 #     [templates.pagechecks.checks]   <check> = "why that check doesn't apply here"
 
 title = "Page checks"
-version = 35
+version = 36
 about = "How each page behaves for the person using it, drawn in Chromium by Playwright."
 folder = "tests/callboard_pagechecks"           # (where the copy goes in a project)
 files = ["pagechecks.js", "test_pagechecks.py", "template.toml"]
@@ -91,6 +91,7 @@ wrong_passwords_held = "Wrong sign-ins over and over are slowed or refused befor
 secrets_unsaid = "A password sent to the sign-in is never said back in an answer, and neither it nor a session's cookie is in what the server prints or in the logs it keeps of its requests."
 software_unnamed = "No answer of a server's says what software serves it or which version: a Server header that's a bare name at most, and no X-Powered-By, on a page and on each answer to what can't be served."
 errors_stay_plain = "What's answered to what can't be served (no route, no such method, an address or a first line that can't be read) is the app's own word: no trace of where the code failed, and no stock error page of the serving software."
+tls_modern = "A server drawn over HTTPS takes TLS 1.2 and up only, never a key exchange without forward secrecy, and hands a sound certificate: an RSA key of 2048 bits or a curve of P-256 at least, not signed with SHA-1 or MD5, lasting 398 days at most, and naming the address it's asked by."
 slow_senders_dropped = "No sender holds a server by sending nothing: a connection that says nothing, a request whose head comes a byte at a time and one whose body stops arriving are each closed within the server's patience (10 seconds unless its plan says)."
 connections_capped = "A server holds no more connections at once than its most (256 unless its plan says): the ones past it are closed as they're made, and it answers again once they've gone."
 undeclared_refused = "What a server's table of routes doesn't declare is refused when it's really asked: an address that's no route, a route asked with a field it doesn't declare."

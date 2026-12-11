@@ -5,6 +5,8 @@
  * P(n, "{n} file", "{n} files", {})  plural, plain text   (PH: the HTML version)
  * msg(v)                             a message from the server ({_t, _p, _one}) as plain text
  * N("Text")                          marks text for translation without translating it yet
+ * howto("truenas.update_image", {app: x}) an instruction in other software (plexcache/howto.py), plain text, for the version
+ *                                        there (howtoH: the HTML version); a message from the server that is one says the same
  *
  * Catalogs (static/i18n/<code>.json) are keyed by the English text; see plexcache/i18n.py.
  * The language follows the browser unless one is picked from the menu next to Sign out.
@@ -114,7 +116,7 @@
   }
   const policy = window.trustedTypes && window.trustedTypes.createPolicy
     ? window.trustedTypes.createPolicy("dionysus", { createHTML: strictHTML }) : null;
-  function trusted(s) { return policy ? policy.createHTML(s) : s; }
+  function trusted(s) { s = howtoLabels(String(s)); return policy ? policy.createHTML(s) : s; }
   function num(v) {
     try { return v.toLocaleString(locale, { maximumFractionDigits: 2 }); } catch { return String(v); }
   }
@@ -140,11 +142,15 @@
     }).join("");
     return "⟦" + out + (letters ? " " + "~".repeat(Math.ceil(letters / 3)) : "") + "⟧";
   }
+  // The names a message may leave to stand (plexcache/i18n.py STANDING): a placeholder it isn't given a value for is
+  // filled from here, as things are when it's said. One today, {server}: the media servers something applies to, named —
+  // the ones set up here (the app gives what it says once it knows: app.js), Plex until then and with none set up.
+  const standing = { server: function () { return "Plex"; } };
   function fill(text, vars, escape) {
     vars = vars || {};
     return text.replace(/\{(\w+)\}/g, function (all, k) {
-      if (!(k in vars)) return all;
-      const s = value(vars[k]);
+      if (!(k in vars) && !Object.prototype.hasOwnProperty.call(standing, k)) return all;
+      const s = value(k in vars ? vars[k] : standing[k]());
       return escape ? esc(s) : s;
     });
   }
@@ -163,18 +169,185 @@
   function P(n, one, other, vars) { vars = Object.assign({ n: n }, vars || {}); return fill(pseudo(pick(other, one, n)), vars, false); }
   function PH(n, one, other, vars) { vars = Object.assign({ n: n }, vars || {}); return fill(pseudo(pick(other, one, n)), vars, true); }
   function N(s) { return s; }
-  // A message from the server: plain text, or {_t: template, _p: values, _one: English singular}.
+  // A message from the server: plain text, or {_t: template, _p: values, _one: English singular, _g: an instruction in
+  // other software, said here for the version there or the one picked (howto)}.
   function msg(v) {
     if (v == null) return "";
     if (typeof v !== "object" || typeof v._t !== "string") return String(v);
     const p = v._p || {};
     if (v._one != null) return P(p.n, v._one, v._t, p);
-    return T(v._t, p);
+    return T((v._g && howtoTemplate(v._g.id)) || v._t, p) + (v._g ? howtoMark(v._g.id) : "");
+  }
+
+  // ---- instructions in other software (plexcache/howto.py): the table each page is served with (its data block,
+  // #howto), each instruction's texts by the first version of its software they're right for. The one said is the newest
+  // at or below the version there: the one read from the software (seen, signed in only), or else the one picked here
+  // (kept in this browser: pc-howto), or else the newest. Never an error: a version no text names gets the closest.
+  const HOWTO_KEY = "pc-howto";
+  let howtoData = { software: {}, guides: {} };
+  try {
+    const block = document.getElementById("howto");
+    if (block) howtoData = JSON.parse(block.textContent || "{}");
+  } catch { /* no table: each instruction is said as the server sent it */ }
+  let howtoPicked = {};
+  try { howtoPicked = JSON.parse(localStorage.getItem(HOWTO_KEY) || "{}") || {}; } catch { howtoPicked = {}; }
+  // A version as numbers to compare (as howto.version_key): "TrueNAS-SCALE-24.10.2" → [24, 10, 2], "2026-12" → [2026, 12]
+  function versionKey(v) {
+    const m = String(v || "").replace(/^(\d{4})-(\d{2})(?:-(\d{2}))?$/, "$1.$2.$3").match(/\d+(?:\.\d+)*/);
+    return m ? m[0].split(".").filter(function (x) { return x !== ""; }).map(Number) : [];
+  }
+  function versionCmp(a, b) {
+    const x = versionKey(a), y = versionKey(b);
+    for (let i = 0; i < Math.max(x.length, y.length); i++) {
+      if (i >= x.length) return -1;
+      if (i >= y.length) return 1;
+      if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+    }
+    return 0;
+  }
+  // The version a software's instructions are said for here ("": none known, the newest)
+  function howtoVersion(software) {
+    const s = (howtoData.software || {})[software] || {};
+    return s.seen || howtoPicked[software] || "";
+  }
+  // The template of an instruction for the version there ("" for one the table hasn't)
+  function howtoTemplate(id) {
+    const g = (howtoData.guides || {})[id];
+    if (!g || !g.texts) return "";
+    const keys = Object.keys(g.texts).sort(versionCmp), have = howtoVersion(g.software);
+    if (!keys.length) return "";
+    if (!versionKey(have).length) return g.texts[keys[keys.length - 1]];
+    const under = keys.filter(function (k) { return versionCmp(k, have) <= 0; });
+    return g.texts[under.length ? under[under.length - 1] : keys[0]];
+  }
+  function howto(id, vars) { const t = howtoTemplate(id); return t ? T(t, vars) + howtoMark(id) : ""; }
+  // Which system's instructions are this device's (how to trust the certificate: the sign-in page's How to trust it,
+  // System → Access's): ios, android, mac, windows or other — an iPad says it's a Mac, but has a touch screen — and
+  // whether it's Firefox, which keeps a list of its own (not on iOS, where it's Safari's)
+  function system() {
+    const ua = navigator.userAgent || "";
+    const os = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? "ios"
+      : /Android/.test(ua) ? "android" : /Macintosh/.test(ua) ? "mac" : /Windows/.test(ua) ? "windows" : "other";
+    return { os: os, firefox: /Firefox\//.test(ua) && os !== "ios" };
+  }
+  // The certificate's Download (a[data-fetch-download]: the sign-in page's How to trust it, System → Access), on a page
+  // over HTTPS: fetched by the page itself and saved from what came back (a blob: link, clicked, then let go). A browser
+  // that warned about the page refuses a plain link's download from it (Chromium: "Check internet connection"), but not
+  // what the page fetches once it's gone on past the warning. Its href stays the link, for a page that can't do this.
+  if (typeof document.addEventListener === "function") document.addEventListener("click", /** @param {On<MouseEvent>} e */ function (e) {
+    const a = e.target && e.target.closest ? e.target.closest("a[data-fetch-download]") : null;
+    if (!a || location.protocol !== "https:" || typeof URL.createObjectURL !== "function") return;
+    e.preventDefault();
+    const href = a.getAttribute("href") || "", name = a.getAttribute("download") || "";
+    fetch(href, { credentials: "same-origin", cache: "no-store" })
+      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.blob(); })
+      .then(function (b) { save(b, name); })
+      .catch(function () { location.assign(href); });   // (not fetched: the link as it is)
+  });
+  // A file the page has (a blob) saved as ``name``: a blob: link, clicked, then let go (the certificate's Download above,
+  // System → Access's recovery key)
+  function save(blob, name) {
+    const url = URL.createObjectURL(blob), link = document.createElement("a");
+    link.href = url;
+    link.download = name;
+    link.hidden = true;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+  }
+  function howtoH(id, vars) { const t = howtoTemplate(id); return t ? H(t, vars) + howtoMark(id) : ""; }
+  // Each instruction carries a mark that can't be seen (U+2060 around its number in base 4, U+2061–2064): where the
+  // page draws it as HTML (trusted, below), the mark becomes what's said beside it — the version it's for; anywhere else
+  // (a tooltip, plain text) it's nothing at all
+  const HOWTO_IDS = Object.keys(howtoData.guides || {}).sort();
+  function howtoMark(id) {
+    const i = HOWTO_IDS.indexOf(id);
+    if (i < 0) return "";
+    return "\u2060" + i.toString(4).split("").map(function (d) { return String.fromCharCode(0x2061 + Number(d)); }).join("") + "\u2060";
+  }
+  const HOWTO_MARKS = /\u2060([\u2061-\u2064]+)\u2060/g;
+  // What's said beside a software's instructions: "your version" where the version read is one they were checked on; the
+  // closest checked where it isn't; and for software the app can't read, the version they're written for, a button to
+  // pick your own where its versions' steps differ (the newest, until someone picks)
+  function howtoLabel(id) {
+    const g = (howtoData.guides || {})[id];
+    const s = g ? (howtoData.software || {})[g.software] : null;
+    if (!g || !s) return "";
+    if (s.seen && s.basis === "yours") return '<span class="howto-v">' + esc(T("your version")) + "</span>";
+    const v = s.seen ? s.version : howtoPicked[g.software] || s.version;
+    const said = !v ? s.name : v === "0" ? T("an earlier {name}", { name: s.name }) : s.dated ? T("{name} as of {month}", { name: s.name, month: howtoMonth(v) }) : T("{name} {version}", { name: s.name, version: v });
+    if (s.seen || (g.choices || []).length < 2)
+      return '<span class="howto-v">' + esc(s.seen ? said : T("in {what}", { what: said })) + "</span>";
+    return '<span class="howto-pick"><button type="button" class="howto-v" aria-haspopup="true" aria-expanded="false" data-howto-pick="' + esc(id) + '" title="' +
+      esc(T("Steps for another version")) + '">' + esc(T("in {what}", { what: said })) + "</button></span>";
+  }
+  function howtoMonth(v) {
+    const m = /^(\d{4})-(\d{2})$/.exec(v);
+    if (!m) return v;
+    try { return new Date(Number(m[1]), Number(m[2]) - 1, 1).toLocaleDateString(locale, { year: "numeric", month: "long" }); } catch { return v; }
+  }
+  // Each mark in a piece of HTML: in a tag (an attribute's value) taken away; in its text, the label — once for each
+  // software in one piece, so a list of one software's steps says its version once
+  function howtoLabels(html) {
+    if (html.indexOf("\u2060") < 0) return html;
+    const said = {};
+    return html.split(/(<[^>]*>)/).map(function (part) {
+      if (part.charAt(0) === "<") return part.replace(HOWTO_MARKS, "");
+      return part.replace(HOWTO_MARKS, function (all, digits) {
+        const id = HOWTO_IDS[parseInt(digits.split("").map(function (c) { return String(c.charCodeAt(0) - 0x2061); }).join(""), 4)];
+        const g = id && (howtoData.guides || {})[id];
+        if (!g || said[g.software]) return "";
+        said[g.software] = true;
+        return " " + howtoLabel(id);
+      });
+    }).join("");
+  }
+  // The version picker: the versions whose steps differ, newest first ("earlier": before the oldest checked); the one
+  // picked is kept in this browser, and the page is drawn again with its steps
+  function howtoMenu(btn) {
+    const id = btn.getAttribute("data-howto-pick") || "", g = (howtoData.guides || {})[id];
+    if (!g) return;
+    const s = (howtoData.software || {})[g.software] || {}, now = howtoPicked[g.software] || "";
+    const wrap = /** @type {HTMLElement} */ (btn.parentNode);
+    const old = wrap.querySelector(".langmenu");
+    if (old) { old.remove(); btn.setAttribute("aria-expanded", "false"); return; }
+    const item = function (v, label) {
+      return '<li role="none"><button type="button" role="menuitemradio" aria-checked="' + (v === now) + '" data-howto-version="' + esc(v) + '">' + esc(label) + "</button></li>";
+    };
+    const menu = document.createElement("div");
+    menu.className = "langmenu";
+    menu.innerHTML = trusted('<ul role="menu" aria-label="' + esc(T("Which {name} do you have?", { name: s.name })) + '">' +
+      item("", T("The newest ({version})", { version: s.dated ? howtoMonth(s.version) : s.version })) +
+      g.choices.slice(1).map(function (v) { return item(v || "0", v ? (s.dated ? howtoMonth(v) : s.name + " " + v) : T("Earlier")); }).join("") + "</ul>");
+    wrap.appendChild(menu);
+    btn.setAttribute("aria-expanded", "true");
+    menu.addEventListener("click", /** @param {On<MouseEvent>} e */ function (e) {
+      const b = e.target.closest("[data-howto-version]");
+      if (!b) return;
+      howtoPick(g.software, b.getAttribute("data-howto-version") || "");
+      location.reload();
+    });
+  }
+  // (a page without a full document, such as the test runner's, has nothing to pick)
+  if (typeof document.addEventListener === "function") document.addEventListener("click", /** @param {On<MouseEvent>} e */ function (e) {
+    const b = e.target.closest && e.target.closest("[data-howto-pick]");
+    if (b) { e.preventDefault(); howtoMenu(b); return; }
+    document.querySelectorAll(".howto-pick .langmenu").forEach(function (m) {
+      if (!m.parentNode.contains(e.target)) { m.remove(); const pb = m.parentNode.querySelector("[data-howto-pick]"); if (pb) pb.setAttribute("aria-expanded", "false"); }
+    });
+  });
+  // Someone's own version of a software the app can't read, kept in this browser ("": back to the newest)
+  function howtoPick(software, version) {
+    if (version) howtoPicked[software] = version; else delete howtoPicked[software];
+    try { localStorage.setItem(HOWTO_KEY, JSON.stringify(howtoPicked)); } catch { /* storage unavailable: for this page only */ }
   }
 
   // Static text in the HTML pages: data-i18n (text) and data-i18n-html (trusted markup),
   // data-i18n-title / -label / -placeholder for attributes.
   function apply(root) {
+    // (an instruction in other software, by its id: its text for the version there, in the language — howto)
+    root.querySelectorAll("[data-howto]").forEach(function (el) { el.innerHTML = trusted(howtoH(el.getAttribute("data-howto"))); });
     root.querySelectorAll("[data-i18n]").forEach(function (el) { el.textContent = T(el.textContent.trim().replace(/\s+/g, " ")); });
     root.querySelectorAll("[data-i18n-html]").forEach(function (el) { el.innerHTML = trusted(T(el.innerHTML.trim().replace(/\s+/g, " "))); });
     ["title", "aria-label", "placeholder"].forEach(function (a) {
@@ -244,7 +417,8 @@
     .then(function () { apply(document); });
 
   window.PCI18N = {
-    T: T, H: H, P: P, PH: PH, N: N, msg: msg, esc: esc, lang: lang, locale: locale, choice: choice,
-    ready: ready, picker: picker, match: match, LANGUAGES: LANGUAGES, html: trusted
+    T: T, H: H, P: P, PH: PH, N: N, msg: msg, standing: standing, esc: esc, lang: lang, locale: locale, choice: choice,
+    ready: ready, picker: picker, match: match, LANGUAGES: LANGUAGES, html: trusted,
+    howto: howto, howtoH: howtoH, howtoData: howtoData, howtoVersion: howtoVersion, howtoPick: howtoPick, versionCmp: versionCmp, system: system, save: save
   };
 })();

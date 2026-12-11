@@ -6,6 +6,7 @@
     "tests/demo.py",
     "{port}"
    ],
+   "https": true,
    "env": {
     "DEMO_SHOWCASE": "1"
    },
@@ -15,7 +16,7 @@
     "plexcache/server.py"
    ],
    "table": "plexcache/routes.json",
-   "sign_in": "the showcase runs with no sign-in set, so every page can be drawn: the sign-in itself is tried on the server below, the same app with a password set"
+   "sign_in": "the showcase runs with no sign-in set, so every page can be drawn: the sign-in itself is tried on the server below, the same app with a password set. Both answer HTTPS, as the app does unless its YAML turns it off"
   },
   "signin": {
    "cmd": [
@@ -23,6 +24,7 @@
     "tests/demo.py",
     "{port}"
    ],
+   "https": true,
    "env": {
     "DEMO_SHOWCASE": "1",
     "PLEXCACHE_USERNAME": "demo",

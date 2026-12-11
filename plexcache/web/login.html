@@ -16,25 +16,65 @@
 <div class="loginlang" id="langslot"></div>
 <main class="login">
   <form class="card" id="login" autocomplete="on">
-    <div class="brand-row"><img src="/static/theatre.svg" class="logo-dark" alt="" width="40" height="40"><img src="/static/theatre-light.svg" class="logo-light" alt="" width="40" height="40"><div><h1><a class="brandlink" href="https://github.com/drsassafras/Dionysus-Media-Server-Manager" target="_blank" rel="noopener" title="Dionysus on GitHub" data-i18n-title="Dionysus on GitHub">Dionysus</a></h1><div class="tagline"><span data-i18n>Media Server Manager</span> · Optimize · Sync · Master</div></div></div>
-    <p class="hint"><span data-i18n>Sign in with the username and password from the app’s settings in TrueNAS.</span>
-      <button type="button" class="info" id="help-btn" aria-expanded="false" aria-controls="help" title="Where do I find these?" data-i18n-title="Where do I find these?">i</button></p>
+    <div class="brand-row"><img src="/static/theatre.svg" class="logo-dark" alt="" width="50" height="50"><img src="/static/theatre-light.svg" class="logo-light" alt="" width="50" height="50"><div class="brand-name"><h1><a class="brandlink" href="https://github.com/drsassafras/Dionysus-Media-Server-Manager" target="_blank" rel="noopener" title="Dionysus on GitHub" data-i18n-title="Dionysus on GitHub">Dionysus</a></h1><span class="subtitle" data-i18n>Media Server Manager</span><span class="tagline">Optimize • Sync • Master</span></div></div>
+    <div id="untrusted" role="alert" hidden><div class="lightrow"><span class="light l-warn" aria-hidden="true"></span><div class="grow"><div class="what"><span data-i18n>This browser doesn’t trust this connection</span><button type="button" class="info" data-info="untrusted" aria-label="About this" data-i18n-aria-label="About this" aria-expanded="false" aria-controls="infopop"><span aria-hidden="true">i</span></button></div></div></div>
+      <div class="fopts"><button type="button" class="link" id="trust-btn" aria-expanded="false" aria-controls="trust-steps">How to trust it</button></div>
+      <div class="login-help" id="trust-steps" hidden>
+        <p data-os="mac" hidden data-howto="macos.trust_certificate"></p>
+        <p data-os="mac" hidden data-howto="macos.trust_certificate_terminal"></p>
+        <p data-os="windows" hidden data-howto="windows.trust_certificate"></p>
+        <p data-os="ios" hidden data-howto="ios.trust_certificate"></p>
+        <p data-os="android" hidden data-howto="android.trust_certificate"></p>
+        <p data-os="other" hidden data-i18n-html>Download the certificate and add it to this device’s trusted certificate authorities.</p>
+        <p data-os="firefox" hidden data-howto="firefox.trust_certificate"></p>
+        <p><span data-i18n>Its fingerprint (SHA-256), the same as on System → Access:</span> <code id="fingerprint" class="mono"></code></p>
+        <p><a class="btn pri" id="download" href="/authority.crt" download="dionysus-authority.crt" data-fetch-download data-i18n>Download the Certificate</a></p>
+      </div></div>
+    <h2 class="login-title" data-i18n>Login</h2>
+    <p class="hint" id="hint-setup" hidden><span data-i18n>Welcome. Type the temporary password from the app’s settings in TrueNAS, then choose the password you’ll sign in with.</span></p>
+    <p class="hint" id="hint-choose" hidden><span data-i18n>That’s the temporary password. Now choose a new password: you’ll sign in with it from now on, and everyone else is signed out.</span></p>
+    <p class="hint" id="hint-plain" hidden><span data-i18n>This page came over plain HTTP, where your password isn’t taken: anyone on the network could read it. Open Dionysus by its https:// address to sign in with it. A temporary password signs in here, for 12 hours.</span></p>
+    <p class="hint" id="hint-plain-code" hidden><span data-i18n>This page came over plain HTTP, where your password isn’t taken: anyone on the network could read it. Open Dionysus by its https:// address to sign in with it. A temporary password or a code from your authenticator app signs in here, for 12 hours.</span></p>
+    <p class="hint" id="hint-code" hidden><span data-i18n>Now type the code your authenticator app shows for Dionysus.</span></p>
+    <p class="hint" id="hint-codes-paused" hidden><span data-i18n>Too many wrong codes were typed, so codes don’t sign in for an hour. Sign in with your password or a passkey.</span></p>
+    <p class="hint" id="hint-codes-stopped" hidden><span data-i18n>Too many wrong codes were typed, so codes no longer sign in. Sign in with your password or a passkey (or the temporary password) to turn them back on.</span></p>
+    <p class="hint" id="hint-wan" hidden><span data-i18n>This page came over plain HTTP from outside your local network, where nothing signs in. Open Dionysus by its https:// address.</span></p>
+    <input id="u" class="sr-only" name="username" type="text" autocomplete="username" value="Dionysus" tabindex="-1" aria-hidden="true">
+    <div id="proof"></div>
     <div class="login-help" id="help" hidden>
-      <p data-i18n-html><strong>Finding or changing them:</strong> in TrueNAS, open <strong>Apps → plex-cache → Edit</strong>. They’re the
-        <code>PLEXCACHE_USERNAME</code> and <code>PLEXCACHE_PASSWORD</code> lines under <code>environment:</code>.
-        Change them and save; the app restarts and everyone is signed out.</p>
-      <p data-i18n-html><strong>The example password</strong> (<code>change-me</code>) is never accepted, since anyone could read it.
-        Set your own before signing in.</p>
-      <p data-i18n-html><strong>Turning sign-in off:</strong> put a <code>#</code> in front of both lines (or remove them) and save.
-        The web UI then opens without a password, for anyone on your network.</p>
+      <p data-i18n>Type your recovery key in the password’s field (over HTTPS): you set a new way to sign in, such as a new password, and keep a new recovery key. No recovery key? Use a temporary password from the app’s settings:</p>
+      <p data-howto="truenas.signin_where"></p>
+      <p data-i18n-html><strong>Each temporary password works once.</strong> Once a password is set, a new one works for an hour after the app restarts with it.</p>
     </div>
-    <div class="fld"><label for="u" data-i18n>Username</label><input id="u" name="username" autocomplete="username" required autofocus></div>
-    <div class="fld"><label for="p" data-i18n>Password</label><input id="p" name="password" type="password" autocomplete="current-password" required></div>
+    <div id="fld-recover" hidden>
+      <div id="rec-choose">
+      <p class="hint"><span data-i18n>That’s your recovery key. Set at least one way to sign in anew, then keep the new recovery key on the next page. Nothing changes until you finish.</span></p>
+      <div class="chk"><label><input type="checkbox" id="rec-pw"><span data-i18n>Choose a new password</span></label></div>
+      <div class="fld" id="fld-rn" hidden><label for="rn" data-i18n>New password</label><input id="rn" name="new-password" type="password" autocomplete="new-password" minlength="8"><div class="help" data-i18n>At least 8 characters. Every other browser is signed out.</div></div>
+      <div class="chk"><label><input type="checkbox" id="rec-totp"><span id="rec-totp-again" data-i18n>Set up the authenticator again</span><span id="rec-totp-new" data-i18n hidden>Set up the authenticator</span></label></div>
+      <div id="rec-totp-setup" hidden></div>
+      <div id="rec-pk-row" hidden><div class="chk"><label><input type="checkbox" id="rec-pk"><span data-i18n>Add a passkey on this device</span></label></div>
+        <div id="rec-pk-step" hidden><div class="acts"><button class="btn" type="button" id="rec-pk-btn" data-i18n>Add a Passkey</button></div><p class="help" id="rec-pk-done" hidden></p>
+          <div class="chk"><label><input type="checkbox" id="rec-pk-others"><span data-i18n>Also remove the other passkeys</span></label></div></div></div>
+      </div>
+      <div id="rec-keep">
+      <p class="hint"><span data-i18n>Your new recovery key: write it down or save it somewhere safe. The one you typed stops working once you finish.</span></p>
+      <div class="cmd"><code id="rec-key"></code><button type="button" class="btn" id="rec-copy" data-i18n>Copy</button><button type="button" class="btn" id="rec-download" data-i18n>Download</button></div>
+      </div>
+      <p class="hint" id="rec-typing" hidden><span data-i18n>Type the first four characters of the recovery key you saved. Back shows it again.</span></p>
+      <div class="fld" id="fld-rk"><label for="rk" data-i18n>First four characters of your new recovery key</label><input id="rk" name="recovery-key" type="text" autocomplete="off" spellcheck="false" autocapitalize="characters"></div>
+      <div class="acts" id="rec-back-row" hidden><button type="button" class="btn" id="rec-back" data-i18n>Back</button></div>
+    </div>
+    <div class="fld" id="fld-new" hidden><label for="n" data-i18n>New password</label><input id="n" name="new-password" type="password" autocomplete="new-password" minlength="8"><div class="help" data-i18n>At least 8 characters.</div></div>
+    <div id="fld-totp-off" hidden><div class="chk"><label><input type="checkbox" id="totp-off"><span data-i18n>Also turn the authenticator off and remove passkeys (a lost device)</span></label></div></div>
     <p class="login-err" id="err" role="alert" hidden></p>
     <button class="btn pri" type="submit" data-i18n>Sign In</button>
+    <div id="proof-passkey"></div>
   </form>
 </main>
 <script src="/static/i18n.js"></script>
+<script src="/static/bubble.js"></script>
+<script src="/static/prove.js"></script>
 <script src="/static/login.js"></script>
 </body>
 </html>

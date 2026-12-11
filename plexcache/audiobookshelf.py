@@ -1,0 +1,261 @@
+"""Audiobookshelf as a media server of the layer (mediaserver.py): audiobooks and podcasts, their files read ahead as
+music's are.
+
+A book is the layer's album and each of its audio files a track: the book's id is the album's (``parent_rating_key``),
+a file's the book's with the file's own id after it (``<book>:<ino>``), the first author's the artist's — so Prefetch's
+ladder for music (the next track, the rest of the album, the artist's other albums) is the next file of the book, the
+rest of it, and the author's other books. A podcast is an album too, its episodes the tracks, oldest first.
+
+What's playing (/api/sessions/open, an admin's to ask) is told in the book's time, across all its files; here it's
+made the file that's playing and how far into that file, which is what the cache goes by. The server doesn't say that
+something is paused: a session it hasn't heard from in a while is taken as paused.
+
+What it gives of the layer: the core, the play order (album_tracks, artist_albums) and POSTERS (a book's cover). Not
+SCAN — it watches its folders itself, and has no scan of one folder to ask for — nor RECORDS, VERSIONS, EDITS, PREFS or
+MIRRORS: the tools built on those count "doesn't apply" here, the standard way. It holds no id of its own for the
+install; the oldest library's stands for it (ping).
+"""
+
+import re
+import time
+
+from . import mediaserver
+from .i18n import M
+from .mediaserver import POSTERS, Library, MediaFile, MediaServerError, Session
+from .restserver import RestServer, kbps_of, local_address, number, quoted
+
+PAGE_SIZE = 200   # a page of a library's listing (ids only: the files come with the batch)
+BATCH = 100       # items asked whole at once
+QUIET_MS = 90_000  # a session not heard from for this long is paused (a player reports every few seconds while it plays)
+TRANSCODE = 2     # the server's playMethod for a transcoded stream
+COVER = re.compile(r"/api/items/[0-9a-fA-F-]{1,64}/cover(\?ts=\d{1,20})?")
+
+
+def seconds_ms(seconds) -> int:
+    """The server's seconds (a fraction and all) as milliseconds."""
+    try:
+        return int(float(seconds or 0) * 1000)
+    except (TypeError, ValueError):
+        return 0
+
+
+def tracks_of(item: dict) -> list[dict]:
+    """A book's or podcast's audio files in the order they play: [{"rating_key", "title", "path", "size", "kbps",
+    "duration_ms", "start_ms" (where it starts in the book's time; a podcast's episode: 0), "episode" (its id, a
+    podcast's)}]. A book's files the server left out of it (excluded) aren't among them."""
+    media = item.get("media") or {}
+    out = []
+    if item.get("mediaType") == "podcast":
+        eps = sorted((e for e in media.get("episodes") or [] if (e.get("audioFile") or {}).get("metadata")), key=lambda e: (number(e.get("publishedAt")), number(e.get("index"))))
+        rows = [(e["audioFile"], str(e.get("title") or ""), str(e.get("id") or "")) for e in eps]
+    else:
+        files = sorted((f for f in media.get("audioFiles") or [] if not f.get("exclude") and f.get("metadata")), key=lambda f: number(f.get("index")))
+        rows = [(f, "", "") for f in files]
+    start = 0
+    for f, title, episode in rows:
+        meta = f.get("metadata") or {}
+        if not meta.get("path"):
+            continue
+        size, length = number(meta.get("size")), seconds_ms(f.get("duration"))
+        out.append({"rating_key": f"{item.get('id', '')}:{f.get('ino', '')}", "title": title or str(meta.get("filename") or ""), "path": str(meta["path"]), "size": size,
+                    "kbps": kbps_of(f.get("bitRate"), size, length), "duration_ms": length, "start_ms": 0 if episode else start, "episode": episode})
+        start += length
+    return out
+
+
+def title_of(item: dict) -> str:
+    """A book's or podcast's title."""
+    return str(((item.get("media") or {}).get("metadata") or {}).get("title") or "")
+
+
+def cover_of(item: dict) -> str:
+    """The server's cover for a book or podcast (a path on it, with a stamp that changes when the item does), or ""."""
+    if not item.get("id") or not (item.get("media") or {}).get("coverPath"):
+        return ""
+    return f"/api/items/{item['id']}/cover?ts={number(item.get('updatedAt'))}"
+
+
+@mediaserver.register
+class AudiobookshelfClient(RestServer):
+    """A client for an Audiobookshelf server's API."""
+    kind = "audiobookshelf"
+    poster_path = COVER
+    product = "Audiobookshelf"
+    capabilities = frozenset((POSTERS,))
+    CALLS = {"the server's status": "/status", "the libraries": "/api/libraries", "a library's items": "/api/libraries/{library}/items?limit=1&minified=1",
+             "an item": "/api/items/{item}?expanded=1", "what's playing": "/api/sessions/open"}
+    OPEN = ("/status",)
+
+    def _auth(self) -> tuple[str, str]:
+        """The key: a bearer token (an API key, or a user's token on a release before those)."""
+        return "Authorization", f"Bearer {self.key}"
+
+    # --------------------------------------------------------------- server
+    def identity(self) -> dict:
+        """Is an Audiobookshelf answering here? Works without the key. It holds no id of its own to give ("machine_id":
+        ""): ping has what stands for one."""
+        start = time.monotonic()
+        try:
+            info = self._json("/status", auth=False)
+        except MediaServerError as e:
+            if e.code or "JSON" in str(e):
+                raise MediaServerError(M("Something answered at {url}, but it isn’t {server}", url=self.url, server=self.product), e.code) from None
+            raise
+        took = int((time.monotonic() - start) * 1000)
+        if not isinstance(info, dict) or info.get("app") != "audiobookshelf":
+            raise MediaServerError(M("Something answered at {url}, but it isn’t {server}", url=self.url, server=self.product))
+        return {"version": str(info.get("serverVersion") or ""), "machine_id": "", "ms": took}
+
+    def ping(self) -> dict:
+        """The server's identity and how long it took to answer (with the key: the key is tried). Its ``machine_id`` is
+        its oldest library's id — the one key of the install's own that stays wherever it's reached."""
+        start = time.monotonic()
+        libs = self._libraries()
+        took = int((time.monotonic() - start) * 1000)
+        oldest = min(libs, key=lambda d: number(d.get("createdAt")), default={})
+        return {"name": self.product, "version": self.identity()["version"], "machine_id": str(oldest.get("id") or ""), "ms": took}
+
+    def _sample(self, name: str) -> str | None:
+        """Something to try a call on: the first library, the first item of one."""
+        for lib in self._libraries():
+            if name == "library":
+                return str(lib.get("id") or "") or None
+            got = self._json(f"/api/libraries/{quoted(lib.get('id'))}/items", {"limit": 1, "minified": 1}) or {}
+            for item in got.get("results") or []:
+                return str(item.get("id") or "") or None
+        return None
+
+    def _libraries(self) -> list[dict]:
+        got = self._json("/api/libraries") or {}
+        return [d for d in (got.get("libraries") if isinstance(got, dict) else None) or [] if isinstance(d, dict) and d.get("id")]
+
+    def libraries(self) -> list[Library]:
+        """The server's libraries: each an "artist" one of audio, books and podcasts alike."""
+        return [Library(key=str(d["id"]), title=str(d.get("name") or ""), type="artist", kind="audio",
+                        locations=[f["fullPath"] for f in d.get("folders") or [] if f.get("fullPath")], changed=str(d.get("lastUpdate") or d.get("lastScan") or ""))
+                for d in self._libraries()]
+
+    def _whole(self, ids: list[str]) -> list[dict]:
+        """Items whole (with their files), in the order asked."""
+        out: dict[str, dict] = {}
+        for i in range(0, len(ids), BATCH):
+            got = self._json("/api/items/batch/get", method="POST", body={"libraryItemIds": ids[i:i + BATCH]}) or {}
+            out.update({str(item.get("id")): item for item in got.get("libraryItems") or [] if isinstance(item, dict)})
+        return [out[i] for i in ids if i in out]
+
+    def _item(self, item_id: str) -> dict | None:
+        """One item whole, or None if the server has none such."""
+        try:
+            got = self._json(f"/api/items/{quoted(item_id)}", {"expanded": 1})
+        except MediaServerError as e:
+            if e.code in (400, 404):
+                return None
+            raise
+        return got if isinstance(got, dict) else None
+
+    def library_files(self, lib: Library, limit: int | None = None) -> list[MediaFile]:
+        """Every audio file in a library with its bitrate: the library's items listed (paged), then asked whole a batch
+        at a time — a listing leaves the files out."""
+        out: list[MediaFile] = []
+        page = 0
+        while limit is None or len(out) < limit:
+            got = self._json(f"/api/libraries/{quoted(lib.key)}/items", {"limit": PAGE_SIZE, "page": page, "minified": 1}) or {}
+            ids = [str(i["id"]) for i in got.get("results") or [] if isinstance(i, dict) and i.get("id")]
+            for item in self._whole(ids):
+                meta = (item.get("media") or {}).get("metadata") or {}
+                tracks = tracks_of(item)
+                for t in tracks:
+                    title = title_of(item) if len(tracks) == 1 and not t["episode"] else " · ".join(x for x in (title_of(item), t["title"]) if x)
+                    out.append(MediaFile(t["path"], t["kbps"], t["size"], lib.kind or "audio", lib.title, lib.key, cover_of(item),
+                                         bool(meta.get("asin") or meta.get("isbn") or meta.get("itunesId")), title, t["rating_key"], t["duration_ms"]))
+            page += 1
+            if len(ids) < PAGE_SIZE or page * PAGE_SIZE >= number(got.get("total"), page * PAGE_SIZE + 1):
+                break
+        return out[:limit] if limit else out
+
+    # -------------------------------------------------------------- playback
+    def sessions(self) -> list[Session]:
+        """What's playing on the server now: each open session as the file that's playing and how far into it."""
+        try:
+            got = self._json("/api/sessions/open") or {}
+        except MediaServerError as e:
+            if e.code in (403, 404):  # (the server's answer to a user who isn't an admin)
+                raise MediaServerError(M("{server} only tells an admin what’s playing: use the API key of an admin user.", server=self.product), e.code) from None
+            raise
+        out = []
+        now = time.time() * 1000
+        items: dict[str, dict | None] = {}
+        for s in got.get("sessions") or []:
+            item_id = str(s.get("libraryItemId") or "") if isinstance(s, dict) else ""
+            if not item_id:
+                continue
+            if item_id not in items:
+                items[item_id] = self._item(item_id)
+            item = items[item_id]
+            if not item:
+                continue
+            tracks = tracks_of(item)
+            at = seconds_ms(s.get("currentTime"))
+            if s.get("episodeId"):
+                playing = next((t for t in tracks if t["episode"] == s["episodeId"]), None)
+            else:  # (the book's time: the file it falls in — the last one when it's at the very end)
+                playing = next((t for t in tracks if t["start_ms"] <= at < t["start_ms"] + t["duration_ms"]), tracks[-1] if tracks else None)
+            if playing is None:
+                continue
+            device = s.get("deviceInfo") or {}
+            author = next(iter(((item.get("media") or {}).get("metadata") or {}).get("authors") or []), {})
+            out.append(Session(
+                session_key=str(s.get("id") or ""),
+                rating_key=playing["rating_key"],
+                type="track",
+                title=str(s.get("displayTitle") or title_of(item)),
+                grandparent_title=str(s.get("displayAuthor") or author.get("name") or ""),
+                grandparent_rating_key=str(author.get("id") or ""),
+                season=None,
+                episode=None,
+                view_offset_ms=max(0, min(at - playing["start_ms"], playing["duration_ms"])),
+                duration_ms=playing["duration_ms"],
+                kbps=playing["kbps"],
+                files=[(playing["path"], playing["size"])],
+                player=str(device.get("deviceName") or device.get("clientName") or s.get("mediaPlayer") or ""),
+                state="playing" if now - number(s.get("updatedAt"), int(now)) < QUIET_MS else "paused",
+                local=local_address(str(device.get("ipAddress") or "")),
+                transcoding=s.get("playMethod") == TRANSCODE,
+                credits_start_ms=None,
+                library_key=str(s.get("libraryId") or item.get("libraryId") or ""),
+                parent_rating_key=item_id,
+                poster=cover_of(item),
+            ))
+        return out
+
+    # -------------------------------------------------------------- the play order
+    def album_tracks(self, album_rating_key: str) -> list[dict]:
+        """A book's files (a podcast's episodes) in the order they play."""
+        item = self._item(album_rating_key)
+        return [{"rating_key": t["rating_key"], "title": t["title"], "duration_ms": t["duration_ms"], "files": [(t["path"], t["size"])]} for t in tracks_of(item or {})]
+
+    def artist_albums(self, artist_rating_key: str) -> list[str]:
+        """The ids of an author's books, in the server's order."""
+        try:
+            got = self._json(f"/api/authors/{quoted(artist_rating_key)}", {"include": "items"}) or {}
+        except MediaServerError as e:
+            if e.code in (400, 404):
+                return []
+            raise
+        return [str(i["id"]) for i in got.get("libraryItems") or [] if isinstance(i, dict) and i.get("id")]
+
+    # -------------------------------------------------------------- POSTERS
+    def image(self, path: str, limit: int = 32 * 1024 * 1024) -> bytes:
+        """A cover the server keeps (its path from MediaFile.poster), as it has it."""
+        if not COVER.fullmatch(path):
+            raise MediaServerError(M("{server} returned HTTP {code} for {path}", server=self.product, code="404", path=path), 404)
+        data = self._request(path, {"raw": 1}, accept="image/*")
+        if len(data) > limit:
+            raise MediaServerError(M("{server}’s poster is too large ({size})", server=self.product, size=f"{len(data) // (1024 * 1024)} MB"))
+        return data
+
+    def thumb(self, path: str, width: int = 120, height: int = 180) -> bytes:
+        """A small copy of a cover, made by the server: for lists."""
+        if not COVER.fullmatch(path):
+            raise MediaServerError(M("{server} returned HTTP {code} for {path}", server=self.product, code="404", path=path), 404)
+        return self._request(path, {"width": width, "format": "jpeg"}, accept="image/*")

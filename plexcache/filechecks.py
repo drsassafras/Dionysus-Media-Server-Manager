@@ -138,7 +138,7 @@ def check_file(app, f, path: str, m: dict | None, rec: dict, opts: dict, info: d
         # music and audiobooks: the file is the place for cover art (players and other libraries read it there)
         add("cover_setting", "ideal" if images else "pass",
             M("Cover art in the file, where music players and other libraries find it.") if images
-            else M("No cover art in the file: players outside Plex show none."))
+            else M("No cover art in the file: players outside {server} show none."))
     elif mkv:
         # Ideal: no cover art at all (nothing extra cached); Pass: Plex's poster, put in by the optimizer;
         # anything else (art from elsewhere) is worth a look
@@ -147,12 +147,12 @@ def check_file(app, f, path: str, m: dict | None, rec: dict, opts: dict, info: d
         if not images:
             add("cover_setting", "ideal", M("No cover art in the file."))
         elif plex_cover:
-            add("cover_setting", "pass", M("Plex’s poster, put in by the optimizer."))
+            add("cover_setting", "pass", M("{server}’s poster, put in by the optimizer."))
         else:
             add("cover_setting", "warn",
-                M("Cover art that isn’t Plex’s poster. The library’s choice is to strip it: the optimizer takes it out.") if mode == "remove"
-                else M("Cover art that isn’t Plex’s poster. The optimizer puts in Plex’s, or takes it out, as the library’s choice says.") if mode in ("plex", "unmatched")
-                else M("Cover art that isn’t Plex’s poster. The library’s choice is to keep it (compressed)."))
+                M("Cover art that isn’t {server}’s poster. The library’s choice is to strip it: the optimizer takes it out.") if mode == "remove"
+                else M("Cover art that isn’t {server}’s poster. The optimizer puts in {server}’s, or takes it out, as the library’s choice says.") if mode in ("plex", "unmatched")
+                else M("Cover art that isn’t {server}’s poster. The library’s choice is to keep it (compressed)."))
     return out
 
 
@@ -165,7 +165,7 @@ def _container(app, add, path: str, library: str) -> None:
     tool = (getattr(app, "tools", None) or {}).get("convert")
     conv = app.conversions.get(path) if app is not None and hasattr(app, "conversions") else None
     if conv or os.path.exists(convert.target_of(path)):
-        add("container", "pass", M("Converted: its MKV is next to it, and this file goes once Plex has the MKV."))
+        add("container", "pass", M("Converted: its MKV is next to it, and this file goes once {server} has the MKV."))
         return
     if not kind:
         add("container", "warn", M("Not MKV ({kind}): MKVToolNix can’t read this kind of file, so it isn’t converted.", kind=name))

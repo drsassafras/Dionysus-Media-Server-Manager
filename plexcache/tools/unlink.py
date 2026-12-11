@@ -33,11 +33,11 @@ class UnlinkFiles(Tool):
     name = "unlink"
     title = M("Unlink Files")
     page = "/unlink"
-    options = [{"id": "symlink", "name": M("Symlinks"), "help": M("A path that points at another file: Plex and the folder sync see the link, not the file it points at."), "kinds": ("movie", "tv", "audio"), "default": True},
-               {"id": "hardlink", "name": M("Hard links"), "help": M("One file under two paths. Plex lists one and ignores the others; a folder sync can’t carry the link, and makes whole copies at the other site."), "kinds": ("movie", "tv", "audio"), "default": True},
-               {"id": "remove", "name": M("What to do"), "help": M("<strong>A file of its own:</strong> the bytes copied under the same path, the dates kept — nothing disappears anywhere, so it’s the only way where the files are mirrored. This tool stops there: tidying the copies afterwards is [Merge Duplicates](/merge) or [Duplicate Versions](/versions), run by you, the same way on each side.<br><br><strong>Remove the extra paths</strong> (no mirror): the paths to a file that Plex doesn’t list are removed, so the file is where Plex has it and nowhere else. A link whose every path Plex lists (two records) is made a file of its own instead."),
-                "kinds": ("movie", "tv", "audio"), "default": "copy", "choices": [("copy", M("Make each link a file of its own (a copy under the same path)")), ("remove", M("Remove the extra paths Plex doesn’t list (no mirror)"))]}]
-    flag_help = M("A media file that’s a link: a hard link (one file under two paths — Plex lists one and ignores the other, and a folder sync turns it into two whole copies that drift apart) or a symlink. Unlink Files makes each a file of its own, or on a library that isn’t synced removes the extra paths.")
+    options = [{"id": "symlink", "name": M("Symlinks"), "help": M("A path that points at another file: {server} and the folder sync see the link, not the file it points at."), "kinds": ("movie", "tv", "audio"), "default": True},
+               {"id": "hardlink", "name": M("Hard links"), "help": M("One file under two paths. {server} lists one and ignores the others; a folder sync can’t carry the link, and makes whole copies at the other site."), "kinds": ("movie", "tv", "audio"), "default": True},
+               {"id": "remove", "name": M("What to do"), "help": M("<strong>A file of its own:</strong> the bytes copied under the same path, the dates kept — nothing disappears anywhere, so it’s the only way where the files are mirrored. This tool stops there: tidying the copies afterwards is [Merge Duplicates](/merge) or [Duplicate Versions](/versions), run by you, the same way on each side.<br><br><strong>Remove the extra paths</strong> (no mirror): the paths to a file that {server} doesn’t list are removed, so the file is where {server} has it and nowhere else. A link whose every path {server} lists (two records) is made a file of its own instead."),
+                "kinds": ("movie", "tv", "audio"), "default": "copy", "choices": [("copy", M("Make each link a file of its own (a copy under the same path)")), ("remove", M("Remove the extra paths {server} doesn’t list (no mirror)"))]}]
+    flag_help = M("A media file that’s a link: a hard link (one file under two paths — {server} lists one and ignores the other, and a folder sync turns it into two whole copies that drift apart) or a symlink. Unlink Files makes each a file of its own, or on a library that isn’t synced removes the extra paths.")
 
     def flag_lines(self, rows):
         """Each row's line for Library Health."""
@@ -127,12 +127,12 @@ class UnlinkFiles(Tool):
             for p in row["removable"]:
                 self.file_action("unlink", p, to=row["local"])  # (only while row["local"] still holds the file)
                 gone.append(os.path.basename(p))
-                log(M("{path} removed: the file stays as {file}, where Plex has it", path=os.path.basename(p), file=row["name"]))
+                log(M("{path} removed: the file stays as {file}, where {server} has it", path=os.path.basename(p), file=row["name"]))
             self.app.activity.event("tools", M("{n} extra paths to {file} removed: {paths}", n=len(gone), file=row["name"], paths=", ".join(gone)))
             return {"result": "done", "removed": len(gone)}
         got = self.file_action("make_real", row["local"])
         log(M("{file} is a file of its own now ({size} written)", file=row["name"], size=got.get("bytes", row["size"])))
         if remove:
-            log(M("Every path to it is listed in Plex, so none was removed: merge the records with Merge Duplicates."))
+            log(M("Every path to it is listed in {server}, so none was removed: merge the records with Merge Duplicates."))
         self.app.activity.event("tools", M("{file} made a file of its own (was a {kind})", file=row["name"], kind=row["kind"]))
         return {"result": "done", "bytes": got.get("bytes", 0)}

@@ -1,0 +1,49 @@
+{
+  "checked": "2026-12-11",
+  "software": {
+    "android": {
+      "latest": "17",
+      "seen": "2026-12-10"
+    },
+    "cloudflare": {
+      "latest": "",
+      "seen": ""
+    },
+    "firefox": {
+      "latest": "153",
+      "seen": "2026-12-10"
+    },
+    "homeassistant": {
+      "latest": "2026.12.2",
+      "seen": "2026-12-10"
+    },
+    "ios": {
+      "latest": "27",
+      "seen": "2026-12-10"
+    },
+    "macos": {
+      "latest": "27",
+      "seen": "2026-12-10"
+    },
+    "plex": {
+      "latest": "1.43.6",
+      "seen": "2026-12-10"
+    },
+    "syncthing": {
+      "latest": "2.2.0",
+      "seen": "2026-12-10"
+    },
+    "tailscale": {
+      "latest": "",
+      "seen": ""
+    },
+    "truenas": {
+      "latest": "27",
+      "seen": "2026-12-10"
+    },
+    "windows": {
+      "latest": "11-24h2-iot-lts",
+      "seen": "2026-12-10"
+    }
+  }
+}

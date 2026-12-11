@@ -49,7 +49,7 @@ import threading
 import time
 import urllib.error
 
-from . import zfs, zfslog
+from . import howto, zfs, zfslog
 from .i18n import M
 from .jobs import Job
 from .syncthing import SyncthingError, ignored_by
@@ -454,8 +454,7 @@ class Migration:
         if asked and not (since and since > asked):
             check("sees", False, M("The optimizer sees the new dataset"), M("Restarting Dionysus… this is checked again once it’s back (a minute or so)."),
                   level="waiting", doing=M("Restarting"), within=RESTART_WAIT,
-                  late=lambda waited: M("Dionysus was asked to restart {waited} ago, and the optimizer hasn’t come back. Restart it in TrueNAS: "
-                                        "Apps → {app} → Restart, then check again.", waited=waited, app=self._app_name() or "plex-cache"))
+                  late=lambda waited: howto.say("truenas.optimizer_not_back", waited=waited, app=self._app_name() or "plex-cache"))
             return False
         if root and props.get(root):
             check("sees", False, M("The optimizer sees the new dataset"), M("Its media volume passes new datasets on: it should show up by itself in a few seconds."),
@@ -500,8 +499,7 @@ class Migration:
             raise ValueError("nothing here needs a restart")
         name = self._app_name()
         if not name:
-            raise ValueError(M("Dionysus can’t restart itself without the TrueNAS API ([System → TrueNAS](/system#truenas), with a key allowed to manage apps). "
-                               "Restart it in TrueNAS: Apps → plex-cache → Restart."))
+            raise ValueError(howto.say("truenas.restart_dionysus"))
         with self.lock:
             st["restart_asked"] = time.time()
         self._save()
@@ -512,7 +510,7 @@ class Migration:
             with self.lock:
                 st.pop("restart_asked", None)
             self._save()
-            raise ValueError(M("TrueNAS didn’t restart {app}: {why}. Restart it there: Apps → {app} → Restart.", app=name, why=str(e))) from None
+            raise ValueError(howto.say("truenas.restart_failed", app=name, why=str(e))) from None
         return self.snapshot()
 
     def _check_copy(self, st: dict) -> None:
@@ -675,9 +673,7 @@ class Migration:
         if plex.get("why"):
             st.pop("plex_restart_asked", None)
             check("plex_restarted", False, title,
-                  M("{first} {then}", first=why, then=M("Dionysus can’t restart it through TrueNAS ({reason}). Restart it yourself (in TrueNAS: Apps → "
-                                                         "Plex → Restart), play something from {library} to test it, then press I’ve Restarted Plex.",
-                                                         reason=plex["why"], library=library)),
+                  M("{first} {then}", first=why, then=howto.say("truenas.restart_plex_yourself", reason=plex["why"], library=library)),
                   action="plex_restarted")
             return
         base = st.setdefault("plex_ids", plex["ids"])  # (its containers when this step was first looked at)
@@ -689,13 +685,10 @@ class Migration:
         if st.get("plex_restart_asked"):
             check("plex_restarted", False, title, M("TrueNAS is restarting {app}: this step sees it back by itself.", app=plex["name"]),
                   action="plex_restart", level="waiting", doing=M("Restarting"), within=PLEX_RESTART_WAIT,
-                  late=lambda waited: M("TrueNAS hasn’t shown {app} running again after {waited}. Look at Apps → {app} in TrueNAS: once it runs "
-                                        "and something plays, press I’ve Restarted Plex.", app=plex["name"], waited=waited))
+                  late=lambda waited: howto.say("truenas.app_not_back", app=plex["name"], waited=waited))
             return
         check("plex_restarted", False, title,
-              M("{first} {then}", first=why, then=M("Restart Plex Now has TrueNAS restart {app}, and this step sees it come back by itself. If that "
-                                                     "doesn’t work, restart it in TrueNAS (Apps → {app} → Restart), then press I’ve Restarted Plex.",
-                                                     app=plex["name"])),
+              M("{first} {then}", first=why, then=howto.say("truenas.restart_plex_hint", app=plex["name"])),
               action="plex_restart")
 
     def restart_plex(self) -> dict:
@@ -705,8 +698,7 @@ class Migration:
             raise ValueError("Plex is restarted once the dataset is in place")
         plex = self._plex_app()
         if plex.get("why"):
-            raise ValueError(M("Dionysus can’t restart Plex through TrueNAS ({reason}). Restart it there (Apps → Plex → Restart), then press "
-                               "I’ve Restarted Plex.", reason=plex["why"]))
+            raise ValueError(howto.say("truenas.restart_plex_noapi", reason=plex["why"]))
         with self.lock:
             st.setdefault("plex_ids", plex["ids"])
             st["plex_restart_asked"] = time.time()
@@ -719,8 +711,7 @@ class Migration:
             with self.lock:
                 st.pop("plex_restart_asked", None)
             self._save()
-            raise ValueError(M("TrueNAS didn’t restart {app}: {why}. Restart it there (Apps → {app} → Restart), then press I’ve Restarted Plex.",
-                               app=plex["name"], why=str(e))) from None
+            raise ValueError(howto.say("truenas.restart_plex_failed", app=plex["name"], why=str(e))) from None
         return self.refresh()
 
     def _check_verify(self, st: dict, check) -> None:
@@ -844,10 +835,7 @@ class Migration:
                           "\n".join(missing), action="" if not missing else "sync_ignore")
                 else:
                     check("sync_ignore", not missing, M("Syncthing leaves out {temp} and {old}", temp=temp, old=old),
-                          "" if not missing else M("Syncthing’s folder is {root}, above the library folder: it would send the new dataset to the other site "
-                                                   "as a second copy, and the set-aside as every file deleted. Add these lines to its ignore patterns on this server "
-                                                   "(Syncthing → the folder → Edit → Ignore Patterns, kept in {file}), then check again:",
-                                                   root=root, file=os.path.join(root, SYNC_IGNORE)), "\n".join(missing))
+                          "" if not missing else howto.say("syncthing.ignore_add", root=root, file=os.path.join(root, SYNC_IGNORE)), "\n".join(missing))
             else:
                 done = bool(st.get("sync_checked"))
                 check("sync_checked", done, M("Nothing else syncs the folder in a way that would carry the new dataset or the old folder away"),
@@ -864,9 +852,7 @@ class Migration:
             else:
                 paused = bool(st.get("sync_paused"))
                 check("sync_paused", paused or bool(st.get("old_path")), M("The folder sync paused here"),
-                      "" if paused else M("Pause the folder in Syncthing on this server (Folders → {name} → Pause), or whatever else syncs it, before the old "
-                                          "folder is set aside, and leave it paused until the dataset is in place. What the other site changes meanwhile waits "
-                                          "there, and comes over once it’s resumed.", name=name),
+                      "" if paused else howto.say("syncthing.pause_folder", name=name),
                       action="" if paused or st.get("old_path") else "sync_paused", gate="aside")
         elif step == "verify" and (st.get("sync_paused") or root):
             if api is not None:

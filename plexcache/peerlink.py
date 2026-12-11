@@ -62,6 +62,7 @@ import logging
 import os
 import re
 import secrets
+import ssl
 import threading
 import time
 import urllib.error
@@ -82,7 +83,7 @@ API = 1                   # the link's language: a side with another number isn'
 # sends no table at all is taken to have none beyond the handshake. A command's version moves when its request or its
 # answer changes shape — API_SHAPES names each one's fields, tests/peer_api.json records them, and
 # test_the_link_api_is_versioned fails a change without a bump (dev/peer_api.py records a bump).
-COMMANDS = {"hello": 2, "pair": 3, "status": 3, "files": 1, "unpair": 1, "carry": 1, "update": 1, "reach": 1}  # (pair 3: the proof keyed by the shared key, F-1-2026-040)
+COMMANDS = {"hello": 2, "pair": 3, "status": 3, "files": 1, "unpair": 1, "carry": 1, "update": 1, "reach": 1, "authority": 1}  # (pair 3: the proof keyed by the shared key, F-1-2026-040)
 API_SHAPES = {  # each command's request fields (its body, or its query) and its answer's, sorted
     "hello": {"request": [], "answer": ["api", "app", "commands", "identity", "instance", "name", "plex", "public", "time", "version"]},
     "pair": {"request": ["addresses", "identity", "instance", "manual", "name", "plex", "port", "proof", "public", "window"], "answer": ["paired", "proof", "public", "why"]},
@@ -93,6 +94,7 @@ API_SHAPES = {  # each command's request fields (its body, or its query) and its
     "carry": {"request": ["claims", "library", "marker", "mirrors"], "answer": ["carried", "claims", "why"]},
     "update": {"request": ["channel", "commit", "version"], "answer": ["started", "version", "why"]},
     "reach": {"request": ["machine", "urls"], "answer": ["results"]},
+    "authority": {"request": [], "answer": ["authority", "https"]},
 }
 REACH_MAX = 12            # addresses one reach request may have tried (each Plex's /identity, a few seconds at most)
 UPDATE_RETRY = 6 * 3600   # a side asked to update and still behind: asked again after this
@@ -114,6 +116,9 @@ CARRY_RETRY = 1800        # talking with nothing carried yet: our marker publish
 SYNC_ADVICE = M("Syncthing: turn on “Watch for Changes” on the folder and set its pull order to “Smallest First”, so the small .plexcache files go over before the media.")
 NEVER_AFTER = 3 * 3600    # published this long ago and never seen there: the folder sync doesn't carry .plexcache
 PROBE_TIMEOUT = 3
+AUTHORITY_RETRY = 3600    # paired, and the other side's authority not learnt (an older Dionysus there): asked again after this
+AUTHORITY_MAX = 64 * 1024  # the most an authority's certificate is taken as (one certificate, as text)
+ANSWER = "X-Plexcache-Answer"  # the header that signs an answer to a signed request (answer_signature)
 PAIR_ASKS_MINUTE = 6      # pairing requests probed per source address per minute (handle_pair fetches a hello back, so a flood would make this side probe on demand)
 
 # RFC 3526, group 14: a 2048-bit safe prime, generator 2
@@ -206,6 +211,50 @@ def signature(key: bytes, method: str, path: str, at: str, nonce: str, body: byt
     """The HMAC that signs a request between the two sides: its method, path, time, nonce and body's hash."""
     msg = "\n".join((method.upper(), path, at, nonce, hashlib.sha256(body or b"").hexdigest())).encode()
     return hmac.new(key, msg, hashlib.sha256).hexdigest()
+
+
+def answer_signature(key: bytes, nonce: str, status: int, body: bytes) -> str:
+    """The HMAC that signs an answer to a signed request: the request's nonce (so an answer can't be replayed to another
+    request), its status and its body's hash. Without it, someone on the way could answer in the other side's place."""
+    msg = "\n".join(("answer", nonce, str(int(status)), hashlib.sha256(body or b"").hexdigest())).encode()
+    return hmac.new(key, msg, hashlib.sha256).hexdigest()
+
+
+def authority_ok(pem) -> bool:
+    """Whether ``pem`` is an authority's certificate as the other side gives it: one certificate, text, no key, and one
+    a TLS context takes."""
+    if not isinstance(pem, str) or not pem or len(pem) > AUTHORITY_MAX or "PRIVATE KEY" in pem or pem.count("BEGIN CERTIFICATE") != 1:
+        return False
+    try:
+        ssl.create_default_context(cadata=pem)
+    except (ssl.SSLError, ValueError):
+        return False
+    return True
+
+
+_PINNED: dict[str, urllib.request.OpenerDirector] = {}
+
+
+def pinned_opener(pem: str) -> urllib.request.OpenerDirector:
+    """What a paired side is asked over HTTPS with: its certificate must be signed by the authority it gave over the
+    pairing (``pem``) and by nothing else — not the system's authorities, not another Dionysus's. The name isn't checked:
+    the certificate is for the names browsers open that side by, and the link may reach it by another address (a VPN's),
+    where the authority, made for that one Dionysus alone, is what says it's the one. Never follows a redirect."""
+    op = _PINNED.get(pem)
+    if op is None:
+        ctx = ssl.create_default_context(cadata=pem)   # (given cadata, it trusts that alone: the system's aren't loaded)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        if len(_PINNED) > 16:
+            _PINNED.clear()
+        op = _PINNED[pem] = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=ctx))
+    return op
+
+
+def _cert_failed(e: BaseException) -> bool:
+    """Whether a request failed in its TLS (not on the network)."""
+    # (any TLS failure: a certificate not from the authority, or a side that no longer answers HTTPS at all)
+    return isinstance(getattr(e, "reason", None), ssl.SSLError) or isinstance(e, ssl.SSLError)
 
 
 def base_url(url: str) -> str:
@@ -496,6 +545,14 @@ class PeerLinks:
         """What our marker tells the other side about the link (peers.info)."""
         return {"api": API, "public": self.public(), "port": self.own_port(), "addresses": self.own_addresses()}
 
+    def own_authority(self) -> dict:
+        """This side's certificate authority, for a paired side to trust its HTTPS by (the authority command, a signed
+        answer): {"authority": its certificate, "" where the app's own HTTPS is off, "https": whether it answers HTTPS}."""
+        own = getattr(self.app, "https", None)
+        body = own.authority() if own is not None and own.current() else None
+        pem = body.decode("ascii", "replace") if body else ""
+        return {"authority": pem if authority_ok(pem) else "", "https": authority_ok(pem)}
+
     def hello(self) -> dict:
         """The open answer: public facts only."""
         return {"app": "plexcache", "api": API, "commands": dict(COMMANDS), "instance": self.instance(), "name": getattr(self.app, "plex_name", "") or "",
@@ -604,15 +661,22 @@ class PeerLinks:
 
     def handle(self, method: str, raw_path: str, headers, body: bytes, client_host: str) -> tuple[int, dict]:
         """A request on /peer/v1/… (``raw_path``: as it came, query and all — what was signed): (status, answer)."""
+        status, answer, _ = self.answer(method, raw_path, headers, body, client_host)
+        return status, answer
+
+    def answer(self, method: str, raw_path: str, headers, body: bytes, client_host: str) -> tuple[int, dict, bytes | None]:
+        """handle()'s (status, answer), and the key of the pairing a signed request came over (None for the open ones and
+        a request that isn't signed right): its answer is signed with it (answer_signature). Taken before the request is
+        handled, so an Unpair's answer is signed too."""
         path, _, qs = raw_path.partition("?")
         query = {k: v[0] for k, v in urllib.parse.parse_qs(qs).items()}
         if path == "/peer/v1/hello" and method == "GET":
-            return 200, self.hello()
+            return 200, self.hello(), None
         if path == "/peer/v1/pair" and method == "POST":
             try:
                 data = json.loads(body or b"{}")
             except ValueError:
-                return 400, {"error": "invalid JSON"}
+                return 400, {"error": "invalid JSON"}, None
             data = data if isinstance(data, dict) else {}
             # the other side says which Plex it sits next to: the link to that mirror's site takes it
             sid = str(data.get("plex") or "")
@@ -623,11 +687,17 @@ class PeerLinks:
             else:
                 got = self.link(sid).handle_pair(data, client_host)
             self._note_ask(sid, data, got)
-            return 200, got
+            return 200, got, None
         try:
             link = self.verify(headers, method, raw_path, body)
         except PeerError as e:
-            return 403, {"error": str(e)}
+            return 403, {"error": str(e)}, None
+        key = link._key()
+        status, answer = self._signed(link, method, path, query, body)
+        return status, answer, key
+
+    def _signed(self, link: PeerLink, method: str, path: str, query: dict, body: bytes) -> tuple[int, dict]:
+        """A signed request from ``link``'s side, verified: (status, answer)."""
         if not link.talking():  # (a paired side talks to us before we talk to it — just paired, say: looked at now, not at the next pass)
             self.tick_async(force=True)
         elif path == "/peer/v1/status" and time.time() - link.ticked >= TICK_FAST:
@@ -642,6 +712,8 @@ class PeerLinks:
             return 200, self.local_status(link.server)
         if path == "/peer/v1/files" and method == "GET":
             return 200, self.local_files(str(query.get("library") or ""))
+        if path == "/peer/v1/authority" and method == "GET":
+            return 200, self.own_authority()
         if path in ("/peer/v1/carry", "/peer/v1/update") and method == "POST":
             try:
                 data = json.loads(body or b"{}")
@@ -802,6 +874,8 @@ class PeerLink:
         self.ticked = 0.0
         self.settled = False       # the first tick since the start done, whatever it found (settling)
         self._hosts: tuple[float, list[str]] = (0.0, [])  # the mirror Plex's addresses from plex.tv, kept an hour
+        self.authority_at = 0.0     # when the other side's authority was last asked for (learn_authority)
+        self.secure = False         # the last answer came over HTTPS
 
     # ------------------------------------------------------------ what this link is to
     def name(self) -> str:
@@ -1057,9 +1131,12 @@ class PeerLink:
             if not (proven or kept) and self.paired and self.paired.get("proven"):
                 self.pair_error = M("Another Dionysus ({name}) asked to pair without proving the code: the proven pairing stays.", name=hello.get("name") or hello.get("instance") or "?")
                 return False
+            old = self.paired or {}
             self.paired = {"instance": hello["instance"], "name": hello.get("name") or "", "url": url, "public": hello["public"],
                            "at": (self.paired or {}).get("at") if same else time.time(), "how": (self.paired or {}).get("how") if same else how,
-                           "proven": proven or kept}  # (a pairing once proven stays proven; it never downgrades)
+                           "proven": proven or kept,  # (a pairing once proven stays proven; it never downgrades)
+                           # (and what was learnt of the same side over it: its authority, and that it signs its answers)
+                           **({k: old[k] for k in ("authority", "https", "signs") if k in old} if same else {})}
             self.pair_error = None
             if proven or kept:
                 self.code = self.their_code = ""  # (a code is one pairing's: spent once something vouches — an unproven
@@ -1194,20 +1271,59 @@ class PeerLink:
         return cached[1]
 
     def request(self, method: str, path: str, body: dict | None = None, timeout: float = 30) -> dict:
-        """A signed request to the paired side; its answer. Raises PeerError (or an OSError) when it fails."""
+        """A signed request to the paired side; its answer. Raises PeerError (or an OSError) when it fails. Over HTTPS
+        once its authority is learnt (learn_authority), its certificate checked against that authority alone; a
+        certificate that isn't from it makes the authority asked for again (signed: a new one made there is taken), and
+        then fails the request — never sent on over plain HTTP. Plain HTTP only to a side that has no HTTPS of its own or
+        is older (security_why)."""
         if not self.paired:
             raise PeerError("not paired")
+        p = self.paired
+        if (not p.get("authority") and not p["url"].startswith("https://") and self.proven()
+                and time.time() - self.authority_at > AUTHORITY_RETRY and path != "/peer/v1/authority"):
+            try:
+                self.learn_authority()
+            except (PeerError, OSError) as e:   # (an older side: it doesn't know the command; asked again later)
+                log.debug("the authority of %s not learnt: %s", self.server, e)
+        base, opener = self._transport()
+        try:
+            got = self._exchange(base, opener, method, path, body, timeout)
+        except OSError as e:
+            if not _cert_failed(e) or base == self.paired["url"]:
+                raise
+            # (its certificate isn't from the authority learnt: a new authority there? asked for again, signed, at most a minute apart)
+            if time.time() - self.authority_at > 60 and self.learn_authority():
+                base, opener = self._transport()
+                got = self._exchange(base, opener, method, path, body, timeout)
+            else:
+                raise PeerError("its HTTPS certificate isn’t from the certificate authority it gave over the pairing") from None
+        self.secure = base.startswith("https://")
+        return got
+
+    def _transport(self) -> tuple[str, urllib.request.OpenerDirector]:
+        """Where the paired side is asked, and with what: over HTTPS checked against its authority where it's learnt and
+        that side answers HTTPS (the same port: the app's own HTTPS answers both); an https:// address set by hand (a
+        reverse proxy) with the system's authorities; else plain HTTP."""
+        p = self.paired or {}
+        base = p.get("url") or ""
+        if base.startswith("http://") and p.get("https") and authority_ok(p.get("authority")):
+            return "https://" + base[len("http://"):], pinned_opener(p["authority"])
+        return base, _opener
+
+    def _exchange(self, base: str, opener, method: str, path: str, body: dict | None, timeout: float) -> dict:
+        """One signed request, and its answer checked: signed with the pairing's key where the other side signs its
+        answers (it has said so once, or speaks the authority command) — an answer without it, or with a wrong one, fails."""
         data = json.dumps(body).encode() if body is not None else b""
-        at, nonce = str(int(time.time())), secrets.token_hex(12)
+        at, nonce, key = str(int(time.time())), secrets.token_hex(12), self._key()
         headers = {"Accept": "application/json", "X-Plexcache-Peer": self.instance(), "X-Plexcache-Time": at, "X-Plexcache-Nonce": nonce,
-                   "X-Plexcache-Signature": signature(self._key(), method, path, at, nonce, data)}
+                   "X-Plexcache-Signature": signature(key, method, path, at, nonce, data)}
         if body is not None:
             headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(self.paired["url"] + path, data=data if body is not None else None, method=method, headers=headers)
+        req = urllib.request.Request(base + path, data=data if body is not None else None, method=method, headers=headers)
         t0 = time.time()
         try:
-            with _opener.open(req, timeout=timeout) as resp:
-                got = json.loads(resp.read(64 * 1024 * 1024) or b"{}")
+            with opener.open(req, timeout=timeout) as resp:
+                raw, sig, code = resp.read(64 * 1024 * 1024), resp.headers.get(ANSWER) or "", resp.status
         except urllib.error.HTTPError as e:
             with e:
                 answer = e.read()
@@ -1216,8 +1332,64 @@ class PeerLink:
             except ValueError:
                 why = None
             raise PeerError(why or f"HTTP {e.code}") from None
+        signs = bool((self.paired or {}).get("signs")) or self.can("authority")
+        if sig or signs:
+            if not sig or not hmac.compare_digest(sig, answer_signature(key, nonce, code, raw)):
+                raise PeerError("its answer isn’t signed with the pairing’s key")
+            if self.paired is not None and not self.paired.get("signs"):
+                with self.lock:
+                    self.paired["signs"] = True   # (from now on an unsigned answer from it is refused)
+                self.save()
+        try:
+            got = json.loads(raw or b"{}")
+        except ValueError:
+            raise PeerError("not JSON") from None
+        if not isinstance(got, dict):
+            raise PeerError("not an object")
         self.last_ms = int((time.time() - t0) * 1000)
         return got
+
+    def learn_authority(self) -> bool:
+        """The other side's certificate authority asked for (the authority command, over the address it was paired at —
+        plain HTTP until it's learnt — its answer signed with the pairing's key, which nothing on the way can make), and
+        kept with the pairing: HTTPS from then on, checked against it alone. Whether what's kept changed."""
+        self.authority_at = time.time()
+        p = self.paired
+        if not p or p["url"].startswith("https://"):
+            return False
+        base, opener = self._transport()
+        try:
+            got = self._exchange(base, opener, "GET", "/peer/v1/authority", None, PROBE_TIMEOUT * 3)
+        except OSError as e:
+            if base == p["url"] or not _cert_failed(e):
+                raise
+            got = self._exchange(p["url"], _opener, "GET", "/peer/v1/authority", None, PROBE_TIMEOUT * 3)   # (its new authority: asked as before it was learnt, signed)
+        if not p.get("signs"):   # (what's learnt is taken from a signed answer alone)
+            raise PeerError("its answer isn’t signed with the pairing’s key")
+        pem = got.get("authority") if authority_ok(got.get("authority")) else ""
+        https = bool(got.get("https")) and bool(pem)
+        with self.lock:
+            if self.paired is not p:
+                return False
+            changed = (p.get("authority") or "") != pem or bool(p.get("https")) != https
+            p["authority"], p["https"] = pem, https
+        if changed:
+            self.save()
+            log.info("the Dionysus on %s: %s", p.get("name") or self.server, "its certificate authority learnt: the link is HTTPS" if https else "it answers plain HTTP only")
+        return changed
+
+    def security_why(self) -> M | None:
+        """Why the link isn't HTTPS, where it isn't (None where it is, or nothing has been asked yet)."""
+        p = self.paired or {}
+        if self.secure or not p:
+            return None
+        if p.get("authority") or p.get("https"):
+            return None
+        if self.status is not None and not self.can("authority"):
+            return M("Dionysus there ({version}) is older and only talks plain HTTP: update it.", version=(self.status or {}).get("version") or "?")
+        if p.get("signs") and not p.get("https"):
+            return M("Its own HTTPS is off (PLEXCACHE_HTTPS there), so the two talk plain HTTP.")
+        return None
 
     # ------------------------------------------------------------ what the other side tells us
     def other_identity(self) -> dict | None:
@@ -1593,8 +1765,13 @@ class PeerLink:
                     "folders": off(M("Folder sync")), "version": off(M("Version and clock"))}
         out = {}
         f, p = self.found, self.paired
-        if p and (self.talking() or not f):
-            out["found"] = {"status": "ok", "text": M("Dionysus found on {name}", name=p.get("name") or p.get("instance")), "detail": p.get("url") or ""}
+        where = self._transport()[0] if p else ""   # (where it's asked: https:// once its authority is learnt)
+        if p and (self.talking() or (not f and not self.tried)):   # (talking, or not looked for since the start: where it was paired)
+            out["found"] = {"status": "ok", "text": M("Dionysus found on {name}", name=p.get("name") or p.get("instance")), "detail": where}
+        elif p and not f:   # (paired, but it doesn't answer where it was and wasn't found anywhere else: not found, not green)
+            out["found"] = {"status": "warn", "text": M("{name} not found where it was paired", name=p.get("name") or p.get("instance")),
+                            "detail": M("{url} doesn’t answer, and no other address found it. Tried: {tried}. Moved, or on another port? Enter its address below.",
+                                        url=where, tried=self.tried_summary() or "—")}
         elif f:
             out["found"] = {"status": "ok", "text": M("Dionysus found on {name}", name=f["hello"].get("name") or f["hello"].get("instance")),
                             "detail": M("{url} · version {version}", url=f["url"], version=f["hello"].get("version") or "?")}
@@ -1620,13 +1797,17 @@ class PeerLink:
             out["paired"] = off(M("Not paired"), M("Waiting for the other Dionysus to be found."))
         if not p:
             out["talking"] = off(M("Not talking"), M("Waiting for the pairing."))
+        elif self.talking() and self.security_why():   # (talking, but in the clear: said, yellow)
+            out["talking"] = {"status": "warn", "text": M("Talking over plain HTTP"),
+                              "detail": M("{why} Last answer {when} ({ms} ms).", why=self.security_why(), when=time.strftime("%H:%M", time.localtime(self.last_ok)), ms=self.last_ms)}
         elif self.talking():
-            out["talking"] = {"status": "ok", "text": M("Talking"), "detail": M("Last answer {when} ({ms} ms)", when=time.strftime("%H:%M", time.localtime(self.last_ok)), ms=self.last_ms)}
+            out["talking"] = {"status": "ok", "text": M("Talking over HTTPS") if self.secure else M("Talking"),
+                              "detail": M("Last answer {when} ({ms} ms)", when=time.strftime("%H:%M", time.localtime(self.last_ok)), ms=self.last_ms)}
         elif self.settling():
             out["talking"] = {"status": "testing", "text": M("Connecting to {name}…", name=p.get("name") or p.get("instance")), "detail": ""}
         else:
             out["talking"] = {"status": "fail", "text": M("Not answering"),
-                              "detail": M("{url}: {why}", url=p.get("url") or "", why=self.last_error or M("no answer yet"))}
+                              "detail": M("{url}: {why}", url=where, why=self.last_error or M("no answer yet"))}
         out["folders"] = self._folders_light()
         out["api"] = self._api_light()
         out["version"] = self._version_light()

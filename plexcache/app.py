@@ -19,6 +19,7 @@ from . import (
     cachemode,
     checks,
     config,
+    howto,
     integrations,
     libdata,
     mapping,
@@ -26,9 +27,11 @@ from . import (
     peers,
     plexbackup,
     prefetch,
+    reachvia,
     report,
     safety,
     safewrites,
+    servers,
     themes,
     tlspin,
     version_label,
@@ -45,7 +48,7 @@ from .evaluate import Evaluator
 from .filehistory import FileHistory
 from .filemap import FileMaps, Inspector
 from .homeassistant import HomeAssistantBridge
-from .i18n import Fixed, M, join, msg, size_text
+from .i18n import Fixed, M, join, msg, size_text, stand
 from .integrations import api_light
 from .jobs import Jobs
 from .languages import language_name
@@ -62,6 +65,7 @@ from .playback import PlaybackMonitor
 from .plex import PlexClient, PlexError
 from .plex2 import Mirrors
 from .reader import MiB, benchmark_file
+from .restserver import RestServer
 from .scheduler import TIMED, due, next_run
 from .sync import Sync
 from .syncthing import Syncthing
@@ -248,9 +252,13 @@ class App:
         """The app over the config folder ``config_dir``: its settings and saved state read, its parts made."""
         self.config_dir = config_dir
         self.settings = Settings(config_dir)
-        # Optional web UI login, from PLEXCACHE_USERNAME / PLEXCACHE_PASSWORD in the app's YAML.
+        stand("server", self.server_names)  # (what a message's {server} says from now on: the servers set up here — i18n.STANDING)
+        # The web UI's login: the account the app keeps (auth.py), chosen with the YAML's DIONYSUS_TEMPORARY_PASSWORD.
         self.auth = Auth.from_env(config_dir)
         self.activity = Activity(config_dir)
+        if self.auth.migrated:
+            self.activity.event("settings", M("The password from the app’s YAML is now kept by Dionysus itself, hashed. Sign in with it as "
+                                              "before (no username), and take the PLEXCACHE_USERNAME and PLEXCACHE_PASSWORD lines out of the YAML."), "warn")
         self.lock = threading.RLock()
         self.version = version_label()  # (0.16.0, or 0.16.0-dev for a build of the dev branch)
         # Library scan
@@ -391,6 +399,8 @@ class App:
         saw. {"pinned": its fingerprint} — or {"error"} when nothing answers, or another certificate does."""
         urls = {"truenas": self.settings.section("truenas").get("url"), "syncthing": self.settings.section("syncthing").get("url"),
                 "plex": self.settings.section("plex").get("url")}
+        if name.startswith("server:"):
+            urls[name] = (self.settings.section("servers").get(name.partition(":")[2]) or {}).get("url")
         if name.startswith("plex2:"):
             urls[name] = ((self.settings.section("plex2").get("servers") or {}).get(name.partition(":")[2]) or {}).get("url")
         mqtt = self.settings.section("mqtt")
@@ -414,7 +424,12 @@ class App:
         """How a keyed service's connection is verified, for its card: {"verify": "ca" (full verification) | "pin" (its
         pinned certificate) | "tofu" (none confirmed yet: every connection refused until one is), "pin": the pin (hex, "" while none),
         "changed": {"pinned", "seen", "at"} while it answers with another certificate than its pin (tls_refused)}."""
-        sec = section if section is not None else self.settings.section("plex" if name.startswith("plex2:") else name)  # (a mirror follows the plex section's verify_tls)
+        if section is not None:
+            sec = section
+        elif name.startswith("server:"):  # (an added media server: its own settings)
+            sec = self.settings.section("servers").get(name.partition(":")[2]) or {}
+        else:
+            sec = self.settings.section("plex" if name.startswith("plex2:") else name)  # (a mirror follows the plex section's verify_tls)
         pin = self.settings.section("tls")["pins"].get(name, "")
         verify = "ca" if sec.get("verify_tls") else ("pin" if pin else "tofu")
         if name == "plex" and (urllib.parse.urlsplit(sec.get("url") or "").hostname or "").lower().endswith(".plex.direct"):
@@ -422,42 +437,111 @@ class App:
         return {"verify": verify, "pin": pin, "changed": self.tls_changed.get(name)}
 
     def plex(self, timeout: float = 30) -> PlexClient:
-        """A client for this site's Plex, each change to its records backed up first."""
+        """A client for this site's Plex (the first server: the plex section's), each change to its records backed up
+        first. Refused while Plex isn't set up and other servers are: what's Plex's alone finds no Plex here."""
         p = self.settings.section("plex")
+        if not (p["url"] or p["token"]):
+            others = [x["name"] for x in self.servers() if x["id"] != servers.MAIN]
+            if others:
+                raise PlexError(M("Plex isn’t set up here: {server} is.", server=join(others)))
         ctx = self.tls_context("plex", p)
         client = PlexClient(p["url"], p["token"], timeout=timeout, tls=ctx)
         client.before_change = lambda c, op, keys: plexbackup.guard(self, c, "here", op, keys)  # (each change to its records backed up first)
         client.after_tls = lambda ok, c=ctx: (self.tls_ok("plex", c) if ok else self.tls_refused("plex", c))
         return client
 
-    # ----------------------------------------------------------- the media server (mediaserver.py)
+    # ----------------------------------------------------------- the media servers (mediaserver.py, servers.py)
     def servers(self, settings: dict | None = None) -> list[dict]:
-        """The media servers set up here, the one the libraries are read from first: [{"id" (the settings section it's
-        kept in), "kind" (mediaserver.KINDS), "product" (how a page names it), "configured"}] — as the settings stand, or
-        as ``settings`` has them (a copy read earlier: the monitor's). One today, Plex — the list is what the rest of the
-        app goes by, so a second server is an entry here and not a change everywhere."""
-        p = settings["plex"] if settings is not None else self.settings.section("plex")
-        return [{"id": "plex", "kind": PlexClient.kind, "product": PlexClient.product, "configured": bool(p["url"] and p["token"])}]
+        """The media servers set up here, the first Plex first: [{"id" ("plex": the plex section's; an added server's
+        own, "s1"…), "kind" (mediaserver.KINDS), "product", "name" (how a page names it: yours for it, else its
+        product), "configured"}] — as the settings stand, or as ``settings`` has them (a copy read earlier: the
+        monitor's). The first Plex is listed while it has an address or a token, and when no server has been added: Plex
+        is what a site with nothing set up is taken to mean."""
+        s = settings if settings is not None else self.settings.get()
+        added = [{"id": sid, "kind": mediaserver.kind(sv["kind"]).kind, "product": mediaserver.kind(sv["kind"]).product,
+                  "name": sv.get("name") or mediaserver.kind(sv["kind"]).product, "configured": bool(sv.get("url") and sv.get("api_key"))}
+                 for sid, sv in (s.get("servers") or {}).items()]
+        p = s["plex"]
+        first = [{"id": servers.MAIN, "kind": PlexClient.kind, "product": PlexClient.product, "name": PlexClient.product,
+                  "configured": bool(p["url"] and p["token"])}] if (p["url"] or p["token"] or not added) else []
+        return first + added
 
-    def server_class(self, server: str = "") -> type[MediaServer]:
-        """The class of a media server set up here (``server``: its id in servers(); the first when none is named): its
-        kind, product and capabilities, without a connection."""
-        kind = next((s["kind"] for s in self.servers() if not server or s["id"] == server), "")
-        return mediaserver.kind(kind)
+    def server_names(self, requires=()):
+        """The media servers set up here, named as a message says them — "Plex", "Jellyfin", "Plex and Audiobookshelf" —
+        those that have ``requires`` (mediaserver's capabilities) when something applies only to them. Each kind is
+        named once, however many of it there are. Plex when there's none to name. What {server} says in a message that
+        isn't given one (i18n.STANDING)."""
+        names = list(dict.fromkeys(s["product"] for s in self.servers() if not self.server_offers(s["id"]).lacks(requires)))
+        return join(names) if names else PlexClient.product
+
+    def server_offers(self, server: str = "", library: str = "") -> servers.Offered:
+        """What a media server set up here offers (servers.Offered: its name and the capabilities that can be used of
+        it), without a connection — the server ``server`` (its id in servers()), or the one ``library`` (a library's
+        key) is on; the first of them when neither is said."""
+        sid = server or (servers.split(library)[0] if library else "")
+        got = next((x for x in self.servers() if not sid or x["id"] == sid), None)
+        if got is None:  # (a key of a server that's gone: nothing can be done with it)
+            return servers.Offered(sid or servers.MAIN, MediaServer, sid, gone=True)
+        return servers.Offered(got["id"], mediaserver.kind(got["kind"]), got["name"])
+
+    def server_client(self, server: str, timeout: float = 30) -> MediaServer:
+        """A client for one media server set up here (its id in servers()), its keys as the server itself has them."""
+        if server == servers.MAIN:
+            return self.plex(timeout=timeout)
+        sv = self.settings.section("servers").get(server)
+        if not sv:
+            raise MediaServerError(M("No media server is set up here for this ({key}).", key=server))
+        cls = mediaserver.kind(sv["kind"])
+        name = f"server:{server}"
+        ctx = self.tls_context(name, sv)
+        if cls is PlexClient:
+            client: MediaServer = PlexClient(sv["url"], sv["api_key"], timeout=timeout, tls=ctx)
+        elif issubclass(cls, RestServer):
+            client = cls(sv["url"], sv["api_key"], timeout=timeout, tls=ctx)
+        else:
+            raise MediaServerError(M("No media server of this kind is set up here: {kind}", kind=cls.kind))
+        client.after_tls = lambda ok, c=ctx, n=name: (self.tls_ok(n, c) if ok else self.tls_refused(n, c))
+        return client
+
+    def server_signed_in(self, server: str, token: str) -> None:
+        """Sign In with Plex done for a Plex added beside the first (its id in servers()): the token saved as its key —
+        the server's own token for this account where plex.tv lists the server that answers at its address (a server
+        shared with the account takes no other), else the account's — and its lights tested again."""
+        from .plex import servers as account_servers
+        sv = self.settings.section("servers").get(server)
+        if not sv or mediaserver.kind(sv["kind"]) is not PlexClient:
+            raise config.SettingsError(M("Sign In with Plex is for a Plex server: {server} isn’t one.", server=self.server_offers(server).product if sv else server))
+        own = ""
+        if sv["url"]:
+            try:
+                machine = PlexClient(sv["url"], "", timeout=8).identity().get("machine_id") or ""
+                own = next((x["token"] for x in account_servers(self.settings.section("general")["client_id"], token) if machine and x["id"] == machine), "")
+            except PlexError:
+                own = ""  # (the server or plex.tv not answering now: the account's token, which its own server takes)
+        self.settings.update({"servers": {server: {"api_key": own or token}}})
+        self.activity.event("settings", M("signed in with Plex for {server}", server=sv.get("name") or PlexClient.product))
+        self.test_connections_async(then_checks=True, rescan=True)
 
     def media_server(self, timeout: float = 30, server: str = "") -> MediaServer:
-        """A client for a media server set up here (``server``: its id in servers(); the first when none is named), as
-        the layer has it: what everything that isn't about one kind of server asks — what's playing, the libraries and
-        their files, the play order, and each capability the server declares."""
-        cls = self.server_class(server)
-        if cls is PlexClient:
+        """The media servers set up here asked as the layer has them: what everything that isn't about one kind of
+        server asks — what's playing, the libraries and their files, the play order, and each capability. With the
+        first Plex alone, its client; with any server added, all of them read as one (servers.Servers), each key naming
+        its server. ``server``: one of them alone (its id in servers()), its keys its own."""
+        if server:
+            return self.server_client(server, timeout)
+        if not self.settings.section("servers"):
             return self.plex(timeout=timeout)
-        raise MediaServerError(M("No media server of this kind is set up here: {kind}", kind=cls.kind))
+        got = [x for x in self.servers() if x["configured"]]  # (one without its address or key yet is asked nothing)
+        return servers.Servers({x["id"]: self.server_client(x["id"], timeout) for x in got}, {x["id"]: x["name"] for x in got})
 
-    def server_lacks(self, requires, server: str = "") -> M | None:
-        """Why something that needs ``requires`` (mediaserver's capabilities) doesn't apply with the media server set up
-        here (an M, for a count's "doesn't apply"), or None when the server has them all."""
-        return mediaserver.missing(self.server_class(server), requires)
+    def server_lacks(self, requires, server: str = "", library: str = "") -> M | None:
+        """Why something that needs ``requires`` (mediaserver's capabilities) doesn't apply — to the server ``server``,
+        to the one ``library`` is on, or (neither said) to any server set up here: the first one's reason when none has
+        them all. None when it applies."""
+        if server or library:
+            return self.server_offers(server, library).missing(requires)
+        why = [self.server_offers(x["id"]).missing(requires) for x in self.servers()]
+        return None if not all(why) else why[0]
 
     def truenas(self) -> TrueNASClient:
         """A client for TrueNAS, with its TLS settings."""
@@ -623,6 +707,71 @@ class App:
         """Test Plex and TrueNAS step by step, for the lights on the Settings page."""
         s = self.settings.get()
         res: dict = {"at": time.time()}
+        # the media servers: the first Plex (its own card) while it's listed, and each server added (a card each)
+        off = lambda text, detail: {"status": "off", "text": text, "detail": detail}  # noqa: E731
+        listed = self.servers(s)
+        if any(x["id"] == servers.MAIN for x in listed):
+            self._test_plex(s, res)
+        else:
+            for light, text in (("plex_server", M("Server")), ("plex_token", M("Sign-in")), ("plex_api", M("API compatibility")), ("plex_lan", M("LAN networks")), ("plex_urls", M("Custom access URLs"))):
+                res[light] = off(text, M("Plex isn’t set up here: {server} is.", server=join([x["name"] for x in listed])))
+        res["servers"] = {x["id"]: self._test_server(x["id"], s["servers"][x["id"]]) for x in listed if x["id"] != servers.MAIN}
+        self._test_truenas(s, res)
+        return self._tested(res)
+
+    def _test_server(self, sid: str, sv: dict) -> dict:
+        """The lights of a media server added beside the first Plex (its card): is one of its kind there (no key
+        needed), is the key accepted, and is every call the app makes answered — {"server", "key", "api", and
+        "identity" and "name" once it has answered}."""
+        cls = mediaserver.kind(sv["kind"])
+        from .plex import CALLS as PLEX_CALLS
+        calls = getattr(cls, "CALLS", None) or PLEX_CALLS
+        res: dict = {"api": {"status": "off", "text": M("API compatibility"), "detail": M("Checked once the key is accepted.")}}
+        if not sv["url"]:
+            res["server"] = {"status": "warn", "text": M("{server} server address needed", server=cls.product),
+                             "detail": M("Enter the address you open {server} at, with its port.", server=cls.product)}
+            res["key"] = {"status": "off", "text": M("API key: waiting for the server"), "detail": M("The key is checked once the server is found.")}
+            return res
+        try:
+            ident = cls(sv["url"], "", timeout=8).identity()  # type: ignore[call-arg]
+            res["server"] = {"status": "ok", "text": M("{server} server found", server=cls.product),
+                             "detail": M("{server} {version} at {url} ({ms} ms)", server=cls.product, version=ident["version"], url=sv["url"], ms=ident["ms"])}
+        except MediaServerError as e:
+            res["server"] = {"status": "fail", "text": M("No {server} server found", server=cls.product), "detail": M("{why}.", why=msg(e))}
+            res["key"] = {"status": "off", "text": M("API key: waiting for the server"), "detail": M("The key is checked once the server is found.")}
+            return res
+        if not sv["api_key"]:
+            res["key"] = {"status": "fail", "text": M("{server} API key needed", server=cls.product),
+                          "detail": M("Nothing works until the app has a key: {server} only shares your libraries and what’s playing with apps that have one.", server=cls.product)}
+            return res
+        try:
+            client = self.server_client(sid, timeout=10)
+            info = client.ping()
+            n = len(client.libraries())
+            client.sessions()  # (what's playing is the key's to ask: a key that may not is no use here)
+        except MediaServerError as e:
+            bad = e.code == 401
+            res["key"] = {"status": "fail", "text": M("{server} API key rejected", server=cls.product) if bad else M("Couldn’t check the {server} API key", server=cls.product),
+                          "detail": M("{server} doesn’t accept the saved key. Paste a new one.", server=cls.product) if bad else msg(e)}
+            return res
+        res["name"] = info["name"]
+        if not self.settings.section("plex")["url"]:
+            self.plex_name = getattr(self, "plex_name", "") or info["name"]  # (how the server names itself: what this site is called beside another, with no first Plex to say)
+        if info.get("machine_id"):  # (its identity: the id the server itself holds, the same wherever it's reached)
+            res["identity"] = {"id": info["machine_id"], "short": info["machine_id"].split("-")[0] if "-" in info["machine_id"] else info["machine_id"][:7].upper(),
+                               "source": cls.kind, "name": info["name"]}
+        res["key"] = {"status": "ok", "text": M("{server} API key accepted", server=cls.product),
+                      "detail": M("Key accepted by “{name}” · {n} libraries visible", one="Key accepted by “{name}” · {n} library visible", name=info["name"], n=n)}
+        try:
+            tried = client.verify_api()
+        except MediaServerError:
+            tried = {}
+        res["api"] = api_light([f"{w} ({calls[w]})" for w, ok in tried.items() if ok is False], [w for w in calls if tried.get(w) is None],
+                               len(calls), f"{cls.product} {info['version']}" if info.get("version") else cls.product, "paths")
+        return res
+
+    def _test_plex(self, s: dict, res: dict) -> None:
+        """Plex's lights (the Plex card), into ``res``."""
         # Plex: is a server there (no token needed), then is the token accepted?
         p = s["plex"]
         if not p["url"]:
@@ -658,6 +807,7 @@ class App:
             try:
                 info = self.plex(timeout=10).ping()
                 self.plex_name = info["name"]  # (how Plex names this server: beside the mirror's, on the Mirror page)
+                howto.seen("plex", info.get("version"))  # (Plex's instructions follow its version: howto.py)
                 if res.get("plex_identity"):
                     res["plex_identity"]["name"] = info["name"]
                 n = len(self.plex(timeout=10).libraries())
@@ -683,6 +833,9 @@ class App:
                 res["plex_token"] = {"status": "fail", "text": M("Plex token rejected") if bad else M("Couldn’t check Plex sign-in"),
                                      "detail": (M("Plex no longer accepts the saved token. Sign in again.")
                                                 if bad else msg(e))}
+
+    def _test_truenas(self, s: dict, res: dict) -> None:
+        """TrueNAS's lights (the TrueNAS card), into ``res``."""
         # TrueNAS: optional. Is the API there, then is the key accepted?
         t = s["truenas"]
         if not t["url"]:
@@ -707,6 +860,7 @@ class App:
                 try:
                     with self.truenas() as tn:
                         v = tn.version()
+                        howto.seen("truenas", v)  # (TrueNAS's instructions follow its version: howto.py)
                         known = tn.known_methods()
                         hid = tn.host_id()
                     if hid:  # (its identity: TrueNAS's id for the host; else, below, its web certificate)
@@ -720,17 +874,25 @@ class App:
             fp = truenas_cert_fingerprint(t["url"])  # (no key, or no host id: the web certificate names the host)
             if fp:
                 res["truenas_identity"] = {"id": fp, "short": fp[:7].upper(), "source": "certificate", "name": "TrueNAS"}
+
+    def _tested(self, res: dict) -> dict:
+        """The connection test finished: Syncthing's lights read again, the summary said, and ``res`` kept."""
         try:
             self.syncthing.refresh()  # (its card's lights: System → Syncthing)
         except Exception:
             log.exception("syncthing")
-        problems = [k for k in ("plex_server", "plex_token") if res[k]["status"] != "ok"]
+        added = res.get("servers") or {}
+        lights = [res[k] for k in ("plex_server", "plex_token") if any(x["id"] == servers.MAIN for x in self.servers())] + [r[k] for r in added.values() for k in ("server", "key")]
+        problems = [r for r in lights if r["status"] != "ok"]
         optional = [k for k in ("truenas_server", "truenas_key", "truenas_api") if res[k]["status"] in ("warn", "fail")]
-        if problems:
-            res["summary"] = {"status": "fail" if any(res[k]["status"] == "fail" for k in problems) else "warn",
-                              "text": M("Plex needs attention — the app can’t do anything until Plex is connected.")}
+        if problems and len(problems) == len(lights):  # (no server answers at all)
+            res["summary"] = {"status": "fail" if any(r["status"] == "fail" for r in problems) else "warn",
+                              "text": M("{server} needs attention — the app can’t do anything until {server} is connected.")}
+        elif problems:
+            res["summary"] = {"status": "fail" if any(r["status"] == "fail" for r in problems) else "warn",
+                              "text": M("A media server needs attention: see its card.")}
         elif optional:
-            res["summary"] = {"status": "warn", "text": M("Plex is connected. TrueNAS is optional but recommended.")}
+            res["summary"] = {"status": "warn", "text": M("{server} is connected. TrueNAS is optional but recommended.")}
         else:
             res["summary"] = {"status": "ok", "text": M("Everything is connected.")}
         with self.lock:
@@ -738,9 +900,12 @@ class App:
         return res
 
     def host_addresses(self) -> dict:
-        """This NAS's addresses, by kind: {"lan": [...], "tailnet": [...]} — the host's interfaces through TrueNAS when its key is in
-        (kept an hour), with the addresses this app is reached at (peerlink.own_addresses). The tailnet's are Tailscale's range."""
+        """This NAS's addresses, by kind: {"lan": [...], "tailnet": [...], "lan6": [...], "tailnet6": [...]} — the host's interfaces
+        through TrueNAS when its key is in (kept an hour), with the addresses this app is reached at (peerlink.own_addresses). The
+        tailnet's are Tailscale's ranges (100.64/10; fd7a:115c:a1e0::/48 for IPv6); IPv6 is the local ones only (fc00::/7, not
+        link-local), kept apart so what wants IPv4 (Plex's URLs, the /24s at home) has it alone."""
         from .syncthing import TAILNET
+        tailnet6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
         cached = getattr(self, "_host_addresses", None)
         if cached and time.time() - cached[0] < 3600:
             return cached[1]
@@ -754,15 +919,18 @@ class App:
         for h in (self.peerlinks.own_addresses() if getattr(self, "peerlinks", None) is not None else []):
             if h not in found:
                 found.append(h)
-        out: dict = {"lan": [], "tailnet": []}
+        out: dict = {"lan": [], "tailnet": [], "lan6": [], "tailnet6": []}
         for h in found:
             try:
-                ip = ipaddress.ip_address(h)
+                ip = ipaddress.ip_address(h.split("%")[0])
             except ValueError:
                 continue
-            if ip.version != 4 or ip.is_loopback or ip.is_link_local:
+            if ip.is_loopback or ip.is_link_local or str(ip) in out["lan"] + out["tailnet"] + out["lan6"] + out["tailnet6"]:
                 continue
-            (out["tailnet"] if ip in TAILNET else out["lan"]).append(str(ip))
+            if ip.version == 4:
+                (out["tailnet"] if ip in TAILNET else out["lan"]).append(str(ip))
+            elif ip in ipaddress.ip_network("fc00::/7"):
+                (out["tailnet6"] if ip in tailnet6 else out["lan6"]).append(str(ip))
         self._host_addresses = (time.time(), out)
         return out
 
@@ -796,7 +964,9 @@ class App:
                 else:
                     have.append({"url": raw, "status": "ok", "why": ""})
             except PlexError as e:
-                have.append({"url": raw, "status": "unreached", "why": M("{why} — from this NAS; a public address may still work from outside", why=msg(e))})
+                said = M("Cloudflare answered HTTP {code}, not Plex", code=str(e.code)) if e.seen == "cloudflare" and e.code else msg(e)  # (its proxy turned it away)
+                have.append({"url": raw, "status": "unreached", "why": M("{why} — from this NAS; a public address may still work from outside", why=said),
+                             "code": e.code, "seen": e.seen})
         unreached = [h for h in have if h["status"] == "unreached"]
         there = self.peerlinks.reach([h["url"] for h in unreached], machine_id) if unreached and getattr(self, "peerlinks", None) is not None else None
         if there is not None:
@@ -813,27 +983,33 @@ class App:
         return {"have": have, "missing": missing}
 
     def _urls_light(self, value: str, machine_id: str = "") -> dict:
+        """The custom access URLs light: each URL with a light of its own ("each"), the light green when Plex answers at one
+        of them (none not this server's). This NAS's tailnet address left out is offered ("add": Add URLs to Plex) and said,
+        but never turns it orange: a tailnet isn't always run."""
         got = self.custom_urls(value, machine_id)
-        bad = [h for h in got["have"] if h["status"] in ("bad", "wrong")]
-        unreached = [h for h in got["have"] if h["status"] == "unreached"]
-        nowhere = [h for h in got["have"] if h["status"] == "nowhere"]
-        if bad:
-            return {"status": "warn", "text": M("A custom access URL isn’t this server’s: {urls}", urls=", ".join(h["url"] for h in bad)),
-                    "detail": M("{what}. A remote client given it can’t reach this server. Settings → Network → Custom server access URLs in Plex.", what="; ".join(f"{h['url']}: {h['why']}" for h in bad))}
+        have = got["have"]
+        bad = [h for h in have if h["status"] in ("bad", "wrong")]
+        ok = [h for h in have if h["status"] == "ok"]
+        nowhere = [h for h in have if h["status"] == "nowhere"]
+        mark = {"ok": "ok", "bad": "fail", "wrong": "fail"}
+        out: dict = {"each": [reachvia.item(h["url"], h["why"], h.get("code", 0), h.get("seen", ""), mark.get(h["status"], "warn")) for h in have]} if have else {}
         if got["missing"]:
-            return {"status": "warn", "text": M("Custom access URLs leave out this NAS’s tailnet address"), "add": got["missing"],
-                    "detail": M("A tailnet viewer reaches this server through Plex’s relay unless Plex advertises {urls}. Add URLs to Plex adds it, keeping what’s there ({have}).",
-                                urls=", ".join(got["missing"]), have=", ".join(h["url"] for h in got["have"]) or M("none yet"))}
-        if nowhere:
-            return {"status": "warn", "text": M("Plex can’t be reached at {urls}", urls=", ".join(h["url"] for h in nowhere)),
-                    "detail": M("{what}. A remote client given it can’t reach this server: check the address’s DNS, port forwarding or proxy, or take it out of Settings → Network → Custom server access URLs in Plex.",
-                                what="; ".join(f"{h['url']}: {h['why']}" for h in nowhere))}
-        if unreached:
-            return {"status": "ok", "text": M("Custom access URLs are this server’s; {n} not reached from here", n=len(unreached)),
-                    "detail": "; ".join(f"{h['url']}: {h['why']}" for h in unreached)}
-        if not got["have"]:
-            return {"status": "ok", "text": M("No custom access URLs"), "detail": M("None needed: this NAS has no tailnet address. One for a public domain is yours to add in Plex (Settings → Network).")}
-        return {"status": "ok", "text": M("Custom access URLs are this server’s"), "detail": ", ".join(f"{h['url']} ({h['why']})" if h["why"] else h["url"] for h in got["have"])}
+            out["add"] = got["missing"]
+        tail = [M("A tailnet viewer reaches this server through Plex’s relay unless Plex advertises {urls}. Add URLs to Plex adds it, keeping what’s there ({have}).",
+                  urls=", ".join(got["missing"]), have=", ".join(h["url"] for h in have) or M("none yet"))] if got["missing"] else []
+        if bad:
+            return dict(out, status="warn", text=M("A custom access URL isn’t this server’s: {urls}", urls=", ".join(h["url"] for h in bad)),
+                        detail=_sentences([howto.say("plex.custom_urls_unreachable", what="; ".join(f"{h['url']}: {h['why']}" for h in bad))] + tail))
+        if not have:
+            return dict(out, status="ok", text=M("No custom access URLs"), detail=_sentences([howto.say("plex.custom_urls_none")] + tail))
+        if ok:
+            text = M("Custom access URLs are this server’s") if len(ok) == len(have) else M("Plex answers at {ok} of {n} custom access URLs", ok=len(ok), n=len(have))
+            return dict(out, status="ok", text=text, detail=_sentences(tail))  # (each URL is said under it, with its own light)
+        if len(nowhere) == len(have):  # (from neither this NAS nor the other site: a client given one can't reach the server)
+            return dict(out, status="warn", text=M("Plex can’t be reached at {urls}", urls=", ".join(h["url"] for h in nowhere)),
+                        detail=_sentences([howto.say("plex.custom_urls_each", what="; ".join(f"{h['url']}: {h['why']}" for h in nowhere))] + tail))
+        return dict(out, status="warn", text=M("Plex wasn’t reached from this NAS at {n} custom access URLs", one="Plex wasn’t reached from this NAS at {n} custom access URL", n=len(have)),
+                    detail=_sentences(["; ".join(f"{h['url']}: {h['why']}" for h in have)] + tail))
 
     def plex_add_custom_urls(self) -> list[str]:
         """Plex's Custom server access URLs given this NAS's tailnet address with Plex's port (what it has kept), then tested again."""
@@ -903,9 +1079,9 @@ class App:
             got = {"status": "none" if told else "unknown", "address": ""}
             for url in there:
                 host = urllib.parse.urlsplit(url).hostname or ""
-                got = {"status": "silent", "address": host}
+                got = {"status": "silent", "address": host, "url": url}
                 if self._plex_answers(url, machine_id):
-                    got = {"status": "ok", "address": host}
+                    got = {"status": "ok", "address": host, "url": url}
                     break
             out[str(net)] = got
         silent = [n for n, r in out.items() if r["status"] == "silent"]  # (tried again from the other site: from here isn't from everywhere)
@@ -938,23 +1114,31 @@ class App:
 
     def _lan_light(self, value: str, machine_id: str = "", iface: str = "") -> dict:
         """The LAN networks light: what Plex's LAN Networks leave out ("add": Add Subnets to Plex LAN's), and where Plex answers —
-        from here, else from the other site's Dionysus. "iface": Plex's Preferred network interface when it's one interface and
-        Plex doesn't answer somewhere (Answer on All Networks clears it)."""
+        from here, else from the other site's Dionysus — each address tried with a light of its own ("each"). Green when Plex
+        answers on one network and its LAN Networks leave none of those out: one it doesn't answer on (a tailnet not run) is
+        said, never orange alone. "iface": Plex's Preferred network interface when it's one interface and Plex doesn't answer
+        somewhere (Answer on All Networks clears it)."""
         plan = self.lan_plan(value, machine_id)
         have, add, reach = plan["have"], plan["add"], plan["reach"]
         said = []
+        each = []  # (each address Plex was tried at, with the service it goes through, and what to check there where it didn't answer: reachvia)
         ok = [f"{r['address']} ({n})" for n, r in reach.items() if r["status"] == "ok" and not r.get("there")]
         if ok:
             said.append(M("Plex answers at {addresses}.", addresses=", ".join(ok)))
         for n, r in reach.items():
             if r["status"] == "ok" and r.get("there"):
                 said.append(M("Plex answers at {address} ({net}) from {name}, though not from this NAS.", address=r["address"], net=n, name=r["there"]))
+        for r in reach.values():
+            if r["status"] == "ok" and r.get("url"):
+                each.append(reachvia.item(r["url"], M("from {name}, though not from this NAS", name=r["there"]) if r.get("there") else M("Plex answers here"), status="ok"))
         silent = [n for n, r in reach.items() if r["status"] == "silent"]
         for n in silent:
             where = M("from this NAS or from {name}", name=reach[n]["there"]) if reach[n].get("checked") else M("from this NAS (no paired Dionysus to try from the other site)")
             said.append(M("Plex has {address} on {net}, but didn’t answer there {where}.", address=reach[n]["address"], net=n, where=where))
+            if reach[n].get("url"):
+                each.append(reachvia.item(reach[n]["url"], said[-1]))
         if silent and iface:
-            said.append(M("Plex answers only on its network interface {iface} (Settings → Network → Preferred network interface): Answer on All Networks sets it to any.", iface=iface))
+            said.append(howto.say("plex.preferred_interface", iface=iface))
         elif silent:
             said.append(M("Plex listens on every network, so look at what’s between: the firewall, and Tailscale’s own settings for the tailnet."))
         for n, r in reach.items():
@@ -962,15 +1146,20 @@ class App:
                 said.append(M("Plex has no address on {net}, so it’s left out: a viewer there can’t reach Plex directly. For the tailnet, run Tailscale on this NAS.", net=n))
             elif r["status"] == "unknown":
                 said.append(M("Plex’s addresses couldn’t be had from plex.tv, so whether it answers on {net} wasn’t checked.", net=n))
-        fix = {"iface": iface} if silent and iface else {}
-        if add:
+        fix: dict = {"iface": iface} if silent and iface else {}
+        if each:
+            fix["each"] = each
+        answers = [n for n, r in reach.items() if r["status"] == "ok"]
+        if add and (not answers or any(reach.get(m, {}).get("status") != "silent" for m in add)):  # (a network Plex answers on left out, or none answered)
             return dict(fix, status="warn", text=M("Plex’s LAN networks leave out {nets}", nets=", ".join(add)), add=add,
-                        detail=_sentences([M("Plex marks a stream to a player on these as remote, so Syncthing would give way for a viewer at home or on your tailnet, and Plex may send them through its relay. "
-                                             "Add Subnets to Plex LAN sets Settings → Network → LAN Networks to {merged}.", merged=", ".join(have + add))] + said))
-        if silent:
+                        detail=_sentences([howto.say("plex.lan_networks", merged=", ".join(have + add))] + said))
+        if silent and not answers:
             return dict(fix, status="warn", text=M("Plex doesn’t answer on {nets}", nets=", ".join(silent)), detail=_sentences(said))
-        return {"status": "ok", "text": M("Plex’s LAN networks cover the networks Plex answers on"),
-                "detail": _sentences(([M("{nets}.", nets=", ".join(have))] if have else []) + said)}
+        if add:  # (only networks Plex didn't answer on left out: offered, said, green)
+            fix["add"] = add
+            said.insert(0, howto.say("plex.lan_networks", merged=", ".join(have + add)))
+        text = M("Plex answers on {ok} of {n} networks", ok=len(answers), n=len(answers) + len(silent)) if silent else M("Plex’s LAN networks cover the networks Plex answers on")
+        return dict(fix, status="ok", text=text, detail=_sentences(([M("{nets}.", nets=", ".join(have))] if have else []) + said))
 
     def plex_any_interface(self) -> None:
         """Answer on All Networks: Plex's Preferred network interface set to any, then the connections tested again."""
@@ -1044,6 +1233,8 @@ class App:
         The browser usually talks to us via the NAS's own IP, which is also where Plex and TrueNAS live on a typical install.
         """
         host, port = _split_host(host_header)
+        if host and self.https:   # (a name the browser of someone signed in reached it by: offered for the certificate)
+            self.https.offer(host)
         if not host or not _is_local_name(host):
             return
         address = f"[{host}]" if ":" in host else host
@@ -1080,7 +1271,7 @@ class App:
         h = f"[{host}]" if ":" in host else host
         # (a service with a secret saved gets no address from a request's Host header: the secret would go there, and anyone on
         # the network can send a Host header. A blank address with no secret is filled; its secret comes from the user after: F-1-2026-036)
-        if not s["plex"]["url"] and not s["plex"]["token"]:
+        if not s["plex"]["url"] and not s["plex"]["token"] and not s["servers"]:  # (and no server added: a site that has one isn't looked through for a Plex)
             # (https: the token goes nowhere else across the network. Plain http only to this machine, where it may)
             for url in [f"https://{h}:{PLEX_DEFAULT_PORT}"] + ([f"http://{h}:{PLEX_DEFAULT_PORT}"] if tlspin.host_on_this_machine(host) else []):
                 try:
@@ -1113,6 +1304,12 @@ class App:
         """How Plex names a file's item ("Title (year)", "Show · S01E05"), from the last scan, or ""."""
         return self._media(path)[1]
 
+    def poster_known(self, path: str, server: str = "") -> bool:
+        """Whether ``path`` is a poster's path as its server has them (the server its key names; a mirror's, ``server``,
+        is a Plex): the only paths a server is asked for a picture at."""
+        cls = PlexClient if server else self.server_offers(library=path).cls
+        return bool(cls.poster_path and cls.poster_path.fullmatch(servers.split(path)[1] if not server else path))
+
     def poster_thumb(self, path: str, server: str = "") -> bytes:
         """A small poster for lists (the Processes page), kept in memory: the last few hundred.
         ``server``: a mirror's machine id for one of its (Sync Libraries' rows), else this server's."""
@@ -1122,7 +1319,7 @@ class App:
             if hit is not None:
                 self._thumbs[key] = hit
                 return hit
-        data = (self.mirrors.client(server, timeout=15) if server else self.plex(timeout=15)).thumb(path)
+        data = (self.mirrors.client(server, timeout=15) if server else self.media_server(timeout=15)).thumb(path)
         with self.lock:
             self._thumbs[key] = data
             while len(self._thumbs) > 400:
@@ -1307,7 +1504,7 @@ class App:
                 continue  # every library (from before Prefetch's switch was retired)
             lib = self.library_info(key)
             if self.libraries and lib is None:
-                raise config.SettingsError(M("Plex has no library {key}", key=key))
+                raise config.SettingsError(M("{server} has no library {key}", key=key))
             kind = prefetch.library_kind(lib)
             if lib is not None and kind is None:
                 raise config.SettingsError(M("Prefetch doesn’t cover that library"))
@@ -1505,6 +1702,7 @@ class App:
             try:
                 with self.truenas() as tn:
                     info["truenas_version"] = tn.version()
+                    howto.seen("truenas", info["truenas_version"])
                     info["platform"] = platform_mod.detect(info["truenas_version"])
                     # every call the app makes, against what this TrueNAS release offers (truenas.METHODS)
                     known = tn.known_methods()
@@ -1589,7 +1787,7 @@ class App:
         except Exception:  # noqa: BLE001
             name = None
         if not name:
-            raise ValueError(M("Dionysus can’t update itself without the TrueNAS API ([System → TrueNAS](/system#truenas), with a key allowed to manage apps). Update it in TrueNAS: Apps → plex-cache → Update."))
+            raise ValueError(howto.say("truenas.update_dionysus"))
         digest = self.updates.verify_image()  # (the image the tag points at is GitHub's own build, attested, or nothing is pulled: F-1-2026-043)
         try:
             with self.truenas() as tn:
@@ -2297,7 +2495,7 @@ class App:
             # the themes to choose from (System → Themes; themes.py), and which one shows
             "themes": [{k: t[k] for k in ("id", "name", "builtin", "decor")}
                        for t in themes.everything(self.settings.section("themes").get("custom"))],
-            "auth": {"enabled": self.auth.enabled, "user": self.auth.username if self.auth.enabled else ""},
+            "auth": self.auth.state(),
             # Defaults of every setting (but secrets), for the page's ↺ "back to default" buttons
             "defaults": config.public_defaults(),
             "health": self.health,
@@ -2310,8 +2508,14 @@ class App:
             "host": self.host,
             "web_url": self.web_url,
             # the app's own HTTPS (PLEXCACHE_HTTPS): whether it was asked for, is on, and why not where it isn't
+            # (on unless PLEXCACHE_HTTPS: off), and the network's own domain and what the NAS is called there, where found
             "https": {"asked": self.https is not None, "on": bool(self.https and self.https.current()),
-                      "problem": self.https.problem if self.https else "", "names": self.https.names if self.https else []},
+                      "problem": self.https.problem if self.https else "", "names": self.https.names if self.https else [],
+                      "domains": self.https.domains if self.https else [], "unsignable": self.https.unsignable if self.https else [],
+                      "fingerprint": self.https.fingerprint() if self.https else "",
+                      "looked": dict(self.https.looked) if self.https else {}, "servers": self.https.servers if self.https else [],
+                      # (every way in it knows of, for Ways in: each address and name, and whether this authority signs for it)
+                      "ways": self.https.ways() if self.https else []},
             "locations": self.locations,
             "mapping_choices": self.mapping_choices,
             "l2arc": self.l2arc_status(),
@@ -2386,6 +2590,8 @@ class App:
             "peers": self.peers_summary,  # the other Dionysus instances sharing library folders, and what fights (peers.py)
             "peer": self.peerlinks.snapshot(),  # the Dionysus at each mirror's site: System → Mirror Dionysus (peerlink.py)
             "syncthing": self.syncthing.snapshot(),  # the folder sync on this server: System → Syncthing (syncthing.py)
+            "servers": self.servers(),  # every media server set up here: what the page's {server} names (i18n.js standing)
+            "server_rows": integrations.MediaServerIntegration(self).rows(),  # each added media server's own lights, identity and TLS: its part of the Media Servers card
             "integrations": integrations.snapshot(self),  # every service's lights, the standard way (integrations.py): the System cards draw these
             "health_scans": libhealth_scans(self),  # the checks that scan by themselves (Mirror Checks): what's running, when each library was checked
         }

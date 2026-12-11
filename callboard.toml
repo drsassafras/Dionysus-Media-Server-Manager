@@ -4,6 +4,7 @@ read_only = false
 version_file = "plexcache/__init__.py"
 package = "plexcache"
 cache = "plex-cache"
+icon = "plexcache/web/theatre-tab.svg"   # (the logo the app wears small: its tab icon, drawn for 16 to 23 px and from 24 px up)
 
 [tags]
 release = "v{version}"
@@ -108,6 +109,11 @@ kind = "mqtt"
 cmd = "callboard tool mqtt"
 follows = ["unit"]
 
+[integrations.guides]
+title = "Other Software"
+kind = "guides"
+cmd = "callboard tool guides"
+
 [unit]
 workers = "auto"
 
@@ -118,6 +124,9 @@ skipped = "info"
 
 [unit.stable]
 warnings = "fail"
+
+[unit.release]
+missing = "fail"
 
 [future]
 image = "Dockerfile"
@@ -169,6 +178,10 @@ information = "info"
 errors = {level = "fail", git = false}
 warnings = {level = "fail", git = false}
 information = {level = "info", git = false}
+
+[build.release]   # (GitHub doesn't build this project: a release is held to Build Validation here)
+errors = "fail"
+warnings = "fail"
 
 [coverage]
 fresh_days = 14
@@ -265,8 +278,8 @@ major = "off"
 [style]
 web = "plexcache/web"
 stylesheets = ["app.css"]
-scripts = ["app.js", "decor.js", "i18n.js", "login.js"]
-pages = ["index.html", "login.html"]
+scripts = ["app.js", "bubble.js", "decor.js", "i18n.js", "login.js", "prove.js", "trust.js"]
+pages = ["index.html", "login.html", "trust.html"]
 not_looks = ["i18n"]
 draws = ["decor.js: node dev/decor-draws.js {file}"]
 guide = "dev/style-guide.json"
@@ -287,6 +300,17 @@ demo_tree = ["plexcache", "tests", "dev/cli.py"]
 sample_pages = ["health", "tools", "merge", "system"]
 page_names = "app.js /(?:var|let|const) PAGES = \\{(.*?)\\};/ /([a-z]+):\\s*page[A-Z]/"
 opens = ["info: #infopop opened by .info[data-info] id data-info"]
+# System → Access's authenticator setup (prove.js's: the OR between its two ways, Enter it manually, the code's six
+# places), drawn only once Set Up Authenticator is pressed with the password: the demo has no password, so its data
+# says one is chosen, and the setup's answer is given here (a made-up key, never the demo's)
+scenes = [
+  "authenticator: system",
+  "authenticator: data /api/state {\"auth\": {\"enabled\": true, \"password\": true, \"totp\": false, \"recovery\": \"ok\", \"codes\": \"ok\"}}",
+  "authenticator: answer /api/account/totp/setup {\"ok\": true, \"secret\": \"JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP\", \"uri\": \"otpauth://totp/Dionysus?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Dionysus\"}",
+  "authenticator: click [data-step=totp-setup]",
+  "authenticator: fill #acct-proof-pw demo-password",
+  "authenticator: click .btn.pri[data-act=totp-setup]",
+]
 not_drawn = ["Loading…", "Can’t reach the Dionysus service. Retrying…"]
 made_from = ["tests/demo.py", "tests/fakes.py", "tests/fixtures", "dev/decor-draws.js", "dev/package-lock.json"]
 packages = "dev"
@@ -319,6 +343,22 @@ no_reason = "fail"
 spare = "warn"
 not_run = "warn"
 
+[websecurity.release]
+spare = "fail"
+not_run = "fail"
+
+[mqtt.answers]
+"MQTT-2.3.1-3" = "Nothing is ever re-sent: each SUBSCRIBE goes once and every PUBLISH is QoS 0, so no packet is sent twice under one identifier"
+"MQTT-3.1.2-4" = "In 3.1.1 every connection sets CleanSession to 1 (only 5.0 keeps a session), so there's no session to resume or store"
+"MQTT-3.1.3-2" = "In 3.1.1 every connection starts a clean session, so the client holds no state under its ClientId (5.0's session is: MQTT5-3.1.3-2)"
+"MQTT-4.1.0-1" = "A client's Session state is its QoS 1 and 2 messages in flight: it publishes and subscribes at QoS 0, so it holds none"
+"MQTT-4.1.0-2" = "In 3.1.1 every connection sets CleanSession to 1, so the session is the connection itself and lasts exactly as long"
+"MQTT-4.4.0-1" = "In 3.1.1 the client never sets CleanSession to 0, so no reconnect resumes a session"
+"MQTT5-4.1.0-1" = "A client's Session State is its QoS 1 and 2 messages in flight: it publishes and subscribes at QoS 0, so it holds none to discard"
+"MQTT5-4.4.0-1" = "Nothing to resend: the client publishes only at QoS 0, never sends PUBREL, and never resends anything"
+"MQTT5-3.3.2-7" = "The client takes no Topic Aliases (it sends no Topic Alias Maximum, and an alias from the broker closes the connection), so it holds no mapping to carry forward"
+"MQTT5-3.3.2-10" = "The client sends no Topic Alias Maximum (0), so there's no Topic Alias value for it to accept"
+
 [mqtt.dev]
 failing = "fail"
 untested = "info"
@@ -330,3 +370,12 @@ news = "info"
 [mqtt.release]
 untested = "warn"
 fallback = "fail"
+
+[guides.dev]
+unchecked = "warn"
+due = "warn"
+unknown = "fail"
+
+[guides.release]
+unchecked = "fail"
+due = "fail"

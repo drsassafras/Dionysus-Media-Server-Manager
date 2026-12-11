@@ -61,7 +61,9 @@ trouble for no gain. Each says why, and what to use instead.
                                    ``openssl`` command; the keys are the owner's to read only. authority's file is what
                                    a browser's computer is given to trust (never a key). context(cert, key) is what
                                    bounded(ServerClass, tls=…) then serves with: TLS 1.2 and up, and a plain HTTP
-                                   request on the same port is sent on to https://. (Go: Certificate, Secured)
+                                   request on the same port is sent on to https:// (or, plain=True, handed to the
+                                   handler to answer). ``suffixes``: the network's own domains a new authority may
+                                   sign under too. (Go: Certificate, Secured, SecuredOrPlain)
     https(connection, headers, proxied)   whether a request came over HTTPS: on the app's own, or as a reverse proxy
                                    says (X-Forwarded-Proto), taken from a proxy the app trusts only (``proxied``)
     cookie(name, value, max_age, secure)  a Set-Cookie's value: HttpOnly, SameSite=Strict, the whole site's; over HTTPS
@@ -559,14 +561,40 @@ def _sent_on(sock, seconds: float) -> None:
         pass
 
 
+LINGER = 1.0   # (seconds a closing TLS connection reads on for, at most: see _linger)
+
+
+def _linger(sock, seconds: float = LINGER) -> None:
+    """``sock`` closed gently: its write side first, then what the sender still had on the way read and dropped for up
+    to ``seconds``, then closed. An answer sent before a request's body was read (a 400 for a bad length, a 413 for one
+    too big) then reaches the sender: closed at once with bytes unread, the connection is reset, and over TLS the
+    sender loses the answer to it (a browser sees a network error)."""
+    try:
+        sock.shutdown(socket.SHUT_WR)
+        until = time.monotonic() + seconds
+        while (left := until - time.monotonic()) > 0:
+            sock.settimeout(left)
+            if not sock.recv(65536):
+                break
+    except (OSError, ValueError):
+        pass
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
 def bounded(server: type, seconds: float = PATIENCE, most: int = MOST, rate: int = RATE, write: float = WRITE,
-            tls: ssl.SSLContext | Callable[[], ssl.SSLContext | None] | None = None) -> type:
+            tls: ssl.SSLContext | Callable[[], ssl.SSLContext | None] | None = None, plain: bool = False) -> type:
     """A http.server server class (``bounded(ThreadingHTTPServer)((host, port), Handler)``) that no sender can hold:
     a request has ``seconds`` to arrive in (a second more for each ``rate`` bytes that have), a connection that
     sends nothing is closed after as long, a send that makes no way for ``write`` seconds ends its connection, and
     past ``most`` connections at once a new one is closed as it's made. ``tls``: what makes it an HTTPS server
     (context(…), or a function that gives the one to use now: None for plain HTTP this time) — each connection's
-    handshake has the same ``seconds``, in the connection's own thread, and a plain HTTP request is sent on to https://."""
+    handshake has the same ``seconds``, in the connection's own thread, and a plain HTTP request is sent on to https://
+    — or, ``plain``, handed to the handler as one (https(…) False for it), which then says what plain HTTP is given: a
+    page that helps a device trust the authority before it's sent on, say, and nothing that's signed in."""
     threaded = hasattr(server, "process_request_thread")
 
     class Bounded(server):
@@ -613,6 +641,8 @@ def bounded(server: type, seconds: float = PATIENCE, most: int = MOST, rate: int
             if not first:
                 return None
             if first != b"\x16":   # (not a TLS hello: a plain HTTP request)
+                if plain:
+                    return super().finish_request(_Held(request, seconds, rate, write), client_address)
                 return _sent_on(request, seconds)
             try:
                 secure = using.wrap_socket(request, server_side=True)   # (the handshake, with the socket's patience)
@@ -621,10 +651,7 @@ def bounded(server: type, seconds: float = PATIENCE, most: int = MOST, rate: int
             try:
                 return super().finish_request(_Held(secure, seconds, rate, write), client_address)
             finally:
-                try:
-                    secure.close()
-                except OSError:
-                    pass
+                _linger(secure)
 
     Bounded.__name__ = Bounded.__qualname__ = server.__name__
     return Bounded
@@ -633,8 +660,8 @@ def bounded(server: type, seconds: float = PATIENCE, most: int = MOST, rate: int
 # ---------------------------------------------------------------- HTTPS of the app's own
 # Off unless the app asks. Its certificate is signed by an authority made beside it (a browser's computer is given the
 # authority's certificate to trust, once), and the authority may sign only for the local network: its certificate's
-# name constraints are LOCAL_NAMES, LOCAL_NETS and the names it was made for, so its key, were it ever taken, signs
-# for no bank and no mail (100.64.0.0/10: a VPN's own range into the network, Tailscale's). AUTHORITY_DAYS, CERTIFICATE_DAYS: how long each holds; the certificate is made again
+# name constraints are LOCAL_NAMES, LOCAL_NETS, the names it was made for and the network's own domains it was told of
+# (a router's: one word each), so its key, were it ever taken, signs for no bank and no mail (100.64.0.0/10: a VPN's own range into the network, Tailscale's). AUTHORITY_DAYS, CERTIFICATE_DAYS: how long each holds; the certificate is made again
 # RENEW_DAYS before it ends, or when the server's names change (the authority only when a name isn't one it may sign).
 AUTHORITY_DAYS = 3650
 CERTIFICATE_DAYS = 397
@@ -693,14 +720,17 @@ def _key(openssl: str, path: str) -> None:
     os.replace(path + ".new", path)
 
 
-def certificate(folder: str, names: Iterable[str], app: str = "This app", openssl: str = "openssl") -> dict:
+def certificate(folder: str, names: Iterable[str], app: str = "This app", openssl: str = "openssl", suffixes: Iterable[str] = ()) -> dict:
     """The app's own HTTPS certificate for ``names`` (every name and address its server is reached by; localhost and
     this computer's own are always among them), kept in ``folder`` and made only when it must be: {"cert": the
     certificate's file (what the server sends), "key": its key's, "authority": the authority's certificate (what a
     browser's computer is given to trust), "made": what was made this time — [] when all of it still held, else
     "authority" and/or "certificate"}. An HttpsError where it can't be done. Names that are no local address or name
-    are left out with the rest kept: "left" names them."""
+    are left out with the rest kept: "left" names them. ``suffixes``: the local network's own domains (a router's, such
+    as ``lan`` or ``home``; one word each, others are left out) that a new authority may sign under too, so a name
+    under one learnt later needs no new authority (none is made for them alone: one already trusted is kept)."""
     dns, ips = _names([*names, "localhost", "127.0.0.1", "::1"])
+    wide = [s for s in _names(suffixes)[0] if "." not in s]
     nets = [ipaddress.ip_network(n) for n in LOCAL_NETS]
     left = [ip for ip in ips if not any(ipaddress.ip_address(ip) in net for net in nets if net.version == ipaddress.ip_address(ip).version)]
     ips = [ip for ip in ips if ip not in left]
@@ -727,7 +757,7 @@ def certificate(folder: str, names: Iterable[str], app: str = "This app", openss
                 raise
             have_authority = False
     if not have_authority or not _signable(dns, ips, permitted):
-        permitted = sorted({*LOCAL_NAMES, *dns})
+        permitted = sorted({*LOCAL_NAMES, *wide, *dns})
         made.append("authority")
     try:
         with tempfile.TemporaryDirectory(dir=folder) as tmp:

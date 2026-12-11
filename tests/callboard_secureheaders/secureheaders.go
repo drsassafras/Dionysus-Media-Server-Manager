@@ -18,7 +18,7 @@
 //	Certificate(…)  HTTPS of the app's own, off unless it asks: a certificate for the names the server is reached by,
 //	                signed by an authority made beside it that signs for the local network and nothing else.
 //	                Secured(listener, cert, key) serves with it (TLS 1.2 and up; a plain HTTP request on the same
-//	                port is sent on to https://). Options.HTTPS: the request came over HTTPS (HTTPS(r, proxied)), so
+//	                port is sent on to https://, or with SecuredOrPlain handed to the server to answer). Options.HTTPS: the request came over HTTPS (HTTPS(r, proxied)), so
 //	                the Reporting API is told where reports go too. Cookie(…): a Set-Cookie's value, Secure and
 //	                named __Host-… over HTTPS. Never sent: Strict-Transport-Security (see secureheaders.py)
 //	Problems(h)     what a response's headers get wrong, each with its check: none, held to the standard
@@ -921,8 +921,8 @@ func Capped(l net.Listener, most int) net.Listener { return &cappedListener{List
 // ---------------------------------------------------------------- HTTPS of the app's own
 // Off unless the app asks. Its certificate is signed by an authority made beside it (a browser's computer is given the
 // authority's certificate to trust, once), and the authority may sign only for the local network: its certificate's
-// name constraints are LocalNames, LocalNets and the names it was made for, so its key, were it ever taken, signs for
-// no bank and no mail. The certificate is made again RenewDays before it ends, or when the server's names change (the
+// name constraints are LocalNames, LocalNets, the names it was made for and the network's own domains it was told of (a
+// router's: one word each), so its key, were it ever taken, signs for no bank and no mail. The certificate is made again RenewDays before it ends, or when the server's names change (the
 // authority only when a name isn't one it may sign).
 const (
 	AuthorityDays   = 3650
@@ -1052,8 +1052,10 @@ func serial() *big.Int {
 
 // Certificate is the app's own HTTPS certificate for names (every name and address its server is reached by;
 // localhost and this computer's own are always among them), kept in folder and made only when it must be. app: what
-// the certificate says it's for.
-func Certificate(folder string, names []string, app string) (Made, error) {
+// the certificate says it's for. suffixes: the local network's own domains (a router's, such as "lan" or "home"; one
+// word each, others are left out) that a new authority may sign under too, so a name under one learnt later needs no
+// new authority (none is made for them alone: one already trusted is kept).
+func Certificate(folder string, names []string, app string, suffixes ...string) (Made, error) {
 	if app == "" {
 		app = "This app"
 	}
@@ -1077,6 +1079,13 @@ func Certificate(folder string, names []string, app string) (Made, error) {
 	}
 	sort.Strings(dns)
 	sort.Strings(ips)
+	wide := []string{}
+	for _, raw := range suffixes {
+		name := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".")
+		if dnsName.MatchString(name) && !strings.Contains(name, ".") {
+			wide = append(wide, name)
+		}
+	}
 	out.Names = append(append([]string{}, dns...), ips...)
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		return out, fmt.Errorf("the folder for the HTTPS certificate can't be made (%s): %w", folder, err)
@@ -1092,7 +1101,7 @@ func Certificate(folder string, names []string, app string) (Made, error) {
 	authority, signer := readCert(out.Authority), readKey(authorityKey)
 	if authority == nil || signer == nil || len(kept.Permitted) == 0 || authority.NotAfter.Before(soon) || !signable(dns, kept.Permitted) {
 		permitted := map[string]bool{}
-		for _, n := range append(append([]string{}, LocalNames...), dns...) {
+		for _, n := range append(append(append([]string{}, LocalNames...), wide...), dns...) {
 			permitted[n] = true
 		}
 		kept.Permitted = kept.Permitted[:0]
@@ -1221,6 +1230,16 @@ func (l sniffing) Accept() (net.Conn, error) {
 // server's ReadHeaderTimeout, which Bound sets.) Over a capped listener, never under one: Secured(Capped(listener,
 // Most), cert, key), so the server sees each connection is TLS.
 func Secured(listener net.Listener, cert, key string) (net.Listener, error) {
+	conf, err := securedConfig(cert, key)
+	if err != nil {
+		return nil, err
+	}
+	return tls.NewListener(sniffing{listener}, conf), nil
+}
+
+// securedConfig is what Secured and SecuredOrPlain answer TLS with: TLS 1.2 and up, the pair at cert and key read
+// again when the files change.
+func securedConfig(cert, key string) (*tls.Config, error) {
 	var mu sync.Mutex
 	var have *tls.Certificate
 	var stamp string
@@ -1248,8 +1267,100 @@ func Secured(listener net.Listener, cert, key string) (net.Listener, error) {
 	if _, err := load(); err != nil {
 		return nil, err
 	}
-	return tls.NewListener(sniffing{listener}, &tls.Config{MinVersion: tls.VersionTLS12,
-		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return load() }}), nil
+	return &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return load() }}, nil
+}
+
+// SecuredOrPlain is Secured, but a plain HTTP request on the port is handed to the server to answer (HTTPS(r, …) is
+// false for it), which then says what plain HTTP is given: a page that helps a device trust the authority before it's
+// sent on, say, and nothing that's signed in. Each connection's first byte has Patience to arrive in, in a goroutine of
+// its own; one that sends nothing is closed.
+func SecuredOrPlain(listener net.Listener, cert, key string) (net.Listener, error) {
+	conf, err := securedConfig(cert, key)
+	if err != nil {
+		return nil, err
+	}
+	return &splitting{Listener: listener, conf: conf, ready: make(chan net.Conn), errs: make(chan error), done: make(chan struct{})}, nil
+}
+
+// peeked is a connection whose first bytes were read to see what it is, and are read again first.
+type peeked struct {
+	net.Conn
+	first []byte
+}
+
+func (p *peeked) Read(b []byte) (int, error) {
+	if len(p.first) > 0 {
+		n := copy(b, p.first)
+		p.first = p.first[n:]
+		return n, nil
+	}
+	return p.Conn.Read(b)
+}
+
+// splitting is a listener whose connections are TLS or plain HTTP, each as its first byte says.
+type splitting struct {
+	net.Listener
+	conf  *tls.Config
+	ready chan net.Conn
+	errs  chan error
+	done  chan struct{}
+	start sync.Once
+	stop  sync.Once
+}
+
+func (l *splitting) run() {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			select {
+			case l.errs <- err:
+			case <-l.done:
+				return
+			}
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			continue
+		}
+		go l.sort(c)
+	}
+}
+
+func (l *splitting) sort(c net.Conn) {
+	first := make([]byte, 1)
+	_ = c.SetReadDeadline(time.Now().Add(Patience))
+	n, err := c.Read(first)
+	_ = c.SetReadDeadline(time.Time{})
+	if n == 0 || err != nil {
+		_ = c.Close()
+		return
+	}
+	var out net.Conn = &peeked{Conn: c, first: first[:n]}
+	if first[0] == 0x16 { // (a TLS hello)
+		out = tls.Server(out, l.conf)
+	}
+	select {
+	case l.ready <- out:
+	case <-l.done:
+		_ = c.Close()
+	}
+}
+
+func (l *splitting) Accept() (net.Conn, error) {
+	l.start.Do(func() { go l.run() })
+	select {
+	case c := <-l.ready:
+		return c, nil
+	case err := <-l.errs:
+		return nil, err
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *splitting) Close() error {
+	l.stop.Do(func() { close(l.done) })
+	return l.Listener.Close()
 }
 
 // HTTPS is whether a request came over HTTPS: on the app's own TLS, or, proxied (the connection is from a reverse

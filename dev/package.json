@@ -18,7 +18,8 @@
     "html.global_attributes.autofocus": "iOS before 15 leaves the sign-in field for a tap",
     "html.global_attributes.autocapitalize": "desktop Safari and Firefox have no on-screen keyboard to capitalize on",
     "html.elements.img.loading": "Safari before 15.4 loads the posters straight away instead of as they scroll in",
-    "js.trustedTypes": "an older Safari has no Trusted Types: each script asks first, and hands the page the string as it is there"
+    "js.trustedTypes": "an older Safari has no Trusted Types: each script asks first, and hands the page the string as it is there",
+    "js.navigator.serviceWorker": "where a browser has no service workers, the trust check (app.js, login.js) asks first and goes by the trust page's word instead"
   },
   "stylelint": {
     "extends": [
@@ -40,7 +41,9 @@
     "ecmaVersion": 2020,
     "globals": {
       "PCI18N": "readonly",
-      "PCDECOR": "readonly"
+      "PCDECOR": "readonly",
+      "PCBubble": "readonly",
+      "PCPROVE": "readonly"
     },
     "rules": {
       "eqeqeq": [
@@ -70,7 +73,7 @@
     "autoprefixer": "10.7.1",
     "axe-core": "4.14.1",
     "caniuse-lite": "1.0.30001832",
-    "cssnano": "10.1.0",
+    "cssnano": "10.1.1",
     "eslint": "10.16.0",
     "eslint-plugin-compat": "7.0.2",
     "globals": "17.15.0",
@@ -83,10 +86,10 @@
     "typescript": "7.0.2"
   },
   "dependencies": {
-    "@mdn/browser-compat-data": "8.1.12",
+    "@mdn/browser-compat-data": "8.1.13",
     "browserslist": "4.29.6",
     "html-minifier-terser": "7.2.0",
-    "html-validate": "11.27.0",
+    "html-validate": "11.28.0",
     "stylelint-no-unsupported-browser-features": "8.1.2"
   }
 }

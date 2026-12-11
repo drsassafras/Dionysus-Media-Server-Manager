@@ -10,7 +10,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import routes, safewrites, secureheaders, version_label
+from . import howto, routes, safewrites, secureheaders, version_label
 from .app import App
 from .i18n import M
 from .server import serve
@@ -32,9 +32,7 @@ def config_problem(config_dir: str) -> str | None:
         uid = os.getuid() if hasattr(os, "getuid") else "?"
         return (f"Can't save settings in {config_dir} ({e.strerror or e}). This app runs as user {uid} "
                 "(on TrueNAS, the \"apps\" user, 568), and it needs to write there. "
-                "In TrueNAS: check that the folder on the /config line of the app's YAML exists "
-                "(Datasets → Add Dataset, Dataset Preset \"Apps\"), then Edit Permissions on it and give "
-                "user \"apps\" read and write. "
+                f"{howto.say('truenas.config_folder')} "
                 f"The app checks again every {RETRY_SECONDS} seconds, so there's no need to restart it.")
 
 
@@ -127,9 +125,11 @@ def main() -> int:
         return 0
     app = App(config_dir)
     if not app.auth.enabled:
-        log.warning("web UI login is off (PLEXCACHE_USERNAME / PLEXCACHE_PASSWORD not set): anyone on the network can use it")
+        log.warning("web UI login is off (no password chosen, and no DIONYSUS_TEMPORARY_PASSWORD to choose one with): anyone on the network can use it")
     elif app.auth.default_password:
-        log.warning("PLEXCACHE_PASSWORD is still the default; sign-in is refused until it's changed")
+        log.warning("DIONYSUS_TEMPORARY_PASSWORD is still the example; sign-in is refused until it's changed")
+    elif app.auth.damaged:
+        log.warning("account.json can't be read: nobody can sign in until a new DIONYSUS_TEMPORARY_PASSWORD is used to choose a password")
     if os.environ.get("PLEXCACHE_URL") and not os.environ.get("PLEXCACHE_TRUSTED_PROXY"):
         # (F-1-2026-051: without it, X-Forwarded-For is anyone's, so every client behind the proxy counts as the proxy)
         log.warning("PLEXCACHE_URL is set but PLEXCACHE_TRUSTED_PROXY isn't: every client behind the proxy counts as the proxy's address")

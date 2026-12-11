@@ -156,7 +156,7 @@ class Conversions:
                 e["state"] = "separate"
             elif where == "same" and there in (None, "same", "absent"):
                 e.update(state="seen", seen=now)
-                self.app.activity.event("optimizer", M("Plex has the MKV of {title}: the original goes", title=e["title"]))
+                self.app.activity.event("optimizer", M("{server} has the MKV of {title}: the original goes", title=e["title"]))
                 self._delete(e)
             else:
                 e["state"] = "waiting"
@@ -188,7 +188,7 @@ class Conversions:
         e.pop("error", None)
         e.update(state="deleted", deleted=time.time())
         self._scan(e)  # so Plex lets go of the original's part
-        self.app.activity.event("optimizer", M("deleted the original of {title} ({file}): Plex has its MKV",
+        self.app.activity.event("optimizer", M("deleted the original of {title} ({file}): {server} has its MKV",
                                                title=e["title"], file=os.path.basename(e["original"])))
         return True
 
@@ -204,7 +204,7 @@ class Conversions:
                 self.items = [x for x in self.items if x is not e]
         elif action == "delete":
             if e["state"] != "seen":
-                raise ValueError(M("Not until Plex has the MKV as a version of the same item."))
+                raise ValueError(M("Not until {server} has the MKV as a version of the same item."))
             if not self._delete(e):
                 raise ValueError(M("Not deleted: {why}", why=e.get("error") or M("it’s playing")))
         elif action == "check":

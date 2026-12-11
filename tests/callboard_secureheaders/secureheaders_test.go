@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -385,6 +386,84 @@ func TestHTTPSOfTheAppsOwnIsACertificateForTheLocalNetworkOnly(t *testing.T) {
 	}
 }
 
+func TestANewAuthorityMaySignUnderTheNetworksOwnDomain(t *testing.T) {
+	// A new authority may sign under the network's own domains (one word each), so a name under one learnt later is
+	// signed by the same authority; a suffix of more than one word is left out; and an authority already made isn't
+	// made again for a suffix alone.
+	folder := t.TempDir()
+	first, err := Certificate(folder, []string{"192.168.1.10"}, "Tested", "Starlit.", "example.com", "-bad")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(first.Names, ",") != "localhost,127.0.0.1,192.168.1.10,::1" {
+		t.Errorf("names %v", first.Names)
+	}
+	authority := readCert(first.Authority)
+	if strings.Join(authority.PermittedDNSDomains, ",") != "home,home.arpa,internal,lan,local,localdomain,localhost,starlit" {
+		t.Errorf("permitted %v", authority.PermittedDNSDomains)
+	}
+	later, _ := Certificate(folder, []string{"192.168.1.10", "nas.starlit"}, "Tested", "starlit")
+	if strings.Join(later.New, ",") != "certificate" {
+		t.Errorf("a name under the network's domain made %v", later.New)
+	}
+	other := t.TempDir()
+	_, _ = Certificate(other, []string{"192.168.1.10"}, "Tested")
+	kept, _ := Certificate(other, []string{"192.168.1.10"}, "Tested", "starlit")
+	if len(kept.New) != 0 {
+		t.Errorf("a suffix alone made %v", kept.New)
+	}
+}
+
+func TestAnHTTPSServerMayHandPlainHTTPToItsHandler(t *testing.T) {
+	// SecuredOrPlain: a plain HTTP request on the HTTPS port is answered by the handler, told it isn't HTTPS; HTTPS is
+	// answered as before on the same port; a connection that sends nothing is closed when the patience runs out.
+	made, err := Certificate(t.TempDir(), []string{"nas.local"}, "Tested")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	both, err := SecuredOrPlain(raw, made.Cert, made.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Set(w.Header(), Options{HTTPS: HTTPS(r, false)})
+		if HTTPS(r, false) {
+			io.WriteString(w, "https")
+		} else {
+			io.WriteString(w, "plain")
+		}
+	})}
+	Bound(srv)
+	go srv.Serve(both)
+	defer srv.Close()
+	port := strconv.Itoa(raw.Addr().(*net.TCPAddr).Port)
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Get("http://127.0.0.1:" + port + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "plain" {
+		t.Errorf("plain HTTP answered %q", body)
+	}
+	pool := x509.NewCertPool()
+	src, _ := os.ReadFile(made.Authority)
+	pool.AppendCertsFromPEM(src)
+	resp, err = (&http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}).Get("https://localhost:" + port + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if string(body) != "https" {
+		t.Errorf("HTTPS answered %q", body)
+	}
+}
+
 func TestAnHTTPSServerSendsPlainHTTPOn(t *testing.T) {
 	// A browser that trusts the authority is answered at each name the certificate is for, and the handler is told it's
 	// HTTPS; one that doesn't isn't; a plain HTTP request on the same port is sent on to https:// at the same host and
@@ -517,5 +596,26 @@ func TestWhatIsntSentIsTheCasesList(t *testing.T) {
 				t.Errorf("what's built (page %v, https %v) sends what isn't sent: %v", page, https, found)
 			}
 		}
+	}
+}
+
+// A handler that streams, behind Bound: its Flush reaches the writer underneath (the body drained first), and
+// http.ResponseController finds that writer through Unwrap for what the held writer doesn't do itself.
+func TestAStreamedAnswerFlushesThroughTheHeldWriter(t *testing.T) {
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		if err := rc.SetWriteDeadline(time.Now().Add(time.Minute)); !errors.Is(err, http.ErrNotSupported) {
+			t.Errorf("the writer underneath wasn't reached: %v", err)
+		}
+		fmt.Fprint(w, "part")
+		if err := rc.Flush(); err != nil {
+			t.Errorf("flush: %v", err)
+		}
+	})}
+	Bound(srv)
+	w := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(w, httptest.NewRequest("POST", "/stream", strings.NewReader("unread")))
+	if !w.Flushed || w.Body.String() != "part" {
+		t.Errorf("flushed %v, sent %q", w.Flushed, w.Body.String())
 	}
 }

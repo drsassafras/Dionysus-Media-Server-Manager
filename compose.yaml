@@ -15,10 +15,9 @@
 #   4. Put your NAS's IP in x-portals at the bottom.
 #   (Two services: plex-cache, which only reads media, and plex-cache-optimizer, the only part
 #   that writes it — it rewrites files when you ask it to, from the web UI.)
-#   5. Set your own PLEXCACHE_PASSWORD (and username) below. The web UI asks for
-#      them, and the example password is refused. Commenting both lines out
-#      turns the login off, leaving the web UI open to anyone on your network.
-#      Changing the password later signs everyone out.
+#   5. Set your own DIONYSUS_TEMPORARY_PASSWORD below. Type it in the web UI's
+#      password field, then choose a new password, which the app keeps itself
+#      (hashed, never in this file). The example is refused.
 #
 # Everything else (Plex address, sign-in, TrueNAS API key, features, MQTT /
 # Home Assistant) is set in the web UI at http://<your-nas-ip>:8642 after it starts.
@@ -35,14 +34,15 @@ services:
       - "8642:8642"
     environment:
       TZ: America/Toronto            # your time zone, so schedules run at local time
-      # Web UI login. CHANGE ME: the example password is refused until you set your own.
-      # Put a # in front of both lines to turn the login off (anyone on your network can then use it).
-      PLEXCACHE_USERNAME: plex-cache
-      PLEXCACHE_PASSWORD: "change-me"
-      # The web UI is plain HTTP on your network unless you say otherwise: the password and the session cookie travel
-      # unencrypted there. Two ways to HTTPS (README: HTTPS). The app's own, with a certificate it makes itself:
-      # PLEXCACHE_HTTPS: "on"                          # then open https://<address>:8642 and trust its authority once (System → Access)
-      # PLEXCACHE_HTTPS_NAMES: nas.local,192.168.1.10  # optional: names and addresses you open it by, known from the first start
+      # Web UI login. CHANGE ME: a temporary password of your own. Type it in the sign-in page's password field,
+      # then choose a new password. It works once (forgot your password? put a new one here: it then works for an hour after the
+      # restart). Once your password is chosen, this line can go. The example is refused.
+      DIONYSUS_TEMPORARY_PASSWORD: "change-me"
+      # HTTPS is on, with a certificate the app makes itself (README: HTTPS). Open http://<address>:8642: a device that
+      # doesn't trust the app yet is shown how, once, then sent on to HTTPS. Open it by its name on your network
+      # (truenas.lan, nas.home…) for passkeys and browser notifications: System → Access shows how each device stands.
+      # PLEXCACHE_HTTPS: "off"                         # plain HTTP instead (your password isn't taken there: see the README)
+      # PLEXCACHE_HTTPS_NAMES: nas.lan,192.168.1.10    # optional: names and addresses you open it by, known from the first start
       # Or a reverse proxy with HTTPS in front of it: set PLEXCACHE_URL to the address you open it by.
       # PLEXCACHE_URL: https://plexcache.example.com   # only behind a reverse proxy: the address links should use
       # PLEXCACHE_TRUSTED_PROXY: 172.16.0.1          # …and the address the proxy connects from (its X-Forwarded-For is believed only from there)

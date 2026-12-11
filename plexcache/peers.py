@@ -168,8 +168,8 @@ def sync_conflict(app, key: str, found: dict | None = None) -> M | None:
 
 
 SETTING_NAMES = {"mkv": M("Optimize MKV files"), "images": M("Cover art"), "tags": M("Tags")}  # (the Optimizer page's names for them)
-VALUE_NAMES = {"images": {"unmatched": M("Plex poster, unmatched items only"), "remove": M("Strip it"), "compress": M("Keep it, compressed"),
-                          "plex": M("Plex poster, every item")},
+VALUE_NAMES = {"images": {"unmatched": M("{server} poster, unmatched items only"), "remove": M("Strip it"), "compress": M("Keep it, compressed"),
+                          "plex": M("{server} poster, every item")},
                "tags": {"keep": M("Keep tags"), "excessive": M("Strip excessive tags"), "strip": M("Strip tags")}}
 
 

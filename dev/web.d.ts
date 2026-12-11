@@ -1,10 +1,12 @@
 // The web app's scripts as TypeScript's check reads them (dev/jsconfig.json): the page's own globals, and the types their
 // JSDoc names. Nothing here ships: it's what the scripts already are, written down for the check.
 
-// i18n.js and decor.js, and what the server puts in the page (the theme script, the build's data)
+// i18n.js, bubble.js and decor.js, and what the server puts in the page (the theme script, the build's data)
 declare const PCI18N: any;
 declare const PCDECOR: any;
-interface Window { PCI18N: any; PCDECOR: any; PCTHEME: any; PCINFO: any; PCBLOCKS: any; }
+declare const PCBubble: any;
+declare const PCPROVE: any;
+interface Window { PCI18N: any; PCDECOR: any; PCBubble: any; PCPROVE: any; PCTHEME: any; PCINFO: any; PCBLOCKS: any; }
 // The settings' drawer (/static/settings.js: MyStandards' settingslib, served from plexcache/settingslib): make() gives the
 // page its rows, each drawn by a setting's id (and its member, for one in a set)
 type SettingDef = { id: string; label: string; kind: string; group?: string; under?: string; saved_says?: { file?: string; key: string } } & Record<string, any>;

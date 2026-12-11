@@ -22,7 +22,7 @@ import struct
 import threading
 import time
 
-from . import tlspin
+from . import howto, tlspin
 from .i18n import M
 
 MAX_PACKET = 1024 * 1024
@@ -131,6 +131,15 @@ PROP_TYPES = {
 P_SESSION_EXPIRY, P_ASSIGNED_ID, P_SERVER_KEEP_ALIVE, P_SERVER_REFERENCE, P_REASON = 0x11, 0x12, 0x13, 0x1C, 0x1F
 P_WILL_DELAY, P_TOPIC_ALIAS, P_RETAIN_AVAILABLE, P_MAX_PACKET = 0x18, 0x23, 0x25, 0x27
 
+# The first byte each packet from a broker must have once the connection is going: its type, and the flags the standard
+# gives it [MQTT-2.2.2-1] [MQTT5-2.1.3-1] (PUBLISH's are its own: DUP, QoS, RETAIN). Other flags are a malformed packet,
+# and another type (one only a client sends, a second CONNACK, an AUTH none was asked for) a protocol violation: either
+# way the connection is closed [MQTT-2.2.2-2] [MQTT-4.8.0-1]. 5.0's broker may also end the connection with DISCONNECT.
+FROM_BROKER = {0x40: 0x40, 0x50: 0x50, 0x60: 0x62, 0x70: 0x70, 0x90: 0x90, 0xB0: 0xB0, 0xD0: 0xD0}
+FROM_BROKER5 = {**FROM_BROKER, 0xE0: 0xE0}
+FLAGGED = {0x20: 0x20, 0xE0: 0xE0, 0xF0: 0xF0, **FROM_BROKER}   # (every type but PUBLISH: its one first byte)
+MALFORMED, PROTOCOL_ERROR, TOO_LARGE = 0x81, 0x82, 0x95   # (5.0's DISCONNECT Reason Codes for what the broker sent)
+
 # The version each broker took, and when a 5.0 session with it was last alive: per (host, port, TLS) for this run
 _known: dict[tuple, int] = {}
 _sessions: dict[tuple, float] = {}
@@ -198,6 +207,15 @@ def props(pairs: list[tuple[int, int]]) -> bytes:
     return vbi(len(body)) + body
 
 
+def _read_str(raw: bytes) -> str:
+    """A UTF-8 Encoded String from the broker: well-formed UTF-8 [MQTT5-1.5.4-1], no U+0000 [MQTT5-1.5.4-2]; a byte
+    order mark is a character like any other, never stripped [MQTT5-1.5.4-3]. ValueError for a bad one."""
+    text = raw.decode("utf-8")  # (ill-formed UTF-8: UnicodeDecodeError, a ValueError)
+    if "\x00" in text:
+        raise ValueError("an MQTT string can't contain U+0000")
+    return text
+
+
 def read_props(data: bytes, i: int) -> tuple[dict, int]:
     """5.0 properties at ``data[i]``: ({identifier: value}, where they end). ValueError for malformed ones."""
     length, i = read_vbi(data, i)
@@ -217,14 +235,16 @@ def read_props(data: bytes, i: int) -> tuple[dict, int]:
             value, i = struct.unpack("!I", data[i:i + 4])[0], i + 4
         elif kind == "vbi":
             value, i = read_vbi(data, i)
-        elif kind == "pair":
+        elif kind == "pair":  # (a user property: not used here, but both its strings must be good ones [MQTT5-1.5.7-1])
             n = struct.unpack("!H", data[i:i + 2])[0]
             m = struct.unpack("!H", data[i + 2 + n:i + 4 + n])[0]
-            value, i = None, i + 4 + n + m  # (user properties: not used here)
+            _read_str(data[i + 2:i + 2 + n])
+            _read_str(data[i + 4 + n:i + 4 + n + m])
+            value, i = None, i + 4 + n + m
         else:  # a UTF-8 string or binary data: two bytes of length, then that many
             n = struct.unpack("!H", data[i:i + 2])[0]
             raw, i = data[i + 2:i + 2 + n], i + 2 + n
-            value = raw.decode("utf-8") if kind == "str" else raw  # (ill-formed UTF-8: UnicodeDecodeError, a ValueError)
+            value = _read_str(raw) if kind == "str" else raw
         if i > end:
             raise ValueError("a property runs past the properties")
         if value is not None:
@@ -350,9 +370,7 @@ class MQTTClient:
             except OSError:
                 pass
         if 1883 in open_ports and self.port == 8883:
-            return M(". Port 1883 is open, so the broker is running without TLS. Turn on its TLS listener "
-                     "(Home Assistant’s Mosquitto add-on only opens 8883 when its certificate files exist), "
-                     "or use 1883 without TLS")
+            return howto.say("homeassistant.mosquitto_tls")
         if open_ports:
             return M(". Port {port} answers on that host — is that the broker’s port?", port=str(open_ports[0]))
         return ""
@@ -394,6 +412,7 @@ class MQTTClient:
         """Step 3: the MQTT handshake, with the username and password: in 5.0, unless the broker is known to take only
         3.1.1 (or ``protocol`` says which). A broker that refuses 5.0 is asked again in 3.1.1 over a new connection."""
         want = self.protocol or known_version(self.host, self.port, self.tls) or V5
+        self._subs.clear()  # (a new connection: no SUBACK is owed from an earlier one)
         if want == V311:
             self._login311()
             self.version = V311
@@ -455,6 +474,10 @@ class MQTTClient:
                 raise MQTTError(M("the broker supports neither MQTT 5.0 nor MQTT 3.1.1"), "broker")
             step, msg = CONNACK_ERRORS.get(data[1], ("login", M("the broker refused the connection ({code})", code=str(data[1]))))
             raise MQTTError(msg, step)
+        # CleanSession 1: any earlier session is gone, and nothing of it is used again — a later 5.0 connection
+        # starts afresh too [MQTT-3.1.2-6]
+        with _lock:
+            _sessions.pop(self._key() + (self.client_id,), None)
 
     def _login5(self) -> None:
         """MQTT 5.0's CONNECT and CONNACK. Clean Start only when this client holds no session with the broker; a session
@@ -544,30 +567,34 @@ class MQTTClient:
         self.sock = None
         self._buf = b""
 
-    def close(self) -> None:
-        """Disconnected from the broker."""
+    def close(self, reason: int = 0) -> None:
+        """Disconnected from the broker. ``reason`` (5.0): the DISCONNECT's Reason Code, for a packet from the broker
+        that was malformed (0x81) or broke the protocol (0x82); never with properties, so never bigger than the broker
+        takes [MQTT5-3.14.2-3, -4]."""
         if self.sock:
             try:
                 # DISCONNECT: in 5.0, no Reason Code is 0x00 Normal disconnection, and the will is dropped [MQTT5-3.14.4-3]
-                self._send(_packet(0xE0, b""))
+                self._send(_packet(0xE0, bytes([reason]) if reason and self.version == V5 else b""))
             except (OSError, MQTTError):
                 pass
+        sock = self.sock  # (None where the DISCONNECT couldn't go: the connection is already gone)
+        if sock:
             # Close gently: say we're done sending, then read whatever the broker still sends until it
             # hangs up. Closing a socket with unread data makes the system reset the connection, and a
             # broker may then drop what we sent last — like the "offline" message.
             try:
-                self.sock.shutdown(socket.SHUT_WR)
+                sock.shutdown(socket.SHUT_WR)
             except (OSError, ValueError):
                 pass
             try:
-                self.sock.settimeout(1.0)
+                sock.settimeout(1.0)
                 end = time.monotonic() + 2
-                while time.monotonic() < end and self.sock.recv(4096):
+                while time.monotonic() < end and sock.recv(4096):
                     pass
             except (OSError, ValueError):
                 pass
             try:
-                self.sock.close()
+                sock.close()
             except OSError:
                 pass
         self.sock = None
@@ -592,7 +619,11 @@ class MQTTClient:
         own messages aren't sent back to it [MQTT5-3.8.3-3]; the reserved option bits 0 [MQTT5-3.8.3-5]."""
         if not topics:
             raise ValueError("SUBSCRIBE needs at least one topic filter")
+        if len(self._subs) >= 65535:
+            raise MQTTError(M("too many subscriptions waiting for the broker’s answer"))
         self._pid = self._pid % 65535 + 1
+        while self._pid in self._subs:  # an identifier not in use [MQTT-2.3.1-2]
+            self._pid = self._pid % 65535 + 1
         if self.version == V5:
             body = struct.pack("!H", self._pid) + b"\x00" + b"".join(_str(check_filter(t)) + b"\x04" for t in topics)
         else:
@@ -605,9 +636,15 @@ class MQTTClient:
         if time.monotonic() - self._last_send > self.keepalive / 2:
             self._send(_packet(0xC0, b""))
 
-    def _bad(self) -> MQTTError:
-        self.close()
-        return MQTTError(M("bad packet from the broker"))
+    def _bad(self, reason: int = MALFORMED, message: str = "") -> MQTTError:
+        """A packet from the broker that breaks the standard: the connection closed [MQTT-4.8.0-1] (in 5.0 its DISCONNECT
+        says why: 0x81 malformed [MQTT5-3.14.1-1], 0x82 a protocol error; a Reason Code of 0x80 or more, so the connection
+        is closed [MQTT5-4.13.2-1]); before the login, just dropped. The error to raise."""
+        if self.version is None:
+            self._drop()
+        else:
+            self.close(reason)
+        return MQTTError(message or M("bad packet from the broker"))
 
     def poll(self, timeout: float) -> list[tuple[str, bytes]]:
         """Messages that arrive within ``timeout`` seconds: [(topic, payload), ...]."""
@@ -623,16 +660,22 @@ class MQTTClient:
                 return out
             if self.session_expiry:
                 self._alive()
+            if kind & 0xF0 != 0x30:
+                allowed = FROM_BROKER5 if self.version == V5 else FROM_BROKER
+                if allowed.get(kind & 0xF0) != kind:  # flags not the standard's [MQTT-2.2.2-2], or a packet a broker can't send now
+                    raise self._bad(MALFORMED if FLAGGED.get(kind & 0xF0, kind) != kind else PROTOCOL_ERROR)
             if kind & 0xF0 == 0x30:  # PUBLISH
                 qos = (kind >> 1) & 3
-                if qos == 3:  # both QoS bits set: a protocol violation [MQTT-3.3.1-4] [MQTT5-3.3.1-4]
+                if qos == 3 or len(data) < 2:  # both QoS bits set: a protocol violation [MQTT-3.3.1-4] [MQTT5-3.3.1-4]
                     raise self._bad()
                 n = struct.unpack("!H", data[:2])[0]
                 try:
-                    topic = data[2:2 + n].decode("utf-8")  # ill-formed UTF-8: close the connection [MQTT-1.5.3-1] [MQTT5-1.5.4-1]
-                except UnicodeDecodeError:
+                    # ill-formed UTF-8 or U+0000: close the connection [MQTT-1.5.3-1, -2] [MQTT5-1.5.4-1, -2]; a byte order
+                    # mark is kept as the character it is [MQTT-1.5.3-3]
+                    topic = _read_str(data[2:2 + n])
+                except ValueError:
                     topic = None
-                if topic is None or "\x00" in topic:  # [MQTT-1.5.3-2] [MQTT5-1.5.4-2]
+                if topic is None or len(data) < 2 + n + (2 if qos else 0):
                     raise self._bad()
                 rest = data[2 + n:]
                 pid = b""
@@ -652,7 +695,9 @@ class MQTTClient:
                     # the identifier alone (a Remaining Length of 2) is 0x00 Success
                     self._send(_packet(0x40 if qos == 1 else 0x50, pid))
                 out.append((topic, rest))
-            elif kind & 0xF0 == 0x60:  # PUBREL (QoS 2): complete it, with the same identifier [MQTT-2.3.1-6]
+            elif kind == 0x62:  # PUBREL (QoS 2): complete it, with the same identifier [MQTT-2.3.1-6]
+                if len(data) < 2:
+                    raise self._bad()
                 self._send(_packet(0x70, data[:2]))
             elif kind == 0x90 and len(data) >= 2:  # SUBACK: a code for each filter, in order [MQTT-3.9.3-1] [MQTT5-3.9.3-1]
                 pid = struct.unpack("!H", data[:2])[0]
@@ -667,7 +712,7 @@ class MQTTClient:
                     if code >= 0x80:
                         why = SUBACK_ERRORS.get(code, M("refused ({code})", code=f"0x{code:02X}"))
                         self.refused.append((topic, M("{why} (the broker says: {said})", why=why, said=said) if said else why))
-            elif kind & 0xF0 == 0xE0 and self.version == V5:  # DISCONNECT from the broker: why, and it's over
+            elif kind == 0xE0:  # DISCONNECT from the broker (5.0): why, and it's over
                 code = data[0] if data else 0
                 said = ref = ""
                 if len(data) > 1:
@@ -693,7 +738,8 @@ class MQTTClient:
             raise MQTTError(M("a {n}-byte message is more than the broker takes (at most {max})", n=len(data), max=self.max_send))
         try:
             self.sock.sendall(data)
-        except OSError as e:
+        except OSError as e:  # (an answer that can't go, too: the connection is closed [MQTT-4.8.0-2])
+            self._drop()
             raise MQTTError(M("connection lost: {why}", why=str(e))) from None
         self._last_send = time.monotonic()
 
@@ -710,8 +756,10 @@ class MQTTClient:
             except TimeoutError:
                 raise
             except OSError as e:
+                self._drop()
                 raise MQTTError(M("connection lost: {why}", why=str(e))) from None
             if not chunk:
+                self._drop()
                 raise MQTTError(M("the broker closed the connection"))
             self._buf += chunk
 
@@ -731,9 +779,9 @@ class MQTTClient:
             if not byte & 0x80:
                 break
             if i > 4:
-                raise MQTTError(M("bad packet from the broker"))
-        if length > MAX_PACKET:  # only small commands come this way; refuse anything huge
-            raise MQTTError(M("the broker sent a {n}-byte message; at most {max} is accepted", n=length, max=MAX_PACKET))
+                raise self._bad()
+        if length > MAX_PACKET:  # only small commands come this way; refuse anything huge (5.0: more than its Maximum Packet Size)
+            raise self._bad(TOO_LARGE, M("the broker sent a {n}-byte message; at most {max} is accepted", n=length, max=MAX_PACKET))
         self._fill(i + length, timeout)
         whole, self._buf = self._buf[:i + length], self._buf[i + length:]
         return whole[0], whole[i:]

@@ -124,7 +124,7 @@ Behind each block is a **page** of what its tool found, opened by its letter (on
 | Dependencies | `callboard tool upkeep`: each dependency pinned and newest, what moved here, what's new upstream and whose it is to move, the CVEs as judged, the box as the board shows it. |
 | Sync | the push: what went where, each file rsync listed, whether the app was restarted. |
 
-The hub's buttons run callboard itself, one at a time, in the project: **Run the checks again** (`--checks-only`). Its **Connected to** card says where callboard pushes — the app, the NAS and its folder, and the Dionysus that answers at the app's web port (`TN_WEB_PORT` in `.callboard`, 8642 if not set): its fingerprint and identicon, as its own pages show them, from its open hello — and how the NAS stands beside the code picked there (Local, Dev, Master, Release, Beta: `callboard status <code>`): in sync, or how many files are out (changed, new, to delete), with the last push and restart. **Push** pushes the code picked (`callboard push <code> --sync-only`: copied and restarted, nothing else) and **Restart** restarts the app (`callboard restart`); beside them, a tally of how the checks stand (failed, warnings, passed, and what's still to go). The run they start writes a record like any other, and the page follows it; the card asks the NAS again once it ends (or on refresh). The hub's sub-line says the code's role or phase, the gate and the mode, as the run had them.
+The hub's buttons run callboard itself, one at a time, in the project: **Run the checks again** (`--checks-only`). Its **Connected to** card says where callboard pushes — the app, the NAS and its folder, and the Dionysus that answers at the app's web port (`[tour] web_port`, 8642 if not set): its fingerprint and identicon, as its own pages show them, from its open hello — and how the NAS stands beside the code picked there (Local, Dev, Master, Release, Beta: `callboard status <code>`): in sync, or how many files are out (changed, new, to delete), with the last push and restart. **Push** pushes the code picked (`callboard push <code> --sync-only`: copied and restarted, nothing else) and **Restart** restarts the app (`callboard restart`); beside them, a tally of how the checks stand (failed, warnings, passed, and what's still to go). The run they start writes a record like any other, and the page follows it; the card asks the NAS again once it ends (or on refresh). The hub's sub-line says the code's role or phase, the gate and the mode, as the run had them.
 
 Its **Integrations** page lists every integration `callboard.toml` names, on the board or hidden (off, or not set up), with its letter, kind, command and what it waits for; each has a **Config** tab: the integration's rules as the file holds them — a card for each gate it's at, from its first (another added from **Add a gate**, one taken off with its ×), each with only what it changes of the gate before it, every setting a field by its kind (a level, a number with its own level, a toggle, a list, targets) with what it decides beside it — and, under them, the rules as each gate holds them once the cascade is applied (what `callboard config show` prints). **Save** writes `callboard.toml` again (the whole file, checked against the schemas first; comments aren't kept) and commits nothing: the change is in your folder, to look at and commit like any other; `[config] read_only = true` keeps the tab to showing. The **Gates** page says what belongs to each gate and what GitHub runs there, the tags and branches, the change notes written since the last release, and the manual release items, each ticked there once it's done. Its **Runs** page lists the records.
 
@@ -154,11 +154,12 @@ The page is served to this computer only, to the browser that opened the printed
    ln -sf ~/Code/Callboard/bin/callboard ~/bin/callboard   # ~/bin must be on your PATH
    ```
    (If `callboard` then says "permission denied", the `chmod +x` was missed.)
-2. **Your NAS's address**, shared by every project — `~/.config/callboard/config`:
-   ```
-   TN_HOST=192.168.1.10
-   TN_USER=truenas_admin
-   TN_PORT=22
+2. **Your NAS's address** — this computer's own, in `callboard.local.toml` (never committed; the Integrations page's Tour panel writes it too):
+   ```toml
+   [tour]
+   host = "192.168.1.10"
+   user = "truenas_admin"
+   port = 22
    ```
 3. **The test app** — `callboard.toml`'s `[tour]` (committed): where the test app is, and what's copied. A computer that needs its own lays a `[tour]` over it in `callboard.local.toml` (never committed).
    ```toml
@@ -169,7 +170,7 @@ The page is served to this computer only, to the browser that opened the printed
    paths = ["plexcache"]
    exclude = [".git", ".DS_Store", "__pycache__", "*.pyc"]
    ```
-   The NAS file is read as `KEY=value` lines, never run. The checks themselves — which run, with what command, held to what — are the project's, in `callboard.toml` too (`callboard init` writes it from `callboard/starter.toml` when there's none).
+   The checks themselves — which run, with what command, held to what — are the project's, in `callboard.toml` too (`callboard init` writes it from `callboard/starter.toml` when there's none).
 
 ### 3. The test app
 

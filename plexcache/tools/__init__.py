@@ -303,7 +303,7 @@ class Tool:
     def works_on(self, library: str) -> bool:
         """Whether it works on the library: its kind, on a media server that has what the tool requires."""
         lib = self.app.library_info(library) or {}
-        return bool(lib.get("kind")) and lib.get("kind") in self.applies and self.app.server_lacks(self.requires) is None
+        return bool(lib.get("kind")) and lib.get("kind") in self.applies and self.app.server_lacks(self.requires, library=str(library)) is None
 
     def ignored_rows(self, key: str, rows: list[dict]) -> list[dict]:
         """The rows whose items are ignored for this tool on Library Health (every item a row concerns): not counted."""

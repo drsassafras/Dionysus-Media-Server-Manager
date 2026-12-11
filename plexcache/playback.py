@@ -232,6 +232,7 @@ class PlaybackMonitor:
         self._lock = threading.Lock()
         self._slots = threading.BoundedSemaphore(20)
         self.last_error: str | None = None
+        self._failed: dict[str, tuple] = {}  # the servers that couldn't be asked at the last poll while another could: {id: (name, why)}
         self.last_poll: float | None = None
         self.last_buffering: tuple[float, str] | None = None  # (when, what) a player last reported buffering
         self._prefetched: dict[str, Job] = {}  # rating key -> Prefetch job that got it ready
@@ -329,7 +330,7 @@ class PlaybackMonitor:
                 self.last_error = None
             except MediaServerError as e:
                 if self.last_error != str(e):
-                    self.app.activity.event("playback", M("can’t read Plex sessions: {why}", why=msg(e)), "warn")
+                    self.app.activity.event("playback", M("can’t read {server} sessions: {why}", why=msg(e)), "warn")
                 self.last_error = msg(e)
             except Exception as e:  # noqa: BLE001 — (never let the monitor die)
                 self.last_error = M("unexpected error: {why}", why=str(e))
@@ -342,6 +343,12 @@ class PlaybackMonitor:
             return
         client = self.app.media_server(timeout=10)  # (through the app: the certificate checked the same way everywhere)
         current = client.sessions()
+        # a server that couldn't be asked while another could (servers.Servers): said once, and again when it changes
+        failed = {sid: (name, why) for sid, (name, why) in (getattr(client, "errors", None) or {}).items()}
+        for sid, (name, why) in failed.items():
+            if self._failed.get(sid) != (name, why):
+                self.app.activity.event("playback", M("can’t read {server} sessions: {why}", server=name, why=why), "warn")
+        self._failed = failed
         self.last_poll = time.time()
         # What Plex reported, as read (for the exported log, to look into streams that aren't cached)
         self.last_sessions = {"at": self.last_poll, "sessions": [dataclasses.asdict(x) for x in current]}
@@ -571,11 +578,11 @@ class PlaybackMonitor:
         if not cfg["enabled"]:
             return
         if not s.files:
-            self._why(key, s, M("Plex didn’t say which file is playing"))
+            self._why(key, s, M("{server} didn’t say which file is playing"))
             return
         if s.state != "playing":
             if s.state not in ("paused", "buffering"):
-                self._why(key, s, M("Plex reports it as “{state}”, not playing", state=s.state or "?"))
+                self._why(key, s, M("{server} reports it as “{state}”, not playing", state=s.state or "?"))
             return  # wait until Plex has enough buffered to play
         path, size = s.files[0]
         path = self.app.map_path(path)

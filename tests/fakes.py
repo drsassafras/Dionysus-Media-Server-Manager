@@ -440,6 +440,258 @@ class FakeMediaServer(MediaServer):
         return list(self._sessions)
 
 
+class _JsonFake:
+    """A fake server that answers in JSON over HTTP: what the REST media servers' fakes share. A subclass gives
+    ``allowed(headers)`` (is the key there), ``open_paths`` (answered without one) and ``route(method, path, query,
+    body)`` — an answer to send as JSON, bytes to send as they are, or None for a 404."""
+    open_paths: tuple[str, ...] = ()
+
+    def __init__(self):
+        self.requests: list[str] = []
+        self.posts: list[tuple[str, dict]] = []   # (each POST: its path and its JSON body)
+        self.headers_seen: list[dict] = []
+        fake = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):  # noqa: A002 — (http.server's own name for it)
+                pass
+
+            def _answer(self, method):
+                fake.requests.append(self.path)
+                fake.headers_seen.append({k.lower(): v for k, v in self.headers.items()})
+                path, _, query = self.path.partition("?")
+                body = {}
+                if method == "POST":
+                    raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                    body = json.loads(raw or b"{}")
+                    fake.posts.append((path, body))
+                if path not in fake.open_paths and not fake.allowed(self.headers):
+                    self.send_response(401)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                got = fake.route(method, path, {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}, body)
+                if got is None:
+                    self.send_response(404)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                data = got if isinstance(got, bytes) else json.dumps(got).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg" if isinstance(got, bytes) else "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                self._answer("GET")
+
+            def do_POST(self):
+                self._answer("POST")
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def allowed(self, headers) -> bool:
+        raise NotImplementedError
+
+    def route(self, method: str, path: str, query: dict, body: dict):
+        raise NotImplementedError
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+class FakeJellyfin(_JsonFake):
+    """A Jellyfin server (``emby``: an Emby one) holding make_media's catalogue: the films in a Movies library (the first
+    two in a box set, the first with a second version), the episodes of one show in a TV one, the book and the author's
+    second book in an Audiobooks one, and a library of photos nothing is cached from. ``sessions``: what /Sessions
+    answers (play() adds one). The key is taken the server's own way only: Jellyfin's Authorization header, Emby's
+    X-Emby-Token."""
+    open_paths = ("/System/Info/Public",)
+    TICKS = 10_000
+
+    def __init__(self, cat: dict, key: str = "jf-key", emby: bool = False):
+        self.cat, self.key, self.emby = cat, key, emby
+        self.sessions: list[dict] = []
+        self.segments = True            # (a release with media segments: Jellyfin's credits)
+        self.bare_sessions = False      # (a release whose /Sessions leaves the files out of what's playing)
+        root = cat["root"]
+        self.folders = [{"Name": "Movies", "Locations": [os.path.join(root, "Movies")], "CollectionType": "movies", "ItemId": "f1"},
+                        {"Name": "TV Shows", "Locations": [os.path.join(root, "TV")], "CollectionType": "tvshows", "ItemId": "f2"},
+                        {"Name": "Audiobooks", "Locations": [os.path.join(root, "Audiobooks")], "CollectionType": "books", "ItemId": "f3"},
+                        {"Name": "Photos", "Locations": [os.path.join(root, "Photos")], "CollectionType": "homevideos", "ItemId": "f4"}]
+        self.items: list[dict] = []
+        for i, m in enumerate(cat["movies"]):
+            src = [self._source(m, "s" + m["key"])] + ([self._source(dict(m, path=m["path"].replace(".mkv", " - 4K.mkv")), "s" + m["key"] + "b")] if i == 0 else [])
+            self.items.append({"Id": m["key"], "Name": f"Movie & Friends {i}", "Type": "Movie", "ProductionYear": 2010 + i, "PremiereDate": f"{2010 + i}-01-01T00:00:00Z", "Path": m["path"],
+                               "RunTimeTicks": 7_200_000 * self.TICKS, "MediaSources": src, "ProviderIds": {"Imdb": "tt1"} if i else {},
+                               "ImageTags": {"Primary": "tag" + m["key"]}, "DateCreated": f"2024-01-0{i + 1}T00:00:00Z", "_lib": "f1", "_box": "8000" if i < 2 else ""})
+        self.items.append({"Id": "8000", "Name": "The Friends Collection", "Type": "BoxSet", "_lib": ""})
+        self.items.append({"Id": "9000", "Name": "Show's Name", "Type": "Series", "_lib": "f2"})
+        for ep in cat["episodes"]:
+            self.items.append({"Id": ep["key"], "Name": f"Episode {ep['episode']}", "Type": "Episode", "SeriesName": "Show's Name", "SeriesId": "9000", "SeasonId": f"90{ep['season']:02d}",
+                               "ParentIndexNumber": ep["season"], "IndexNumber": ep["episode"], "Path": ep["path"], "RunTimeTicks": 1_800_000 * self.TICKS,
+                               "MediaSources": [self._source(ep, "s" + ep["key"])], "ProviderIds": {"Tvdb": "1"}, "SeriesPrimaryImageTag": "showtag",
+                               "DateCreated": "2024-02-01T00:00:00Z", "_lib": "f2"})
+        for album, name, tracks in (("7000", "Book", cat["tracks"]), ("7100", "Book 2", cat["tracks_b"])):
+            self.items.append({"Id": album, "Name": name, "Type": "MusicAlbum", "ProductionYear": 2001 if album == "7000" else 2005, "_lib": "f3", "_artist": "7500"})
+            for n, t in enumerate(tracks):
+                self.items.append({"Id": t["key"], "Name": f"Chapter {n + 1}", "Type": "AudioBook", "Album": name, "AlbumId": album, "AlbumPrimaryImageTag": "cover" + album, "IndexNumber": n + 1,
+                                   "AlbumArtists": [{"Name": "Author", "Id": "7500"}], "Path": t["path"], "RunTimeTicks": t["duration"] * self.TICKS,
+                                   "MediaSources": [self._source(t, "s" + t["key"])], "ProviderIds": {}, "DateCreated": "2024-03-01T00:00:00Z", "_lib": "f3"})
+        super().__init__()
+
+    def _source(self, f: dict, sid: str) -> dict:
+        return {"Id": sid, "Path": f["path"], "Size": f["size"], "Protocol": "File", **({"Bitrate": f["kbps"] * 1000} if f["kbps"] else {}),
+                "RunTimeTicks": f.get("duration", 0) * self.TICKS}
+
+    def allowed(self, headers) -> bool:
+        if self.emby:
+            return headers.get("X-Emby-Token") == self.key
+        return f'Token="{self.key}"' in (headers.get("Authorization") or "") and (headers.get("Authorization") or "").startswith("MediaBrowser ")
+
+    def play(self, key: str, position_ms: int = 0, **more) -> dict:
+        """Something playing: the item ``key`` at ``position_ms`` — ``more`` over the session's own fields."""
+        item = self._public(next(i for i in self.items if i["Id"] == key))
+        if self.bare_sessions:
+            item = {k: v for k, v in item.items() if k not in ("Path", "MediaSources")}
+        s = {"Id": "sess-" + key, "UserName": "me", "Client": "Jellyfin Web", "DeviceName": "Living Room", "RemoteEndPoint": "192.168.1.50",
+             "NowPlayingItem": item, "PlayState": {"PositionTicks": position_ms * self.TICKS, "IsPaused": False, "PlayMethod": "DirectPlay", "MediaSourceId": "s" + key}}
+        s.update(more)
+        self.sessions.append(s)
+        return s
+
+    @staticmethod
+    def _public(item: dict) -> dict:
+        return {k: v for k, v in item.items() if not k.startswith("_")}
+
+    def _listed(self, q: dict) -> dict:
+        items = self.items
+        if q.get("Ids"):
+            items = [i for i in items if i["Id"] in q["Ids"].split(",")]
+        if q.get("ParentId"):
+            p = q["ParentId"]
+            items = [i for i in items if i.get("_lib") == p or i.get("AlbumId") == p or i.get("_box") == p]
+        if q.get("AlbumArtistIds"):
+            items = [i for i in items if i.get("_artist") == q["AlbumArtistIds"]]
+        if q.get("IncludeItemTypes"):
+            items = [i for i in items if i["Type"] in q["IncludeItemTypes"].split(",")]
+        if q.get("SortBy", "").startswith("DateCreated"):
+            items = sorted(items, key=lambda i: i.get("DateCreated", ""), reverse=q.get("SortOrder") == "Descending")
+        total = len(items)
+        start = int(q.get("StartIndex") or 0)
+        items = items[start:start + int(q["Limit"])] if q.get("Limit") else items[start:]
+        return {"Items": [self._public(i) for i in items], "TotalRecordCount": total, "StartIndex": start}
+
+    def route(self, method, path, query, body):
+        info = {"ServerName": "Den", "Version": "4.8.11.0" if self.emby else "10.11.5", "Id": "0123456789abcdef0123456789abcdef", **({} if self.emby else {"ProductName": "Jellyfin Server"})}
+        if path in ("/System/Info/Public", "/System/Info"):
+            return info
+        if path == "/Library/VirtualFolders":
+            return self.folders
+        if path == "/Library/Media/Updated" and method == "POST":
+            return b""
+        if path == "/Items":
+            return self._listed(query)
+        if path == "/Sessions":
+            return self.sessions
+        if path.startswith("/Shows/") and path.endswith("/Episodes"):
+            show = path.split("/")[2]
+            if not any(i["Id"] == show and i["Type"] == "Series" for i in self.items):
+                return None
+            return self._listed(dict(query, IncludeItemTypes="Episode", ParentId="f2"))
+        if path.startswith("/MediaSegments/") and self.segments and not self.emby:
+            return {"Items": [{"Type": "Outro", "StartTicks": 6_900_000 * self.TICKS, "EndTicks": 7_200_000 * self.TICKS}] if path.endswith("/" + self.cat["movies"][0]["key"]) else []}
+        if path.startswith("/Items/") and path.endswith("/Images/Primary"):
+            return b"JPEG:" + path.split("/")[2].encode() + b":" + str(query.get("maxWidth", "full")).encode()
+        return None
+
+
+class FakeAudiobookshelf(_JsonFake):
+    """An Audiobookshelf server holding make_media's two books by one author in a library of books, and (``podcasts``) a
+    library with one podcast of two episodes. ``sessions``: what's open (play() adds one). ``admin``: whether the key's
+    user is one — only an admin is told what's playing."""
+    open_paths = ("/status",)
+
+    def __init__(self, cat: dict, key: str = "abs-key", admin: bool = True, podcasts: bool = False):
+        self.cat, self.key, self.admin = cat, key, admin
+        self.sessions: list[dict] = []
+        root = cat["root"]
+        self.libraries = [{"id": "11111111-aaaa-4aaa-8aaa-000000000001", "name": "Books", "mediaType": "book", "createdAt": 1700000000000, "lastUpdate": 1700000500000,
+                           "folders": [{"id": "fold1", "fullPath": os.path.join(root, "Audiobooks")}]}]
+        self.items: dict[str, dict] = {}
+        for n, (name, tracks) in enumerate((("Book", cat["tracks"]), ("Book 2", cat["tracks_b"]))):
+            iid = f"22222222-bbbb-4bbb-8bbb-00000000000{n + 1}"
+            files = [{"index": i + 1, "ino": t["key"], "metadata": {"filename": os.path.basename(t["path"]), "path": t["path"], "size": t["size"]},
+                      "duration": t["duration"] / 1000, "bitRate": 64000 if n else 0, "exclude": False} for i, t in enumerate(tracks)]
+            self.items[iid] = {"id": iid, "ino": "9" + str(n), "libraryId": self.libraries[0]["id"], "path": os.path.dirname(tracks[0]["path"]), "mediaType": "book", "updatedAt": 1700000100000 + n,
+                               "media": {"id": "m" + str(n), "coverPath": "/metadata/items/" + iid + "/cover.jpg" if not n else None, "audioFiles": files,
+                                         "metadata": {"title": name, "authorName": "Author", "authors": [{"id": "33333333-cccc-4ccc-8ccc-000000000001", "name": "Author"}], "asin": "B00X" if not n else None}}}
+        if podcasts:
+            lid, iid = "11111111-aaaa-4aaa-8aaa-000000000002", "22222222-bbbb-4bbb-8bbb-000000000009"
+            self.libraries.append({"id": lid, "name": "Podcasts", "mediaType": "podcast", "createdAt": 1700000900000, "lastUpdate": 1700000950000, "folders": [{"id": "fold2", "fullPath": "/podcasts"}]})
+            eps = [{"id": f"ep{i}", "index": i, "title": f"Episode {i}", "publishedAt": 1700000000000 + (3 - i) * 1000,
+                    "audioFile": {"ino": f"p{i}", "metadata": {"filename": f"ep{i}.mp3", "path": f"/podcasts/Cast/ep{i}.mp3", "size": 9_000_000}, "duration": 600.5, "bitRate": 128000}} for i in (1, 2)]
+            self.items[iid] = {"id": iid, "libraryId": lid, "path": "/podcasts/Cast", "mediaType": "podcast", "updatedAt": 1700000200000,
+                               "media": {"coverPath": None, "episodes": eps, "metadata": {"title": "Cast", "author": "Host"}}}
+        super().__init__()
+
+    def allowed(self, headers) -> bool:
+        return headers.get("Authorization") == "Bearer " + self.key
+
+    def play(self, item_id: str, seconds: float = 0, **more) -> dict:
+        """A session open on the item ``item_id``, ``seconds`` into it (the book's time) — ``more`` over its own fields."""
+        item = self.items[item_id]
+        s = {"id": "sess-" + item_id[-1], "userId": "u1", "libraryId": item["libraryId"], "libraryItemId": item_id, "episodeId": None, "mediaType": item["mediaType"],
+             "displayTitle": item["media"]["metadata"]["title"], "displayAuthor": "Author", "duration": 360, "playMethod": 0, "mediaPlayer": "html5",
+             "deviceInfo": {"ipAddress": "203.0.113.9", "clientName": "Abs Web", "deviceName": None}, "currentTime": seconds, "updatedAt": int(time.time() * 1000)}
+        s.update(more)
+        self.sessions.append(s)
+        return s
+
+    def _whole(self, item: dict) -> dict:
+        out = json.loads(json.dumps(item))
+        if item["mediaType"] == "book":
+            start = 0.0
+            out["media"]["tracks"] = []
+            for f in out["media"]["audioFiles"]:
+                if not f.get("exclude"):
+                    out["media"]["tracks"].append(dict(f, startOffset=start, title=f["metadata"]["filename"]))
+                    start += f["duration"]
+        return out
+
+    def route(self, method, path, query, body):
+        if path == "/status":
+            return {"app": "audiobookshelf", "serverVersion": "2.38.0", "isInit": True, "language": "en-us"}
+        if path == "/api/libraries":
+            return {"libraries": self.libraries}
+        if path == "/api/sessions/open":
+            return {"sessions": self.sessions, "shareSessions": []} if self.admin else None
+        if path == "/api/items/batch/get" and method == "POST":
+            return {"libraryItems": [self._whole(self.items[i]) for i in body.get("libraryItemIds") or [] if i in self.items]}
+        parts = path.strip("/").split("/")
+        if parts[:2] == ["api", "libraries"] and len(parts) == 4 and parts[3] == "items":
+            mine = [i for i in self.items.values() if i["libraryId"] == parts[2]]
+            if not any(lib["id"] == parts[2] for lib in self.libraries):
+                return None
+            limit, page = int(query.get("limit") or 0), int(query.get("page") or 0)
+            shown = mine[page * limit:(page + 1) * limit] if limit else mine
+            return {"results": [{"id": i["id"], "mediaType": i["mediaType"], "media": {"metadata": {"title": i["media"]["metadata"]["title"]}}} for i in shown],
+                    "total": len(mine), "limit": limit, "page": page}
+        if parts[:2] == ["api", "items"] and len(parts) == 3:
+            return self._whole(self.items[parts[2]]) if parts[2] in self.items else None
+        if parts[:2] == ["api", "items"] and len(parts) == 4 and parts[3] == "cover":
+            return b"COVER:" + parts[2].encode() + b":" + str(query.get("width") or "raw").encode() if parts[2] in self.items else None
+        if parts[:2] == ["api", "authors"] and len(parts) == 3:
+            if parts[2] != "33333333-cccc-4ccc-8ccc-000000000001":
+                return None
+            return {"id": parts[2], "name": "Author", "libraryItems": [{"id": i["id"]} for i in self.items.values() if i["mediaType"] == "book"]}
+        return None
+
+
 class FakePlexTV:
     """plex.tv's PIN sign-in: POST /api/v2/pins gives an id and code; GET /api/v2/pins/<id>
     gives the token once the user has approved (``approved``)."""

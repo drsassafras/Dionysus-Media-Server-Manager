@@ -35,7 +35,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import tlspin, zfs, zfslog
+from . import howto, tlspin, zfs, zfslog
 from .i18n import M, msg
 from .i18n import join as join_names
 from .jobs import Job
@@ -333,11 +333,7 @@ class Optimizing:
             if not opt:
                 step("yaml", False, M("Add the optimizer to the app’s YAML"),
                      M("{app} has no optimizer service.", app=appname),
-                     M("In TrueNAS, Apps → {app} → Edit. Paste the lines below under services: (next to {service}), "
-                       "and Save. The volumes are filled in from {service}'s own: the optimizer folder in its settings "
-                       "folder, read-only (the optimizer finds the app’s token there, and nothing else), and your media, "
-                       "writable — the optimizer can only change what’s mounted, so leave out any folder it shouldn’t "
-                       "touch.", app=appname, service=tn["me"] or appname),
+                     howto.say("truenas.optimizer_add_service", app=appname, service=tn["me"] or appname),
                      checks.optimizer_yaml(self.app))
                 return self._done(steps)
             step("yaml", True, M("In the app’s YAML"), M("Service {service}.", service=opt.get("service_name")))
@@ -347,10 +343,8 @@ class Optimizing:
             health = state if state in ("starting", "unhealthy") else None
             if state not in ("running", "healthy", "starting", "unhealthy"):
                 needs_code = code and opt.get("has_config") and "/app/plexcache" not in opt.get("targets", [])
-                fix = (M("This app runs code mounted over its image (a test copy?). The optimizer needs the same code: "
-                         "add this line to its volumes, in Apps → {app} → Edit:", app=appname) if needs_code else
-                       M("Its logs say why: in TrueNAS, Apps → {app} → the optimizer’s container → View Logs. Most often "
-                         "the image is older than the optimizer: update it to the latest.", app=appname))
+                fix = (howto.say("truenas.optimizer_code_mount", app=appname) if needs_code else
+                       howto.say("truenas.optimizer_logs", app=appname))
                 step("running", False, M("The optimizer isn’t running"),
                      M("TrueNAS says it’s {state}: it stopped right after starting.", state=state or "?"), fix,
                      f"      - {code}:/app/plexcache:ro" if needs_code else "")
@@ -366,8 +360,7 @@ class Optimizing:
                 step("yaml", False, M("Add the optimizer to the app’s YAML"),
                      M("Nothing answers at {url}. (With a TrueNAS API key that can see apps, this page can tell whether it’s "
                        "in the YAML and running.)", url=self.client.url),
-                     M("In TrueNAS, Apps → plex-cache → Edit. Paste the lines below under services: (next to plex-cache), "
-                       "and Save. If it’s already there, check it’s running: Apps → plex-cache, and its logs."),
+                     howto.say("truenas.dionysus_add_service"),
                      checks.optimizer_yaml(self.app))
             else:
                 step("answers", False, M("The optimizer doesn’t answer"),
@@ -378,7 +371,7 @@ class Optimizing:
         if hz.get("service") != "optimizer":
             step("answers", False, M("Something else answers at {url}", url=self.client.url),
                  M("It isn’t the optimizer: it may run an image older than the optimizer."),
-                 M("In TrueNAS, Apps → {app}: update its image to the latest.", app=appname))
+                 howto.say("truenas.update_image", app=appname))
             return self._done(steps)
         step("answers", True, M("Answering"), M("Optimizer version {version}.", version=hz.get("version")))
         if health == "starting" and tn and tn["optimizer"].get("healthcheck"):
@@ -389,8 +382,7 @@ class Optimizing:
         if health and tn and tn["optimizer"].get("healthcheck"):
             step("health", False, M("Its health check doesn’t pass"),
                  M("The optimizer answers, but TrueNAS says it’s {state}.", state=health),
-                 M("Check its health check in the YAML is the one below, and its logs (Apps → {app} → the optimizer’s "
-                   "container → View Logs).", app=appname), HEALTHCHECK_YAML)
+                 howto.say("truenas.optimizer_healthcheck", app=appname), HEALTHCHECK_YAML)
             return self._done(steps)
         if health:
             # It answers, but Docker's health check doesn't pass: TrueNAS then keeps the app "Deploying"
@@ -398,8 +390,7 @@ class Optimizing:
                  M("The optimizer answers, but TrueNAS says it’s {state}: its image’s built-in health check looks at the "
                    "web app’s port, not the optimizer’s — the image is older than the optimizer. TrueNAS keeps the app "
                    "deploying until it passes.", state=health),
-                 M("In Apps → {app} → Edit, add these lines to the optimizer service (next to its volumes), or update the "
-                   "image to the latest:", app=appname),
+                 howto.say("truenas.optimizer_add_lines", app=appname),
                  HEALTHCHECK_YAML)
             return self._done(steps)
         if not hz.get("token"):
@@ -409,9 +400,8 @@ class Optimizing:
                    "unreadable": M("It can’t read {file}: it runs as user {uid}, which can’t read files in the app’s "
                                    "settings folder.", file=hz.get("token_file") or "", uid=hz.get("uid")),
                    }.get(problem or "", M("The token file is empty."))
-            fix = (M("In Apps → {app} → Edit, run the optimizer as user 568 (apps), or add it to that group "
-                     "(group_add: [\"568\"]).", app=appname) if problem == "unreadable" else
-                   M("In Apps → {app} → Edit, add the app’s token folder to the optimizer’s volumes, read-only:", app=appname))
+            fix = (howto.say("truenas.optimizer_user", app=appname) if problem == "unreadable" else
+                   howto.say("truenas.optimizer_token_folder", app=appname))
             config = zfs.host_path(self.app.config_dir) or "/mnt/tank/apps/plex-cache"
             step("token", False, M("The optimizer doesn’t have the app’s token"), why, fix,
                  "" if problem == "unreadable" else f"      - {config}/optimizer:/config/optimizer:ro")
@@ -422,26 +412,22 @@ class Optimizing:
             step("token", False, M("The optimizer has a different token") if wrong else M("The optimizer doesn’t answer"),
                  M("It reads a token, but not the one this app uses: PLEXCACHE_OPTIMIZER_TOKEN is set in one service only, "
                    "or its settings folder isn’t this app’s.") if wrong else str(st["error"]),
-                 M("In Apps → {app} → Edit: mount the same settings folder in both services, and remove "
-                   "PLEXCACHE_OPTIMIZER_TOKEN (or set it the same in both).", app=appname) if wrong else "")
+                 howto.say("truenas.optimizer_settings_folder", app=appname) if wrong else "")
             return self._done(steps)
         step("token", True, M("Has the app’s token"))
         if st.get("missing"):
             step("tools", False, M("The optimizer is missing tools"),
                  M("It can’t find {tools}: its image is older than the optimizer.", tools=join_names(st["missing"])),
                  # in a test copy the code is mounted over the image, but programs like these come only with the image
-                 M("This app’s code is mounted over its image (a test copy), but MKVToolNix and ffmpeg come with the image "
-                   "itself, not the code: it needs an image built from this code. Then, in TrueNAS, Apps → {app}: update "
-                   "its image.", app=appname) if code else
-                 M("In TrueNAS, Apps → {app}: update its image to the latest.", app=appname))
+                 howto.say("truenas.optimizer_image_build", app=appname) if code else
+                 howto.say("truenas.update_image", app=appname))
             return self._done(steps)
         step("tools", True, M("Has its tools"))
         roots = st.get("roots") or []
         if not roots:
             step("media", False, M("The optimizer has no media to work on"),
                  M("No media folder is mounted into it writable, so it can’t change any file."),
-                 M("In Apps → {app} → Edit, add your media folders to the optimizer’s volumes, the same as {app}'s but "
-                   "without :ro.", app=appname))
+                 howto.say("truenas.optimizer_media", app=appname))
             return self._done(steps)
         step("media", True, M("Can write {roots}", roots=join_names(roots)))
         return self._done(steps)

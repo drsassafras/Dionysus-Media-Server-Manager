@@ -312,15 +312,15 @@ DESCRIPTIONS = {
     "health": M("Overall result of the health checks: ok, warning (features still run), problem (something needs fixing) or checking."),
     "health_text": M("A one-line summary of the health checks. The Health page in Dionysus lists every check with its fix."),
     "problem": M("On when a health check failed: something needs fixing before every feature can work."),
-    "streams": M("How many Plex streams are playing right now."),
-    "streaming": M("On while anything is playing on Plex."),
+    "streams": M("How many {server} streams are playing right now."),
+    "streaming": M("On while anything is playing on {server}."),
     "preloading": M("What Now Playing Cache or Prefetch is reading right now, or Idle."),
     "preloading_active": M("On while Now Playing Cache or Prefetch is reading from the disks."),
     "health_passed": M("How many health checks passed."),
     "health_warnings": M("How many health checks gave a warning. Features still run; the Health page says what could be better."),
     "health_failures": M("How many health checks failed. The Health page says how to fix each one."),
     "health_checked": M("When the health checks last ran. They run at startup, every 6 hours and whenever settings change."),
-    "plex_connected": M("On when Dionysus can reach your Plex server with a working sign-in."),
+    "plex_connected": M("On when Dionysus can reach your {server} server with a working sign-in."),
     "truenas_connected": M("On when Dionysus can reach the TrueNAS API with its (read-only) API key."),
     "checking": M("On while the health checks are running."),
     "benchmarking": M("On while the disk benchmark is measuring each dataset’s uncached read speed."),
@@ -381,7 +381,7 @@ DESCRIPTIONS = {
     "nextepisode_ram_limit": M("The most RAM Prefetch may use, shared by all streams."),
     "zfs_cache_available": M("How much RAM the ZFS cache can use right now (up to its maximum). The two RAM limits are shares of this, after the reserve."),
     "l2arc_size": M("Total size of the SSD cache (L2ARC) devices on the media pools."),
-    "arc_hit_ratio": M("Share of all reads on the NAS answered from RAM since it started (ZFS’s own count, not just Plex)."),
+    "arc_hit_ratio": M("Share of all reads on the NAS answered from RAM since it started (ZFS’s own count, not just {server})."),
     # Controls
     "nowplaying_enabled": M("Now Playing Cache: once a stream is playing, read the file into RAM ahead of the viewer, so skips play from cache."),
     "run_warmup": M("Start a warm-up now, at full speed (it ignores the busy-disks pause and the cooldown)."),
@@ -392,7 +392,7 @@ DESCRIPTIONS = {
     "nextepisode_ram_percent": M("Prefetch’s RAM limit, as a share of the ZFS cache available after the reserve. The two limits together can’t pass 100%."),
     "warmup_pacing_percent": M("Share of disk time L2ARC-only caching (warm-up, and Prefetch’s L2ARC-only steps) may use, when automatic L2ARC pacing is off in the web UI. Lower is gentler on other work; “Run warm-up now” ignores it."),
     "ram_reserve_gb": M("ZFS cache kept for the rest of the NAS (TrueNAS, other apps, ZFS itself). The RAM limits are shares of what’s left."),
-    "poll_seconds": M("How often Dionysus asks Plex what’s playing. 5 seconds suits most people; 3 reacts sooner to skips and short tracks."),
+    "poll_seconds": M("How often Dionysus asks {server} what’s playing. 5 seconds suits most people; 3 reacts sooner to skips and short tracks."),
 }
 
 
@@ -591,7 +591,7 @@ def entities(state: dict, allow_control: bool, lang: str = "en") -> list[tuple[s
     sensor("main", "health_warnings", M("Health warnings"), "health_warnings", icon="mdi:alert-outline", sc="measurement", cat=D)
     sensor("main", "health_failures", M("Health failures"), "health_failures", icon="mdi:alert-circle-outline", sc="measurement", cat=D)
     sensor("main", "health_checked", M("Last health check"), "health_checked", dc="timestamp", cat=D)
-    binary("main", "plex_connected", M("Plex connected"), "plex_connected", dc="connectivity", cat=D)
+    binary("main", "plex_connected", M("{server} connected"), "plex_connected", dc="connectivity", cat=D)
     binary("main", "truenas_connected", M("TrueNAS connected"), "truenas_connected", dc="connectivity", cat=D)
     binary("main", "checking", M("Health check running"), "checking", dc="running", cat=D)
     binary("main", "benchmarking", M("Disk benchmark running"), "benchmarking", dc="running", cat=D)
@@ -1028,7 +1028,7 @@ class HomeAssistantBridge:
                 key = name[len("library_"):-len("_prefetch_" + field)]
                 kind = prefetch.library_kind(app.library_info(key))
                 if kind is None:
-                    raise SettingsError(M("Plex has no such library"))
+                    raise SettingsError(M("{server} has no such library"))
                 libs = dict(app.settings.section("nextepisode").get("libraries") or {})
                 libs[key] = dict(libs.get(key) or {}, **{field: _choice(prefetch_choices(kind, field), value, lang)})
                 app.check_prefetch_libraries(libs)  # the same check as the web UI's

@@ -1107,6 +1107,23 @@ class LibraryTests(unittest.TestCase):
                 lib.certificate(folder, ["nas.local"], openssl="no-such-openssl-here")
 
     @unittest.skipUnless(__import__("shutil").which("openssl"), "the openssl command isn't installed here")
+    def test_a_new_authority_may_sign_under_the_networks_own_domain(self):
+        """certificate(…, suffixes=…): a new authority may sign under the network's own domains (one word each: a
+        router's), so a name under one learnt later is signed by the same authority; a suffix of more than one word is
+        left out; and an authority already made isn't made again for a suffix alone (one already trusted is kept)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "https")
+            first = lib.certificate(folder, ["192.168.1.10"], app="Tested", suffixes=["Starlit.", "example.com", "-bad"])
+            self.assertEqual(first["names"], ["localhost", "127.0.0.1", "192.168.1.10", "::1"])   # (a suffix is no name of the certificate's)
+            said = subprocess.run(["openssl", "x509", "-in", first["authority"], "-noout", "-text"], capture_output=True, text=True, check=True).stdout
+            self.assertIn("DNS:starlit", said)
+            self.assertNotIn("example.com", said)
+            self.assertEqual(lib.certificate(folder, ["192.168.1.10", "nas.starlit"], app="Tested", suffixes=["starlit"])["made"], ["certificate"])
+            other = os.path.join(tmp, "other")
+            lib.certificate(other, ["192.168.1.10"], app="Tested")
+            self.assertEqual(lib.certificate(other, ["192.168.1.10"], app="Tested", suffixes=["starlit"])["made"], [])
+
+    @unittest.skipUnless(__import__("shutil").which("openssl"), "the openssl command isn't installed here")
     def test_an_https_server_is_bounded_too_and_sends_plain_http_on(self):
         """bounded(ServerClass, tls=context(…)): a browser that trusts the authority is answered at each name the
         certificate is for, and the handler is told it's HTTPS; one that doesn't trust it is not; a plain HTTP request on
@@ -1181,6 +1198,43 @@ class LibraryTests(unittest.TestCase):
                 while server._cb_open and time.monotonic() < deadline:
                     time.sleep(0.1)
                 self.assertEqual(server._cb_open, 0)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    @unittest.skipUnless(__import__("shutil").which("openssl"), "the openssl command isn't installed here")
+    def test_an_https_server_may_hand_plain_http_to_its_handler(self):
+        """bounded(ServerClass, tls=…, plain=True): a plain HTTP request on the HTTPS port is answered by the handler,
+        which is told it isn't HTTPS, and HTTPS is answered as before on the same port."""
+        import http.server
+        import ssl
+        import urllib.request
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format, *args):   # noqa: A002
+                pass
+
+            def do_GET(self):
+                body = (b"https" if lib.https(self.connection) else b"plain")
+                self.send_response(200)
+                for k, v in lib.headers(https=lib.https(self.connection)):
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            made = lib.certificate(tmp, ["nas.local"], app="Tested")
+            server = lib.bounded(http.server.ThreadingHTTPServer, seconds=1, tls=lib.context(made["cert"], made["key"]), plain=True)(("127.0.0.1", 0), Handler)
+            port = server.server_address[1]
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5) as got:
+                    self.assertEqual(got.read(), b"plain")
+                with urllib.request.urlopen(f"https://localhost:{port}/", context=ssl.create_default_context(cafile=made["authority"]), timeout=5) as got:
+                    self.assertEqual(got.read(), b"https")
             finally:
                 server.shutdown()
                 server.server_close()

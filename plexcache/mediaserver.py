@@ -3,7 +3,8 @@
 Plex was the only server and its client (plex.py) the only way to one; this is the seam between the two. Everything the
 app needs of a server is said here once — the data it hands over (MediaFile, Library, Session), the calls it answers
 (MediaServer), and what a server may not be able to do (its ``capabilities``) — and each server is one class that
-fills it in: PlexClient today (plex.py), registered under its kind in KINDS.
+fills it in, registered under its kind in KINDS: PlexClient (plex.py), JellyfinClient and EmbyClient (jellyfin.py),
+AudiobookshelfClient (audiobookshelf.py) — the last three asked the one way restserver.py has for them.
 
 * **The core** — what every server gives, and all the caching features need: who it is (identity, ping), its libraries
   and their folders, every playable file with its bitrate (library_files), and what's playing now with the file, the
@@ -20,6 +21,7 @@ The names the data carries are Plex's where they were Plex's (``rating_key``, a 
 own id for the thing, whatever the server calls it, and they stay as they are — they're in every saved file.
 """
 
+import re
 from dataclasses import dataclass, field
 
 from .i18n import M
@@ -65,10 +67,12 @@ PLAY_ORDER = ("show_episodes", "album_tracks", "artist_albums", "movie_collectio
 class MediaServerError(Exception):
     """A media server couldn't be asked, or refused. ``code``: the HTTP status when it answered with one (0 otherwise)."""
 
-    def __init__(self, why, code: int = 0):
-        """The error ``why``, with the server's HTTP status ``code``."""
+    def __init__(self, why, code: int = 0, seen: str = ""):
+        """The error ``why``, with the server's HTTP status ``code``; ``seen``: what answered in front of the server when
+        its answer said (reachvia.edge: "cloudflare"), else ""."""
         super().__init__(why)
         self.code = code
+        self.seen = seen
 
 
 class Unsupported(MediaServerError):
@@ -161,6 +165,7 @@ class MediaServer:
     kind = ""
     product = ""
     capabilities: frozenset[str] = frozenset()
+    poster_path: re.Pattern | None = None   # what a poster's path looks like (MediaFile.poster): the only paths image() and thumb() are asked for
 
     @classmethod
     def can(cls, capability: str) -> bool:
@@ -332,7 +337,7 @@ def register[T: MediaServer](cls: type[T]) -> type[T]:
 def kind(name: str) -> type[MediaServer]:
     """The class of the servers of kind ``name`` (KINDS), Plex's for a name there's none for: what an install from before
     the layer has."""
-    from . import plex  # noqa: F401 — (the server kinds register themselves as their modules load)
+    from . import audiobookshelf, jellyfin, plex  # noqa: F401 — (each registers its kinds as it loads)
     return KINDS.get(name) or KINDS["plex"]
 
 

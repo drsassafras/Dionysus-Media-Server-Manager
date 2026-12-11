@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dionysus – Secure Connection</title>
+<link rel="icon" type="image/svg+xml" href="/static/theatre-tab.svg">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<meta name="theme-color" content="#1B1F1D">
+<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/theme.css">
+<script src="/theme.js"></script>
+</head>
+<body>
+<div class="loginlang" id="langslot"></div>
+<main class="login">
+  <div class="card" id="trust">
+    <div class="brand-row"><img src="/static/theatre.svg" class="logo-dark" alt="" width="50" height="50"><img src="/static/theatre-light.svg" class="logo-light" alt="" width="50" height="50"><div class="brand-name"><h1>Dionysus</h1><span class="subtitle" data-i18n>Media Server Manager</span><span class="tagline">Optimize • Sync • Master</span></div></div>
+    <div id="checking" role="status"><div class="lightrow"><span class="light l-testing" aria-hidden="true"></span><div class="grow"><div class="what" data-i18n>Checking this device trusts Dionysus…</div></div></div></div>
+    <div id="setup" hidden>
+      <div id="notcovered" hidden><div class="lightrow"><span class="light l-warn" aria-hidden="true"></span><div class="grow"><div class="what" data-i18n>Not this name yet</div>
+        <div class="det" id="notcovered-why"></div></div></div></div>
+      <div class="lightrow" id="untrusted"><span class="light l-warn" aria-hidden="true"></span><div class="grow"><div class="what" data-i18n>Set up this device once</div>
+        <div class="det" data-i18n>Dionysus answers over HTTPS with a certificate of its own. This device doesn’t trust it yet, so the browser would warn you. Trust it once and the warning is gone for good.</div></div></div>
+      <div id="still" role="status" hidden><div class="lightrow"><span class="light l-fail" aria-hidden="true"></span><div class="grow"><div class="what" data-i18n>Still not trusted</div>
+        <div class="det" data-i18n>Opening the certificate only adds it to this device: it also has to be set to trusted (the secure page’s steps). Then quit the browser completely and open this page again, since a browser that stays open can keep its last answer.</div></div></div></div>
+      <p class="hint" id="secure-why" data-i18n>Its steps are on the secure page. The browser warns you once there: go on past the warning, and the steps download the certificate and trust it.</p>
+      <a class="btn pri" id="secure" href="/" data-i18n>Open the Secure Page</a>
+      <button class="btn" type="button" id="again" data-i18n>Check Again</button>
+      <p class="hint s-mt10"><a id="go" href="/" data-i18n>Continue without trusting it</a> <span data-i18n>(the browser warns you first)</span></p>
+    </div>
+  </div>
+</main>
+<script src="/static/i18n.js"></script>
+<script src="/static/trust.js"></script>
+</body>
+</html>
