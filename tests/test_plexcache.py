@@ -28283,6 +28283,30 @@ class EvaluatorEdgeTests2(unittest.TestCase):
     """More of the evaluator's edges (evaluate.py): a unit worked out again, the loop's one job done or gone wrong,
     the next job when a unit can't say or is only due again, and a page brought up against a unit that fails."""
 
+    def test_a_kick_while_it_looks_is_never_lost(self):
+        """A gathering done while the evaluator's thread finds nothing to do (its kick finds the thread still working and
+        wakes nobody): the thread looks again before it stops, so that library is counted without waiting for another kick."""
+        app = _new_app()
+        app.libraries = [{"key": "3", "title": "TV", "kind": "tv", "locations": []}]
+        ev = app.evaluator
+        name = next(iter(ev.units()))
+        u = ev.units()[name]
+        ev.started = True
+        looks = []
+
+        def look():
+            looks.append(1)
+            if len(looks) == 1:
+                ev.data_changed("3", ("records",))                                                 # (the kick lands mid-look)
+                return None
+            return (name, "3") if len(looks) == 2 else None
+        with mock.patch.object(ev, "next_job", side_effect=look), mock.patch.object(u, "sig", return_value="s"), \
+                mock.patch.object(u, "current", return_value=False), mock.patch.object(u, "evaluate") as e, mock.patch.object(ev, "steer"):
+            ev.working = True
+            ev._work()
+        e.assert_called_once_with("3")
+        self.assertEqual((len(looks), ev.working), (3, False))
+
     def test_loop_next_job_and_bring(self):
         app = _new_app()
         app.libraries = [{"key": "3", "title": "TV", "kind": "tv", "locations": []}]

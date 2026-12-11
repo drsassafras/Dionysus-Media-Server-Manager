@@ -366,6 +366,7 @@ class Evaluator:
         self.cond = threading.Condition()
         self.focused: tuple[str, str, float] | None = None  # (page, library, until)
         self.working = False
+        self.kicked = False  # (a kick since the thread last looked for work: it looks again before it stops)
         self.running: tuple[str, str] | None = None  # (unit, library) being evaluated
         self.failures: dict[tuple[str, str], tuple] = {}  # (unit, library) -> (its sig when it went wrong, why, when)
         self.evaluated: dict[tuple[str, str], float] = {}  # (unit, library) -> when it was last worked out here
@@ -522,6 +523,7 @@ class Evaluator:
         if not self.started:
             return
         with self.cond:
+            self.kicked = True
             if self.working:
                 self.cond.notify_all()
                 return
@@ -535,9 +537,15 @@ class Evaluator:
 
     def _work(self) -> None:
         while True:
+            with self.cond:
+                self.kicked = False
             job = self.next_job()
             if job is None:
                 with self.cond:
+                    # (a kick while it looked — a gathering done, say — found it still working and woke nobody: it looks
+                    # again, or that library would wait, uncounted, for whatever kicks next)
+                    if self.kicked:
+                        continue
                     self.working = False
                 self.steer()
                 return
