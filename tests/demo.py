@@ -334,6 +334,12 @@ _say(f"read in{'' if _still >= 3 else ' as far as it got'}")
 # check, after the demo's "warm", reads its page: cachelog.json and coverage.json changed under a page only read.
 app.record_coverage()
 app.cachelog.save()
+# And no hour recorded after this one: the coverage is recorded once an hour, on the hour (Coverage.due), and an hour
+# that began while the demo answered had the scheduler's next look save coverage.json by itself, under whatever page a
+# check was reading then (seen on /ssd, /filechecks and /plexchecks together, each on a demo of its own, as the clock
+# passed the hour). Written once, it isn't a file the server keeps writing, so the check put it down to the read. The
+# demo shows the hours it was given and the one it started in, whenever it's read.
+_mock.patch.object(app.coverage, "due", return_value=False).start()
 port = int(sys.argv[1]) if len(sys.argv) > 1 else 8642
 if os.environ.get("DEMO_INLINE_STYLES"):
     # the style sample's Before (dev/style.py _demo): approved look files from before F-1-2026-058 wrote style="…", which

@@ -28984,20 +28984,39 @@ class TlsPinTests(unittest.TestCase):
 
         from plexcache import config, tlspin
         sent: list[dict] = []
+        # (The catches are on the classes, so they catch every thread's connections, and the threads earlier tests left
+        # going are still connecting: a test of the connections started by a settings change (App.test_connections_async)
+        # probed the fake TrueNAS here, its socket made before a case's sent.clear() and wrapped after, and its wrap read
+        # sent[-1] from the emptied list — an IndexError in a background thread, failing the suite at tearDownModule.
+        # Those threads go on as they would have, uncaught: their connections aren't the cases'. And each wrap updates
+        # its own thread's last connection, not whichever thread connected last.)
+        strays = set(threading.enumerate()) - {threading.current_thread()}
+        real_urlopen, real_connect, real_wrap = urllib.request.urlopen, socket.create_connection, ssl.SSLContext.wrap_socket
+        last = threading.local()
 
-        def fake_urlopen(req, timeout=None, context=None, **_kw):
+        def stray() -> bool:
+            return threading.current_thread() in strays
+
+        def fake_urlopen(req, *a, **kw):
+            if stray():
+                return real_urlopen(req, *a, **kw)
             url = req.full_url if hasattr(req, "full_url") else str(req)
-            sent.append({"host": urllib.parse.urlsplit(url).hostname or "", "tls": url.lower().startswith("https://"), "ctx": context})
+            sent.append({"host": urllib.parse.urlsplit(url).hostname or "", "tls": url.lower().startswith("https://"), "ctx": kw.get("context")})
             raise urllib.error.URLError("stopped by the test")
 
         def fake_connect(address, *a, **kw):
-            sent.append({"host": str(address[0]), "tls": False, "ctx": None})
+            if stray():
+                return real_connect(address, *a, **kw)
+            last.entry = {"host": str(address[0]), "tls": False, "ctx": None}
+            sent.append(last.entry)
             mine, theirs = socket.socketpair()
             theirs.close()
             return mine
 
         def fake_wrap(ctx, sock, *a, **kw):
-            sent[-1].update(tls=True, ctx=ctx)
+            if stray():
+                return real_wrap(ctx, sock, *a, **kw)
+            (getattr(last, "entry", None) or sent[-1]).update(tls=True, ctx=ctx)
             sock.close()
             raise ssl.SSLError("stopped by the test")
 
@@ -29076,6 +29095,7 @@ class TlsPinTests(unittest.TestCase):
             for name, (_secret, go) in cases.items():
                 app = _new_app()
                 sent.clear()
+                last.entry = None
                 try:
                     go(app)
                 except Exception:  # noqa: BLE001 — (every connection is stopped: what matters is how it was made)
