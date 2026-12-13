@@ -98,6 +98,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
+from typing import Any
 
 VERSION = 1
 
@@ -585,7 +586,7 @@ def _linger(sock, seconds: float = LINGER) -> None:
             pass
 
 
-def bounded(server: type, seconds: float = PATIENCE, most: int = MOST, rate: int = RATE, write: float = WRITE,
+def bounded(server: type[Any], seconds: float = PATIENCE, most: int = MOST, rate: int = RATE, write: float = WRITE,
             tls: ssl.SSLContext | Callable[[], ssl.SSLContext | None] | None = None, plain: bool = False) -> type:
     """A http.server server class (``bounded(ThreadingHTTPServer)((host, port), Handler)``) that no sender can hold:
     a request has ``seconds`` to arrive in (a second more for each ``rate`` bytes that have), a connection that
@@ -620,6 +621,7 @@ def bounded(server: type, seconds: float = PATIENCE, most: int = MOST, rate: int
                 raise
             if not threaded:
                 self._fewer()
+            return None
 
         def process_request_thread(self, request, client_address):
             """The connection's own thread: counted till it ends."""
@@ -944,9 +946,9 @@ def problems(sent: Mapping[str, str] | Iterable[tuple[str, str]], https: bool = 
         where = one(ENDPOINTS)
         if "report-to" in d or where is not None:   # (HTTPS's: the pair of them, naming the same address, or neither)
             if d.get("report-to") != [ENDPOINT] or where != f'{ENDPOINT}="{REPORTS}"':
-                out.append(("reports_sent", f"Content-Security-Policy: report-to {' '.join(d.get('report-to') or ['not said'])}, {ENDPOINTS}: "
-                                            f"{where if where is not None else 'not sent'} (over HTTPS, the standard: report-to {ENDPOINT} and "
-                                            f"{ENDPOINTS}: {ENDPOINT}=\"{REPORTS}\"; over HTTP neither, as report-to silences report-uri there)"))
+                out.append(("reports_sent", (f"Content-Security-Policy: report-to {' '.join(d.get('report-to') or ['not said'])}, {ENDPOINTS}: "
+                                             f"{where if where is not None else 'not sent'} (over HTTPS, the standard: report-to {ENDPOINT} and "
+                                             f"{ENDPOINTS}: {ENDPOINT}=\"{REPORTS}\"; over HTTP neither, as report-to silences report-uri there)")))
         # (a page's own script runs, so it's never sandboxed; what isn't a page is, bare, so opened on its own it runs nothing)
         page = (one("Content-Type") or "").split(";")[0].strip().lower() == "text/html"
         if page and "sandbox" in d:

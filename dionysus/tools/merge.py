@@ -17,6 +17,7 @@ merges them there when this server's edits win (tools/sync.py: one item here, se
 
 import os
 import re
+from typing import Any, ClassVar
 
 from ..i18n import M
 from ..libdata import link_of
@@ -181,7 +182,7 @@ class MergeDuplicates(Tool):
     page = "/merge"
     applies = ("movie", "tv")
     requires = (RECORDS, VERSIONS)
-    options = [{"id": "file", "name": M("The same file on two records"), "help": M("Two records hold the very same file — a link, or a copy in another folder with the same size and running time — whatever each is matched to."), "kinds": ("movie", "tv"), "default": True},
+    options: ClassVar[list[Any]] = [{"id": "file", "name": M("The same file on two records"), "help": M("Two records hold the very same file — a link, or a copy in another folder with the same size and running time — whatever each is matched to."), "kinds": ("movie", "tv"), "default": True},
                {"id": "matched", "name": M("Two records with the same match"), "help": M("Two records Plex matched to the same film or show, with running times that agree and the same edition."), "kinds": ("movie", "tv"), "default": True},
                {"id": "named", "name": M("Unmatched records named alike"), "help": M("Two unmatched records whose files are named for the same title and year, with running times that agree."), "kinds": ("movie", "tv"), "default": True}]
     flag_help = M("The same film or show on several Plex records (the same match, or files named for the same title and year): twice in every list, two posters, watched on one but not the other. Merge Duplicates makes them one record with versions, keeping its edits, poster and watched state.")
@@ -220,7 +221,7 @@ class MergeDuplicates(Tool):
         return {"library": str(library), "rows": rows[:MAX_ROWS], "total": len(rows), "records": len(recs),
                 "mirror": self.mirrored(library)}  # (what the page says before Apply: how a mirror's records follow, if they can)
 
-    history = [("merged", M("Records merged")), ("kept", M("Record kept")), ("why", M("Why"))]
+    history: ClassVar[list[Any]] = [("merged", M("Records merged")), ("kept", M("Record kept")), ("why", M("Why"))]
 
     def history_row(self, row: dict, outcome: dict) -> dict:
         """A row as its history shows it."""

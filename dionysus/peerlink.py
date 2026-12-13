@@ -133,7 +133,6 @@ G = 2
 
 class PeerError(Exception):
     """A request to the other Dionysus that failed: said as it is."""
-    pass
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -295,7 +294,7 @@ def _local_host(host: str) -> bool:
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
-        return bool(host) and host not in ("localhost",)
+        return bool(host) and host != "localhost"
     return not ip.is_loopback and not ip.is_unspecified
 
 
@@ -1973,8 +1972,8 @@ def rel_files(d) -> list[list]:
 
 def rel_of(d, local: str) -> str:
     """A local path's place within the library folder it's in (the same at both sites: the folders are synced)."""
-    for _plex, loc in sorted(d.roots or [], key=lambda r: len(r[1] or ""), reverse=True):
-        loc = (loc or "").rstrip("/")
+    for _plex, location in sorted(d.roots or [], key=lambda r: len(r[1] or ""), reverse=True):
+        loc = (location or "").rstrip("/")
         if loc and local.startswith(loc + "/"):
             return local[len(loc) + 1:]
     return ""

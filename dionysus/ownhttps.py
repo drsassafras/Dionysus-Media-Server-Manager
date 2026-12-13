@@ -226,7 +226,7 @@ class Own:
         """For ``config_dir``; ``note(message, level)``: where what happens is said besides the log (Recent Events);
         ``addresses()``: the NAS's own addresses (app.host_addresses: its LAN's and tailnet's), asked every ASK_AGAIN."""
         self.folder = folder(config_dir)
-        self._addresses = addresses or (lambda: [])
+        self._addresses = addresses or list
         self._own: list[str] = []      # (refresh_own: the NAS's own addresses, in the certificate)
         self.problem = ""          # why it's off, where it was asked for and couldn't be made
         self.names: list[str] = []  # what the certificate is for

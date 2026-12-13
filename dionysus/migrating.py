@@ -159,7 +159,7 @@ class Migration:
         except (OSError, ValueError, urllib.error.URLError) as e:
             return {"error": str(getattr(e, "reason", e))}
 
-    def _props(self, dataset: str) -> dict | None | str:
+    def _props(self, dataset: str) -> dict | str | None:
         """The dataset's settings from TrueNAS (None: no such dataset; "no-api": can't ask)."""
         try:
             with self.app.truenas() as tn:
@@ -1536,7 +1536,7 @@ class CopyJob(Job):
                              verified="passed" if result.get("result") == "copied" else "failed" if result.get("result") == "failed" else None,
                              copied=result.get("copied"), skipped=result.get("skipped"), removed=result.get("removed"),
                              owners_not_kept=result.get("owners_not_kept"))
-                    if result.get("result") not in ("copied",):
+                    if result.get("result") != "copied":
                         with self.jobs.lock:  # listed with the job, like a file the optimizer couldn't do
                             s["failed"] += result.get("result") == "failed"
                             s["errors"].append({"file": s["folder"], "reason": str(result.get("reason") or result.get("result")),
@@ -1643,7 +1643,7 @@ def _waited(seconds: float) -> M:
     """How long a check has been waiting, in round words: "40 seconds", "6 minutes"."""
     if seconds < 90:
         return M("{n} seconds", n=int(seconds), one="{n} second")
-    return M("{n} minutes", n=int(round(seconds / 60)), one="{n} minute")
+    return M("{n} minutes", n=round(seconds / 60), one="{n} minute")
 
 
 def _rs(n) -> str:

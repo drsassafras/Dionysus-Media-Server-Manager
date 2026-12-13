@@ -88,8 +88,8 @@ def location_report(app, mount_list: list[dict] | None = None) -> list[dict]:
         if not lib["kind"]:
             continue
         samples_by_loc = lib.get("samples", {})
-        for loc in lib["locations"]:
-            loc = loc.rstrip("/") or "/"
+        for location in lib["locations"]:
+            loc = location.rstrip("/") or "/"
             local = app.map_path(loc)
             samples = samples_by_loc.get(loc, [])
             rels = [p[len(loc):].lstrip("/") for p in samples]

@@ -345,7 +345,7 @@ class App:
         self.evaluator = Evaluator(self)
         self.libdata.listeners.append(self.evaluator.data_changed)  # (a gathering done: what reads it worked out again)
         # each file's history with the optimizer, kept for good: the Metrics page's original against now
-        self.history = FileHistory(self.config_dir, log=lambda e: self.jobs.log.add(e))
+        self.history = FileHistory(self.config_dir, log=self.jobs.log.add)
         for p, e in list(self.file_maps.files.items()):  # (optimized before it was kept: what was kept then)
             self.history.seed(p, "", e.get("before"), e.get("map"), e.get("id") or [])
         self.history.save()
@@ -682,8 +682,8 @@ class App:
                     info["count"] = len(lf)
                     # A few files per library folder, to test where they can be read.
                     info["samples"] = {}
-                    for loc in lib.locations:
-                        loc = loc.rstrip("/") or "/"
+                    for location in lib.locations:
+                        loc = location.rstrip("/") or "/"
                         mine = [f.path for f in lf if f.path.startswith(loc + "/")]
                         info["samples"][loc] = random.sample(mine, min(3, len(mine)))
                     files.extend(lf)
@@ -1474,7 +1474,7 @@ class App:
         ignored = 0
         for it in got["items"]:
             live = {r["id"] for r in it["results"] if not r.get("ignored") and live_check.get(r["id"], True)}
-            for cat in set(cat_of.get(i, "") for i in live):
+            for cat in {cat_of.get(i, "") for i in live}:
                 if cat in counts:
                     counts[cat] += 1  # (an item once per category, however many of its checks found something)
             ignored += any(r.get("ignored") for r in it["results"])
@@ -1748,7 +1748,7 @@ class App:
         for d in datasets:
             if not (d["keys"] or d["off"]) or d.get("fstype") != "zfs":
                 continue
-            d["blocks"] = dict(zfs.scan_block_sizes(d["mountpoint"], stop=lambda: self.stopping.is_set()), full=True)
+            d["blocks"] = dict(zfs.scan_block_sizes(d["mountpoint"], stop=self.stopping.is_set), full=True)
             d["kinds"] = sorted({kind_of[k] for k in d["keys"] + d["off_keys"] if kind_of.get(k)})
 
     # ---------------------------------------------------------------- checks
@@ -1990,7 +1990,7 @@ class App:
             if self.warmup_run is not None:
                 return False
             self.warmup_stop = threading.Event()
-            self.warmup_run = WarmupRun([], {k: 0 for k in KINDS}, 100, 150, self.warmup_stop)  # placeholder while scanning
+            self.warmup_run = WarmupRun([], dict.fromkeys(KINDS, 0), 100, 150, self.warmup_stop)  # placeholder while scanning
             self.warmup_run.result = "scanning"
         threading.Thread(target=self._warmup_worker, args=(manual, libs, why), name="warmup", daemon=True).start()
         return True

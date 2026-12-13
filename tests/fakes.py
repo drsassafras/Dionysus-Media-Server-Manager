@@ -243,7 +243,7 @@ class FakePlex:
                     f, locked = k[:-7], set(m.get("locked", []))
                     (locked.add if v[0] == "1" else locked.discard)(f)
                     m["locked"] = sorted(locked)
-                elif k.endswith("].tag.tag") or k.endswith("].tag.tag-"):  # a tag field: "collection[0].tag.tag" added, "collection[].tag.tag-" taken off
+                elif k.endswith(("].tag.tag", "].tag.tag-")):  # a tag field: "collection[0].tag.tag" added, "collection[].tag.tag-" taken off
                     field, plural = k.split("[")[0], {"collection": "collections", "label": "labels"}
                     lst = m.setdefault(plural.get(field, field), [])
                     for t in v[0].split(","):
@@ -794,7 +794,7 @@ class FakeTrueNAS:
             if "GET /api/current " not in head:
                 conn.sendall(b"HTTP/1.1 404 Not Found\r\n\r\n")
                 return
-            key = [ln.split(":", 1)[1].strip() for ln in head.split("\r\n") if ln.lower().startswith("sec-websocket-key")][0]
+            key = next(ln.split(":", 1)[1].strip() for ln in head.split("\r\n") if ln.lower().startswith("sec-websocket-key"))
             accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
             conn.sendall(f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode())
             authed = False
@@ -947,8 +947,7 @@ def make_proc(root: str, mount_point: str, dataset: str = "tank/plexfiles", l2_a
              "memory_free_bytes": 8 * 2 ** 30, "l2_hits": 5000, "l2_misses": 2000, "l2_size": l2_asize + 10 ** 9, "l2_asize": l2_asize}
     with open(os.path.join(proc, "spl/kstat/zfs/arcstats"), "w") as fh:
         fh.write("13 1 0x01 147 39984 1 1\nname                            type data\n")
-        for k, v in stats.items():
-            fh.write(f"{k:<32}4    {v}\n")
+        fh.writelines(f"{k:<32}4    {v}\n" for k, v in stats.items())
     with open(os.path.join(proc, "self/mountinfo"), "w") as fh:
         fh.write("22 1 0:21 / / rw,relatime - overlay overlay rw\n")
         esc = mount_point.replace(" ", "\\040")
@@ -1106,8 +1105,7 @@ class FakeMQTTBroker:
 
     def state(self, topic):
         with self.lock:
-            v = self.retained.get(topic)
-        return v
+            return self.retained.get(topic)
 
     def retained_now(self) -> dict:
         """A copy of the retained messages, taken under the lock: the broker's threads add to them while a test reads."""
@@ -1385,7 +1383,7 @@ class FakeSyncthing:
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
-                    return
+                    return None
                 if self.command == "GET" and path == "/rest/noauth/health":  # (no key needed: how a Syncthing is found)
                     return self._reply({"status": "OK"})
                 if self.headers.get("X-API-Key") != fake.api_key:
@@ -1394,7 +1392,7 @@ class FakeSyncthing:
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
-                    return
+                    return None
                 n = int(self.headers.get("Content-Length") or 0)
                 data = json.loads(self.rfile.read(n) or b"{}") if n else {}
                 if any(path == m or (m.endswith("/") and path.startswith(m)) for m in fake.missing):
@@ -1407,7 +1405,7 @@ class FakeSyncthing:
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     self.wfile.write(body)
-                    return
+                    return None
                 if self.command == "GET" and path == "/rest/system/status":
                     return self._reply({"myID": fake.my_id, "uptime": 100})
                 if self.command == "GET" and path == "/rest/system/version":

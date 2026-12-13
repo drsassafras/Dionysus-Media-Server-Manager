@@ -27,7 +27,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -308,7 +308,7 @@ class PlexTests(unittest.TestCase):
         old = plexmod.PAGE_SIZE
         plexmod.PAGE_SIZE = 2
         try:
-            lib = [lib for lib in self.c.libraries() if lib.key == "2"][0]
+            lib = next(lib for lib in self.c.libraries() if lib.key == "2")
             self.assertEqual(len(self.c.library_files(lib)), 6)
         finally:
             plexmod.PAGE_SIZE = old
@@ -1012,7 +1012,7 @@ class SchedulerTests(unittest.TestCase):
 class PreloadPlanTests(unittest.TestCase):
     """Start timing, read order and RAM limits for Now-playing / Next-episode."""
 
-    CFG = {"delay_sec": 0, "buffer_direct_sec": 10, "buffer_transcode_sec": 60, "min_delay_sec": 5}
+    CFG: ClassVar[dict[str, Any]] = {"delay_sec": 0, "buffer_direct_sec": 10, "buffer_transcode_sec": 60, "min_delay_sec": 5}
 
     def test_start_delay(self):
         from dionysus.playback import start_delay
@@ -1611,7 +1611,7 @@ class LayoutTests(unittest.TestCase):
             libraries=[{"key": k, "title": t} for k, t, _, _ in libs],
             stats=LibraryStats(libraries=[{"key": k, "name": t, "kind": "movie", "count": 5, "avg_kbps": b, "avg_size": z}
                                           for k, t, b, z in libs]),
-            library_records=lambda: {})
+            library_records=dict)
         # Movies (4M or 2M) and Concerts (2M or 4M) can share; whatever the dataset is set to now
         self.assertIsNone(checks._shared_record_check(app, "tank/films", ["1", "2"]))
         # Music (512K or 1M) can't share with them: move it out, the others keep 2M or 4M
@@ -2473,7 +2473,7 @@ class AppTests(unittest.TestCase):
             appmod.benchmark_file = real
             self.app.settings.update({"general": {"disk_speeds": old}})
         order = [d for d, *_ in seen]
-        first, second = order[0], [d for d in order if d != order[0]][0]
+        first, second = order[0], next(d for d in order if d != order[0])
         self.assertEqual(order, sorted(order, key=lambda d: d != first))  # all of one, then all of the other
         later = [x for x in seen if x[0] == second]
         self.assertEqual(later[0][1:4], (1, 2, (first,)))
@@ -2551,7 +2551,7 @@ class AppTests(unittest.TestCase):
         tv = next(l["key"] for l in self.app.libraries if l["kind"] == "tv")
         self.app.settings.update({"warmup": {"libraries": {tv: {"seconds": 3}}}})
         self.addCleanup(self.app.settings.update, {"warmup": {"libraries": {}}})
-        status, r = self.post("/api/warmup/run", {})
+        _status, r = self.post("/api/warmup/run", {})
         self.assertTrue(r["started"])
         for _ in range(100):
             if self.app.warmup_run is None:
@@ -2696,7 +2696,7 @@ def counted(st, counts=None):
             elif c["s"] != "na":
                 per[key] = done(c.get("n") or 0)
         st["counts"][page]["total"] = total(list(per.values()))
-    tools = [st["counts"][p]["total"] for p in pages if p not in ("library",)]
+    tools = [st["counts"][p]["total"] for p in pages if p != "library"]
     st["counts"]["tools"] = {"libraries": {}, "total": total(tools)}
     return st
 
@@ -3015,7 +3015,7 @@ class PlaybackMonitorTests(unittest.TestCase):
         force_settings(self.app, {"nowplaying": {"delay_sec": 1}})
         self.session(CAT["episodes"][4], 60000)
         self.poll()
-        job = list(self.app.monitor.sessions.values())[0]["jobs"][0]
+        job = next(iter(self.app.monitor.sessions.values()))["jobs"][0]
         self.assertEqual(job.state, "waiting")
         PLEX.sessions = []
         self.poll()
@@ -3085,7 +3085,7 @@ class PlaybackMonitorTests(unittest.TestCase):
             self.app.settings.update({"nowplaying": {"enabled": True}})
         from dionysus.playback import Job
         mon = self.app.monitor
-        key = list(mon.sessions)[0]
+        key = next(iter(mon.sessions))
         s = type("S", (), {"files": [(ep["path"], ep["size"])], "progress": 0.9, "label": "x", "library_key": "2"})()
         for job, reason in ((Job("nowplaying", "x", "/f", [(0, 100)], 12 * MiB, state="failed"), "the preload failed"),
                             (Job("nowplaying", "x", "/f", [(0, 12 * MiB)], 12 * MiB, state="reading"), "the preload hadn't reached that part yet"),
@@ -3482,7 +3482,7 @@ class ServerTests(unittest.TestCase):
         import dionysus.server as srv
         from dionysus.optimize import server as osrv
         for path in sorted(srv.OPEN_PATHS):
-            status, body, headers = self.req("GET", path)
+            _status, body, headers = self.req("GET", path)
             if "json" in (headers.get("Content-Type") or ""):
                 self.assertLessEqual(set(json.loads(body)), {"ok", "version"}, path)
         d = tempfile.mkdtemp()
@@ -3555,7 +3555,7 @@ class ServerTests(unittest.TestCase):
 
     def test_sign_in_with_plex(self):
         self.app.settings.update({"plex": {"token": ""}})
-        status, body, _ = self.req("POST", "/api/plex/pin", {})
+        _status, body, _ = self.req("POST", "/api/plex/pin", {})
         pin = json.loads(body)
         self.assertEqual(pin["id"], 4242)
         self.assertIn("code=ABCD1234", pin["auth_url"])
@@ -4500,7 +4500,7 @@ class WarmupScheduleTests(unittest.TestCase):
         app.run_checks()
         self.assertEqual(app.cache_mode(), "l2arc")
         kinds = {l["key"] for l in app.libraries if l.get("kind")}
-        self.assertEqual(app.warmup_schedules(), {k: "boot" for k in kinds})          # Default with an L2ARC: at boot
+        self.assertEqual(app.warmup_schedules(), dict.fromkeys(kinds, "boot"))          # Default with an L2ARC: at boot
         app.settings.update({"warmup": {"libraries": {"2": {"schedule": "weekly", "seconds": 45}, "3": {"schedule": "none"}}}})
         sch = app.warmup_schedules()
         self.assertEqual((sch["2"], sch["3"]), ("weekly", "none"))
@@ -4795,7 +4795,7 @@ class AppEdgeTests(unittest.TestCase):
         env = {"DIONYSUS_CONFIG": tempfile.mkdtemp(dir=TMP), "DIONYSUS_PORT": "9998",
                "PLEXCACHE_USERNAME": "admin", "PLEXCACHE_PASSWORD": "change-me"}
         try:
-            with mock.patch.dict(os.environ, env), mock.patch.object(signal, "signal", lambda sig, h: handlers.__setitem__(sig, h)):
+            with mock.patch.dict(os.environ, env), mock.patch.object(signal, "signal", handlers.__setitem__):
                 with mock.patch.object(main_mod, "wait_for_config", lambda *a: False):
                     self.assertEqual(main_mod.main(), 0)
                 with mock.patch.object(main_mod, "serve", lambda app, host, port: FakeHTTPD()), \
@@ -4947,7 +4947,7 @@ class TestRunnerTests(unittest.TestCase):
     # layout can say (axe-core's contrast and visibility rules). Nothing else may: a page's script runs in node on
     # tests/dom.js (a dev page) or tests/render.js (the app's), and its controls are held to its shared functions by a
     # check of its code. Adding to this list is an exemption, the maintainer's alone to give (CLAUDE.md).
-    BROWSER_TESTS = {
+    BROWSER_TESTS: ClassVar[dict[str, str]] = {
         "IconTests.test_icons_are_what_the_tab_icon_draws": "pixels: each icon is compared with what Chromium draws from the logo",
         "WebCheckTests.test_pages_pass_the_accessibility_check": "layout: axe-core's contrast and visibility rules need the real layout",
     }
@@ -5687,7 +5687,7 @@ class _RawWS:
             if raw_reply is not None:
                 conn.sendall(raw_reply)
             else:
-                key = [ln.split(":", 1)[1].strip() for ln in buf.decode().split("\r\n") if ln.lower().startswith("sec-websocket-key")][0]
+                key = next(ln.split(":", 1)[1].strip() for ln in buf.decode().split("\r\n") if ln.lower().startswith("sec-websocket-key"))
                 accept = handshake or base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
                 conn.sendall(f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode())
                 for f in frames:
@@ -6177,7 +6177,7 @@ class MediaServerLayerTests(unittest.TestCase):
     # the parts that aren't about one kind of server: the caching, the optimizer, converting, and every tool
     NEUTRAL = ("playback.py", "prefetch.py", "warmup.py", "converting.py", "optimizing.py", "migrating.py", "evaluate.py", "mediaserver.py")
     # Plex's client's own, beside the layer's calls: its raw GET (plexbackup reads a record whole) and its own hooks
-    PLEX_OWN = {"get", "next_episode"}
+    PLEX_OWN: ClassVar[set[str]] = {"get", "next_episode"}
 
     def _fake(self, app, server=None):
         """``app`` given a media server of another kind with the core alone (fakes.FakeMediaServer), for the test."""
@@ -6330,7 +6330,7 @@ class MediaServerLayerTests(unittest.TestCase):
         app = _new_app()
         folder = os.path.join(CAT["root"], "Movies")
         lib = mediaserver.Library("9", "Films", "movie", "movie", [folder])
-        path = sorted(os.path.join(dp, f) for dp, _, fs in os.walk(folder) for f in fs)[0]
+        path = min(os.path.join(dp, f) for dp, _, fs in os.walk(folder) for f in fs)
         file = mediaserver.MediaFile(path, 8000, os.path.getsize(path), "movie", "Films", "9", title="A Film", rating_key="f1")
         playing = mediaserver.Session("s1", "f1", "movie", "A Film", "", "", None, None, 0, 60_000, 8000, [(path, file.size)], "TV", "playing", True, False, None, library_key="9")
         server = self._fake(app, fakes.FakeMediaServer([lib], [file], [playing]))
@@ -6665,7 +6665,7 @@ class OtherServerTests(unittest.TestCase):
         from dionysus.jellyfin import JellyfinClient
         for name, _, client in (*self._both(), ("audiobookshelf", self.abs, self._books())):
             with self.subTest(server=name):
-                self.assertEqual(client.verify_api(), {what: True for what in type(client).CALLS})
+                self.assertEqual(client.verify_api(), dict.fromkeys(type(client).CALLS, True))
         _, fake, client = self._both()[0]
         with mock.patch.object(fake, "folders", [f for f in fake.folders if f["ItemId"] == "f1"]):   # (no show to try the episodes on)
             got = JellyfinClient(fake.url, "jf-key").verify_api()
@@ -6689,7 +6689,7 @@ class OtherServerTests(unittest.TestCase):
         self.assertEqual((pods.title, pods.kind), ("Podcasts", "audio"))
         files = client.library_files(books)
         self.assertEqual([f.path for f in files], [t["path"] for t in CAT["tracks"] + CAT["tracks_b"]])
-        b1, b2, pod = list(self.abs.items)
+        b1, _b2, pod = list(self.abs.items)
         first, other = files[0], files[3]
         self.assertEqual((first.title, first.kbps, first.size, first.kind, first.library, first.library_key, first.rating_key, first.duration_ms, first.matched, first.poster),
                          ("Book · 00.m4b", 139, 2 * MiB, "audio", "Books", books.key, f"{b1}:5000", 120_000, True, f"/api/items/{b1}/cover?ts=1700000100000"))
@@ -7252,8 +7252,8 @@ class DataLayerTests(unittest.TestCase):
     every tool, present and future, to it."""
 
     # what a scan may not call: Plex, and the disk (apply-time methods may: they go through the optimizer service)
-    FORBIDDEN_ATTRS = {"plex", "media_server", "library_items", "item_detail", "library_files", "lstat", "stat", "walk", "listdir", "scandir", "islink", "isfile", "exists", "getsize", "statvfs"}
-    APPLY_TIME = {"apply_row", "apply_async", "revert_row", "run_rows", "finished_job", "tick", "waiting", "stuck", "_wait_for", "file_action", "mirror", "mirror_name", "save", "snapshot", "root_of", "run", "revert_job"}
+    FORBIDDEN_ATTRS: ClassVar[set[str]] = {"plex", "media_server", "library_items", "item_detail", "library_files", "lstat", "stat", "walk", "listdir", "scandir", "islink", "isfile", "exists", "getsize", "statvfs"}
+    APPLY_TIME: ClassVar[set[str]] = {"apply_row", "apply_async", "revert_row", "run_rows", "finished_job", "tick", "waiting", "stuck", "_wait_for", "file_action", "mirror", "mirror_name", "save", "snapshot", "root_of", "run", "revert_job"}
 
     def _calls(self, src: str):
         """(function name, called name) for every call in a module's functions and methods, apply-time ones left out."""
@@ -7349,7 +7349,7 @@ class DataLayerTests(unittest.TestCase):
         settings keep a library's options apart from another's."""
         from dionysus import libhealth
         tt = ToolsTests()
-        app, plex, client, cat, _ = tt._app(mirror=True)                                               # (Sync Libraries: a mirror to compare with)
+        app, plex, _client, cat, _ = tt._app(mirror=True)                                               # (Sync Libraries: a mirror to compare with)
         rootd = os.path.join(cat["root"], "Movies")
         copy = os.path.join(rootd, "Film 1 (2011) [copy].mkv")
         fakes.make_mkv(copy, 1024 * 1024)
@@ -7380,7 +7380,7 @@ class DataLayerTests(unittest.TestCase):
                 self.assertEqual(set(tool.flags(data)), {rk for r in live for rk in (r.get("rks") or [r.get("rk")])})
                 # every switch off for this library: the rows as found, none live, nothing counted or flagged, Apply refuses them —
                 # without a scan (the data's stamp hasn't moved); another library's switches are untouched
-                app.settings.update({"tools": {name: {"1": {i: False for i in switches}}}})
+                app.settings.update({"tools": {name: {"1": dict.fromkeys(switches, False)}}})
                 self.assertEqual(tool.analysis(data)["rows"], rows)
                 self.assertEqual(data.stamp, stamp)
                 self.assertEqual((tool.live("1", rows), tool.counts()["libraries"]["1"], tool.flags(data)), ([], 0, {}))
@@ -7414,7 +7414,7 @@ class DataLayerTests(unittest.TestCase):
         tool's scan, Library Health and a scan of fresh data ask Plex nothing more. A tool that fetched for itself would break it."""
         from dionysus import libhealth
         tt = ToolsTests()
-        app, plex, client, cat, _ = tt._app()
+        app, plex, _client, cat, _ = tt._app()
         link = os.path.join(cat["root"], "Movies", "Film 1 (2011) link.mkv")
         os.link(cat["movies"][1]["path"], link)
         plex.requests.clear()
@@ -7453,7 +7453,7 @@ class DataLayerTests(unittest.TestCase):
         hard link counted by Unlink Files. Nobody pressed Scan."""
         from dionysus import libdata, libhealth
         tt = ToolsTests()
-        app, plex, client, cat, _ = tt._app()
+        app, plex, _client, cat, _ = tt._app()
         app.libdata.start()
         for _ in range(400):
             c0 = app.tools["merge"].counts()
@@ -7521,7 +7521,7 @@ class PageStructureTests(unittest.TestCase):
         if not node:
             self.skipTest("node isn't installed")
         tt = ToolsTests()
-        app, plex, client, cat, other = tt._app(mirror=True)
+        app, _plex, _client, _cat, _other = tt._app(mirror=True)
         app.settings.update({"plex2": {"libraries": {"1": {"state": "mirror", "server": "xyz", "key": ""}}}})
         lk = app.peerlinks.link("xyz")
         pub = "ab" * 32
@@ -7594,7 +7594,7 @@ const shows = () => ({ open: p.text(main()).includes("Pairing is open"), unprove
         ↺ back to not decided; above, a light per server in use (whether it answers, its libraries read) and one for the
         Dionysus at its site. No mirrored server: any server for any library, so no card of servers, nothing to watch."""
         tt = ToolsTests()
-        app, plex, client, cat, other = tt._app(mirror=True)
+        app, _plex, _client, _cat, other = tt._app(mirror=True)
         app.settings.update({"plex2": {"libraries": {"1": {"state": "mirror", "server": "xyz", "key": ""}, "2": {"state": "none"}}}})
         app.sync.candidates = [{"id": "zzz", "name": "Cabin", "url": "http://c", "rate": 0.9,
                                 "libraries": [{"key": "7", "title": "Books", "kind": "audio", "found": 9, "of": 10, "matches": {"3": {"found": 9, "of": 10}, "4": {"found": 0, "of": 10}}}]},
@@ -7642,14 +7642,14 @@ const shows = () => ({ open: p.text(main()).includes("Pairing is open"), unprove
         # warning once they don't (the wrong library, or a folder sync behind), the rate never repeated beside
         app.mirrors.rates["1"], app.mirrors.counts["1"] = 0.95, (19, 20)
         html = self._render(app.state(), "mirrors")["html"]
-        row = [r for r in re.findall(r"<tr>(.*?)</tr>", html[html.index('id="mirrorlibs"'):], re.S) if 'data-p2lib="1"' in r][0]
+        row = next(r for r in re.findall(r"<tr>(.*?)</tr>", html[html.index('id="mirrorlibs"'):], re.S) if 'data-p2lib="1"' in r)
         self.assertRegex(row, r'<option value="xyz:\d+" selected>Movies \(Starlit\) · 19 of 20 files there</option>')
         self.assertIn("Mirrored", plain(row))
         self.assertNotIn("Files differ", plain(row))
         self.assertNotIn("%", plain(row))
         app.mirrors.rates["1"], app.mirrors.counts["1"] = 0.1, (2, 20)
         html = self._render(app.state(), "mirrors")["html"]
-        row = [r for r in re.findall(r"<tr>(.*?)</tr>", html[html.index('id="mirrorlibs"'):], re.S) if 'data-p2lib="1"' in r][0]
+        row = next(r for r in re.findall(r"<tr>(.*?)</tr>", html[html.index('id="mirrorlibs"'):], re.S) if 'data-p2lib="1"' in r)
         self.assertIn("2 of 20 files there", plain(row))
         self.assertIn("Files differ", plain(row))
         self.assertIn("doesn’t have most of this library’s files", plain(row))
@@ -8435,7 +8435,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         self.assertEqual(got.returncode, 0, got.stderr)
         return json.loads(got.stdout)
 
-    _AHEAD: dict = {}   # (pages drawn ahead, as many of each as were asked for, each kept until the test asks for it: _render_ahead)
+    _AHEAD: ClassVar[dict[str, Any]] = {}   # (pages drawn ahead, as many of each as were asked for, each kept until the test asks for it: _render_ahead)
 
     @staticmethod
     def _drawable(state):
@@ -8563,9 +8563,9 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         js = _read(os.path.join(root, "dionysus", "web", "app.js"), encoding="utf-8")
         tt = ToolsTests()
-        app, plex, client, cat, _ = tt._app(mirror=True)                                               # (Sync Libraries: a mirror to compare with)
+        app, plex, _client, cat, _ = tt._app(mirror=True)                                               # (Sync Libraries: a mirror to compare with)
         from dionysus import server
-        tool_pages = [n for n in app.tools]
+        tool_pages = list(app.tools)
         # every page under the Tools nav is a tool's (built on toolPage, held to the standard below), a check page (built
         # on checksPage, held below), or one of the two named here: the optimizer's and the dataset migration's, processes
         # of their own with their own cards. These two are the only pages let off, by the maintainer: adding a page to
@@ -8733,7 +8733,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
     # — and, with ``mirror``, the mirrored server the films were there before these (Sync Libraries' rows)
     def _tools_library(self, mirror=False):
         tt = ToolsTests()
-        app, plex, client, cat, _ = tt._app(mirror=mirror)
+        app, plex, _client, cat, _ = tt._app(mirror=mirror)
         rootd = os.path.join(cat["root"], "Movies")
         copy = os.path.join(rootd, "Film 1 (2011) [copy].mkv")
         fakes.make_mkv(copy, 1024 * 1024)
@@ -8777,7 +8777,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         Each card lists its files under it, numbered as its File n chips — grey, each opening to what happens to the file."""
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         js = _read(os.path.join(root, "dionysus", "web", "app.js"), encoding="utf-8")
-        app, tt = self._tools_library(mirror=True)
+        app, _tt = self._tools_library(mirror=True)
         # the source: the tools pass a card; only cmpRow draws one (its frames, its arrow); toolPage and the optimizer call it
         for name in app.tools:
             body = some(re.search(r"\n  function page" + name.capitalize() + r"\(\) \{(.*?)(?=\n  function |\n  var )", js, re.S)).group(1)
@@ -8952,7 +8952,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
                          " pathsShown(['/d/M/A/x.mkv', '/d/M/A/y.mkv']), pathsShown(['/d/x.mkv', '/e/x.mkv'])]));")
         self.assertEqual(got, [["A (2004)/A (2004).mkv", "A (2004).mkv"], ["/data/Movies/A.mkv"], ["x.mkv", "y.mkv"], ["d/x.mkv", "e/x.mkv"]])
         # Duplicate Versions with a mirror: Listed there too on the file kept; Record destroyed there in its place on the copy
-        app, tt = self._tools_library()
+        app, _tt = self._tools_library()
         st = copy.deepcopy(app.state())
         sc = st["tools"]["versions"]["scan"]
         sc["mirror"] = {"name": "drsassafras"}
@@ -8971,7 +8971,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         """A tool's rows that can be done come first, then the ones a red tag stops. The tags are in the card: the row's
         issue (Loose file) on the side it's about, More than 1 Plex record on the side that stays — never a box below.
         Off a tool's page the menu's list of tools is hidden (its display can't show it)."""
-        app, tt = self._tools_library()
+        app, _tt = self._tools_library()
         st = app.state()
         html = self._render(st, "folders")["html"]
         cards = self._cards(html)
@@ -8996,7 +8996,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         """A tool's cards come a page at a time (Entries per Tools page: 40 unless set), the pages told by what's on them; All ticks every row that can
         be ticked, on every page, and This page the ones on the page open. The Optimizer's libraries the same, the server
         handing a page of a library's files at a time (files_todo), and a ticked set of files optimized on their own."""
-        app, tt = self._tools_library()
+        app, _tt = self._tools_library()
         st = copy.deepcopy(app.state())
         sc = st["tools"]["convert"]["scan"]
         (row,) = sc["rows"]
@@ -9033,7 +9033,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         (the evaluator, evaluate.py), so it comes without opening the tool. The Optimizer the same while its first scan
         runs, with a bar that fills (done of total) and, once there's a scan before, its findings said to be the last
         scan's. Every option is one line: its ⓘ, its choice, and on the right what the scan found for it."""
-        app, tt = self._tools_library()
+        app, _tt = self._tools_library()
         st = copy.deepcopy(jsonable(app.state()))
         libs = [l for l in st["library"]["libraries"] if l.get("kind")]
         self.assertGreaterEqual(len(libs), 2)
@@ -9104,7 +9104,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         self.assertIn('return String(html).replace(/\\bb-(warn|fail)\\b/g, "b-grey")', js)            # (a side drawn by the tool's own code: greyed)
         # as drawn: every row shown has a yellow or a red; its tick is open exactly when it has yellow and no red; yellow only
         # on its own line, never inside the sides; All ticks those rows and no other (a mirror watched: Sync Libraries' rows)
-        app, tt = self._tools_library(mirror=True)
+        app, _tt = self._tools_library(mirror=True)
         st = app.state()
         merged = {str(k) for r in st["tools"]["merge"]["scan"]["rows"] for k in r["rks"]}
         for name in app.tools:
@@ -9158,7 +9158,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         self.assertIn("countChip(countOf(t.page), toolBad(t.page))", js)
         self.assertIn("TOOLS.some(function (t) { return toolBad(t.page); })", js)
         # the server says it for every page of the Tools menu
-        app, tt = self._tools_library()
+        app, _tt = self._tools_library()
         st = jsonable(app.state())
         self.assertEqual(set(st["tools_red"]), set(pages))
         # every tool's rows: the red cards its page draws are the rows the server says are stopped, and its tab and its
@@ -9198,7 +9198,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         never an item with nothing flagged: those are counted, and the Library page lists every item (its view is left as
         it is). With nothing flagged, the page says so."""
         from dionysus.libhealth import library_health
-        app, tt = self._tools_library(mirror=True)                                                  # (Mirror Checks applies: a mirror watched)
+        app, _tt = self._tools_library(mirror=True)                                                  # (Mirror Checks applies: a mirror watched)
         st = counted(app.state())                                                                    # (the answers are made here: their counts with them)
         h = jsonable(library_health(app, "1"))
         for cat, name, _title in self._check_pages():
@@ -9258,7 +9258,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         not, a view only: no checkbox, which would read as a setting. No descriptions. The file and Plex checks themselves are set on their own pages and nowhere else: none of their
         switches here, nor the subtitle language or the audio quality level. The check pages still draw them."""
         from dionysus.libhealth import library_health
-        app, tt = self._tools_library()
+        app, _tt = self._tools_library()
         st = counted(app.state())                                                                    # (every line's count in: its number)
         h = jsonable(library_health(app, "1"))
         ids = {cat: {c["id"] for c in h["checks"][cat]} for cat, _page, _title in self._check_pages()}
@@ -9322,7 +9322,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         """Library Health is worked out in the background, as the tools' counts are (the evaluator: evaluate.HealthUnit):
         one not worked out — or worked out before a check was switched — is worked out in its turn while its count is a
         placeholder; the answer is kept, so opening a check page, or a library on it, shows it at once."""
-        app, tt = self._tools_library()
+        app, _tt = self._tools_library()
         with app._health_lock:
             app._health.clear()
         app.health_counts.clear()
@@ -9365,7 +9365,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         from dionysus.libhealth import library_health
         if not shutil.which("node"):
             self.skipTest("node isn't installed")
-        app, tt = self._tools_library()
+        app, _tt = self._tools_library()
         st = app.state()
         st["_health"] = jsonable(library_health(app, "1"))
         st["settings"] = dict(st["settings"], tools={"folders": {"1": {"loose": True, "rename": True}}})
@@ -9447,7 +9447,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
             js = fh.read()
         self.assertIsNone(re.search(r"<select[^>]*\bdata-act=", js))
         self.assertIn('if (el.dataset.change && el.tagName === "SELECT") { action(el.dataset.change, el); return; }', js)
-        app, tt = self._tools_library(mirror=True)
+        app, _tt = self._tools_library(mirror=True)
         st = app.state()
         seen = 0
         for page in self.PAGES_DRAWN + ("filechecks", "plexchecks"):
@@ -9468,7 +9468,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         js = _read(os.path.join(root, "dionysus", "web", "app.js"), encoding="utf-8")
         tt = ToolsTests()
-        app, plex, client, cat, _ = tt._app(mirror=True)                                               # (Sync Libraries: a mirror to compare with)
+        app, plex, _client, cat, _ = tt._app(mirror=True)                                               # (Sync Libraries: a mirror to compare with)
         for name in app.tools:
             body = some(re.search(r"\n  function page" + name.capitalize() + r"\(\) \{(.*?)(?=\n  function |\n  var )", js, re.S)).group(1)
             self.assertRegex(body, r"\n      applies: function \(sc\)", f"page{name.capitalize()} doesn't say what Apply does (applies:)")
@@ -9518,7 +9518,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         self.assertIn("A backup of the Plex records is made first", merge_box(dict(st, plex_backup=app.state()["plex_backup"])))
         app.settings.update({"general": {"backup": "manual"}})
         self.assertNotIn("Sync", said)                                                                # (no mirror: nothing to say of one)
-        app, plex, client, cat, other = tt._app(mirror=True)
+        app, plex, _client, cat, other = tt._app(mirror=True)
         copy = os.path.join(cat["root"], "Movies", "Film 1 (2011) [copy].mkv")
         fakes.make_mkv(copy, 1024 * 1024)
         assert other is not None
@@ -9654,7 +9654,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         for where, text in texts:
             for m in place.finditer(text):
                 before = text[:m.start()]
-                if not (before.endswith("[") or re.search(r"data-nav>[^<]*$", before) or before.endswith("TrueNAS under ")):
+                if not (before.endswith(("[", "TrueNAS under ")) or re.search(r"data-nav>[^<]*$", before)):
                     unlinked.append(f"{where}: “{m.group(0).strip()}”")
         self.assertFalse(unlinked, "places named without a link to them:\n" + "\n".join(unlinked))
 
@@ -9672,7 +9672,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
             self.assertIsNotNone(m, f"{name} doesn't call top(title, description)")
             assert m is not None
             desc = m.group(2).strip()
-            self.assertFalse(desc.startswith('""') or desc.startswith("''"), f"{name} opens without a description")
+            self.assertFalse(desc.startswith(('""', "''")), f"{name} opens without a description")
             self.assertTrue(desc.startswith(("H(", "T(", "esc(", "(", "LIB.", "libs", "S.", "ST.", "op.", "sy.")) or '"' in desc, f"{name}: {desc[:60]}")
 
     def test_tool_icons_come_from_their_definitions(self):
@@ -10110,7 +10110,7 @@ def build_mkv(path, tail=("Cues", "Tags"), front_atts=(), tail_atts=(), pgs_algo
         return _el("114D9B74", b"".join(_el("4DBB", _el("53AB", bytes.fromhex(ids[n])) + _el("53AC", pos.get(n, 0).to_bytes(8, "big")))
                                          for n in ("Info", "Tracks", "Chapters", "Attachments", "Cues", "Tags") if n in pos))
     names = ["Info", "Tracks", "Cues", "Tags"] + (["Attachments"] if front_atts or tail_atts else []) + (["Chapters"] if chapters else [])
-    sh_len = len(seekhead({n: 0 for n in names}))
+    sh_len = len(seekhead(dict.fromkeys(names, 0)))
     gap = _el("EC", b"\x00" * (200 + void))
     front = [("Info", info), ("Tracks", tracks)] + ([("Chapters", chap)] if chapters else []) + ([("Attachments", att(front_atts))] if front_atts else [])
     pos, p = {}, sh_len + len(gap)
@@ -10411,7 +10411,7 @@ class OptimizerTests(unittest.TestCase):
         """Converting is the Convert to MKV tool's (tools/convert.py): the optimizer's own runs never convert, whatever
         a file is. convert_one converts one file for the tool — the MKV next to the original, noted like any optimized
         file — and remembers why a file was left as it is, while the file stays as it is."""
-        app, op, client, d, state = self._app(names=("old.avi", "home.mp4", "film.mkv"))
+        app, op, client, d, _state = self._app(names=("old.avi", "home.mp4", "film.mkv"))
         avi = os.path.join(d, "old.avi")
         self.assertNotIn("convert", op.file_status(avi, "1", {}).get("problems") or [])
         run_job(op)
@@ -10441,13 +10441,13 @@ class OptimizerTests(unittest.TestCase):
         other doesn't have the file at all (when the paths line up: never on a guess)."""
         from dionysus import plex as plexmod
         from dionysus.plex import Library
-        app, op, client, d, state = self._app(names=("old.avi", "b.avi"))
+        app, _op, _client, d, _state = self._app(names=("old.avi", "b.avi"))
         avi = os.path.join(d, "old.avi")
         for f in app.files:
             f.rating_key, f.title = "r-" + os.path.basename(f.path), os.path.basename(f.path)
         app.settings.update({"optimizer": {"libraries": {"1": {"sync": False}}}})
         here: dict[str, list[str] | None] = {"r-old.avi": None}
-        self.enterContext(mock.patch.object(app, "plex", lambda timeout=30: types.SimpleNamespace(scan=lambda k, f: None, item_files=lambda rk: here.get(rk))))
+        self.enterContext(mock.patch.object(app, "plex", lambda timeout=30: types.SimpleNamespace(scan=lambda k, f: None, item_files=here.get)))
         there_dir = "/srv/other/Movies"
         theirs = {there_dir + "/old.avi": "t1", there_dir + "/b.avi": "t2"}
         items, scans = {"t1": [there_dir + "/old.avi"]}, []
@@ -10576,15 +10576,15 @@ class OptimizerTests(unittest.TestCase):
         live. The mirror choice gates converting; the mirror's discovery and the other Dionysus instances seen in the folders."""
         from dionysus import checks, sync
         from dionysus.plex import Library
-        app, op, client, d, state = self._app(names=("film.mkv",))
+        app, _op, _client, d, _state = self._app(names=("film.mkv",))
         app.libraries = [{"key": "1", "title": "Movies", "type": "movie", "kind": "movie", "locations": ["/data/Movies"]},
                          {"key": "2", "title": "TV", "type": "show", "kind": "tv", "locations": ["/data/TV"]}]
         self.enterContext(mock.patch.object(app, "map_path", lambda p: p))
         app.files = [types.SimpleNamespace(path="/data/Movies/A/a.mkv", library_key="1"), types.SimpleNamespace(path="/data/TV/S/e1.mkv", library_key="2")]
-        item = lambda key, title, files=(), guid="plex://x", fields=None, parent="", grandparent="", edition="", colls=(), labels=(), art=(), typ="movie", summary=True: dict(
-            key=key, parent=parent, grandparent=grandparent, type=typ, title=title, label=title, index=0, guid=guid, matched=not guid.startswith("local://"),
-            files=[(f, 1) for f in files], edition=edition, fields=fields or {}, collections=sorted(colls), labels=sorted(labels), art_locked=sorted(art),
-            summary=summary and not guid.startswith("local://"), thumb="/library/metadata/%s/thumb/1" % key, year="2001")
+        item = lambda key, title, files=(), guid="plex://x", fields=None, parent="", grandparent="", edition="", colls=(), labels=(), art=(), typ="movie", summary=True: {
+            "key": key, "parent": parent, "grandparent": grandparent, "type": typ, "title": title, "label": title, "index": 0, "guid": guid, "matched": not guid.startswith("local://"),
+            "files": [(f, 1) for f in files], "edition": edition, "fields": fields or {}, "collections": sorted(colls), "labels": sorted(labels), "art_locked": sorted(art),
+            "summary": summary and not guid.startswith("local://"), "thumb": "/library/metadata/%s/thumb/1" % key, "year": "2001"}
         here = {("1", 1): [item("10", "A", ["/data/Movies/A/a.mkv", "/data/Movies/A/a2.mkv"], fields={"title": "A!"}, colls=["Best"], art=["thumb"], edition="Extended"),
                            item("11", "B", ["/data/Movies/B/b.mkv"], guid="plex://b"),
                            item("12", "C", ["/data/Movies/C/c.mkv"], guid="local://12")],
@@ -10708,9 +10708,9 @@ class OptimizerTests(unittest.TestCase):
         (paired by its online entry). Each group is one row with every record of both sides, so nothing
         is reported twice or lost — and the Plex checks tag the records whose versions look wrongly added."""
         from dionysus import libhealth, sync
-        it = lambda key, files, guid="plex://x", locked=None: dict(key=key, parent="", grandparent="", type="movie", title=key, label=key, index=0, guid=guid,
-                                                                     matched=not guid.startswith("local://"), files=[("/a/" + f, 1) for f in files], edition="",
-                                                                     fields={}, locked=locked, collections=[], labels=[], art_locked=[], summary=True, tags={})
+        it = lambda key, files, guid="plex://x", locked=None: {"key": key, "parent": "", "grandparent": "", "type": "movie", "title": key, "label": key, "index": 0, "guid": guid,
+                                                                     "matched": not guid.startswith("local://"), "files": [("/a/" + f, 1) for f in files], "edition": "",
+                                                                     "fields": {}, "locked": locked, "collections": [], "labels": [], "art_locked": [], "summary": True, "tags": {}}
         here = [it("S1", ["Big (2000)/Big (2000) 1080p.mkv", "Big (2000)/Big (2000) 4K.mkv", "Big (2000)/Big (2000) 720p.mkv", "Big (2000)/Big (2000) a.mkv",
                          "Big (2000)/Big (2000) b.mkv", "Big (2000)/Big (2000) c.mkv", "Big (2000)/Big (2000) d.mkv"], "plex://big"),  # 7 files → 3 items there
                 it("M1", ["Two (2001)/Two (2001).mkv"], "plex://two"), it("M2", ["Two (2001)/Two (2001) x.mkv"], "plex://two2"), it("M3", ["Two (2001)/Two (2001) y.mkv"], "plex://two3"),  # 3 → 1
@@ -10943,7 +10943,7 @@ class OptimizerTests(unittest.TestCase):
     def test_library_view_with_an_older_mix(self):
         """A file inspected before a mix key existed (round_disk came later) still adds up on the
         Library page: the summary takes a missing key as zero instead of failing the whole view."""
-        app, op, client, d, state = self._app(names=("film.mkv",))
+        app, _op, _client, _d, _state = self._app(names=("film.mkv",))
         f = app.files[0]
         f.rating_key, f.title = "r1", "Film"
         old = {"format": "matroska", "size": 100, "tracks": [{"type": "video", "codec": "V_X"}],
@@ -11062,7 +11062,7 @@ class OptimizerTests(unittest.TestCase):
         just run there — saying so on Health. A claim's hourly refresh keeps the marker's content."""
         from dionysus import checks, peers
         from dionysus.optimize import claims
-        app, op, client, d, state = self._app(names=("film.mkv",))
+        app, op, _client, d, _state = self._app(names=("film.mkv",))
         app.plex_name = "Here"
         self.assertEqual(peers.publish(app), 1)
         mine = _json_file(os.path.join(d, ".plexcache", "systems", app.optimizing.instance() + ".json"))
@@ -11239,7 +11239,7 @@ class OptimizerTests(unittest.TestCase):
     def test_library_health_shows_a_library_its_own_checks(self):
         """An audio library's Health view lists only the checks that apply to audio, and runs only those."""
         from dionysus import libhealth
-        app, op, client, d, state = self._app(names=("song.mp3",))
+        app, _op, _client, d, _state = self._app(names=("song.mp3",))
         app.libraries = [{"key": "1", "title": "Music", "type": "artist", "kind": "audio", "locations": [d]}]
         f = app.files[0]
         f.rating_key, f.title, f.kind, f.kbps = "r1", "Song", "audio", 96
@@ -11268,7 +11268,7 @@ class OptimizerTests(unittest.TestCase):
         """An item's issues ignored: greyed out, not counted, the item at the bottom — kept across
         re-checks and restarts; a new kind of issue on it still warns; brought back on request."""
         from dionysus import libhealth
-        app, op, client, d, state = self._app(names=("film.mkv",))
+        app, _op, _client, _d, _state = self._app(names=("film.mkv",))
         f = app.files[0]
         f.rating_key, f.title = "r1", "Film"
         app.file_maps.files[f.path] = {"map": {"format": "matroska", "size": 100, "tracks": [{"type": "video", "codec": "V_X"}]}, "stat": {}}
@@ -11459,7 +11459,7 @@ class OptimizerTests(unittest.TestCase):
         choice changes the estimate straight away — the file isn't inspected again, and the library's
         summary (kept a little while) isn't kept past the change."""
         from dionysus import filemap
-        app, op, client, d, state = self._app(names=("film.mkv",))
+        app, op, _client, d, _state = self._app(names=("film.mkv",))
         path = os.path.join(d, "film.mkv")
         big = ("cover.jpg", "image/jpeg", b"\xff\xd8" + os.urandom(300_000))
         build_mkv(path, front_atts=[big, FONT], cluster=os.urandom(3 * 1024 * 1024))
@@ -11962,7 +11962,7 @@ class OptimizerTests(unittest.TestCase):
         with open(cover, "wb") as fh:
             fh.write(b"png")
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(cli, "missing", lambda: []), mock.patch.object(cli, "optimize_file", fake), \
+        with mock.patch.object(cli, "missing", list), mock.patch.object(cli, "optimize_file", fake), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             self.assertEqual(cli.main(["--images", "plex", "--cover", cover, "a", "b", "c", "d"]), 1)   # one failed
         self.assertIn("a: optimized (2,000 → 1,500 bytes", out.getvalue())
@@ -12328,7 +12328,7 @@ class OptimizerTests(unittest.TestCase):
     def test_zfs_settings_per_library(self):
         """Ideal, Pass or Warning for each library's dataset, before files are written with it."""
         from dionysus import checks
-        app, op, client, d, state = self._app(names=("a.mkv",))
+        _app, op, _client, _d, _state = self._app(names=("a.mkv",))
         M1 = 1024 * 1024
         cases = [("ideal", "zstd", "ideal", []), ("ideal", "zstd-12", "pass", []), ("pass", "zstd-3", "pass", []),
                  ("ideal", "lz4", "warn", ["Compression lz4: use ZSTD-3"]),
@@ -12345,7 +12345,7 @@ class OptimizerTests(unittest.TestCase):
 
     def test_job_resumes_and_one_activity_at_a_time(self):
         from dionysus import jobs
-        app, op, client, d, state = self._app(names=("a.mkv", "b.mkv"))
+        app, op, _client, _d, _state = self._app(names=("a.mkv", "b.mkv"))
         app.settings.update({"optimizer": {"libraries": {"1": {"mkv": True, "sync": False}}}})
         # a job that was running when the app stopped: started again, counted as resumed
         app._save_json(jobs.JOB_FILE, {"kind": "optimize", "args": {"library": "1", "mode": "optimize"}, "resumes": 1})
@@ -12378,7 +12378,7 @@ class OptimizerTests(unittest.TestCase):
     def test_retry_a_failed_file(self):
         """Retry: after the file in hand (not queued), and its result replaces the failure in its job."""
         from dionysus import jobs, optimizing
-        app, op, client, d, state = self._app(names=("a.mkv", "b.mkv"))
+        app, op, client, _d, _state = self._app(names=("a.mkv", "b.mkv"))
         app.settings.update({"optimizer": {"libraries": {"1": {"mkv": True, "sync": False}}}})
         client.result = "failed"
         first = run_job(op)["job"]
@@ -12453,7 +12453,7 @@ class OptimizerTests(unittest.TestCase):
         self.assertIn("error", gone.status(fresh=True))
         self.assertEqual(optimizing.OptimizerClient("", "").status(), {"error": "not set up"})
         # one file: why it isn't sent, or isn't done
-        app, op, client, d, state = self._app(names=("a.mkv",))
+        app, op, _client, d, _state = self._app(names=("a.mkv",))
         f = os.path.join(d, "a.mkv")
         with mock.patch.object(app.monitor, "playing_paths", lambda: {f}):
             self.assertEqual(op._one(f, "1", {}, {}), {"result": "skipped", "reason": "playing"})
@@ -12494,7 +12494,7 @@ class OptimizerTests(unittest.TestCase):
         """A job that breaks still ends; resilvers are asked about once a minute; a retry's result lands in
         the last job; a job that can't carry on after a restart is forgotten (and the queue goes on)."""
         from dionysus import jobs
-        app, op, client, d, state = self._app(names=("a.mkv",))
+        app, _op, _client, _d, _state = self._app(names=("a.mkv",))
 
         class Broken(jobs.Job):
             kind = "broken"
@@ -12530,7 +12530,7 @@ class OptimizerTests(unittest.TestCase):
             def pool(self, name):
                 asked.append(name)
                 return {"scan": {"state": "SCANNING", "function": "RESILVER"}}
-        self.enterContext(mock.patch.object(app, "truenas", lambda: TN()))
+        self.enterContext(mock.patch.object(app, "truenas", TN))
         self.assertIsNone(app.jobs.resilvering(None))
         self.assertIn("tank is resilvering", str(app.jobs.resilvering("tank/media")))
         app.jobs.resilvering("tank/other")
@@ -12556,7 +12556,7 @@ class OptimizerTests(unittest.TestCase):
     def test_waiting_to_carry_on(self):
         """After a restart, until the optimizer is ready: the job is shown waiting, and nothing else starts first."""
         from dionysus import jobs
-        app, op, client, d, state = self._app(names=("a.mkv",))
+        app, op, _client, _d, _state = self._app(names=("a.mkv",))
         app.settings.update({"optimizer": {"libraries": {"1": {"mkv": True, "sync": False}}}})
         app._save_json(jobs.JOB_FILE, {"kind": "optimize", "args": {"library": "1", "mode": "optimize"}, "done": 3, "total": 9,
                                        "id": "w1", "title": "Movies", "library": "1", "mode": "optimize"})
@@ -12584,7 +12584,7 @@ class OptimizerTests(unittest.TestCase):
     def test_queue(self):
         """Work asked for while a job runs waits its turn, kept across a restart; it can be removed."""
         from dionysus import jobs
-        app, op, client, d, state = self._app(names=("a.mkv",))
+        app, op, _client, _d, _state = self._app(names=("a.mkv",))
         app.settings.update({"optimizer": {"libraries": {"1": {"mkv": True, "sync": False}}}})
         gate = threading.Event()
 
@@ -12629,7 +12629,7 @@ class OptimizerTests(unittest.TestCase):
         """The Optimizer page's Optimize Selected: only the files ticked (their Plex paths) are done; the same files asked
         for twice are one job; the whole library is a job of its own, kept across a restart with its files."""
         from dionysus import jobs
-        app, op, client, d, state = self._app(names=("a.mkv", "b.mkv", "c.mkv"))
+        app, op, _client, _d, _state = self._app(names=("a.mkv", "b.mkv", "c.mkv"))
         app.settings.update({"optimizer": {"libraries": {"1": {"mkv": True, "sync": False}}}})
         gate = threading.Event()
 
@@ -12658,7 +12658,7 @@ class OptimizerTests(unittest.TestCase):
     def test_resume_where_it_was_and_pause(self):
         from dionysus import jobs
         from dionysus.optimizing import OptimizeJob
-        app, op, client, d, state = self._app(names=("a.mkv", "b.mkv", "c.mkv"))
+        app, op, client, _d, _state = self._app(names=("a.mkv", "b.mkv", "c.mkv"))
         app.settings.update({"optimizer": {"libraries": {"1": {"mkv": True, "sync": False}}}})
         op.survey()
         # saved as it was when the app stopped: 2 done (a and b, say), paused by hand
@@ -12703,11 +12703,11 @@ class OptimizerTests(unittest.TestCase):
         build_mkv(p)
         tag = hashlib.sha1(p.encode()).hexdigest()[:10]
         os.makedirs(os.path.join(d, f".plexcache-optimize-1-{tag}", "x"))         # the same name a container gets again
-        st, folder, work = opt._prepare(p)
+        _st, _folder, work = opt._prepare(p)
         self.assertEqual(sorted(n for n in os.listdir(d) if n.startswith(".plexcache-optimize")), [os.path.basename(work)])
         shutil.rmtree(work)
         # the survey finds others (for other files); a job sweeps them through the optimizer
-        app, op, client, d2, state = self._app(names=("a.mkv",))
+        _app, op, client, d2, _state = self._app(names=("a.mkv",))
         left = os.path.join(d2, ".plexcache-optimize-1-0123456789")
         os.makedirs(left)
         op.survey()
@@ -12720,7 +12720,7 @@ class OptimizerTests(unittest.TestCase):
     def test_failures_are_listed_and_kept(self):
         """A file that fails a check is left as it was, and listed — after the job, across restarts, and on Health."""
         from dionysus import checks, jobs
-        app, op, client, d, state = self._app(names=("a.mkv", "b.mkv"))
+        app, op, client, d, _state = self._app(names=("a.mkv", "b.mkv"))
         app.settings.update({"optimizer": {"libraries": {"1": {"mkv": True, "sync": False}}}})
         client.result = "failed"
         before = _read(os.path.join(d, "a.mkv"), "rb")
@@ -12787,7 +12787,7 @@ class OptimizerTests(unittest.TestCase):
 
         from dionysus import filehistory, optimizing
         from dionysus.optimize import VERSION
-        app, op, client, d, state = self._app(names=("a.mkv", "b.mp4"))
+        app, op, _client, d, _state = self._app(names=("a.mkv", "b.mp4"))
         a, b = os.path.join(d, "a.mkv"), os.path.join(d, "b.mp4")
         build_mkv(a, front_atts=[("cover.jpg", "image/jpeg", b"\xff\xd8" + os.urandom(5000)), FONT])
         os.utime(a, (time.time() - 3600, time.time() - 3600))
@@ -12875,7 +12875,7 @@ class OptimizerTests(unittest.TestCase):
     def test_job_log(self):
         """What each job did, file by file, kept for good, for the Processes page and its export."""
         from dionysus import joblog, jobs
-        app, op, client, d, state = self._app(names=("a.mkv", "b.mp4"))
+        app, op, _client, _d, _state = self._app(names=("a.mkv", "b.mp4"))
         app.settings.update({"optimizer": {"libraries": {"1": {"mkv": True, "images": "remove"}}}})
         from dionysus import optimizing
         with mock.patch.object(optimizing, "DISK_SETTLE", 0), mock.patch.object(optimizing, "DISK_EVERY", 0):
@@ -12966,7 +12966,7 @@ class OptimizerTests(unittest.TestCase):
 
     def test_optimizer_busy_or_restarted(self):
         from dionysus import optimizing
-        app, op, client, d, state = self._app(names=("a.mkv",))
+        app, op, client, d, _state = self._app(names=("a.mkv",))
         app.settings.update({"optimizer": {"libraries": {"1": {"mkv": True, "sync": False}}}})
         calls = {"n": 0}
         real = client.optimize
@@ -12979,7 +12979,7 @@ class OptimizerTests(unittest.TestCase):
         class Quick(threading.Event):  # this job's waits only (not every thread's): no need to sleep in a test
             def wait(self, timeout=None):
                 return self.is_set()
-        with mock.patch.object(op, "_stop_event", lambda: Quick()):
+        with mock.patch.object(op, "_stop_event", Quick):
             job = run_job(op)["job"]
         self.assertEqual((calls["n"], job["optimized"]), (2, 1))
         # the optimizer restarts mid-file: no result ever comes — counted as failed, the job carries on
@@ -12996,7 +12996,7 @@ class OptimizerTests(unittest.TestCase):
     def test_claims_between_systems(self):
         """Another system sharing the folder has claimed a file first: it's left to that system."""
         from dionysus import optimizing
-        app, op, client, d, state = self._app(names=("a.mkv", "b.mkv"))
+        app, op, client, d, _state = self._app(names=("a.mkv", "b.mkv"))
         app.settings.update({"optimizer": {"libraries": {"1": {"mkv": True, "sync": False}}}})
         op.survey()
         client.peers = ["system-b"]
@@ -13011,7 +13011,7 @@ class OptimizerTests(unittest.TestCase):
     def test_claims_settle_over_the_link(self):
         """With the link to the other Dionysus talking, a claim is carried there and its claims come back: the earliest
         wins at once, with no waiting for the folder sync."""
-        app, op, client, d, state = self._app(names=("a.mkv", "b.mkv"))
+        app, op, client, d, _state = self._app(names=("a.mkv", "b.mkv"))
         app.settings.update({"optimizer": {"libraries": {"1": {"mkv": True, "sync": False}}}})
         op.survey()
         a_key, me, carried = hashlib.sha1(b"a.mkv").hexdigest()[:24], op.instance(), []
@@ -13038,7 +13038,7 @@ class OptimizerTests(unittest.TestCase):
     def test_conflict_copies(self):
         """Syncthing conflict copies we made are found and deleted; files aren't optimized twice."""
         from types import SimpleNamespace
-        app, op, client, d, state = self._app(names=("film.mkv",))
+        app, op, _client, d, _state = self._app(names=("film.mkv",))
         app.settings.update({"optimizer": {"libraries": {"1": {"mkv": True, "sync": False}}}})
         copy = os.path.join(d, "film.sync-conflict-20261017-101500-ABCDEF1.mkv")
         build_mkv(copy, pgs_algo=0)
@@ -13054,7 +13054,7 @@ class OptimizerTests(unittest.TestCase):
     def test_zfs_record(self):
         from dionysus import zfslog
         saved = {}
-        log = zfslog.ZfsLog(lambda: None, lambda d: saved.update(d))
+        log = zfslog.ZfsLog(lambda: None, saved.update)
         t0 = 1_000_000.0
         log.observe_datasets({"tank/m": {"rs": 1048576, "compression": "lz4"}}, now=t0)
         # the record begins: what's there can't be known
@@ -13478,7 +13478,7 @@ class MigrateTests(unittest.TestCase):
                     raise RuntimeError("not allowed")
         fail = False
         self.enterContext(mock.patch.object(zfs, "own_container_id", lambda: "me" * 32))
-        self.enterContext(mock.patch.object(app, "truenas", lambda: TN()))
+        self.enterContext(mock.patch.object(app, "truenas", TN))
         self.enterContext(mock.patch.object(mig, "_save", lambda: None))
         self.enterContext(mock.patch.object(mig, "refresh", lambda force=False: mig.snapshot()))
 
@@ -13507,7 +13507,7 @@ class MigrateTests(unittest.TestCase):
         self.assertTrue(mig.state["plex_restarted"])
         # the fallbacks: you restart it and say so
         for found, why in ((lambda: (_ for _ in ()).throw(RuntimeError("no API key")), "TrueNAS didn’t answer: no API key"),
-                           (lambda: TN(), "none of TrueNAS’s apps runs Plex")):
+                           (TN, "none of TrueNAS’s apps runs Plex")):
             mig.state = {"folder": "/media/Books", "title": "Books", "library": "9", "step": "verify", "child": "tank/media/Books"}
             apps[1:] = [] if "none" in why else apps[1:]
             self.enterContext(mock.patch.object(app, "truenas", found))
@@ -13553,13 +13553,13 @@ class MigrateTests(unittest.TestCase):
             def call(self, method, params=None):
                 calls.append((method, params))
         calls, opt = [], {"prop": True, "since": 0}
-        self.enterContext(mock.patch.object(app, "truenas", lambda: TN()))
+        self.enterContext(mock.patch.object(app, "truenas", TN))
         self.enterContext(mock.patch.object(app, "plex", lambda timeout=None: SimpleNamespace(library_count=lambda key: count["n"])))
         self.enterContext(mock.patch.object(app, "run_checks_async", lambda **kw: None))  # (Health is told when what's next changes: not this test's)
 
         class Client:
             configured = True
-            results = []
+            results: ClassVar[list[Any]] = []
 
             def ready(self):
                 return True
@@ -13660,6 +13660,7 @@ class MigrateTests(unittest.TestCase):
                     if not app.jobs.busy():
                         return app.jobs.snapshot()
                     time.sleep(0.05)
+                return None
             def settled(cond):
                 for _ in range(300):
                     if cond() and not app.jobs.busy() and not some(mig.state).get("copying"):
@@ -13804,12 +13805,12 @@ class MirrorMigrationTests(unittest.TestCase):
 
             def dataset_cache_props(self, name):
                 return props.get(name)
-        self.enterContext(mock.patch.object(app, "truenas", lambda: TN()))
+        self.enterContext(mock.patch.object(app, "truenas", TN))
         self.enterContext(mock.patch.object(app, "plex", lambda timeout=None: SimpleNamespace(library_count=lambda key: 12)))
 
         class Client:
             configured = True
-            results = []
+            results: ClassVar[list[Any]] = []
 
             def ready(self):
                 return True
@@ -13892,7 +13893,7 @@ class MirrorMigrationTests(unittest.TestCase):
         and the old folder (the lines to add given). None found with a mirror watched: you say nothing else carries them
         away. Paused before the set-aside (it stops it), resumed after the switch. With neither Syncthing nor a mirror:
         nothing asked."""
-        app, mig, d, folder, mounted, props = self._setup(mirror=False)
+        _app, mig, d, folder, mounted, props = self._setup(mirror=False)
         self._ready_dataset(folder, mounted, props)
         mig.plan("9", folder)
         ids = self._by_id(mig.refresh())
@@ -13944,7 +13945,7 @@ class MirrorMigrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             mig.confirm("nonsense")
         # none found, a mirror watched: said by you
-        app2, mig2, d2, folder2, mounted2, props2 = self._setup()
+        _app2, mig2, _d2, folder2, mounted2, props2 = self._setup()
         self.facts["v"] = self._facts()
         self._ready_dataset(folder2, mounted2, props2)
         mig2.plan("9", folder2)
@@ -13956,7 +13957,7 @@ class MirrorMigrationTests(unittest.TestCase):
     def test_the_other_side_runs_truenas(self):
         """The other side must say TrueNAS for certain: not reached (each reason said), an older Dionysus that doesn't say,
         not TrueNAS, TrueNAS not detected for certain — each stops the copy, with what to do."""
-        app, mig, d, folder, mounted, props = self._setup()
+        app, mig, _d, folder, mounted, props = self._setup()
         self._ready_dataset(folder, mounted, props)
         mig.plan("9", folder)
         mig.confirm("sync_checked")
@@ -13984,7 +13985,7 @@ class MirrorMigrationTests(unittest.TestCase):
         """Both by default with a mirror watched: the other side's room for its own copy checked (short: stops the copy,
         with what's missing; not known: a warning); this server only needs none. The other side busy with another library,
         or with this one as a child dataset of another record size: warnings. Chosen before the switch."""
-        app, mig, d, folder, mounted, props = self._setup()
+        _app, mig, _d, folder, mounted, props = self._setup()
         self._ready_dataset(folder, mounted, props)
         self.facts["v"] = self._facts()
         mig.plan("9", folder)
@@ -14029,7 +14030,7 @@ class MirrorMigrationTests(unittest.TestCase):
         the other side holding its file jobs, confirmed over the link (said only, through the marker)."""
         from dionysus import checks
         from dionysus import migrating as mg
-        app, mig, d, folder, mounted, props = self._setup()
+        app, mig, _d, folder, mounted, props = self._setup()
         self._ready_dataset(folder, mounted, props)
         partial = self._facts(converting={"step": "switch", "aside": True, "folder": "Books", "since": time.time() - 86400, "title": "Books"})
         self.facts["v"] = partial
@@ -14206,7 +14207,7 @@ class MirrorMigrationTests(unittest.TestCase):
         """A record size that suits a library neither way: a folder in a dataset is one to convert (Split dataset); a dataset
         of its own already has nothing to split, and is told to change its record size."""
         from dionysus import checks
-        app, mig, d, folder, mounted, props = self._setup(mirror=False)
+        _app, mig, _d, folder, _mounted, _props = self._setup(mirror=False)
         record = lambda app, key, rs=None: {"status": "warn", "rs": 128 * 1024, "best": 512 * 1024, "alt": 1024 * 1024}
         with mock.patch.object(checks, "library_record", record):
             mig._cand = None
@@ -14225,7 +14226,7 @@ class MirrorMigrationTests(unittest.TestCase):
         and nothing to convert from here. The media folder of an Apple Music or iTunes library, told by its host path, isn't
         advised a change: its dataset holds Music's own database too."""
         from dionysus import checks, migrating
-        app, mig, d, folder, mounted, props = self._setup(mirror=False)
+        _app, mig, _d, folder, _mounted, _props = self._setup(mirror=False)
         record = lambda app, key, rs=None: {"status": "warn", "rs": 128 * 1024, "best": 512 * 1024, "alt": 1024 * 1024}
 
         def cand(root, source="tank/Betty"):
@@ -14273,7 +14274,7 @@ class MirrorMigrationTests(unittest.TestCase):
         The library's folder becomes a dataset (128K, or 64K) with the media folder a child of it (the library's size);
         a library folder that is a dataset already has only its media folder converted; one deeper can't be."""
         from dionysus import checks
-        app, mig, d, folder, mounted, props = self._setup(mirror=False)
+        app, mig, _d, folder, _mounted, props = self._setup(mirror=False)
         K = 1024
         record = lambda app, key, rs=None: {"status": "warn", "rs": 32 * K, "best": 512 * K, "alt": 1024 * K}
 
@@ -14338,7 +14339,7 @@ class MirrorMigrationTests(unittest.TestCase):
         """A conversion left partway here, whatever migration.json says: the new dataset there (Create, the copy picking up),
         the old folder set aside (Switch, both compared again), the switch done with the old copy still there (Verify), the
         new dataset left over beside a finished one. A state out of step with the disk is put right, and said."""
-        app, mig, d, folder, mounted, props = self._setup(mirror=False)
+        _app, mig, d, folder, mounted, props = self._setup(mirror=False)
         # the new dataset made, nothing copied (or some): Create, picked up
         self._ready_dataset(folder, mounted, props)
         mig._cand = None
@@ -14402,7 +14403,7 @@ class MirrorMigrationTests(unittest.TestCase):
         """Cancel, partway: the copy stopped (the job itself, logged as cancelled), the conversion forgotten, and the page
         says so — the folder as it was, the new dataset still there to delete or carry on from — until closed or another
         conversion starts. A stopped copy says what Carry On Copying and Cancel do; a stopped last pass isn't "runs by itself"."""
-        app, mig, d, folder, mounted, props = self._setup(mirror=False)
+        app, mig, _d, folder, mounted, props = self._setup(mirror=False)
         self._ready_dataset(folder, mounted, props)
         app.zfs = {"datasets": [{"dataset": "tank/media", "pool": "tank", "keys": ["9"]}], "pools": {}}   # (looked at)
         mig.plan("9", folder)
@@ -14455,7 +14456,7 @@ class MirrorMigrationTests(unittest.TestCase):
 
         from dionysus import peerlink as pl
         from dionysus import peers
-        app, mig, d, folder, mounted, props = self._setup(mirror=False)
+        app, mig, _d, folder, mounted, props = self._setup(mirror=False)
         own = pl.own_facts(app)
         self.assertEqual(set(own), {"platform", "truenas_api", "migration"})
         self.assertIn(own["platform"]["truenas"], (True, False, None))
@@ -14527,7 +14528,7 @@ class MirrorMigrationTests(unittest.TestCase):
         """Once switched: the dataset's files against the other site's, over the link — a file only here, of another size,
         or (one folder on both sides) only there; a file changed in the last hour left out. Not talking: a warning."""
         from types import SimpleNamespace
-        app, mig, d, folder, mounted, props = self._setup()
+        app, mig, _d, folder, _mounted, _props = self._setup()
         old = time.time() - 7200
         rows = [{"local": folder + "/a.m4b", "size": 10, "mtime": old}, {"local": folder + "/b.m4b", "size": 20, "mtime": old},
                 {"local": folder + "/new.m4b", "size": 5, "mtime": time.time()}]
@@ -14634,7 +14635,7 @@ class MirrorMigrationTests(unittest.TestCase):
     def test_the_page_draws_it(self):
         """The Child Dataset page: an error red, a warning as one, the scope's button, the Mirror column with each folder as
         it is there, and a folder left partway picked up."""
-        app, mig, d, folder, mounted, props = self._setup()
+        app, mig, _d, folder, mounted, props = self._setup()
         self._ready_dataset(folder, mounted, props)
         self.facts["v"] = self._facts(converting={"step": "copy", "folder": "Books", "since": time.time()})
         app.zfs = {"datasets": [{"dataset": "tank/media", "pool": "tank", "keys": ["9"]}], "pools": {}}   # (looked at)
@@ -14688,8 +14689,8 @@ class OptimizerSetupTests(unittest.TestCase):
         sources = {"compose.yaml": _read(os.path.join(ROOT, "compose.yaml"), encoding="utf-8"),
                    "dev/compose.dev.yaml": _read(os.path.join(ROOT, "dev", "compose.dev.yaml"), encoding="utf-8")}
         config = "/mnt/tank/apps/dionysus"  # (what Health's YAML names it, with no TrueNAS mounts to go by)
-        sources["Health's optimizer YAML"] = "services:\n  dionysus:\n    volumes:\n" \
-                                             f"      - {config}:/config\n" + checks.optimizer_yaml(app)
+        sources["Health's optimizer YAML"] = ("services:\n  dionysus:\n    volumes:\n"
+                                              f"      - {config}:/config\n") + checks.optimizer_yaml(app)
         bad, seen = [], 0
         for where, text in sources.items():
             svcs = services(text)
@@ -14699,7 +14700,8 @@ class OptimizerSetupTests(unittest.TestCase):
             for n, mounts in svcs.items():
                 if n in owners:
                     continue
-                for s, t in mounts:
+                for source, t in mounts:
+                    s = source
                     seen += 1
                     s = s.rstrip("/")
                     if any(h == s or h.startswith(s + "/") for h in homes):
@@ -15014,7 +15016,7 @@ class OptimizerSetupTests(unittest.TestCase):
                                 {"id": cid, "service_name": "dionysus-dev", "state": "running"},
                                 {"id": "e" * 64, "service_name": "dionysus-optimizer", "state": "exited"}]}},
                                 **({"config": yaml} if config else {}))]
-            self.enterContext(mock.patch.object(app, "truenas", lambda: TN()))
+            self.enterContext(mock.patch.object(app, "truenas", TN))
             got = op._containers()
         assert got is not None
         self.assertEqual((got["app"], got["me"], got["optimizer"]["state"]), ("dionysus-dev", "dionysus-dev", "exited"))
@@ -16344,7 +16346,7 @@ class ExamplePasswordTests(unittest.TestCase):
         for pw in ("password1", "PASSWORD1", "Password1"):
             self.assertEqual(auth.password_problem(pw), "common", pw)
         self.assertEqual(auth.password_problem("password1-but-mine"), "")
-        app, ask = self.served(lambda _d: a.Auth(d, temporary="one-time-only"))
+        _app, ask = self.served(lambda _d: a.Auth(d, temporary="one-time-only"))
         _, _, cookie = ask("POST", "/login", {"password": "Password1"})
         for new in ("Password1", "BASEBALL"):
             status, answer, _ = ask("POST", "/api/account/password", {"current": "Password1", "new_password": new}, Cookie=cookie)
@@ -16409,7 +16411,7 @@ class AuthenticatorTests(unittest.TestCase):
             self.assertRegex(k, r"^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}(-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}){7}$")   # (eight fours)
         self.assertEqual((a.RECOVERY_LENGTH, a.RECOVERY_GROUP), (32, 4))
         self.assertGreaterEqual(a.RECOVERY_LENGTH * math.log2(len(a.RECOVERY_ALPHABET)), 158)
-        key = sorted(keys)[0]
+        key = min(keys)
         self.assertEqual(a.recovery_digest(key.lower().replace("-", " ")), a.recovery_digest(key))   # (spaces, dashes and case: any)
         self.assertEqual(a.recovery_digest(key), hashlib.sha256(key.replace("-", "").encode()).hexdigest())
         for bad in ("", None, "12345-67890", key[:-1], key[:-1] + "O", key + "A"):
@@ -16621,7 +16623,7 @@ class AuthenticatorTests(unittest.TestCase):
         self.assertEqual((status, answer.get("at"), answer.get("again")), (400, "key", False))
         status, answer, _ = ask("POST", "/login", {"password": key, "recover": "done", "key": new[:4], "new_password": "short"})
         self.assertEqual((status, answer.get("at")), (400, "ways"))
-        status, answer, signed = ask("POST", "/login", {"password": key, "recover": "done", "key": new[:4], "new_password": "a-second-password"})
+        status, answer, _signed = ask("POST", "/login", {"password": key, "recover": "done", "key": new[:4], "new_password": "a-second-password"})
         self.assertEqual((status, answer), (200, {"ok": True}))
         self.assertEqual((auth._key_is(key), auth._key_is(new), auth.check_password("a-second-password")), (False, True, True))
         self.assertFalse(auth.totp_on)
@@ -17024,7 +17026,7 @@ class PasskeyTests(unittest.TestCase):
 
     served = AccountTests.served
     key = AuthenticatorTests.key
-    HTTPS = {"Host": "truenas.starlit:8643", "X-Forwarded-Proto": "https"}
+    HTTPS: ClassVar[dict[str, str]] = {"Host": "truenas.starlit:8643", "X-Forwarded-Proto": "https"}
 
     def signed_in(self, auth_of=None):
         """An app with a password, signed in over HTTPS at truenas.starlit: (app, ask, cookie)."""
@@ -17082,8 +17084,8 @@ class PasskeyTests(unittest.TestCase):
         key = SoftPasskey(-7, self.folder)
         self.assertEqual(self.add(ask, cookie, key)[0], 200)
         b = self.authmod.b64url
-        refused = {"origin": dict(origin="https://evil.starlit:8643"), "port": dict(origin="https://truenas.starlit"),
-                   "rp": dict(rp="evil.starlit"), "no UV": dict(flags=0x01), "no UP": dict(flags=0x04)}
+        refused = {"origin": {"origin": "https://evil.starlit:8643"}, "port": {"origin": "https://truenas.starlit"},
+                   "rp": {"rp": "evil.starlit"}, "no UV": {"flags": 0x01}, "no UP": {"flags": 0x04}}
         for why, how in refused.items():
             status, answer, cookie_set = self.sign_in(ask, key, **how)
             self.assertEqual((status, cookie_set), (401, ""), why)
@@ -17103,7 +17105,7 @@ class PasskeyTests(unittest.TestCase):
         status, o, _ = ask("POST", "/login/passkey/options", {}, **self.HTTPS)
         body = key.get(o["challenge"])
         body["signature"] = b(key.sign(b"something else"))
-        self.assertEqual(ask("POST", "/login/passkey", body, **self.HTTPS)[:2], (401, {"error": cast(Any, self.unknown(ask))}))
+        self.assertEqual(ask("POST", "/login/passkey", body, **self.HTTPS)[:2], (401, {"error": self.unknown(ask)}))
         key.count = 10
         status, answer, _ = self.sign_in(ask, key, count=10)
         self.assertEqual(status, 200, (answer, app.auth.passkeys[0]["count"]))
@@ -17130,9 +17132,9 @@ class PasskeyTests(unittest.TestCase):
         app, ask, cookie = self.signed_in()
         key = SoftPasskey(-7, self.folder)
         b = self.authmod.b64url
-        for why, how in {"origin": dict(origin="https://truenas.starlit"), "rp": dict(rp="other.starlit"), "no UV": dict(flags=0x41),
-                         "a key of another kind": dict(cose={1: 1, 3: -8, -1: 6, -2: bytes(32)}),
-                         "off the curve": dict(cose={1: 2, 3: -7, -1: 1, -2: bytes(32), -3: bytes(32)})}.items():
+        for why, how in {"origin": {"origin": "https://truenas.starlit"}, "rp": {"rp": "other.starlit"}, "no UV": {"flags": 0x41},
+                         "a key of another kind": {"cose": {1: 1, 3: -8, -1: 6, -2: bytes(32)}},
+                         "off the curve": {"cose": {1: 2, 3: -7, -1: 1, -2: bytes(32), -3: bytes(32)}}}.items():
             self.assertEqual(self.add(ask, cookie, key, **how)[0], 400, why)
         self.assertEqual(app.auth.passkeys, [])
         # the wrong password: refused, counted (as each refusal above was)
@@ -17160,12 +17162,12 @@ class PasskeyTests(unittest.TestCase):
             self.assertEqual(ask("POST", "/api/account/passkey/add", body, Cookie=cookie, **self.HTTPS)[0], 400, body)
         self.assertEqual(ask("POST", "/api/account/passkey/nothing", {}, Cookie=cookie, **self.HTTPS)[0], 404)
         self.assertEqual(app.auth.passkeys, [])
-        _, ask = self.served(lambda d: self.authmod.Auth(d))
+        _, ask = self.served(self.authmod.Auth)
         status, said, _ = ask("POST", "/api/account/passkey/options", {})   # (this computer: the one place it answers without a sign-in)
         self.assertEqual((status, en(said["error"])), (400, "There’s no password to change: no sign-in is set."))
 
     def test_only_over_https_at_the_apps_name(self):
-        app, ask, cookie = self.signed_in()
+        _app, ask, cookie = self.signed_in()
         key = SoftPasskey(-7, self.folder)
         self.assertEqual(self.add(ask, cookie, key)[0], 200)
         for headers in ({"Host": "192.168.1.20:8643", "X-Forwarded-Proto": "https"}, {"Host": "[fd00::1]:8643", "X-Forwarded-Proto": "https"},
@@ -17426,7 +17428,7 @@ class OwnHttpsTests(unittest.TestCase):
                 if not more:
                     break
                 got += more
-        self.assertTrue(got.startswith(b"HTTP/1.0 400") or got.startswith(b"HTTP/1.1 400"), got[:80])
+        self.assertTrue(got.startswith((b"HTTP/1.0 400", b"HTTP/1.1 400")), got[:80])
 
     def served(self, env):
         import dionysus.auth as authmod
@@ -17530,7 +17532,7 @@ class OwnHttpsTests(unittest.TestCase):
         """Over plain HTTP from the network, every page is the trust page (its files, the authority and /healthz with it),
         anything else is sent on to https://, and nothing is taken (a sign-in least of all); this computer asking itself
         by a loopback name is answered as ever."""
-        app, port = self.served({"DIONYSUS_HTTPS": "on"})
+        _app, port = self.served({"DIONYSUS_HTTPS": "on"})
         host = f"nas.local:{port}"
         for path in ("/", "/system", "/login"):
             status, _, body = self._plain(port, "GET", path, host)
@@ -18235,9 +18237,10 @@ class ErrorPathTests(unittest.TestCase):
 
 class UpdateCheckTests(unittest.TestCase):
     agent: str | None = None   # what the last request said it was (its User-Agent)
-    paths: list[str] = []      # what it asked for, in order (a new list each time one's added)
+    paths: list[str]   # what it asked for, in order (a new list each time one's added)
 
     def setUp(self):
+        self.paths = []
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         test = self
 
@@ -18664,7 +18667,7 @@ class MQTTTests(unittest.TestCase):
         # Buttons, numbers and the remaining selects
         calls = []
         from dionysus import homeassistant as ha
-        everything = mock.patch.object(ha, "control_availability", lambda app, s, wu: {k: True for k in ha.AVAILABLE_WHEN})
+        everything = mock.patch.object(ha, "control_availability", lambda app, s, wu: dict.fromkeys(ha.AVAILABLE_WHEN, True))
         everything.start()                                                              # (whatever the NAS: L2ARC, warm-up running)
         self.addCleanup(everything.stop)
         saved = {n: getattr(self.app, n) for n in ("start_warmup", "stop_warmup", "run_checks_async", "run_benchmark")}
@@ -19348,7 +19351,7 @@ class CacheModeTests(unittest.TestCase):
         self.assertEqual(en(checks.check_cache_mode(app)["title"]), "Dionysus")
         app.fallbacks.note("x", M("Prefetch"), "Whole library", "Whole season")
         group = checks.check_cache_mode(app)
-        fell = [i for i in group["items"] if en(i["title"]) == "Choices that need an SSD cache"][0]
+        fell = next(i for i in group["items"] if en(i["title"]) == "Choices that need an SSD cache")
         self.assertEqual(fell["status"], "warn")
         self.assertIn("warm-up schedule", en(fell["help"]))                # what it's about, behind an ⓘ
         self.assertIn("Prefetch (Whole library → Whole season)", en(fell["detail"]))
@@ -20297,7 +20300,7 @@ class SyncthingTests(unittest.TestCase):
                 return [{"name": "syncthing", "active_workloads": {"used_ports": [{"container_port": 8384, "host_ports": [{"host_port": 20910}]}, {"container_port": 22000, "host_ports": [{"host_port": 22000}]}]}},
                         {"name": "plex", "active_workloads": {"used_ports": [{"container_port": 8384, "host_ports": [{"host_port": 1}]}]}}]
         del sy.candidates
-        self.enterContext(mock.patch.object(app, "truenas", lambda: TN()))
+        self.enterContext(mock.patch.object(app, "truenas", TN))
         app.settings.update({"truenas": {"url": "https://192.168.50.222", "api_key": "k"}, "plex": {"url": "http://192.168.50.10:32400"}})
         self.assertEqual(sy.candidates(), ["http://192.168.50.222:20910", "http://192.168.50.222:8384", "http://192.168.50.10:8384"])
         # TrueNAS's own Syncthing app: named anything, known by its image; its web port (20910 by default) is the same inside
@@ -20395,7 +20398,7 @@ class SyncthingTests(unittest.TestCase):
         st = self._fake()
         tt = ToolsTests()
         self.addCleanup(tt.doCleanups)
-        app, _plex, _client, cat, _other = tt._app(mirror=True)
+        app, _plex, _client, _cat, _other = tt._app(mirror=True)
         app.settings.update({"syncthing": {"url": st.url, "api_key": "st-key"}})
         st.folder("plexfiles", "/plexfiles", "Plex Files")
         st.listing["plexfiles"] = ["Movies", "TV", "Audiobooks", ".stfolder"]
@@ -20546,7 +20549,7 @@ class SyncthingTests(unittest.TestCase):
         """PeerLinks.talking: whether any mirror's Dionysus answers now (none mirrored: no)."""
         app = _new_app()
         quiet, answering = mock.Mock(talking=lambda: False), mock.Mock(talking=lambda: True)
-        with mock.patch.object(app.peerlinks, "used", lambda: []):
+        with mock.patch.object(app.peerlinks, "used", list):
             self.assertFalse(app.peerlinks.talking())
         with mock.patch.object(app.peerlinks, "used", lambda: [quiet]):
             self.assertFalse(app.peerlinks.talking())
@@ -20608,7 +20611,7 @@ class SyncthingTests(unittest.TestCase):
         app.settings.update({"syncthing": {"url": ""}})
         app.syncthing.refresh()
         app.syncthing._cert_id = (0.0, None)
-        app.syncthing.candidates = lambda: []
+        app.syncthing.candidates = list
         idn = app.peerlinks.identity()
         self.assertEqual((idn["id"], idn["source"]), (pl.fingerprint(app.peerlinks.public()), "own"))
         # over the link: in the hello and the status; the other side's shown, and checked against the folder's devices
@@ -20639,7 +20642,7 @@ class SyncthingTests(unittest.TestCase):
         and how it stands; Health says when Syncthing is set up but not answering, or its key is still to paste."""
         from dionysus import checks, mirrorhealth
         st = self._fake()
-        app, cat = self._mirrored(st)
+        app, _cat = self._mirrored(st)
         st.need["plexfiles"] = ["Movies/Film 9 (2019)/Film 9 (2019).mkv", "TV/Show/ep.mkv"]
         st.remote_need[("plexfiles", fakes.ST_OTHER_ID)] = ["Movies/Film 1 (2011)/Film 1 (2011).mkv"]
         app.syncthing.refresh()
@@ -20834,7 +20837,7 @@ class SyncthingTests(unittest.TestCase):
         for what in ("pause the folder media", "resume the folder media", "ignore patterns for media"):
             self.assertTrue(any(what in m for m in events), (what, events[-6:]))
         # the folder itself in Syncthing: nothing to add, said so
-        app2, mig2, d2, folder2, mounted2, props2 = mm._setup(mirror=False)
+        app2, mig2, _d2, folder2, mounted2, props2 = mm._setup(mirror=False)
         app2.settings.update({"syncthing": {"url": st.url, "api_key": "st-key"}})
         st.folders.clear()
         st.folder("books", folder2, "Books")
@@ -20867,7 +20870,7 @@ class IntegrationStandardTests(unittest.TestCase):
         from dionysus import integrations
         from dionysus.integrations import ALL, STEPS
         self.assertEqual([c.name for c in ALL], ["plex", "server", "truenas", "syncthing", "peer"])
-        app, tt = PageStructureTests()._tools_library(mirror=True)
+        app, _tt = PageStructureTests()._tools_library(mirror=True)
         app.test_connections()
         snap = jsonable(app.state())["integrations"]
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -21022,7 +21025,7 @@ class IntegrationStandardTests(unittest.TestCase):
         fine = {"status": "ok", "text": "fine", "detail": ""}
         st["testing"] = False
         st["connections"].update(plex_urls=jsonable(got), plex_lan=fine)
-        st["integrations"]["plex"]["lights"] = {k: fine for k in st["integrations"]["plex"]["lights"]}
+        st["integrations"]["plex"]["lights"] = dict.fromkeys(st["integrations"]["plex"]["lights"], fine)
         st["integrations"]["plex"]["lights"]["urls"] = jsonable(got)
         drawn = PageStructureTests()._render(st, "system")["html"]
         each_card = drawn[drawn.index('id="plex"'):]
@@ -21290,7 +21293,7 @@ class TranslationTests(unittest.TestCase):
     # setting's ↺ already shows its default (and puts it back), so help, ⓘ texts, choice notes and
     # the explanations behind badges don't repeat it. Add a text here only when "default" means
     # something other than a setting's own default.
-    DEFAULT_WORD_ALLOWED = {
+    DEFAULT_WORD_ALLOWED: ClassVar[dict[str, str]] = {
         # the ↺ button itself: the one place that names the default
         "Back to the default ({value})": "↺",
         "Reset to the default, {value}": "↺",
@@ -21455,7 +21458,7 @@ class TranslationTests(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("node isn't on this computer (Intl.PluralRules is CLDR's, as the browser has it)")
-        counts = [*range(0, 230), 1000, 1001, 10000, 1000000, 2000000, 3000000, 1000001, 0.5, 1.5, 2.5, 21.5, 1000000.5]
+        counts = [*range(230), 1000, 1001, 10000, 1000000, 2000000, 3000000, 1000001, 0.5, 1.5, 2.5, 21.5, 1000000.5]
         script = ("const [codes, counts] = JSON.parse(process.argv[1]); const out = {};"
                   "for (const c of codes) { const p = new Intl.PluralRules(c === 'en' ? 'en-CA' : c);"
                   " out[c] = [p.resolvedOptions().pluralCategories, counts.map(n => p.select(n))]; }"
@@ -21782,7 +21785,7 @@ class FutureTests(unittest.TestCase):
             for name, generate, said in (("refuses", "echo 'syncthing: error: unknown flag --x' >&2; exit 80", "syncthing: error: unknown flag --x"),
                                          ("no config", "exit 0", "exit 0, nothing said")):
                 with self.subTest(name):
-                    how, out, _, served = self._live_on(tempfile.mkdtemp(dir=d), [("v9.9.9-rc.1", True, True)], generate)
+                    how, _out, _, served = self._live_on(tempfile.mkdtemp(dir=d), [("v9.9.9-rc.1", True, True)], generate)
                     self.assertTrue(how.startswith("fail: "), how)
                     self.assertIn(f"Syncthing v9.9.9-rc.1 wouldn't set up for the live tests (syncthing generate: {said})", how)
                     self.assertIn("tests/live_syncthing.py", how)
@@ -22088,8 +22091,8 @@ class WebCheckTests(unittest.TestCase):
         prefix written by hand is found), and as the oldest targets get it, after postcss-preset-env: a newer feature it
         rewrites for them passes (nesting, the media range syntax, lab and oklch colours), one it can't is found, at the
         line it's written on (container queries)."""
-        with tempfile.TemporaryDirectory() as d:
-            d = os.path.realpath(d)
+        with tempfile.TemporaryDirectory() as made:
+            d = os.path.realpath(made)
             with open(os.path.join(d, "callboard.toml"), "w", encoding="utf-8") as fh:
                 fh.write('[config]\nversion = 2\n\n[integrations.dhtml]\ntitle = "DHTML"\nkind = "checks"\ncmd = "callboard tool webcheck"\n\n'
                          f'[dhtml]\npackage = {json.dumps(os.path.join(ROOT, "dev"))}\n\n[dhtml.dev]\nerrors = "fail"\nwarnings = "fail"\ninformation = "info"\n')
@@ -22461,7 +22464,7 @@ class StyleGuideTests(unittest.TestCase):
         self.assertNotEqual(a, s.page_looks('<svg class="ic2" aria-label="Sign out"><title>Sign out</title><text>42%</text></svg>', "x.html"))
         self.assertEqual(s.css_looks('.a::before{content:"Loading";color:red}'), s.css_looks('.a::before{content:"Wait";color:red}'))
         self.assertNotEqual(s.css_looks('.a::before{content:"\\2192"}'), s.css_looks('.a::before{content:"\\2190"}'))   # (a glyph: drawing)
-        self.assertEqual(s.compare(s.load_guide()["looks"], {k: v for k, v in s.load_guide()["looks"].items()}),
+        self.assertEqual(s.compare(s.load_guide()["looks"], dict(s.load_guide()["looks"].items())),
                          {"new": {}, "changed": {}, "gone": {}})
 
     def test_looks_at_one_spot_are_one_change(self):
@@ -22828,6 +22831,7 @@ class StyleGuideTests(unittest.TestCase):
                             return d
                         time.sleep(0.02)
                     self.fail("the page was never told there's more")
+                    return None
                 first = live(0)
                 page = ask("GET", "/", cookie)[2].decode()
                 self.assertTrue(first["making"])
@@ -22969,7 +22973,7 @@ class HomeAssistantRulesTests(unittest.TestCase):
     """dev/ha_keys.py's look at Home Assistant's MQTT rules: each key the discovery messages use, in each new release
     (callboard's Dependencies runs it before it moves HA_CHECKED: callboard.toml's [upkeep] also)."""
 
-    SOURCES = {"components/mqtt/abbreviations.py": 'ABBREVIATIONS = {"name": "name", "stat_t": "state_topic", "obj_id": "object_id"}\n'
+    SOURCES: ClassVar[dict[str, str]] = {"components/mqtt/abbreviations.py": 'ABBREVIATIONS = {"name": "name", "stat_t": "state_topic", "obj_id": "object_id"}\n'
                                                    'DEVICE_ABBREVIATIONS = {"ids": "identifiers"}\n',
                "components/mqtt/const.py": 'CONF_VIA_DEVICE = "via_device"\nCONF_OLD = "via_hub"\n',
                "components/mqtt/schemas.py": 'S = vol.All(cv.deprecated(CONF_OLD, CONF_VIA_DEVICE), cv.removed("object_id"))\n'}
@@ -23382,7 +23386,7 @@ class ToolsTests(unittest.TestCase):
         self.assertEqual(revert_job(app, job["job"]), {"reverted": 1, "failed": 0})
         self.assertTrue(os.path.exists(avi) and not os.path.exists(mkv))
         self.assertEqual(app.conversions.snapshot()["items"], [])
-        self.assertEqual([x for x in client.sent if x.get("action") == "remove_converted"][0]["to"], avi)
+        self.assertEqual(next(x for x in client.sent if x.get("action") == "remove_converted")["to"], avi)
         for _ in range(400):
             if not tool.running:
                 break
@@ -23448,7 +23452,7 @@ class ToolsTests(unittest.TestCase):
         nor one another file in the scan gets: two files of one name (a .mov and an .mp4) and a .MOV of
         the same name too, beside an MKV of that name. The card shows each the name it will get, and
         that's the name written, and followed into Plex."""
-        app, plex, client, cat, _ = self._app()
+        app, plex, _client, cat, _ = self._app()
         root = os.path.join(cat["root"], "Movies")
         names = ("Our School (1981) 2.mov", "Our School (1981) 2.mp4", "Our School (1981) 2.MOV")
         for k, n in enumerate(names):
@@ -23496,7 +23500,7 @@ class ToolsTests(unittest.TestCase):
         from dionysus import sync as syncmod
         from dionysus.plex import Library
         from dionysus.tools import mirrored
-        app, plex, client, cat, other = self._app(mirror=True)                                      # ("*": every library mirrored)
+        app, _plex, _client, cat, _other = self._app(mirror=True)                                      # ("*": every library mirrored)
         o = app.mirrors
         self.assertEqual((o.state_of("1"), o.state_of("4")), ("mirror", "mirror"))
         app.settings.update({"plex2": {"libraries": {"1": {"state": "mirror", "server": "xyz", "key": ""}, "2": {"state": "none"}}}})  # (3 and 4: not decided)
@@ -23560,7 +23564,7 @@ class ToolsTests(unittest.TestCase):
         first — any server for any library, so two libraries may be mirrored by two servers — a server forgotten leaves its
         libraries' mirrors not decided, and a library of no server, or of one not the account's, is refused."""
         from dionysus import plex2 as plex2mod
-        app, plex, client, cat, other = self._app(mirror=True)
+        app, _plex, _client, _cat, other = self._app(mirror=True)
         o = app.mirrors
         app.settings.update({"plex2": {"libraries": {"1": {"state": "mirror", "server": "xyz", "key": ""}, "2": {"state": "none"}}}})
         o.choose("2", "unset")
@@ -23793,7 +23797,7 @@ class ToolsTests(unittest.TestCase):
         idx = {"/a": "1", "/b": "1", "/c": "2"}
         ending = lambda paths: vmod._ending(idx, vmod._held(idx), [{"path": p} for p in paths], lambda p: [p])
         self.assertEqual((ending(["/c"]), ending(["/b"]), ending(["/a", "/b"]), ending(["/x"])), ({"/c"}, set(), {"/a", "/b"}, set()))
-        app, plex, client, cat, other = self._app(mirror=True)
+        app, _plex, _client, cat, other = self._app(mirror=True)
         tool = app.tools["versions"]
         m = cat["movies"][0]
         loose = os.path.join(cat["root"], "Movies", "Film 0 (2010).mkv")
@@ -23884,7 +23888,7 @@ class ToolsTests(unittest.TestCase):
         """The arrow on a Duplicate Versions card keeps the other copy: Apply sends its path (keep_key), and the copy the
         tool would have kept is the one set aside — a record that keeps another file loses nothing. A record on the mirrored
         server left with no file is said, grey, and doesn't stop it."""
-        app, plex, client, cat, other = self._app(mirror=True)
+        app, _plex, _client, cat, other = self._app(mirror=True)
         tool = app.tools["versions"]
         m = cat["movies"][0]
         loose = os.path.join(cat["root"], "Movies", "Film 0 (2010).mkv")
@@ -23983,7 +23987,7 @@ class ToolsTests(unittest.TestCase):
         from dionysus import checks
         from dionysus.tools import folders as fo
         from dionysus.tools.folders import OrganizeFolders
-        app, plex, client, cat, other = self._app(mirror=True)
+        app, plex, _client, cat, other = self._app(mirror=True)
         tool = app.tools["folders"]
         assert isinstance(tool, OrganizeFolders)
         root = os.path.join(cat["root"], "Movies")
@@ -24035,7 +24039,7 @@ class ToolsTests(unittest.TestCase):
         Unlink Files tool, which makes each a file of its own under the same path (the bytes copied, the
         dates kept); Merge Duplicates marks a row whose files are links."""
         from dionysus import libhealth
-        app, plex, client, cat, _ = self._app()
+        app, _plex, client, cat, _ = self._app()
         root = os.path.join(cat["root"], "Movies")
         m1, m2 = cat["movies"][1], cat["movies"][2]
         hard = os.path.join(root, "Film 1 (2011) hard.mkv")
@@ -24146,7 +24150,7 @@ class ToolsTests(unittest.TestCase):
         no backup possible; a snapshot TrueNAS refuses stops the process before anything changes; both TrueNAS
         snapshot APIs are spoken; the snapshots are pruned after the backup days."""
         from dionysus import safety
-        app, plex, client, cat, _ = self._app()
+        app, _plex, _client, cat, _ = self._app()
         root = os.path.join(cat["root"], "Movies")
         app.zfs = {"datasets": [{"dataset": "tank/media", "mountpoint": cat["root"], "keys": ["1"]}]}
         app.run_checks_async = lambda *a, **k: None  # (the checks after a run would probe ZFS for real: not this test's subject)
@@ -24264,7 +24268,7 @@ class ToolsTests(unittest.TestCase):
         has a backup of its own; under "A backup I make myself" none is made."""
         from dionysus import plexbackup
         from dionysus.tools import revert_job
-        app, plex, client, cat, _ = self._app()
+        app, plex, _client, cat, _ = self._app()
         app.run_checks_async = lambda *a, **k: None
         app.settings.update({"general": {"backup": "snapshot", "backup_days": 9}})                    # (no TrueNAS: the records are still backed up)
         self.assertEqual((app.state()["plex_backup"]["kind"], app.state()["plex_backup"]["days"]), ("records", 9))
@@ -24322,7 +24326,7 @@ class ToolsTests(unittest.TestCase):
         a merge is split apart again; set-aside copies are put back; a moved film's files are back at their old
         paths. While the backup lasts, and only once."""
         from dionysus.tools import revert_job
-        app, plex, client, cat, _ = self._app()
+        app, plex, _client, cat, _ = self._app()
         root = os.path.join(cat["root"], "Movies")
         app.zfs = {"datasets": [{"dataset": "tank/media", "mountpoint": cat["root"], "keys": ["1"]}]}
         app.run_checks_async = lambda *a, **k: None
@@ -24443,7 +24447,7 @@ class ToolsTests(unittest.TestCase):
     def test_tool_api_and_state(self):
         """The Tools API: a scan and an apply started through it, each tool's state in the app's state,
         and a set-aside file acted on."""
-        app, plex, client, cat, _ = self._app()
+        app, _plex, _client, _cat, _ = self._app()
         from dionysus.server import serve
         srv = serve(app, "127.0.0.1", 0)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -24478,7 +24482,7 @@ class ToolsTests(unittest.TestCase):
         that backup."""
         from dionysus import libhealth, plexbackup
         from dionysus.tools import revert_job
-        app, plex, client, cat, other = self._app(mirror=True)
+        app, plex, _client, cat, other = self._app(mirror=True)
         app.run_checks_async = lambda *a, **k: None
         tool = app.tools["sync"]
         # this server: Film 1's title edited and in a collection; Film 2 matched to another entry on the mirror; Film 3's
@@ -24637,7 +24641,7 @@ class MirrorLinkTests(unittest.TestCase):
         checked — a forged one, a replayed one, an old one refused; Unpair is both sides', and neither pairs again by
         itself — Pair Now on both does."""
         from dionysus import peerlink as pl
-        a, ua, b, ub = self._pair()
+        a, _ua, b, ub = self._pair()
         a.mirror_link.tick(force=True)
         self.assertEqual(some(a.mirror_link.found)["url"], pl.base_url(ub))
         self.assertIsNone(a.mirror_link.paired)
@@ -24717,7 +24721,7 @@ class MirrorLinkTests(unittest.TestCase):
         self.assertEqual((a.mirror_link.paired or {}).get("how"), "manual")
         self.assertEqual(a.mirror_link.snapshot()["fingerprint"], pl.fingerprint(b.mirror_link.public()))
         # with no library mirrored by that server, a pairing request isn't even looked into
-        c, uc = self._side("plexC", "plexA")
+        c, _uc = self._side("plexC", "plexA")
         c.settings.update({"plex2": {"libraries": {"*": {"state": "none"}}}})
         self.assertEqual(c.mirror_link.handle_pair({"instance": "x", "public": a.mirror_link.public()}, "127.0.0.1")["paired"], False)
 
@@ -24799,7 +24803,7 @@ class MirrorLinkTests(unittest.TestCase):
         here = {r: (s, m) for r, s, m in __import__("dionysus.peerlink", fromlist=["rel_files"]).rel_files(app.libdata.data("1"))}
         old = time.time() - 7200
         theirs = [[r, s, old] for r, (s, _m) in here.items() if r != "Loose (2019)/Loose.mkv"]
-        first = sorted(r for r in here if r != "Loose (2019)/Loose.mkv")[0]
+        first = min(r for r in here if r != "Loose (2019)/Loose.mkv")
         theirs = [[r, s + 1 if r == first else s, m] for r, s, m in theirs] + [["Only There (2001)/x.mkv", 5, old], ["New (2026)/y.mkv", 5, time.time()]]
         link = app.peerlinks.link("xyz")
         link.talking = lambda: True
@@ -24886,7 +24890,7 @@ class MirrorLinkTests(unittest.TestCase):
         winning side's several items that are one here can't be (that's a split): Mirror Checks's "Grouped differently on
         the mirror", on the item here, from Sync Libraries' analysis as it stands."""
         from dionysus import libhealth
-        app, plex, cat, other = self._mirror()
+        app, _plex, cat, other = self._mirror()
         root = os.path.join(cat["root"], "Movies")
         assert other is not None
         gone = other.cat["movies"].pop(0)                                                           # (listed here, not by the mirror's Plex)
@@ -25318,7 +25322,7 @@ class CountStandardTests(unittest.TestCase):
         what comes before it, then its other libraries, then the rest. And the data layer breaks off between its steps for
         the library a page has open, picking up where it was after."""
         from dionysus import libdata
-        app, plex, _client, _cat, _other = ToolsTests()._app(mirror=True)
+        app, _plex, _client, _cat, _other = ToolsTests()._app(mirror=True)
         ev = app.evaluator
         names = list(ev.units())
         self.assertEqual(names[:2], ["mirrorchecks", "merge"])
@@ -25394,7 +25398,7 @@ class CountStandardTests(unittest.TestCase):
         self.assertIn("Connection refused", en(jsonable(c["why"])))
         d.errors.pop("mirror")
         # Mirror Checks' findings on the items' files stop the rows
-        app, _plex, _client, cat, other = ToolsTests()._app(mirror=True)
+        app, _plex, _client, cat, _other = ToolsTests()._app(mirror=True)
         tool = app.tools["sync"]
         cat["movies"][1].update(title="Film One", locked=["title"])                                # (a row: an edit to bring over)
         app.scan_library()
@@ -25618,7 +25622,7 @@ class CountStandardTests(unittest.TestCase):
         """A mirror watched but its libraries not read yet — or not reached — is never "no mirror" (a grey dash, a line
         saying so): Mirror Checks' count says it's reading them (pending), or that the mirror couldn't be reached (failed),
         the page says the same, and once they're in, the libraries paired are compared."""
-        app, _plex, _client, _cat, other = ToolsTests()._app(mirror=True)
+        app, _plex, _client, _cat, _other = ToolsTests()._app(mirror=True)
         mh, ev = app.mirror_health, app.evaluator
         app.libdata.gather("1", wait=True)
         def unknown():
@@ -25929,7 +25933,7 @@ class FileActionTests(unittest.TestCase):
         self.root = tempfile.mkdtemp(dir=TMP)
 
     # Actions the check finds losing a file's content, each by design: none are real cases.
-    NOT_A_CASE_LOSS = {
+    NOT_A_CASE_LOSS: ClassVar[dict[str, str]] = {
         "copy_from file": "putting a backup's copy back replaces the file there: that's what restoring it asks for",
     }
 
@@ -26115,7 +26119,7 @@ class ConversionTests(unittest.TestCase):
         app.plex = lambda timeout=30: Client()
         app.monitor = types.SimpleNamespace(playing_paths=lambda: app.playing)
         app.delete = lambda p, n: os.remove(p)
-        app.optimizing = types.SimpleNamespace(client=types.SimpleNamespace(delete_original=lambda p, n: app.delete(p, n)))
+        app.optimizing = types.SimpleNamespace(client=types.SimpleNamespace(delete_original=lambda p, n: app.delete(p, n)))  # noqa: PLW0108 — app.delete read at each call: the tests below swap it
         return app
 
     def test_states_refusals_and_actions(self):
@@ -26244,7 +26248,7 @@ class TrashTests(unittest.TestCase):
         app.libraries = [{"key": "1", "title": "Movies", "locations": ["/media/Movies"]}]
         app.mirrors = None
         app.file_action = lambda action, path, root="": {"ok": True}
-        app.optimizing = types.SimpleNamespace(client=types.SimpleNamespace(file_action=lambda *a, **k: app.file_action(*a, **k)))
+        app.optimizing = types.SimpleNamespace(client=types.SimpleNamespace(file_action=lambda *a, **k: app.file_action(*a, **k)))  # noqa: PLW0108 — app.file_action read at each call: a test swaps it
         return app
 
     def test_holds_and_actions(self):
@@ -26325,7 +26329,7 @@ class SyncApplyTests(unittest.TestCase):
 
     def test_apply_and_undo_each_kind(self):
         from dionysus import syncapply
-        app = types.SimpleNamespace(mirrors=types.SimpleNamespace(pairs=lambda: {}, client=lambda server, timeout=120: None))
+        app = types.SimpleNamespace(mirrors=types.SimpleNamespace(pairs=dict, client=lambda server, timeout=120: None))
         with self.assertRaisesRegex(ValueError, "isn’t paired"):
             syncapply.ends(app, "1", "here")
         src, dst = mock.Mock(), mock.Mock()
@@ -26864,7 +26868,7 @@ class PeerLinkEdgeTests(unittest.TestCase):
         A certificate from another authority is refused, never sent on over plain HTTP; asked again later, a new authority
         there is learnt. An answer that isn't signed is refused once the side has signed one."""
         from dionysus import peerlink as pl
-        a, ua, b, ub = self._paired()
+        a, _ua, b, _ub = self._paired()
         lk = a.mirror_link
         lk.request("GET", "/peer/v1/status")
         p, own_a, own_b = lk.paired, a.https, b.https
@@ -26965,7 +26969,7 @@ class PeerLinkEdgeTests(unittest.TestCase):
     def test_addresses_ports_and_candidates(self):
         from dionysus import peerlink as pl
         self.assertEqual((pl.base_url("http:///x"), pl._host_of("http://[bad"), pl._host_of("http://x")), ("", "", "x"))
-        a, ua = self._side("plexA", "plexB")
+        a, _ua = self._side("plexA", "plexB")
         link = a.mirror_link
         a.web_url = "http://[bad"
         with mock.patch.dict(os.environ, {"DIONYSUS_PORT": "abc"}):
@@ -26986,7 +26990,7 @@ class PeerLinkEdgeTests(unittest.TestCase):
         a.settings.update({"plex2": {"account_token": "tok"}})
         link._hosts = (0.0, [])
         with mock.patch("dionysus.plex.servers", return_value=[{"id": "plexB", "connections": [{"relay": True, "address": "1.1.1.1"}, {"address": "10.0.0.9"}, {"uri": "http://10.0.0.10:32400"}]}]), \
-                mock.patch("dionysus.plex.rank_connections", side_effect=lambda c: list(c)):
+                mock.patch("dionysus.plex.rank_connections", side_effect=list):
             self.assertEqual(link._mirror_hosts(), ["127.0.0.1", "10.0.0.9", "10.0.0.10"])          # (the one that answers, then plex.tv's, no relay)
         link.paired = {"url": "http://10.0.0.3:8642", "instance": "x", "public": link.public(), "name": "X"}
         with mock.patch.object(link, "_markers", return_value={"i": {"peer": {"port": 9001, "addresses": ["10.0.0.5", "fd00::1"]}}, "j": {}}):
@@ -27110,7 +27114,7 @@ class PeerLinkEdgeTests(unittest.TestCase):
                     body.update(instance="zzz", public=b.mirror_link.public(), port=9, plex="plexB", name="B")
                 went.clear()
                 for method in ("GET", "POST"):
-                    raw = f"/peer/v1/{cmd}" + ("?" + urllib.parse.urlencode({k: canary for k in body}) if method == "GET" else "")
+                    raw = f"/peer/v1/{cmd}" + ("?" + urllib.parse.urlencode(dict.fromkeys(body, canary)) if method == "GET" else "")
                     a.peerlinks.handle(method, raw, {}, json.dumps(body).encode(), "10.0.0.7")
                 self.assertFalse([t for t in went if canary_host in t], f"/peer/v1/{cmd} made this side connect where the request said")
                 if cmd == "pair":
@@ -27155,12 +27159,12 @@ class PeerLinkEdgeTests(unittest.TestCase):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
         from dionysus import peerlink as pl
-        a, ua = self._side("plexA", "plexB")
+        a, _ua = self._side("plexA", "plexB")
         b, ub = self._side("plexB", "plexA")
         link = a.mirror_link
         body = {"instance": "zzz", "public": b.mirror_link.public(), "port": 1, "addresses": ["10.9.9.9", "10.9.9.10"]}
         probed: list = []
-        with mock.patch.object(link, "probe", side_effect=lambda url: probed.append(url)):
+        with mock.patch.object(link, "probe", side_effect=probed.append):
             link.handle_pair(dict(body), "127.0.0.1")
         self.assertEqual(probed, ["http://127.0.0.1:1", "http://127.0.0.1:8642"])  # the source with its ports: never 10.9.9.*
         # the refusals that need no hello (declined, pairing by itself off) come before any probe
@@ -27435,7 +27439,7 @@ class PeerLinkEdgeTests(unittest.TestCase):
         """Our marker and claims written into the other side's folders over the link — the same files the folder sync would
         bring, there at once — only from a paired side, into the library its own pairs map, under the pairing's name."""
         from dionysus import peers
-        a, ua, b, ub = self._paired()
+        a, _ua, b, _ub = self._paired()
         da, db = tempfile.mkdtemp(dir=TMP), tempfile.mkdtemp(dir=TMP)
         a.libraries = [{"key": "1", "title": "Movies", "kind": "movie", "locations": [da]}]
         b.libraries = [{"key": "7", "title": "Films", "kind": "movie", "locations": [db]}]
@@ -27543,7 +27547,7 @@ class PeerLinkEdgeTests(unittest.TestCase):
         off with the switch — and this side asks only when it's current, the other behind, and the command there."""
         from dionysus import __version__
         from dionysus import peerlink as pl
-        a, ua, b, ub = self._paired()
+        a, _ua, b, _ub = self._paired()
         link, blink = a.mirror_link, b.mirror_link
         b.settings.update({"peer": {"remote_update": False}})
         self.assertEqual(blink.handle_update({"channel": pl.CHANNEL})["why"], "updates from the other Dionysus are off here")
@@ -27595,7 +27599,7 @@ class PeerLinkEdgeTests(unittest.TestCase):
     def test_the_status_says_whether_each_library_is_mirrored_by_the_asker(self):
         """Each library in the status says whether it's mirrored here by the asking side's server — "you", "other", "none" or
         "unset" — and the asking side keeps it with the facts: what says why a hold isn't taken up."""
-        a, ua, b, ub = self._paired()
+        a, _ua, b, _ub = self._paired()
         there = types.SimpleNamespace(key="7", title="Films", locations=["/m"], server="plexB")
         b.libraries = [{"key": "7", "title": "Films", "kind": "movie", "locations": ["/m"]}]
         for state, server, want in (("mirror", "plexA", "you"), ("mirror", "plexC", "other"), ("none", "", "none"), ("unset", "", "unset")):
@@ -27612,7 +27616,7 @@ class PeerLinkEdgeTests(unittest.TestCase):
         and at once when a paired side talks to us before we talk to it, or asks for our status a pass after our last look
         at it (so a conversion's switch there is seen, and held for here, at its pace: not up to TICK_EVERY later)."""
         from dionysus import peerlink as pl
-        a, ua, b, ub = self._paired()
+        a, _ua, b, _ub = self._paired()
         link = a.mirror_link
         self.assertEqual(link.tick_every(), pl.TICK_EVERY)
         link.window = time.time() + 60
@@ -27651,7 +27655,7 @@ class PeerLinkEdgeTests(unittest.TestCase):
 
     def test_folder_sync_rows_and_lights(self):
         from dionysus import peerlink as pl
-        a, ua, b, ub = self._paired()
+        a, _ua, _b, _ub = self._paired()
         link = a.mirror_link
         now = time.time()
         a.libraries = [{"key": "1", "title": "Movies", "kind": "movie", "locations": ["/plex/Movies"]}]
@@ -27812,7 +27816,7 @@ class AppEdgeTests2(unittest.TestCase):
                 calls.append(method)
                 if method == "app.pull_images" or failing:
                     raise TrueNASError("older")
-                return None
+                return
 
             failing = False
             tn = types.SimpleNamespace(call=call)
@@ -28682,7 +28686,7 @@ class FileMapEdgeTests(unittest.TestCase):
             fh.write(b"ID3" + bytes([2, 0, 0]) + bytes([0, 0, 0, 20]) + b"\x00" * 20 + b"\xff\xfb" * 100)
         fd = os.open(p, os.O_RDONLY)
         try:
-            parts, pics, total = filemap._id3(fd, os.path.getsize(p))
+            parts, _pics, total = filemap._id3(fd, os.path.getsize(p))
         finally:
             os.close(fd)
         self.assertEqual((parts[1], total), ({"part": "tags", "pos": 10, "size": 20}, 30))
@@ -28692,7 +28696,7 @@ class FileMapEdgeTests(unittest.TestCase):
             fh.write(b"ID3" + bytes([3, 0, 0]) + bytes([0, 0, 0, len(frames)]) + frames + b"\xff\xfb" * 100)
         fd = os.open(p3, os.O_RDONLY)
         try:
-            parts, pics, total = filemap._id3(fd, os.path.getsize(p3))
+            parts, _pics, total = filemap._id3(fd, os.path.getsize(p3))
         finally:
             os.close(fd)
         self.assertEqual([(x["part"], x["size"]) for x in parts], [("id3", 10), ("tags", 30), ("padding", 10)])   # (two frames in a row: one block)
@@ -28866,7 +28870,7 @@ class LibDataEdgeTests2(unittest.TestCase):
         self.assertNotIn(extra, [r["local"] for r in data.unlisted])
 
     def test_the_other_sites_files_over_the_link(self):
-        app, cat = _mirror_app(self)
+        app, _cat = _mirror_app(self)
         ld = app.libdata
         ld.gather("1", ("records",), wait=True)
         data, lib = ld.data("1"), app.library_info("1")
@@ -29227,7 +29231,7 @@ class MirrorHealthEdgeTests2(unittest.TestCase):
 
     def test_check_against_the_other_site(self):
         from dionysus import mirrorhealth
-        app, cat = _mirror_app(self)
+        app, _cat = _mirror_app(self)
         mh = app.mirror_health
         app.libdata.gather("1", ("records", "files"), wait=True)
         with mock.patch.object(app.mirrors, "pairs", return_value={}), self.assertRaisesRegex(ValueError, "isn’t paired"):
@@ -29589,14 +29593,14 @@ class TlsPinTests(unittest.TestCase):
         self.assertIsNone(snap["peer"]["tls"])
 
     # Sends the check counts as fine, each with why: none are real cases.
-    NOT_A_CASE_TLS = {
+    NOT_A_CASE_TLS: ClassVar[dict[str, str]] = {
         "optimizer token, default address": "the default is the compose file's own service name, on the private network "
                                             "between the app's two containers on the same host",
         "mqtt password, plain by choice": "the user ticked Send the login unencrypted, warned of what it does: living with it for "
                                           "brokers that can't use TLS (F-1-2026-033, mitigated), and off unless they do",
     }
     # Sends that may be refused outright, as well as the plain-http addresses: a refusal sends nothing.
-    MAY_BE_REFUSED = {"mqtt password, no tls", "optimizer token, other address"}
+    MAY_BE_REFUSED: ClassVar[set[str]] = {"mqtt password, no tls", "optimizer token, other address"}
 
     def test_no_key_or_token_travels_unverified(self):
         """F-1-2026-022/023/024, for every secret the app sends anywhere: each connection that carries one is either to
@@ -30108,7 +30112,7 @@ class UpdateEdgeTests(unittest.TestCase):
         _app, up = self._checker()
 
         class Answer(_Resp):
-            headers = {"Docker-Content-Digest": "sha256:" + "a" * 64}
+            headers: ClassVar[dict[str, Any]] = {"Docker-Content-Digest": "sha256:" + "a" * 64}
         with mock.patch("urllib.request.urlopen", return_value=Answer(b'{"token": "t"}')) as asked:
             self.assertEqual(up._get("https://ghcr.io/token")[1], b'{"token": "t"}')
             self.assertEqual(up._get("https://ghcr.io/v2/x/manifests/latest", {"Accept": "x"}, "HEAD"), (Answer.headers, b""))

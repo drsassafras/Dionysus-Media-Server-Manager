@@ -261,7 +261,6 @@ _HOST = re.compile(r"[A-Za-z0-9._:\[\]-]{1,253}")
 
 class SettingsError(ValueError):
     """A setting that isn't valid."""
-    pass
 
 
 def _merge(base: dict, extra: dict) -> dict:

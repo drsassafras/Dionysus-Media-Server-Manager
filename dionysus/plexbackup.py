@@ -115,8 +115,8 @@ def _new(app, what, server: str, library: str = "", job: str = "", loose: bool =
 
 def _capture(app, b: dict, client, keys) -> None:
     """The records named, read into the backup — each only once, as it was before the first change to it."""
-    for k in keys:
-        k = str(k)
+    for key in keys:
+        k = str(key)
         if not k or k in b["items"]:
             continue
         rec = read(client, k)

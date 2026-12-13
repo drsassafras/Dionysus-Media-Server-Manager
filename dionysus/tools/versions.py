@@ -10,6 +10,7 @@ no longer list them, and the hold is over. Until then they can be put back.
 """
 
 import os
+from typing import Any, ClassVar
 
 from ..i18n import M
 from ..libdata import same_bytes
@@ -52,7 +53,7 @@ class DuplicateVersions(Tool):
     title = M("Duplicate Versions")
     page = "/versions"
     requires = (RECORDS, SCAN)   # (the records' versions read; the library scanned once a copy is set aside)
-    options = [{"id": "versions", "name": M("The same file twice on one record"), "help": M("One Plex record holds the same file as two of its versions — the same size and running time, the same bytes at both ends."), "kinds": ("movie", "tv", "audio"), "default": True},
+    options: ClassVar[list[Any]] = [{"id": "versions", "name": M("The same file twice on one record"), "help": M("One Plex record holds the same file as two of its versions — the same size and running time, the same bytes at both ends."), "kinds": ("movie", "tv", "audio"), "default": True},
                {"id": "unlisted", "name": M("A copy on disk Plex doesn’t list"), "help": M("A media file in the library folder that Plex doesn’t list, holding the same bytes as a file it does."), "kinds": ("movie", "tv", "audio"), "default": True}]
     scan_version = 4  # (each copy says, for each copy kept instead — the page's arrow — whether deleting it would destroy a record)
     keeps = M("the extra copies themselves: set aside in the library’s .plexcache-trash, kept for the hold (and put back from the page)")
@@ -92,13 +93,13 @@ class DuplicateVersions(Tool):
                     parent[i] = parent[parent[i]]
                     i = parent[i]
                 return i
-            for i in range(len(infos)):
-                for j in range(i + 1, len(infos)):
-                    if _same_file(infos[i], infos[j]):
-                        parent[find(i)] = find(j)
+            for a in range(len(infos)):
+                for b in range(a + 1, len(infos)):
+                    if _same_file(infos[a], infos[b]):
+                        parent[find(a)] = find(b)
             clusters: dict[int, list] = {}
-            for i, x in enumerate(infos):
-                clusters.setdefault(find(i), []).append(x)
+            for a, x in enumerate(infos):
+                clusters.setdefault(find(a), []).append(x)
             for n, cluster in enumerate(c for c in clusters.values() if len(c) > 1):
                 cluster.sort(key=lambda x: (not x["sub"], -x["mtime"]))  # (stable: the first listed wins a tie)
                 keep, extras = cluster[0], cluster[1:]
@@ -192,7 +193,7 @@ class DuplicateVersions(Tool):
                          "issues": ["unlisted"], "keep": _brief(keep), "extras": [dict(_brief(x, keep), unlisted=True)], "unlisted": True, "frees": 0 if linked else u["size"]})
         return rows
 
-    history = [("set_aside", M("Set aside")), ("frees", M("Freed")), ("kept", M("Kept"))]
+    history: ClassVar[list[Any]] = [("set_aside", M("Set aside")), ("frees", M("Freed")), ("kept", M("Kept"))]
 
     def history_row(self, row: dict, outcome: dict) -> dict:
         """A row as its history shows it."""

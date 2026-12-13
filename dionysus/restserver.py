@@ -21,6 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from typing import ClassVar
 
 from . import __version__, tlspin
 from .i18n import M
@@ -75,7 +76,7 @@ def local_address(address: str) -> bool:
 class RestServer(MediaServer):
     """A media server asked in JSON over REST with an API key. A server's class gives ``_auth`` (the header its key goes
     in), ``CALLS`` and ``_sample`` (the API light), and the layer's calls."""
-    CALLS: dict[str, str] = {}
+    CALLS: ClassVar[dict[str, str]] = {}
     OPEN: tuple[str, ...] = ()  # the paths asked without the key (the identity)
 
     def __init__(self, url: str, key: str, timeout: float = 30, tls: ssl.SSLContext | None = None):
@@ -159,7 +160,8 @@ class RestServer(MediaServer):
         """Every read of CALLS tried against this server: {what: True answered, False not there (404), None not tried — a
         path that needs a library or an item where there is none}. An error other than 404 is left as None: not this light's."""
         out: dict = {}
-        for what, path in self.CALLS.items():
+        for what, template in self.CALLS.items():
+            path = template
             try:
                 for name in re.findall(r"\{(\w+)\}", path):
                     if name not in self._samples:

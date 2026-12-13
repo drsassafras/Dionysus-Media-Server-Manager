@@ -250,7 +250,7 @@ def py_writes(text: str, extra: tuple[str, ...] = ()) -> list[tuple[int, str]]:
             first = node.args[0] if node.args else None
             sql = first.value if isinstance(first, ast.Constant) and isinstance(first.value, str) else None
             what = "" if sql is not None and sql.lstrip().split(None, 1)[:1] and sql.lstrip().split(None, 1)[0].lower() in SQL_READS else ".execute() of a statement that isn't a read"
-        elif last in ("Request", "urlopen", "request") and head in ("urllib", "request", "http", "httpx", "requests", "") or last == "Request":
+        elif (last in ("Request", "urlopen", "request") and head in ("urllib", "request", "http", "httpx", "requests", "")) or last == "Request":
             method = next((kw.value for kw in node.keywords if kw.arg == "method"), None)
             if isinstance(method, ast.Constant) and str(method.value).upper() in HTTP_WRITES:
                 what = f"a {str(method.value).upper()} sent to another server"
@@ -693,19 +693,10 @@ class LibraryTests(unittest.TestCase):
 
     def test_the_writes_of_each_language_are_found(self):
         """What counts as a write in Python and in Go, found in code that does it; and what only reads isn't."""
-        py = "\n".join((
-            "import os, shutil, subprocess, sqlite3, urllib.request",
-            "open(p, 'w')", "open(p)", "open(p, 'rb')", "open(p, mode=m)", "p.open('a')", "p.open()", "os.open(p, os.O_WRONLY | os.O_CREAT)", "os.open(p, os.O_RDONLY)",
-            "os.replace(a, b)", "os.path.join(a, b)", "os.listdir(a)", "shutil.rmtree(a)", "subprocess.run(['x'])", "p.write_text('x')", "p.read_text()", "p.mkdir()",
-            "'a b'.replace('a', 'b')", "db.execute('SELECT 1')", "db.execute('insert into t values (1)')", "db.execute(sql)", "db.commit()",
-            "urllib.request.Request(u, method='POST')", "urllib.request.Request(u)", "urllib.request.urlopen(u, data=b)", "plex.put(u)",
-            "# os.remove(p) in a comment", "s = 'os.remove(p) in a string'"))
+        py = "import os, shutil, subprocess, sqlite3, urllib.request\nopen(p, 'w')\nopen(p)\nopen(p, 'rb')\nopen(p, mode=m)\np.open('a')\np.open()\nos.open(p, os.O_WRONLY | os.O_CREAT)\nos.open(p, os.O_RDONLY)\nos.replace(a, b)\nos.path.join(a, b)\nos.listdir(a)\nshutil.rmtree(a)\nsubprocess.run(['x'])\np.write_text('x')\np.read_text()\np.mkdir()\n'a b'.replace('a', 'b')\ndb.execute('SELECT 1')\ndb.execute('insert into t values (1)')\ndb.execute(sql)\ndb.commit()\nurllib.request.Request(u, method='POST')\nurllib.request.Request(u)\nurllib.request.urlopen(u, data=b)\nplex.put(u)\n# os.remove(p) in a comment\ns = 'os.remove(p) in a string'"
         self.assertEqual([n for n, _ in py_writes(py, ("plex.put",))], [2, 5, 6, 8, 10, 13, 14, 15, 17, 20, 21, 22, 23, 25, 26])
         self.assertEqual(py_writes("def broken(:\n"), [])
-        go = "\n".join((
-            "package x", "os.WriteFile(p, b, 0o600)", "os.ReadFile(p)", "os.OpenFile(p, os.O_RDONLY, 0)", "os.OpenFile(p, os.O_CREATE|os.O_WRONLY, 0o600)",
-            "exec.Command(\"git\", \"status\")", "db.Exec(\"delete from t\")", "db.Query(\"select 1\")", "http.NewRequest(\"POST\", u, nil)", "http.NewRequest(\"GET\", u, nil)",
-            "http.NewRequestWithContext(ctx, http.MethodPut, u, nil)", "// os.Remove(p) in a comment", "store.Save(x)"))
+        go = 'package x\nos.WriteFile(p, b, 0o600)\nos.ReadFile(p)\nos.OpenFile(p, os.O_RDONLY, 0)\nos.OpenFile(p, os.O_CREATE|os.O_WRONLY, 0o600)\nexec.Command("git", "status")\ndb.Exec("delete from t")\ndb.Query("select 1")\nhttp.NewRequest("POST", u, nil)\nhttp.NewRequest("GET", u, nil)\nhttp.NewRequestWithContext(ctx, http.MethodPut, u, nil)\n// os.Remove(p) in a comment\nstore.Save(x)'
         self.assertEqual([n for n, _ in go_writes(go, ("store.Save",))], [2, 5, 6, 7, 9, 11, 13])
 
     def test_the_project_checks_find_what_a_project_gets_wrong(self):

@@ -50,7 +50,6 @@ BIG_VOID = 1024 * 1024  # empty space before the video worth rewriting away (lef
 
 class NotMatroska(ValueError):
     """A file that isn't Matroska."""
-    pass
 
 
 def _vint(b: bytes, p: int, marker: bool) -> tuple[int, int]:

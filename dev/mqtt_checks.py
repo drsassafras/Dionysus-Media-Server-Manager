@@ -70,7 +70,7 @@ def mqtt_commands(source: str) -> set[str]:
                                 names.add(v.value)
                 if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("startswith", "endswith")
                         and isinstance(n.func.value, ast.Name) and n.func.value.id == "name"):
-                    for a in n.args:
+                    for a in (x for arg in n.args for x in (arg.elts if isinstance(arg, ast.Tuple) else [arg])):   # (one, or a tuple of them)
                         if isinstance(a, ast.Constant) and isinstance(a.value, str):
                             patterns.add(f"{n.func.attr}:{a.value}")
     starts = sorted(p.split(":", 1)[1] for p in patterns if p.startswith("startswith:"))

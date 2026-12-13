@@ -25,6 +25,8 @@ MQTT is not one of these by design: nothing to find, no API to verify — its ca
 A new service follows the standard or asks for an exception here, by name and with its reason — the tests hold every
 one to it (IntegrationStandardTests)."""
 
+from typing import Any, ClassVar
+
 from .i18n import M
 
 STEPS = ("found", "server", "key", "api")
@@ -58,9 +60,9 @@ class Integration:
 
     name = ""
     title = ""
-    calls: dict = {}
+    calls: ClassVar[dict[str, Any]] = {}
     own: tuple = ()
-    exceptions: dict = {}
+    exceptions: ClassVar[dict[str, Any]] = {}
 
     def __init__(self, app):
         """The integration for ``app``."""
@@ -113,7 +115,7 @@ class PlexIntegration(Integration):
     """Plex: this site's media server."""
     name, title = "plex", "Plex"
     own = ("lan", "urls")
-    exceptions = {"found": "Plex is where your media is: its address is yours to give (or the sign-in's, which lists your servers), not looked for on the network."}
+    exceptions: ClassVar[dict[str, str]] = {"found": "Plex is where your media is: its address is yours to give (or the sign-in's, which lists your servers), not looked for on the network."}
 
     @property
     def calls(self):  # type: ignore[override]
@@ -136,7 +138,7 @@ class MediaServerIntegration(Integration):
     part of the Media Servers card. Its lights are the worst across them (the link's way: one integration, several
     servers), each server's own in rows(); its calls are those of the kinds added."""
     name, title = "server", "Media server"
-    exceptions = {"found": "A media server is where your media is: its address is yours to give, not looked for on the network."}
+    exceptions: ClassVar[dict[str, str]] = {"found": "A media server is where your media is: its address is yours to give, not looked for on the network."}
 
     def _rows(self) -> dict:
         return (getattr(self.app, "connections", None) or {}).get("servers") or {}
@@ -188,7 +190,7 @@ class MediaServerIntegration(Integration):
 class TrueNASIntegration(Integration):
     """TrueNAS: the host the app runs on."""
     name, title = "truenas", "TrueNAS"
-    exceptions = {"found": "TrueNAS is the host this app runs on: the Platform light (platform.py) says whether it is, and the address is offered from the page’s own host."}
+    exceptions: ClassVar[dict[str, str]] = {"found": "TrueNAS is the host this app runs on: the Platform light (platform.py) says whether it is, and the address is offered from the page’s own host."}
 
     @property
     def calls(self):  # type: ignore[override]
@@ -233,7 +235,7 @@ class LinkIntegration(Integration):
 
     name, title = "peer", "Mirror Dionysus"
     own = ("talking", "folders", "version")
-    exceptions = {"server": "One hello answers both: the Dionysus found at the mirror’s site is the one reached (found)."}
+    exceptions: ClassVar[dict[str, str]] = {"server": "One hello answers both: the Dionysus found at the mirror’s site is the one reached (found)."}
     # (its card: a block of lights per mirrored server, each drawn by the one function in the standard's order, from that link's lights)
 
     @property

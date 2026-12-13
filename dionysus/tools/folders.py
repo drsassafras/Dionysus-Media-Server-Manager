@@ -15,6 +15,7 @@ path (tick: followed until it has).
 import os
 import re
 import time
+from typing import Any, ClassVar
 
 from ..i18n import M
 from ..libhealth import file_title_year
@@ -66,7 +67,7 @@ class OrganizeFolders(Tool):
     page = "/folders"
     applies = ("movie",)
     requires = (RECORDS, SCAN, VERSIONS)   # (each film's record read, its new folder scanned, the record it makes merged back)
-    options = [{"id": "loose", "name": M("Loose files into folders of their own"), "help": M("A film in the library folder itself rather than in a folder of its own: Plex matches it less reliably, and its subtitles and artwork have nowhere to belong. It’s moved into a folder named as Plex recommends; its sidecars go with it."), "kinds": ("movie",), "default": True},
+    options: ClassVar[list[Any]] = [{"id": "loose", "name": M("Loose files into folders of their own"), "help": M("A film in the library folder itself rather than in a folder of its own: Plex matches it less reliably, and its subtitles and artwork have nowhere to belong. It’s moved into a folder named as Plex recommends; its sidecars go with it."), "kinds": ("movie",), "default": True},
                {"id": "rename", "name": M("Clean up folder names too"), "help": M("Folders that already hold one film are looked at: one whose name doesn’t carry the film’s title and year — <code>movie.2010.1080p</code>, say, or a folder named for another film — is renamed to <code>Title (Year)</code>, everything in it moving along. A folder you named with the title and year in it is left as it is."), "kinds": ("movie",), "default": False}]
     flag_help = M("A film loose in the library folder rather than in a folder of its own, or (with Clean up folder names) a folder not named for its film: Plex matches a film by its folder as much as by its file name, and a folder of its own is where subtitles, artwork and a second version belong. Organize Folders moves and renames without Plex losing anything.")
 
@@ -147,7 +148,7 @@ class OrganizeFolders(Tool):
         """The space Apply needs: none (the files are hard links)."""
         return 0  # (hard links: nothing written; a file system without them copies, said when it happens)
 
-    history = [("what", M("What was done")), ("folder", M("Folder")), ("files", M("Files"))]
+    history: ClassVar[list[Any]] = [("what", M("What was done")), ("folder", M("Folder")), ("files", M("Files"))]
 
     def history_row(self, row: dict, outcome: dict) -> dict:
         """A row as its history shows it."""
@@ -251,7 +252,7 @@ class OrganizeFolders(Tool):
                     keep = {idx[c] for c in old}
                     extra = {idx[c] for c in new} - keep
                     if keep and extra:
-                        k = sorted(keep)[0]
+                        k = min(keep)
                         other.run(there.server, lambda c, k=k, extra=extra: c.merge(k, sorted(extra)))
                         self.app.activity.event("tools", M("{title}: its new record on {name} merged into the old one", title=e["title"], name=self.mirror_name(e["library"])))
                     if not old:

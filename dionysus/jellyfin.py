@@ -18,6 +18,7 @@ calls it, so the rest of the app reads one vocabulary. Times are the server's ti
 
 import re
 import time
+from typing import ClassVar
 
 from . import mediaserver
 from .i18n import M
@@ -87,7 +88,7 @@ class JellyfinClient(RestServer):
     poster_path = POSTER
     product = "Jellyfin"
     capabilities = frozenset((SCAN, POSTERS))
-    CALLS = {"the server itself": "/System/Info", "the server's identity": "/System/Info/Public", "the libraries": "/Library/VirtualFolders",
+    CALLS: ClassVar[dict[str, str]] = {"the server itself": "/System/Info", "the server's identity": "/System/Info/Public", "the libraries": "/Library/VirtualFolders",
              "what's playing": "/Sessions", "a library's items": "/Items?ParentId={library}&Recursive=true&Limit=1",
              "an item": "/Items?Ids={item}&Fields=Path,MediaSources", "a show's episodes": "/Shows/{show}/Episodes?Limit=1"}
     OPEN = ("/System/Info/Public",)

@@ -105,17 +105,16 @@ def compare_library(src: _Side, dst: _Side, what: dict, checks_on: dict | None =
     pairs: dict[str, str] = {}  # source key -> other key (1:1 groups, and parents)
 
     def tags(items):
-        return [plex_checks({"files": [r for r in sd_rels], "durations": it.get("durations") or [], "locked": it.get("locked") if it.get("locked") is not None else None,
+        return [plex_checks({"files": list(sd_rels), "durations": it.get("durations") or [], "locked": it.get("locked") if it.get("locked") is not None else None,
                              "fields": it.get("fields"), "tags": it.get("tags")}, on) for it, sd_rels in items]
 
     def row(shape, src_items, dst_items, src_side, dst_side):
-        r = {"id": ("s" + src_items[0]["key"]) if src_items else ("d" + dst_items[0]["key"]),  # (stable across compares: what Apply names)
+        return {"id": ("s" + src_items[0]["key"]) if src_items else ("d" + dst_items[0]["key"]),  # (stable across compares: what Apply names)
              "title": (src_items or dst_items)[0]["label"], "shape": shape, "kinds": [], "changes": [],
              "src_items": [side(it) for it in src_items], "dst_items": [side(it) for it in dst_items],
              "src": side(src_items[0]) if src_items else None, "dst": side(dst_items[0]) if dst_items else None,
              "warn": bool(src_items and dst_items and _empty(src_items[0]) and not _empty(dst_items[0])),
              "tags": {"src": tags([(it, src_side.rels(it["key"])) for it in src_items]), "dst": tags([(it, dst_side.rels(it["key"])) for it in dst_items])}}
-        return r
 
     def add(r, kind, frm, to):
         counts[kind] += 1
@@ -339,7 +338,8 @@ class Sync:
         libs = {str(lib["key"]): lib for lib in getattr(self.app, "libraries", []) or [] if lib.get("kind")}
         samples = {key: [f.path for f in list(self.app.files) if str(f.library_key) == key][:SAMPLE] for key in libs}
         out = []
-        for sv in servers(self.app.settings.section("general")["client_id"], token):
+        for listed in servers(self.app.settings.section("general")["client_id"], token):
+            sv = listed
             if sv["id"] == mine_id:
                 continue
             sv = self.app.mirrors.with_site(sv)  # (its Plex also where its site's Dionysus is reached: plex2.with_site)

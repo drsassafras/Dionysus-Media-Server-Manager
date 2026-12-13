@@ -453,13 +453,14 @@ def make_handler(app):
                 page = _ASSET.sub(lambda m: f'{m.group(1)}?v={BUILD}"', body.decode("utf-8")).replace("</head>", howto.page_block(signed_in) + head + "</head>", 1)
                 body = tagged(page, nonce, self._integrity).encode("utf-8")
                 return self._send(200, body, "text/html; charset=utf-8", {"Cache-Control": "no-store"}, nonce)
-            if ctype.startswith("text/") or ctype in ("application/javascript",):
+            if ctype.startswith("text/") or ctype == "application/javascript":
                 ctype += "; charset=utf-8"
             # Always checked with the server; unchanged files are answered with a short 304.
             etag = '"' + hashlib.sha1(body, usedforsecurity=False).hexdigest()[:16] + '"'
             if etag in (self.headers.get("If-None-Match") or ""):
                 return self._send(304, b"", ctype, {"Cache-Control": "no-cache", "ETag": etag})
             self._send(200, body, ctype, {"Cache-Control": "no-cache", "ETag": etag})
+            return None
 
         def _theme_js(self) -> str:
             """The theme's script as it's served now: the settings' look, the build, and the hash of each file it loads."""
@@ -594,7 +595,7 @@ def make_handler(app):
                 # (a page: the trust page in its place, which sends a device that trusts the app on to it over HTTPS)
                 return self._file(os.path.join(WEB_DIR, "trust.html")) if path in PAGES or path == "/login" else self._send_on()
             if not self._allowed(path) or not self._signed_in(path):
-                return
+                return None
             # (how the browser reached us is noted from a sign-in or a change it sends, never from a read: noting it keeps
             # web.json and can fill in Plex's and TrueNAS's addresses, and a read changes nothing — safewrites)
             if path in PAGES:
@@ -826,7 +827,7 @@ def make_handler(app):
         def do_POST(self):
             path = self.path.split("?", 1)[0]
             if not self._allowed(path):
-                return
+                return None
             if path.startswith("/peer/"):
                 return self._peer("POST")
             if not self._same_origin():
@@ -858,13 +859,13 @@ def make_handler(app):
                 # theme picked is the browser's, not the session's. A browser heeds it over HTTPS and on this computer)
                 return self._send(200, b'{"ok": true}', "application/json", {"Set-Cookie": auth.cookie("", 0, secure=self._https()), "Clear-Site-Data": '"cache", "cookies"'})
             if not self._signed_in(path):
-                return
+                return None
             app.note_host(self.headers.get("Host"))
             try:
                 for part in (self._post_account, self._post_settings, self._post_tools, self._post_migration, self._post_library, self._post_job,
                              self._post_plex):   # (in turn: the first that knows the path answers it)
                     if part(path, body) is not _UNMATCHED:
-                        return
+                        return None
             except SettingsError as e:
                 return self._error(msg(e), 400)
             return self._error("not found", 404)
@@ -874,7 +875,7 @@ def make_handler(app):
             report-uri): noted in the activity log, a line of what was stopped and where. It carries no token of the
             page's (the browser sends it by itself), so it's taken from a signed-in browser, small, and a few a minute."""
             if not self._signed_in(path):
-                return
+                return None
             try:
                 n = int(self.headers.get("Content-Length") or 0)
             except ValueError:
@@ -885,6 +886,7 @@ def make_handler(app):
             if line:
                 app.activity.event("settings", M("A page’s security policy stopped something, and the browser reported it: {what}", what=line), "warn")
             self._send(204, b"", "text/plain")
+            return None
 
         def _login(self, body: dict, path: str = "/login"):
             """The sign-in page's POST: one password field. The saved password signs in; the YAML's temporary one, typed

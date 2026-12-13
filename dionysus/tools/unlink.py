@@ -21,6 +21,7 @@ The copy is made by the optimizer service (optimize/files.py make_real).
 """
 
 import os
+from typing import Any, ClassVar
 
 from ..i18n import M
 from ..libdata import link_of
@@ -33,7 +34,7 @@ class UnlinkFiles(Tool):
     name = "unlink"
     title = M("Unlink Files")
     page = "/unlink"
-    options = [{"id": "symlink", "name": M("Symlinks"), "help": M("A path that points at another file: {server} and the folder sync see the link, not the file it points at."), "kinds": ("movie", "tv", "audio"), "default": True},
+    options: ClassVar[list[Any]] = [{"id": "symlink", "name": M("Symlinks"), "help": M("A path that points at another file: {server} and the folder sync see the link, not the file it points at."), "kinds": ("movie", "tv", "audio"), "default": True},
                {"id": "hardlink", "name": M("Hard links"), "help": M("One file under two paths. {server} lists one and ignores the others; a folder sync can’t carry the link, and makes whole copies at the other site."), "kinds": ("movie", "tv", "audio"), "default": True},
                {"id": "remove", "name": M("What to do"), "help": M("<strong>A file of its own:</strong> the bytes copied under the same path, the dates kept — nothing disappears anywhere, so it’s the only way where the files are mirrored. This tool stops there: tidying the copies afterwards is [Merge Duplicates](/merge) or [Duplicate Versions](/versions), run by you, the same way on each side.<br><br><strong>Remove the extra paths</strong> (no mirror): the paths to a file that {server} doesn’t list are removed, so the file is where {server} has it and nowhere else. A link whose every path {server} lists (two records) is made a file of its own instead."),
                 "kinds": ("movie", "tv", "audio"), "default": "copy", "choices": [("copy", M("Make each link a file of its own (a copy under the same path)")), ("remove", M("Remove the extra paths {server} doesn’t list (no mirror)"))]}]
@@ -72,7 +73,7 @@ class UnlinkFiles(Tool):
         rows.sort(key=lambda r: sort_key(r["title"]))
         return {"library": str(library), "rows": rows[:MAX_ROWS], "total": len(rows), "files": len(files), "links": links, "mirror": mirror}
 
-    history = [("what", M("What was done")), ("written", M("Written")), ("paths", M("Paths"))]
+    history: ClassVar[list[Any]] = [("what", M("What was done")), ("written", M("Written")), ("paths", M("Paths"))]
 
     def history_row(self, row: dict, outcome: dict) -> dict:
         """A row as its history shows it."""

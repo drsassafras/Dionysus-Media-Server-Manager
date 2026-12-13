@@ -379,7 +379,7 @@ def ignored_by(lines, rel: str) -> bool:
     rel = rel.strip("/")
     for line in lines or []:
         pat = str(line).strip()
-        if not pat or pat.startswith("//") or pat.startswith("#"):
+        if not pat or pat.startswith(("//", "#")):
             continue
         neg = pat.startswith("!")
         pat = pat[1:] if neg else pat
@@ -1338,8 +1338,8 @@ class Syncthing:
             prev = devices.get(did)
             d = self._devices().get(did) or {}
             own = prev["before"] if prev else {"maxRecvKbps": d.get("max_recv") or 0, "maxSendKbps": d.get("max_send") or 0}
-            send = want["send"] if want["send"] else own["maxSendKbps"]
-            recv = want["recv"] if want["recv"] else own["maxRecvKbps"]
+            send = want["send"] or own["maxSendKbps"]
+            recv = want["recv"] or own["maxRecvKbps"]
             if prev and prev.get("send") == send and prev.get("recv") == recv:
                 continue
             try:

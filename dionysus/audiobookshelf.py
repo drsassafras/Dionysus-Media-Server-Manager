@@ -18,6 +18,7 @@ install; the oldest library's stands for it (ping).
 
 import re
 import time
+from typing import ClassVar
 
 from . import mediaserver
 from .i18n import M
@@ -82,7 +83,7 @@ class AudiobookshelfClient(RestServer):
     poster_path = COVER
     product = "Audiobookshelf"
     capabilities = frozenset((POSTERS,))
-    CALLS = {"the server's status": "/status", "the libraries": "/api/libraries", "a library's items": "/api/libraries/{library}/items?limit=1&minified=1",
+    CALLS: ClassVar[dict[str, str]] = {"the server's status": "/status", "the libraries": "/api/libraries", "a library's items": "/api/libraries/{library}/items?limit=1&minified=1",
              "an item": "/api/items/{item}?expanded=1", "what's playing": "/api/sessions/open"}
     OPEN = ("/status",)
 

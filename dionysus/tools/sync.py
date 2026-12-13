@@ -18,6 +18,7 @@ other side are backed up first (plexbackup.py), and Revert puts them back from t
 """
 
 import os
+from typing import Any, ClassVar
 
 from ..i18n import M
 from ..mediaserver import EDITS, MIRRORS, RECORDS
@@ -41,7 +42,7 @@ class SyncLibraries(Tool):
     applies = KINDS
     requires = (RECORDS, EDITS, MIRRORS)
     reads = ("records", "files", "details", "mirror")  # (libdata.ALL: the mirror's side too)
-    options = [
+    options: ClassVar[list[Any]] = [
         {"id": "source", "name": M("Whose edits win"), "kinds": KINDS, "default": "this", "finds": True,
          "choices": [("this", M("This server")), ("mirror", M("The mirror"))],
          "help": M("The side the other is brought in line with: its matches, versions, edits, posters and collections. This server: the mirror is changed to match it. The mirror: this server is.")},
@@ -61,7 +62,7 @@ class SyncLibraries(Tool):
          "help": M("A film’s edition (Director’s Cut, Extended…) set as on the winning side: Plex doesn’t carry these between servers.")},
     ]
     flag_help = M("The item differs between this server and its mirror in a way Sync Libraries brings in line: a file the other side doesn’t list, versions grouped differently, the match, edited fields, a poster chosen by hand, collections and labels, or the edition.")
-    history = [("server", M("Changed on")), ("what", M("Brought in line"))]
+    history: ClassVar[list[Any]] = [("server", M("Changed on")), ("what", M("Brought in line"))]
     # an item whose files Mirror Checks finds aren't the same at the two sites (only on one, a different size, not on disk
     # here) is red here until that's put right or ignored there: what Plex lists of it would be brought in line over files
     # that differ; so is one whose record here holds a file that looks like another film's (Plex Checks' Dissimilar file

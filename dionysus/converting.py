@@ -89,7 +89,7 @@ class Conversions:
             self.busy = True
         try:
             changed = False
-            for e in [x for x in self.items]:
+            for e in list(self.items):
                 changed |= self._check(e)
             with self.lock:
                 before = len(self.items)
@@ -120,7 +120,7 @@ class Conversions:
 
     def _check(self, e: dict) -> bool:
         now, state = time.time(), e["state"]
-        if state in ("deleted",):
+        if state == "deleted":
             return False
         # whether the library is mirrored is a choice to make (the Mirror page): until it's made, the original stays —
         # a mirror not watched could lose its item

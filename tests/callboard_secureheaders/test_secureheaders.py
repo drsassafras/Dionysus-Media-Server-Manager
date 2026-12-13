@@ -850,7 +850,7 @@ class LibraryTests(unittest.TestCase):
         self.assertTrue(CASES["held"])
         for case in CASES["held"]:
             with self.subTest(case["name"]):
-                sent = {k: v for k, v in lib.headers(page=True)} | {"Content-Type": "text/html; charset=utf-8"}
+                sent = dict(lib.headers(page=True)) | {"Content-Type": "text/html; charset=utf-8"}
                 for k, v in case["set"].items():
                     sent.pop(k, None)
                     if v is not None:

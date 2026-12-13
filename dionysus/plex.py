@@ -394,7 +394,8 @@ class PlexClient(MediaServer):
                     if d.get("ratingKey"):
                         return d.get("ratingKey")
             return None
-        for what, path in CALLS.items():
+        for what, template in CALLS.items():
+            path = template
             try:
                 if "{" in path:
                     if libs is None:
@@ -533,12 +534,12 @@ class PlexClient(MediaServer):
                         kbps = kbps or media_kbps(media, part)
             player = item.find("Player")
             sess = item.find("Session")
-            credits = None
+            credits_at = None
             for marker in item.findall("Marker"):
                 if marker.get("type") == "credits":
                     start = _int(marker.get("startTimeOffset"), -1)
-                    if start >= 0 and (credits is None or start < credits):
-                        credits = start
+                    if start >= 0 and (credits_at is None or start < credits_at):
+                        credits_at = start
             out.append(
                 Session(
                     session_key=(sess.get("id") if sess is not None else "") or item.get("sessionKey", ""),
@@ -557,7 +558,7 @@ class PlexClient(MediaServer):
                     state=player.get("state", "") if player is not None else "",
                     local=(player.get("local") == "1") if player is not None else True,
                     transcoding=item.find("TranscodeSession") is not None,
-                    credits_start_ms=credits,
+                    credits_start_ms=credits_at,
                     library_key=item.get("librarySectionID", ""),
                     parent_rating_key=item.get("parentRatingKey", ""),
                     poster=poster_of(item),
@@ -568,7 +569,7 @@ class PlexClient(MediaServer):
     def next_episode(self, rating_key: str, show_rating_key: str) -> dict | None:
         """The episode after ``rating_key`` in Plex's own order (crosses seasons)."""
         root = self.get(f"/library/metadata/{show_rating_key}/allLeaves")
-        episodes = [v for v in root.findall("Video")]
+        episodes = list(root.findall("Video"))
         # allLeaves is ordered by season then episode; specials (season 0)
         # come first and are skipped unless we are watching specials.
         for i, ep in enumerate(episodes):

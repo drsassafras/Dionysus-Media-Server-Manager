@@ -347,8 +347,8 @@ def tail_ranges(path: str, size: int, head_bytes: int) -> tuple[list[tuple[int, 
         else:
             merged.append([off, n])
     out, total = [], 0
-    for off, n in merged:
-        n = min(n, MAX_TAIL - total)
+    for off, wanted in merged:
+        n = min(wanted, MAX_TAIL - total)
         if n <= 0:
             break
         out.append((off, n))

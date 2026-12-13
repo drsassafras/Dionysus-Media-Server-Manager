@@ -24,7 +24,6 @@ _PROGRESS_LINE = re.compile(r"^[a-z_0-9]+=")  # ffmpeg -progress: "out_time_us=â
 
 class ToolError(RuntimeError):
     """A tool that failed."""
-    pass
 
 
 class VerifyError(ToolError):

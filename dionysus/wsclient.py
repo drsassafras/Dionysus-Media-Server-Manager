@@ -18,7 +18,6 @@ GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 class WebSocketError(Exception):
     """A WebSocket that failed."""
-    pass
 
 
 def encode_frame(opcode: int, payload: bytes, mask: bool = True) -> bytes:

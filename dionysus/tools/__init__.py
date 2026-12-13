@@ -34,6 +34,7 @@ import os
 import threading
 import time
 import urllib.error
+from typing import ClassVar
 
 from ..i18n import M
 from ..jobs import Job
@@ -61,7 +62,7 @@ class Tool:
     # the options, per library: [{"id", "name": M, "help": M, "kinds": the library kinds it's for, "default"}] — a switch
     # (default True/False: whether rows about that issue are live) or, with "choices": [(value, M)], a way to do it; with
     # "finds": True, a choice the scan itself goes by (what there is to find changes with it: worked out again, see finds())
-    options: list[dict] = []
+    options: ClassVar[list[dict]] = []
     scan_version = 1  # (raised when a tool's rows change shape: an older scan on disk is dropped)
     stale_after = 24 * 3600  # seconds: its analysis of a library worked out again after this long, though the data didn't change (evaluate.py)
     reads: tuple[str, ...] = LOCAL  # what of the library's data a scan reads (libdata): read afresh by Scan Again, and after a run
@@ -153,7 +154,7 @@ class Tool:
         on = self.enabled(library)
         return [r for r in rows if any(on.get(i) is True for i in r.get("issues") or [])]
 
-    history: list[tuple[str, object]] = []  # the columns a run's files table shows for this tool: (id, name); common to all: poster, title, when, result
+    history: ClassVar[list[tuple[str, object]]] = []  # the columns a run's files table shows for this tool: (id, name); common to all: poster, title, when, result
 
     def history_row(self, row: dict, outcome: dict) -> dict:
         """What the history keeps of one row done: {column id: value (a string, number or M)}."""

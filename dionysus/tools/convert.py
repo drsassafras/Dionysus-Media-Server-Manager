@@ -18,6 +18,7 @@ original has gone already, put back from the snapshot.
 """
 
 import os
+from typing import Any, ClassVar
 
 from ..i18n import M
 from ..mediaserver import SCAN
@@ -43,7 +44,7 @@ class ConvertToMkv(Tool):
     page = "/convert"
     applies = ("movie", "tv")
     requires = (SCAN,)   # (the MKV is added beside the original and the server asked to scan the folder: how it keeps the item)
-    options = [{"id": k, "name": OPTION_NAMES[k], "help": M("Files of this kind are converted."), "kinds": ("movie", "tv"), "default": convert.DEFAULT_TYPES[k]}
+    options: ClassVar[list[Any]] = [{"id": k, "name": OPTION_NAMES[k], "help": M("Files of this kind are converted."), "kinds": ("movie", "tv"), "default": convert.DEFAULT_TYPES[k]}
                for k in convert.TYPES]
     flag_help = M("A video file in another container than MKV (AVI, MPEG-TS, VOB…). Convert to MKV writes an MKV next to it — only when nothing in the file would be lost — sees it into {server} as a version of the same item, then removes the original; the item keeps its edits and watch history.")
 
@@ -90,7 +91,7 @@ class ConvertToMkv(Tool):
             return True
         return any(t in have for t in convert.targets_of(local) + convert.earlier_targets(local))
 
-    history = [("what", M("What was done")), ("written", M("Written")), ("original", M("Original"))]
+    history: ClassVar[list[Any]] = [("what", M("What was done")), ("written", M("Written")), ("original", M("Original"))]
 
     def history_row(self, row: dict, outcome: dict) -> dict:
         """A row as its history shows it."""

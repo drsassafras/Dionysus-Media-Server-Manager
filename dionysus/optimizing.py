@@ -810,8 +810,8 @@ class Optimizing:
         """The library folder (as this app sees it) a file is in: where its claims go."""
         best = None
         for lib in getattr(self.app, "libraries", []) or []:
-            for loc in lib.get("locations") or []:
-                loc = loc.rstrip("/") or "/"
+            for location in lib.get("locations") or []:
+                loc = location.rstrip("/") or "/"
                 if plex_path.startswith(loc + "/") and (best is None or len(loc) > len(best)):
                     best = loc
         return self.app.map_path(best) if best else None

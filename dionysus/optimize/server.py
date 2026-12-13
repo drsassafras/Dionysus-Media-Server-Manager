@@ -307,12 +307,13 @@ def make_handler(svc: Service):
             if self.path == "/api/status":
                 if self._authed():
                     self._send(200, svc.status())
-                return
+                return None
             self._send(404, {"error": "not found"})
+            return None
 
         def do_POST(self):
             if not self._authed():
-                return
+                return None
             try:
                 n = int(self.headers.get("Content-Length") or 0)
                 if n > MAX_BODY:
@@ -354,6 +355,7 @@ def make_handler(svc: Service):
                     return self._send(403, {"error": "path is outside the media folders"})
                 return self._send(200, svc.start(path, action="conflict", original=original))
             self._send(404, {"error": "not found"})
+            return None
 
     # (each request said, so a read that writes is caught: safewrites; and before that, held to the table: routes)
     return routes.handler(TABLE, refuse=False)(safewrites.handler(Handler))

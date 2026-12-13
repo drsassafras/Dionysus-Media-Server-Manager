@@ -146,4 +146,4 @@ class Trash:
     def snapshot(self) -> dict:
         """The items waiting, newest first, as the page shows them."""
         with self.lock:
-            return {"items": sorted((dict(e) for e in self.items if e["state"] in ("waiting",)), key=lambda e: -e["at"]), "hold_days": self.hold_days()}
+            return {"items": sorted((dict(e) for e in self.items if e["state"] == "waiting"), key=lambda e: -e["at"]), "hold_days": self.hold_days()}

@@ -929,7 +929,8 @@ class HomeAssistantBridge:
         origin = {"name": "Dionysus", "sw_version": self.app.version, "support_url": REPO_URL}
         # Every entity's description, in one retained message (sent with discovery, not with each update)
         c.publish(f"{base}/info", json.dumps({oid: render(describe(oid), lang) for _, oid, _ in ents}), retain=True)
-        for component, oid, conf in ents:
+        for component, oid, given in ents:
+            conf = given
             if self.stop.is_set() or self.retry_now.is_set():
                 return  # shutting down or reconnecting: the rest is sent next time
             conf = dict(conf)
@@ -1022,7 +1023,7 @@ class HomeAssistantBridge:
                 app.settings.update({sec: {key: float(value)}})
             elif name == "poll_seconds":
                 app.settings.update({"general": {"poll_seconds": int(_choice(POLL, value, lang))}})
-            elif name.startswith("library_") and (name.endswith("_prefetch_start") or name.endswith("_prefetch_end")):
+            elif name.startswith("library_") and (name.endswith(("_prefetch_start", "_prefetch_end"))):
                 field = "start" if name.endswith("_start") else "end"
                 key = name[len("library_"):-len("_prefetch_" + field)]
                 kind = prefetch.library_kind(app.library_info(key))

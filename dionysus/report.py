@@ -37,7 +37,7 @@ COUNTERS = ("streams", "skips", "skips_cached", "next", "next_ready", "next_full
 
 def empty() -> dict:
     """An empty period's figures."""
-    out: dict = {k: 0 for k in COUNTERS}
+    out: dict = dict.fromkeys(COUNTERS, 0)
     out.update(busy_peak=None, miss={}, late=[], skips_by={})  # skips_by: library key -> [skips, expected from cache]
     return out
 

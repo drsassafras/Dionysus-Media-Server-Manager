@@ -72,7 +72,8 @@ class Mirrors:
         "direct": the plex.direct name its certificate is verified against ("": none)}} — a plex.direct name kept for a
         local address read as the address itself (settings from before it was)."""
         out = {}
-        for k, v in (self.settings().get("servers") or {}).items():
+        for k, given in (self.settings().get("servers") or {}).items():
+            v = given
             if isinstance(v, dict):
                 v = dict(v)
                 v["url"] = direct_uri(v.get("url") or "", lan_only=True)
@@ -426,8 +427,8 @@ class Mirrors:
         """Where a file of library ``key`` (its path as this Plex has it) may be on its mirror."""
         lib = next((x for x in getattr(self.app, "libraries", []) or [] if str(x["key"]) == str(key)), None) or {}
         locations: list[str] = list(lib.get("locations") or [])
-        for loc in sorted(locations, key=len, reverse=True):
-            loc = loc.rstrip("/")
+        for location in sorted(locations, key=len, reverse=True):
+            loc = location.rstrip("/")
             if plex_path.startswith(loc + "/"):
                 rel = plex_path[len(loc) + 1:]
                 return [t.rstrip("/") + "/" + rel for t in there.locations]

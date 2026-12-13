@@ -234,7 +234,8 @@ class JobLog:
         w = csv.writer(buf)
         w.writerow(("type", "event", "time") + FILE_FIELDS[1:] + ("done", "total", "why"))
         disk = self._disk(rows)
-        for e in rows:
+        for entry in rows:
+            e = entry
             if e.get("type") in ("disk", "plan"):
                 continue  # in its file's row; the plan is the jobs' (JSON has it)
             if e.get("type") == "file":

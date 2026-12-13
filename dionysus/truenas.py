@@ -14,7 +14,6 @@ from .wsclient import WebSocket, WebSocketError
 
 class TrueNASError(Exception):
     """A TrueNAS API call that failed."""
-    pass
 
 
 # Every call the app makes, by what it's for: the names TrueNAS has given it over the versions, the first
@@ -110,7 +109,7 @@ class TrueNASClient:
                 reply = json.loads(self.ws.recv_text())
                 if reply.get("id") != msg_id:
                     continue  # notifications/events
-                if "error" in reply and reply["error"]:
+                if reply.get("error"):
                     err = reply["error"]
                     detail = (err.get("data") or {}).get("reason") or err.get("message") or str(err)
                     raise TrueNASError(M("{method} failed: {why}", method=method, why=str(detail)))

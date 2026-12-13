@@ -143,7 +143,7 @@ def tv_steps(episodes: list[dict], current_rk: str) -> list[tuple[str, list]] | 
     seasons = sorted({e["season"] for e in episodes})
     later = [s for s in seasons if s > group]
     next_group = [e for e in episodes if later and e["season"] == later[0]]
-    everything = [e for e in after] + [e for e in episodes[:i]]
+    everything = list(after) + list(episodes[:i])
     return [("next", nxt), ("rest", rest), ("whole", rest + in_group), ("next_group", next_group),
             ("all_groups", everything)]
 

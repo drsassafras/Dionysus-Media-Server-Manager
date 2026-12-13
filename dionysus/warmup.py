@@ -75,8 +75,8 @@ def align_ranges(ranges: list, record: int | None, size: int) -> list:
 class LibraryStats:
     """Per-kind counts and average bitrates, used for sizing."""
 
-    count: dict = field(default_factory=lambda: {k: 0 for k in KINDS})
-    avg_kbps: dict = field(default_factory=lambda: {k: 0 for k in KINDS})
+    count: dict = field(default_factory=lambda: dict.fromkeys(KINDS, 0))
+    avg_kbps: dict = field(default_factory=lambda: dict.fromkeys(KINDS, 0))
     scanned_at: float | None = None
     # The same per library, so the sizing table can show e.g. audiobooks and music apart
     # (their bitrates differ a lot): [{"key", "name", "kind", "count", "avg_kbps", "avg_size"}]
@@ -86,7 +86,7 @@ class LibraryStats:
     def from_files(cls, files, names: dict | None = None) -> LibraryStats:
         """The stats of a library's files."""
         st = cls()
-        totals = {k: 0 for k in KINDS}
+        totals = dict.fromkeys(KINDS, 0)
         per: dict[str, dict] = {}
         for f in files:
             st.count[f.kind] += 1

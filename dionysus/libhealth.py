@@ -162,7 +162,7 @@ def flac_estimate(track: dict) -> int | None:
     depth = int(track.get("bit_depth") or 0) or (24 if audio_codec(track, "") in LOSSLESS else 16)
     if not ch or not rate:
         return None
-    return int(round(FLAC_RATIO * ch * rate * depth / 1000))
+    return round(FLAC_RATIO * ch * rate * depth / 1000)
 
 
 def with_plex(track: dict, stream: dict | None) -> dict:
@@ -587,7 +587,7 @@ def base_health(app, key: str) -> dict:
     data = app.libdata.data(key)
     if not data.ready:  # (the library's records and files as the data layer has them: gathered now if never yet; the item pages follow in the background)
         data = app.libdata.gather(key, ("records", "files"), wait=True)
-    files = [f for f in data.files]
+    files = list(data.files)
     counts: dict[str, int] = {}
     items: list[dict] = []
     unread = unreadable = outdated = 0
@@ -701,7 +701,8 @@ def with_sources(app, key: str, base: dict) -> dict:
                     counts[r["id"]] = counts.get(r["id"], 0) + 1
             return out
         items = []
-        for it in base["items"]:  # (a copy of each item it adds to: the base stays as it was)
+        for base_item in base["items"]:  # (a copy of each item it adds to: the base stays as it was)
+            it = base_item
             if str(it["key"]) in found:
                 more = results(str(it["key"]))
                 it = dict(it, results=it["results"] + more, live=it["live"] + sum(1 for r in more if not r["ignored"]))

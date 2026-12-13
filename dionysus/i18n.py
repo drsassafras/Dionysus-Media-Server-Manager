@@ -60,7 +60,7 @@ def stand(name: str, says: Callable[[], object]) -> None:
     STANDING[name] = says
 
 
-class M(str):
+class M(str):  # noqa: SLOT000 — each message keeps its template, plural and parameters on itself, which str's slots can't hold
     """A message to translate. Its ``str`` value is the English text.
 
     ``M("{n} files", n=3, one="{n} file")`` is a plural: ``one`` is the English

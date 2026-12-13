@@ -294,7 +294,7 @@ class _NewKey:
         return "wrong"
 
 
-# ------------------------------------------------------------ passkeys (WebAuthn)
+# ------------------------------------------------------------ passkeys: WebAuthn
 class PasskeyError(ValueError):
     """What the browser sent for a passkey isn't what WebAuthn makes (or more than the app takes)."""
 

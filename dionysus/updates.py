@@ -41,8 +41,9 @@ REGISTRY = "https://ghcr.io"
 PULLED = "update-pulled.json"
 PULLED_FOR = 24 * 3600
 PROVENANCE = "https://slsa.dev/provenance/v1"
-MANIFEST_TYPES = ", ".join(("application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json",
-                            "application/vnd.docker.distribution.manifest.list.v2+json", "application/vnd.docker.distribution.manifest.v2+json"))
+MANIFEST_KINDS = ("application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json",
+                  "application/vnd.docker.distribution.manifest.list.v2+json", "application/vnd.docker.distribution.manifest.v2+json")
+MANIFEST_TYPES = ", ".join(MANIFEST_KINDS)
 
 
 class NotOurBuild(ValueError):
