@@ -17,10 +17,10 @@ const fs = require("fs"), path = require("path");
 
 const MISUSE = 2;
 
-// The project's version (plexcache/__init__.py's __version__), read.
+// The project's version (dionysus/__init__.py's __version__), read.
 function version() {
   try {
-    const m = /^__version__\s*=\s*["']([^"']+)["']/m.exec(fs.readFileSync(path.join(__dirname, "..", "plexcache", "__init__.py"), "utf-8"));
+    const m = /^__version__\s*=\s*["']([^"']+)["']/m.exec(fs.readFileSync(path.join(__dirname, "..", "dionysus", "__init__.py"), "utf-8"));
     return m ? m[1] : "unknown";
   } catch (e) {
     return "unknown";

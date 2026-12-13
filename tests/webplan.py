@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What DHTML checks beyond the files in plexcache/web: callboard.toml's [dhtml] plan, the command callboard's web
+"""What DHTML checks beyond the files in dionysus/web: callboard.toml's [dhtml] plan, the command callboard's web
 check (callboard tool webcheck) runs first and reads as JSON.
 
     python3 tests/webplan.py        # with CALLBOARD_WEB_OUT=<folder> set: where the files go
@@ -18,7 +18,7 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-WEB = os.path.join(ROOT, "plexcache", "web")
+WEB = os.path.join(ROOT, "dionysus", "web")
 LOOKS = (("classic", "Classic", "light"), ("classic", "Classic", "dark"), ("dionysus", "Dionysus", "light"), ("dionysus", "Dionysus", "dark"))
 DEMOS = {"showcase": {"DEMO_SHOWCASE": "1"}, "problems": {"DEMO_PROBLEMS": "1"}}
 DRAWN = 1500   # ms: the page's first draw and its decorations
@@ -45,8 +45,8 @@ def a11y() -> dict:
 def made(out: str) -> list[dict]:
     """What the app makes, written into ``out``: the theme script, and every page drawn while checking and once checked."""
     sys.path.insert(0, ROOT)
-    from plexcache import themes
-    from tests import test_plexcache as suite  # (the app on its fakes, and the pages drawn as the tests draw them)
+    from dionysus import themes
+    from tests import test_dionysus as suite  # (the app on its fakes, and the pages drawn as the tests draw them)
     pages = suite.PageStructureTests()
     try:
         files = [{"path": os.path.join(out, "theme.js"), "as": "/theme.js"}]

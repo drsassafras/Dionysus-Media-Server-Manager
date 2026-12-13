@@ -1,36 +1,38 @@
 # Dionysus — TEST copy for trying changes on the NAS before pushing.
 #
 # Runs the published image, but with the code replaced by whatever `callboard`
-# last copied to /mnt/ssd/AppConfigs/plex-cache-dev/src/plexcache.
+# last copied to /mnt/ssd/AppConfigs/dionysus-dev/src/dionysus.
 # It has its own port (8643) and its own settings, so it never touches the
-# real plex-cache app.
+# real dionysus app.
 #
 # Set up once (TrueNAS shell, as truenas_admin):
-#   sudo mkdir -p /mnt/ssd/AppConfigs/plex-cache-dev/src /mnt/ssd/AppConfigs/plex-cache-dev/config
-#   sudo chown truenas_admin /mnt/ssd/AppConfigs/plex-cache-dev/src
-#   sudo chown 568:568 /mnt/ssd/AppConfigs/plex-cache-dev/config
+#   sudo mkdir -p /mnt/ssd/AppConfigs/dionysus-dev/src /mnt/ssd/AppConfigs/dionysus-dev/config
+#   sudo chown truenas_admin /mnt/ssd/AppConfigs/dionysus-dev/src
+#   sudo chown 568:568 /mnt/ssd/AppConfigs/dionysus-dev/config
 # Then run `callboard push local` on your Mac BEFORE installing this app, so the code
 # folder exists (otherwise Docker creates an empty one and the app won't start).
-# Install: Apps → Discover Apps → ⋮ → Install via YAML, name it plex-cache-dev.
+# Install: Apps → Discover Apps → ⋮ → Install via YAML, name it dionysus-dev.
 #
-# Make the media lines match your real plex-cache app (and Plex).
+# Make the media lines match your real dionysus app (and Plex).
 services:
-  plex-cache-dev:
-    image: ghcr.io/drsassafras/plex-cache:latest
+  dionysus-dev:
+    image: ghcr.io/drsassafras/dionysus:latest
     restart: unless-stopped
+    # Said here too, for an image from before the app was renamed (it runs "python -m plexcache", which the code below replaces)
+    command: ["python", "-m", "dionysus"]
     user: "568:568"
     ports:
       - "8643:8642"
     environment:
       TZ: America/Toronto
-      PLEXCACHE_DEBUG: "1"
+      DIONYSUS_DEBUG: "1"
       # Web UI login. CHANGE ME: a temporary password of your own: type it in the sign-in page's password field,
       # then choose a new password. The example is refused.
       DIONYSUS_TEMPORARY_PASSWORD: "change-me"
-      # PLEXCACHE_URL: https://plexcache.example.com   # only behind a reverse proxy: the address links should use
+      # DIONYSUS_URL: https://dionysus.example.com   # only behind a reverse proxy: the address links should use
     volumes:
-      - /mnt/ssd/AppConfigs/plex-cache-dev/config:/config
-      - /mnt/ssd/AppConfigs/plex-cache-dev/src/plexcache:/app/plexcache:ro
+      - /mnt/ssd/AppConfigs/dionysus-dev/config:/config
+      - /mnt/ssd/AppConfigs/dionysus-dev/src/dionysus:/app/dionysus:ro
       - /mnt/tank/plexfiles:/data:ro      # CHANGE ME: same as your real app
       - /etc/version:/host/etc/version:ro  # tells the app it's on TrueNAS (and which version) without the API
       # - /mnt/tank/…:/media:ro

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Codec names as MKVToolNix shows them ("HEVC/H.265/MPEG-H" for V_MPEGH/ISO/HEVC), for the Library
 Health page: read from MKVToolNix's own list (src/common/codec.cpp, with the codec IDs some
-entries take from src/common/codec.h) and written to plexcache/codec_names.py.
+entries take from src/common/codec.h) and written to dionysus/codec_names.py.
 
 The image build runs it with --installed: the names of the MKVToolNix release that's in the image,
 so they change with it, build by build. Offline, the build keeps the committed file. By hand:
@@ -23,7 +23,7 @@ import urllib.request
 REPO = "https://codeberg.org/mbunkus/mkvtoolnix/raw/"
 SOURCE, HEADER = "src/common/codec.cpp", "src/common/codec.h"
 CONST = re.compile(r'constexpr\s+auto\s+(MKV_\w+)\s*=\s*"((?:[^"\\]|\\.)*)"')
-OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plexcache", "codec_names.py")
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dionysus", "codec_names.py")
 # s_codecs.emplace_back("Name", type_e::…, track_…, "pattern" or MKV_CONSTANT[, …])
 ENTRY = re.compile(r'emplace_back\(\s*"((?:[^"\\]|\\.)*)"\s*,\s*type_e::\w+\s*,\s*track_\w+\s*,\s*(?:"((?:[^"\\]|\\.)*)"|(MKV_\w+))')
 
@@ -47,9 +47,9 @@ def parse(text: str, header: str = "") -> list[tuple[str, str]]:
 
 
 def _version() -> str:
-    """The project's version (plexcache/__init__.py's __version__), read, never imported."""
+    """The project's version (dionysus/__init__.py's __version__), read, never imported."""
     try:
-        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plexcache", "__init__.py"), encoding="utf-8") as fh:
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dionysus", "__init__.py"), encoding="utf-8") as fh:
             m = re.search(r'^__version__\s*=\s*["\']([^"\']+)["\']', fh.read(), re.M)
     except OSError:
         m = None
@@ -57,9 +57,9 @@ def _version() -> str:
 
 
 def main(argv: list[str]) -> int:
-    """``python3 dev/codecs.py``: plexcache/codec_names.py written from a MKVToolNix release's list (the one installed, with --installed)."""
+    """``python3 dev/codecs.py``: dionysus/codec_names.py written from a MKVToolNix release's list (the one installed, with --installed)."""
     # (argparse, not dev/cli.py as the other dev scripts: the image build runs this file alone, with nothing else of dev/)
-    ap = argparse.ArgumentParser(prog="codecs.py", description="plexcache/codec_names.py written from MKVToolNix's list of codec names.")
+    ap = argparse.ArgumentParser(prog="codecs.py", description="dionysus/codec_names.py written from MKVToolNix's list of codec names.")
     ap.add_argument("--installed", action="store_true", help="the release `mkvmerge --version` says (the image build)")
     ap.add_argument("--version", action="version", version=f"%(prog)s {_version()}")
     ap.add_argument("source", nargs="*", help="a release (102.0), or codec.cpp and codec.h; none: MKVToolNix's main branch")
@@ -101,7 +101,7 @@ def main(argv: list[str]) -> int:
     if os.path.exists(OUT):
         ns: dict = {}
         with open(OUT, encoding="utf-8") as fh:
-            exec(fh.read(), ns)  # noqa: S102 — (the committed plexcache/codec_names.py, read back to compare)
+            exec(fh.read(), ns)  # noqa: S102 — (the committed dionysus/codec_names.py, read back to compare)
         old = dict(ns.get("CODECS", []))
     new = dict(entries)
     for name in sorted(set(new) - set(old)):

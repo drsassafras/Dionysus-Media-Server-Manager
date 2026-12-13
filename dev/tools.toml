@@ -1,5 +1,5 @@
 # The check tools: each at one version, fetched at it by callboard/checks.py the first time it's needed (into
-# ~/.cache/plex-cache/tools/), so callboard's board and GitHub run the same one. dev/upkeep.py moves a patch or minor release
+# ~/.cache/dionysus/tools/), so callboard's board and GitHub run the same one. dev/upkeep.py moves a patch or minor release
 # here by itself and makes a major a prompt (``major``: how many leading numbers make one, as its Dep says).
 #
 #   get = "npx"      run through npx at the version (``package``: its npm name)

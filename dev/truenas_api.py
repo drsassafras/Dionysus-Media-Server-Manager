@@ -3,7 +3,7 @@
 
 TrueNAS renames API methods between releases (zfs.snapshot.* became pool.snapshot.* in 25.04,
 zfs.dataset.* went in 25.10). The app keeps each call's names over the versions in
-plexcache/truenas.py METHODS, and checks them against the running TrueNAS when it connects.
+dionysus/truenas.py METHODS, and checks them against the running TrueNAS when it connects.
 This script looks ahead: it reads the middleware's source on GitHub (the branch that becomes the
 next release) and says, for every call, which of its names is still declared there — and fails
 when a call has none left, so the rename shows up weeks before the release does. The weekly
@@ -27,7 +27,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from plexcache.truenas import METHODS
+from dionysus.truenas import METHODS
 
 REPO = "https://github.com/truenas/middleware.git"
 PACKAGE = "src/middlewared/middlewared"
@@ -104,7 +104,7 @@ def main() -> int:
         mark = "ok " if ok else "GONE"
         print(f"  {mark}  {what}: " + ", ".join(ok) + (("  (no longer: " + ", ".join(gone) + ")") if gone and ok else ""))
     if missing:
-        print(f"\n{len(missing)} call(s) with no name left — TrueNAS renamed or removed them; add the new name to plexcache/truenas.py METHODS "
+        print(f"\n{len(missing)} call(s) with no name left — TrueNAS renamed or removed them; add the new name to dionysus/truenas.py METHODS "
               "(and the code that calls it):")
         for what, names in missing.items():
             print(f"  {what}: tried " + ", ".join(names))

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Home Assistant's MQTT discovery rules, held against the keys the app's discovery messages use (DISCOVERY_KEYS in
-plexcache/homeassistant.py): each one still taken by a Home Assistant release, not deprecated or removed.
+dionysus/homeassistant.py): each one still taken by a Home Assistant release, not deprecated or removed.
 
     python3 dev/ha_keys.py 2026.11.2    # that release's sources read; exits 1 naming each key it no longer takes
 
@@ -22,7 +22,7 @@ from callboard import upkeep  # noqa: E402 — its connections to upstream (ever
 
 _get = upkeep._get
 
-HA = os.path.join(ROOT, "plexcache", "homeassistant.py")   # what the MQTT discovery messages use (DISCOVERY_KEYS), checked as of HA_CHECKED
+HA = os.path.join(ROOT, "dionysus", "homeassistant.py")   # what the MQTT discovery messages use (DISCOVERY_KEYS), checked as of HA_CHECKED
 HA_SOURCE = "https://raw.githubusercontent.com/home-assistant/core/{tag}/homeassistant/{path}"
 HA_FILES = ("components/mqtt/abbreviations.py", "components/mqtt/const.py", "const.py", "components/mqtt/schemas.py",
             "components/mqtt/entity.py", "components/mqtt/config.py", "components/mqtt/sensor.py",
@@ -36,11 +36,11 @@ def _read(path: str) -> str:
 
 
 def discovery_keys() -> dict[str, set[str]]:
-    """DISCOVERY_KEYS from plexcache/homeassistant.py, read (not imported: upkeep runs without the app's imports)."""
+    """DISCOVERY_KEYS from dionysus/homeassistant.py, read (not imported: upkeep runs without the app's imports)."""
     for node in ast.walk(ast.parse(_read(HA))):
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "DISCOVERY_KEYS" for t in node.targets):
             return {k: set(v) for k, v in ast.literal_eval(node.value).items()}
-    raise ValueError("no DISCOVERY_KEYS in plexcache/homeassistant.py")
+    raise ValueError("no DISCOVERY_KEYS in dionysus/homeassistant.py")
 
 
 def ha_rules(sources: dict[str, str]) -> tuple[set[str], set[str]]:

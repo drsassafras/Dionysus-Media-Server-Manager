@@ -1,10 +1,10 @@
 // The app's icons, each drawn by Chromium from the logo the app already shows at that size, exactly as a browser draws
-// it: the tab icon (plexcache/web/theatre-tab.svg: its Joined D at 16px, its Wide bar from 24px up) for favicon.ico, and
-// the full theatre playing (plexcache/web/theatre-playing.svg: the menu's logo with its arrow lit, drawn for a dark
+// it: the tab icon (dionysus/web/theatre-tab.svg: its Joined D at 16px, its Wide bar from 24px up) for favicon.ico, and
+// the full theatre playing (dionysus/web/theatre-playing.svg: the menu's logo with its arrow lit, drawn for a dark
 // ground) for the large icons. Each mark
 // is centred on what it draws, not on its box (the theatre's dots sit right of its middle).
 //
-//     NODE_PATH=$(npm root -g) node dev/icons.js          # writes them into plexcache/web/
+//     NODE_PATH=$(npm root -g) node dev/icons.js          # writes them into dionysus/web/
 //     NODE_PATH=$(npm root -g) node dev/icons.js check    # exit 1 if one isn't what the tab icon draws now (IconTests)
 //
 // Run it after changing either logo or decor.js's reel, then have the maintainer approve them (python3 dev/style.py review): the icons are
@@ -29,12 +29,12 @@
 const fs = require("fs");
 const path = require("path");
 require("./cli.js").front(process.argv.slice(2), "node dev/icons.js", "The app's icons, each drawn by Chromium from the logo the app shows at that size.",
-  ["node dev/icons.js           # make them (plexcache/web's icons and the reel's tab icons)",
+  ["node dev/icons.js           # make them (dionysus/web's icons and the reel's tab icons)",
     "node dev/icons.js check     # whether they're what would be made now (exit 1 where one isn't)"],
   { commands: ["check"] });
 const { chromium } = require("playwright");
 
-const WEB = path.join(__dirname, "..", "plexcache", "web");
+const WEB = path.join(__dirname, "..", "dionysus", "web");
 const TAB = path.join(WEB, "theatre-tab.svg");
 const THEATRE = path.join(WEB, "theatre-playing.svg");
 const TILE = "#1B1F1D";   // Dionysus's menu (themes.py "side"), and the manifest's theme_color
@@ -173,5 +173,5 @@ async function alike(browser, a, b) {
     process.stdout.write(off.join("\n") + "\nRemake them: NODE_PATH=$(npm root -g) node dev/icons.js\n");
     process.exit(1);
   }
-  if (!checking) process.stdout.write(Object.keys(made).map((n) => "plexcache/web/" + n).concat(Object.keys(tabs).map((f) => path.relative(path.join(__dirname, ".."), f))).join("\n") + "\n");
+  if (!checking) process.stdout.write(Object.keys(made).map((n) => "dionysus/web/" + n).concat(Object.keys(tabs).map((f) => path.relative(path.join(__dirname, ".."), f))).join("\n") + "\n");
 })();

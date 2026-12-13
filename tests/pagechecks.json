@@ -13,9 +13,9 @@
    "ready": "/api/state",
    "warm": 30000,
    "routes_from": [
-    "plexcache/server.py"
+    "dionysus/server.py"
    ],
-   "table": "plexcache/routes.json",
+   "table": "dionysus/routes.json",
    "sign_in": "the showcase runs with no sign-in set, so every page can be drawn: the sign-in itself is tried on the server below, the same app with a password set. Both answer HTTPS, as the app does unless its YAML turns it off"
   },
   "signin": {

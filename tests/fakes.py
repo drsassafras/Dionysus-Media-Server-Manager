@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from xml.sax.saxutils import quoteattr
 
-from plexcache.mediaserver import MediaServer
+from dionysus.mediaserver import MediaServer
 
 MiB = 1024 * 1024
 
@@ -404,7 +404,7 @@ class FakePlex:
 
 
 class FakeMediaServer(MediaServer):
-    """A media server of another kind than Plex, with the layer's core and not one capability (plexcache/mediaserver.py):
+    """A media server of another kind than Plex, with the layer's core and not one capability (dionysus/mediaserver.py):
     what a test gives it of libraries, files and sessions, and each call noted. What every part of the app that isn't
     about Plex must be able to run on."""
     kind = "fake"
@@ -1188,7 +1188,7 @@ class FakeMQTTBroker:
         conn[0].sendall(self._packet(kind, struct.pack("!H", len(topic.encode())) + topic.encode() + props + payload))
 
     def _route(self, topic, payload, retain):
-        from plexcache.mqttclient import topic_matches
+        from dionysus.mqttclient import topic_matches
         with self.lock:
             self.published.append((topic, payload, retain))
             if retain:
@@ -1204,7 +1204,7 @@ class FakeMQTTBroker:
                 pass
 
     def _serve(self, sock):
-        from plexcache.mqttclient import topic_matches
+        from dionysus.mqttclient import topic_matches
         entry = None
         clean_end = False
         with self.lock:
@@ -1338,7 +1338,7 @@ ST_OTHER_ID = "ZZZZZZZ-YYYYYYY-XXXXXXX-WWWWWWW-VVVVVVV-UUUUUUU-TTTTTTT-SSSSSSS"
 
 
 class FakeSyncthing:
-    """Syncthing's REST API as far as the app asks it (plexcache/syncthing.py): the system's status and version, the
+    """Syncthing's REST API as far as the app asks it (dionysus/syncthing.py): the system's status and version, the
     config's folders and devices, the connections, a folder's status and ignore patterns — and what the app may change:
     a folder's settings (PATCH /rest/config/folders/<id>), its ignore patterns (POST /rest/db/ignores), a scan. Any key
     but its own is refused (403, as Syncthing does). ``folders``: as Syncthing's config lists them; ``plain``: answers

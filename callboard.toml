@@ -1,10 +1,10 @@
 [config]
 version = 2
 read_only = false
-version_file = "plexcache/__init__.py"
-package = "plexcache"
-cache = "plex-cache"
-icon = "plexcache/web/theatre-tab.svg"   # (the logo the app wears small: its tab icon, drawn for 16 to 23 px and from 24 px up)
+version_file = "dionysus/__init__.py"
+package = "dionysus"
+cache = "dionysus"
+icon = "dionysus/web/theatre-tab.svg"   # (the logo the app wears small: its tab icon, drawn for 16 to 23 px and from 24 px up)
 
 [tags]
 release = "v{version}"
@@ -136,7 +136,7 @@ image_tests = ["CoverArtTests", "FixtureTests", "OptimizerTests"]
 host_tests = ["LiveSyncthingTests"]
 image_imports = ["compression.zstd"]
 image_packages = ["rsync", "git"]
-image_env = ["PLEXCACHE_WEB_TARGETS=future", "SYNCTHING_LIVE=prerelease"]
+image_env = ["DIONYSUS_WEB_TARGETS=future", "SYNCTHING_LIVE=prerelease"]
 snapshots = ["ffmpeg: ARG FFMPEG_SOURCE from https://ffmpeg.org/releases/ffmpeg-snapshot-git.tar.bz2; stamp=FFMPEG_STAMP"]
 
 [future.dev]
@@ -150,7 +150,7 @@ warnings = "off"
 skipped = "off"
 
 [dhtml]
-folders = ["plexcache/web"]
+folders = ["dionysus/web"]
 package = "dev"
 plan = "python3 tests/webplan.py"
 axe = true
@@ -209,7 +209,7 @@ config = "fail"
 release_rules = "fail"
 
 [i18n]
-leftover_scripts = ["plexcache/web/app.js"]
+leftover_scripts = ["dionysus/web/app.js"]
 variants = ["en-US", "en-GB"]
 
 [i18n.dev]
@@ -229,7 +229,7 @@ present = "off"
 [release]
 notes_dir = "changes"
 own_checks = ["MQTT settings: python3 dev/mqtt_checks.py settings", "MQTT docs: python3 dev/mqtt_checks.py docs"]
-version_also = ["plexcache/tools/rewrite_blocks.py"]
+version_also = ["dionysus/tools/rewrite_blocks.py"]
 manual_items = ["Read the release notes through", "Check the README's screenshots still match"]
 
 [release.dev]
@@ -260,8 +260,8 @@ dormant_days = 365
 debian_grace_days = 8
 review_days = 182
 move = "minor"
-also = ["MKVToolNix: ARG MKVTOOLNIX from page:https://mkvtoolnix.download/debian/dists/trixie/main/binary-amd64/Packages /^Version: (\\d+(?:\\.\\d+)+)-/; major=0; cve=cpe:bunkus:mkvtoolnix; todo=ARG MKVTOOLNIX in the Dockerfile, once mkvtoolnix.download has the release for the image's Debian.", "ffmpeg: ARG FFMPEG from page:https://ffmpeg.org/releases/ /ffmpeg-(\\d+(?:\\.\\d+)+)\\.tar\\.xz/; built=https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz; sum=FFMPEG_SHA256@https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz; sum=FFMPEG_GH_SHA256@https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n{version}.tar.gz; cve=cpe:ffmpeg:ffmpeg; repo=FFmpeg/FFmpeg; tag=n{version}; todo=ARG FFMPEG in the Dockerfile; the optimizer tests inside the image then say whether the swap checks still pass.", "oxipng: ARG OXIPNG from github:oxipng/oxipng; built=https://github.com/oxipng/oxipng/releases/download/v{version}/oxipng-{version}-x86_64-unknown-linux-gnu.tar.gz; sum=OXIPNG_SHA256_AMD64@https://github.com/oxipng/oxipng/releases/download/v{version}/oxipng-{version}-x86_64-unknown-linux-gnu.tar.gz; sum=OXIPNG_SHA256_ARM64@https://github.com/oxipng/oxipng/releases/download/v{version}/oxipng-{version}-aarch64-unknown-linux-gnu.tar.gz; cve=osv:crates.io:oxipng; todo=ARG OXIPNG in the Dockerfile; CoverArtTests inside the image say whether it still compresses as expected.", "libjpeg-turbo: ARG LIBJPEG_TURBO from github:libjpeg-turbo/libjpeg-turbo; built=https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/{version}/libjpeg-turbo-{version}.tar.gz; sum=LIBJPEG_TURBO_SHA256@https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/{version}/libjpeg-turbo-{version}.tar.gz; cve=cpe:libjpeg-turbo:libjpeg-turbo; tag={version}; todo=ARG LIBJPEG_TURBO in the Dockerfile; CoverArtTests inside the image say whether jpegtran still does.", "Home Assistant (MQTT discovery): plexcache/homeassistant.py /HA_CHECKED = \"([^\"]+)\"/ from pypi:homeassistant; major=0; check=python3 dev/ha_keys.py {version}; todo=Change the discovery messages (plexcache/homeassistant.py: entities and _publish_discovery, and DISCOVERY_KEYS) for that release's MQTT rules (home-assistant.io/integrations/mqtt), then HA_CHECKED."]
-images = ["main: ghcr.io/drsassafras/plex-cache:latest", "dev: ghcr.io/drsassafras/plex-cache:dev"]
+also = ["MKVToolNix: ARG MKVTOOLNIX from page:https://mkvtoolnix.download/debian/dists/trixie/main/binary-amd64/Packages /^Version: (\\d+(?:\\.\\d+)+)-/; major=0; cve=cpe:bunkus:mkvtoolnix; todo=ARG MKVTOOLNIX in the Dockerfile, once mkvtoolnix.download has the release for the image's Debian.", "ffmpeg: ARG FFMPEG from page:https://ffmpeg.org/releases/ /ffmpeg-(\\d+(?:\\.\\d+)+)\\.tar\\.xz/; built=https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz; sum=FFMPEG_SHA256@https://ffmpeg.org/releases/ffmpeg-{version}.tar.xz; sum=FFMPEG_GH_SHA256@https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n{version}.tar.gz; cve=cpe:ffmpeg:ffmpeg; repo=FFmpeg/FFmpeg; tag=n{version}; todo=ARG FFMPEG in the Dockerfile; the optimizer tests inside the image then say whether the swap checks still pass.", "oxipng: ARG OXIPNG from github:oxipng/oxipng; built=https://github.com/oxipng/oxipng/releases/download/v{version}/oxipng-{version}-x86_64-unknown-linux-gnu.tar.gz; sum=OXIPNG_SHA256_AMD64@https://github.com/oxipng/oxipng/releases/download/v{version}/oxipng-{version}-x86_64-unknown-linux-gnu.tar.gz; sum=OXIPNG_SHA256_ARM64@https://github.com/oxipng/oxipng/releases/download/v{version}/oxipng-{version}-aarch64-unknown-linux-gnu.tar.gz; cve=osv:crates.io:oxipng; todo=ARG OXIPNG in the Dockerfile; CoverArtTests inside the image say whether it still compresses as expected.", "libjpeg-turbo: ARG LIBJPEG_TURBO from github:libjpeg-turbo/libjpeg-turbo; built=https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/{version}/libjpeg-turbo-{version}.tar.gz; sum=LIBJPEG_TURBO_SHA256@https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/{version}/libjpeg-turbo-{version}.tar.gz; cve=cpe:libjpeg-turbo:libjpeg-turbo; tag={version}; todo=ARG LIBJPEG_TURBO in the Dockerfile; CoverArtTests inside the image say whether jpegtran still does.", "Home Assistant (MQTT discovery): dionysus/homeassistant.py /HA_CHECKED = \"([^\"]+)\"/ from pypi:homeassistant; major=0; check=python3 dev/ha_keys.py {version}; todo=Change the discovery messages (dionysus/homeassistant.py: entities and _publish_discovery, and DISCOVERY_KEYS) for that release's MQTT rules (home-assistant.io/integrations/mqtt), then HA_CHECKED."]
+images = ["main: ghcr.io/drsassafras/dionysus:latest", "dev: ghcr.io/drsassafras/dionysus:dev"]
 
 [upkeep.dev]
 major = "warn"
@@ -276,7 +276,7 @@ move = "minor"
 major = "off"
 
 [style]
-web = "plexcache/web"
+web = "dionysus/web"
 stylesheets = ["app.css"]
 scripts = ["app.js", "bubble.js", "decor.js", "i18n.js", "login.js", "prove.js", "trust.js"]
 pages = ["index.html", "login.html", "trust.html"]
@@ -286,7 +286,7 @@ guide = "dev/style-guide.json"
 sample = "dev/style-sample"
 themes = ["classic/light: Classic light", "classic/dark: Classic dark", "dionysus/light: Dionysus light", "dionysus/dark: Dionysus dark"]
 theme_first = "dionysus/light"
-theme_file = "plexcache/themes.py"
+theme_file = "dionysus/themes.py"
 theme_marks = ["css", "script"]
 theme_store = "pc-theme"
 theme_urls = ["/theme.css", "/theme.js"]
@@ -296,7 +296,7 @@ before_env = ["DEMO_INLINE_STYLES=1"]
 demo_ready = "/api/state"
 demo_static = "/static/"
 demo_data = "/api/"
-demo_tree = ["plexcache", "tests", "dev/cli.py"]
+demo_tree = ["dionysus", "tests", "dev/cli.py"]
 sample_pages = ["health", "tools", "merge", "system"]
 page_names = "app.js /(?:var|let|const) PAGES = \\{(.*?)\\};/ /([a-z]+):\\s*page[A-Z]/"
 opens = ["info: #infopop opened by .info[data-info] id data-info"]

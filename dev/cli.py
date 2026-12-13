@@ -24,9 +24,9 @@ MISUSE = 2
 
 
 def version() -> str:
-    """The project's version (plexcache/__init__.py's __version__), read, never imported."""
+    """The project's version (dionysus/__init__.py's __version__), read, never imported."""
     try:
-        with open(os.path.join(ROOT, "plexcache", "__init__.py"), encoding="utf-8") as fh:
+        with open(os.path.join(ROOT, "dionysus", "__init__.py"), encoding="utf-8") as fh:
             m = re.search(r'^__version__\s*=\s*["\']([^"\']+)["\']', fh.read(), re.M)
     except OSError:
         m = None

@@ -31,8 +31,8 @@ class Result:
 
 def check_mqtt_settings() -> Result:
     """The MQTT settings check: every setting Home Assistant reads is in the app's settings."""
-    from plexcache import config
-    from plexcache import homeassistant as ha
+    from dionysus import config
+    from dionysus import homeassistant as ha
     name = "MQTT settings"
     settings = [f"{sec}.{key}" for sec, keys in config.DEFAULTS.items() for key in keys]
     controls = {f"{sec}.{key}" for sec, key in ha.CONTROL_SETTINGS.values()} | set(ha.PER_LIBRARY_CONTROLS)
@@ -44,7 +44,7 @@ def check_mqtt_settings() -> Result:
         over = sum(1 for p in settings if p in controls)
         return Result(name, True, f"each of the {len(settings)} settings placed: {over} over MQTT, the rest kept off it, each with why")
     todo = [f"{p}: not a control over MQTT, nor in NOT_OVER_MQTT" for p in unplaced]
-    todo += [f"{k}: listed in plexcache/homeassistant.py, but there's no such setting" for k in gone]
+    todo += [f"{k}: listed in dionysus/homeassistant.py, but there's no such setting" for k in gone]
     todo += ["Make each new setting a control (CONTROL_SETTINGS, and its entity) or add it to NOT_OVER_MQTT with why;",
              "take out what's no longer a setting."]
     said = [f"{len(unplaced)} settings not placed" if unplaced else "", f"{len(gone)} listed that are gone" if gone else ""]
@@ -88,7 +88,7 @@ def check_mqtt_docs(readme: str | None = None, source: str | None = None) -> Res
             with open(README, encoding="utf-8") as fh:
                 readme = fh.read()
         if source is None:
-            with open(os.path.join(ROOT, "plexcache", "homeassistant.py"), encoding="utf-8") as fh:
+            with open(os.path.join(ROOT, "dionysus", "homeassistant.py"), encoding="utf-8") as fh:
                 source = fh.read()
     except OSError as e:
         return Result(name, False, f"can't read {e.filename}: {e.strerror}")
@@ -106,7 +106,7 @@ def check_mqtt_docs(readme: str | None = None, source: str | None = None) -> Res
         todo.insert(0, "no table of plexcache/… topics in the README (MQTT – other tools)")
     if not todo:
         return Result(name, True, f"the README has the {len(topics_code)} topics and {len(commands)} commands the code has")
-    todo.append("README.md → MQTT – other tools: bring its table in step with plexcache/homeassistant.py.")
+    todo.append("README.md → MQTT – other tools: bring its table in step with dionysus/homeassistant.py.")
     return Result(name, False, f"the README's MQTT table differs from the code ({len(todo) - 1})", todo)
 
 

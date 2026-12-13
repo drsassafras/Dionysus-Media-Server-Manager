@@ -1,16 +1,16 @@
-// What plexcache/web/decor.js draws, for the style guide (dev/style.py): decor.js run in node on a fixed page of known
+// What dionysus/web/decor.js draws, for the style guide (dev/style.py): decor.js run in node on a fixed page of known
 // sizes (cards, a row of tiles, the Kept and Lost boxes and their labels, progress bars, the menu and a page title), in
 // a computer's layout and a phone's, with every decoration on and with every one off. Out comes every drawing it puts
 // on the page, where it puts it, and every style it sets: so the guide holds what decor.js draws, not how it's written,
 // and a change to its code that draws the same needs no approval. A small stand-in for the DOM is enough: decor.js only
 // reads sizes and puts drawings in.
-//   node dev/decor-draws.js [plexcache/web/decor.js]  → {"<where>": "<what's drawn there>", ...} on stdout
+//   node dev/decor-draws.js [dionysus/web/decor.js]  → {"<where>": "<what's drawn there>", ...} on stdout
 "use strict";
-require("./cli.js").front(process.argv.slice(2), "node dev/decor-draws.js", "What plexcache/web/decor.js draws, for the style guide (dev/style.py): every drawing and style, as JSON on stdout.",
+require("./cli.js").front(process.argv.slice(2), "node dev/decor-draws.js", "What dionysus/web/decor.js draws, for the style guide (dev/style.py): every drawing and style, as JSON on stdout.",
   ["node dev/decor-draws.js [<decor.js>]     # the app's own, with none given"]);
 const fs = require("fs"), path = require("path"), vm = require("vm");
 
-const SRC = process.argv[2] || path.join(__dirname, "..", "plexcache", "web", "decor.js");
+const SRC = process.argv[2] || path.join(__dirname, "..", "dionysus", "web", "decor.js");
 
 // ---- selectors: lists of compounds (tag, .class, :not(.class), :scope) joined by " " or " > "
 function compound(s) {

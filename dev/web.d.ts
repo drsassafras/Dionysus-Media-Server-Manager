@@ -7,7 +7,7 @@ declare const PCDECOR: any;
 declare const PCBubble: any;
 declare const PCPROVE: any;
 interface Window { PCI18N: any; PCDECOR: any; PCBubble: any; PCPROVE: any; PCTHEME: any; PCINFO: any; PCBLOCKS: any; }
-// The settings' drawer (/static/settings.js: MyStandards' settingslib, served from plexcache/settingslib): make() gives the
+// The settings' drawer (/static/settings.js: MyStandards' settingslib, served from dionysus/settingslib): make() gives the
 // page its rows, each drawn by a setting's id (and its member, for one in a set)
 type SettingDef = { id: string; label: string; kind: string; group?: string; under?: string; saved_says?: { file?: string; key: string } } & Record<string, any>;
 type SettingsCatalog = { groups: Record<string, any>; sets: Record<string, any>; settings: Record<string, SettingDef>; states?: Record<string, any> };

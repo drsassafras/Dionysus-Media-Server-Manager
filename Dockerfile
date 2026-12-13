@@ -102,14 +102,14 @@ RUN --mount=type=cache,id=ffmpeg-ccache,target=/root/.ccache set -eux; \
 # The web app's CSS, scripts and pages as browsers get them (dev/web.js): the CSS with the newer features its targets lack
 # rewritten by postcss-preset-env and the browser prefixes they need added by Autoprefixer (the targets in dev/package.json,
 # "browserslist"), then minified by cssnano; the scripts minified by
-# Terser, the pages by html-minifier-terser. plexcache/web's are written as they are read (the CSS without prefixes); these
+# Terser, the pages by html-minifier-terser. dionysus/web's are written as they are read (the CSS without prefixes); these
 # copies of them replace those in the image.
 FROM node:${NODE_TAG} AS web
 WORKDIR /web
 COPY dev/package.json dev/package-lock.json dev/web.js dev/cli.js dev/
 RUN npm ci --prefix dev --ignore-scripts --no-audit --no-fund
-COPY plexcache/web/*.css plexcache/web/*.js plexcache/web/*.html plexcache/web/
-RUN for f in plexcache/web/*.css plexcache/web/*.js plexcache/web/*.html; do node dev/web.js build "$f" "$f" || exit 1; done
+COPY dionysus/web/*.css dionysus/web/*.js dionysus/web/*.html dionysus/web/
+RUN for f in dionysus/web/*.css dionysus/web/*.js dionysus/web/*.html; do node dev/web.js build "$f" "$f" || exit 1; done
 
 FROM python:${PYTHON_TAG}
 ARG MKVTOOLNIX
@@ -126,14 +126,12 @@ LABEL org.opencontainers.image.title="Dionysus" \
 
 # Which branch this image is from ("stable": main, released; "dev": the dev branch, shown as 0.x.y-dev)
 # and the commit, so the update check follows the same branch. Set by the build workflow.
-ARG PLEXCACHE_CHANNEL=stable
-ARG PLEXCACHE_COMMIT=""
+ARG DIONYSUS_CHANNEL=stable
+ARG DIONYSUS_COMMIT=""
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PLEXCACHE_CONFIG=/config \
-    PLEXCACHE_PORT=8642 \
-    PLEXCACHE_CHANNEL=$PLEXCACHE_CHANNEL \
-    PLEXCACHE_COMMIT=$PLEXCACHE_COMMIT
+    DIONYSUS_CHANNEL=$DIONYSUS_CHANNEL \
+    DIONYSUS_COMMIT=$DIONYSUS_COMMIT
 
 # MKVToolNix from its own repository, at the pinned release; oxipng from its release — for the architecture being built
 # (amd64: the NAS; arm64: a build on an Apple-silicon Mac). What fetched them is removed again. First, Debian's fixes the
@@ -171,8 +169,11 @@ COPY --from=ffmpeg /usr/local/bin/ffmpeg /usr/local/bin/ffprobe /usr/local/bin/
 RUN ffmpeg -version | head -1; jpegtran -version
 
 WORKDIR /app
-COPY plexcache /app/plexcache
-COPY --from=web /web/plexcache/web/ /app/plexcache/web/
+COPY dionysus /app/dionysus
+COPY --from=web /web/dionysus/web/ /app/dionysus/web/
+# The package under the name it had before the app was renamed: a YAML written then still runs the optimizer and its
+# health check by it (python -m plexcache.optimize serve, python -m plexcache.healthcheck)
+COPY compat/plexcache /app/plexcache
 # Library Health names codecs the way the MKVToolNix in this image does: its release's own list
 # (the committed one stays if it can't be read)
 COPY dev/codecs.py /app/dev/codecs.py
@@ -189,6 +190,6 @@ EXPOSE 8642
 
 # Works for both services: the web app on 8642, the optimizer on 8643.
 HEALTHCHECK --interval=60s --timeout=10s --start-period=20s \
-  CMD ["python", "-m", "plexcache.healthcheck"]
+  CMD ["python", "-m", "dionysus.healthcheck"]
 
-CMD ["python", "-m", "plexcache"]
+CMD ["python", "-m", "dionysus"]

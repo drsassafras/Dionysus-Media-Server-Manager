@@ -1,6 +1,6 @@
-// Renders a page of the web UI in node, from a state given on stdin — for the tests (test_plexcache.py,
+// Renders a page of the web UI in node, from a state given on stdin — for the tests (test_dionysus.py,
 // PageStructureTests): the page as the browser would draw it from one /api/state answer, with no
-// browser. The app's own page (plexcache/web/index.html) on the shared stand-in page every page test uses
+// browser. The app's own page (dionysus/web/index.html) on the shared stand-in page every page test uses
 // (tests/dom.js), with i18n.js and app.js run in it. Usage: node tests/render.js <page> < state.json  → {"html", "text", "title", "info" (what's behind every ⓘ),
 // "blocks" (what every red chip that stops a row says), "menu" (the count beside Tools, and "sub": the tools under it while a tool page is open)} on stdout,
 // where the state is the server's /api/state (settings included) and <page> a path such as "system" — or "login", the
@@ -23,7 +23,7 @@ const file = (f) => { if (!read.has(f)) read.set(f, fs.readFileSync(f, "utf-8"))
 // One page drawn from one state, on a stand-in page of its own (tests/dom.js: nothing shared with another drawn beside
 // it): the answer, or an Error where the page's scripts threw. ``web``: the scripts as built (WebBuildTests), else the source.
 function draw(state, pageName, web) {
-  web = web || path.join(__dirname, "..", "plexcache", "web");
+  web = web || path.join(__dirname, "..", "dionysus", "web");
   // one answer: the state given (and settings.toml's catalog, the state's _catalog); every other request stays pending (nothing else is read for a first draw)
   const never = new Promise(() => {});
   const answer = (got) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(got) });
@@ -68,7 +68,7 @@ function draw(state, pageName, web) {
   p.run(file(path.join(web, "prove.js")));    // (proving who you are: the sign-in page's and Access's steps)
   if (login) p.run(file(path.join(web, "login.js")));
   else {
-    p.run(file(path.join(__dirname, "..", "plexcache", "settingslib", "settings.js")));   // (the settings' drawer: served from there, /static/settings.js)
+    p.run(file(path.join(__dirname, "..", "dionysus", "settingslib", "settings.js")));   // (the settings' drawer: served from there, /static/settings.js)
     p.run(file(path.join(web, "app.js")));
   }
   if (p.errors.length) { p.close(); return Promise.reject(p.errors[0]); }

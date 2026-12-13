@@ -1,8 +1,8 @@
 {"commands": [
-  {"name": "python -m plexcache", "run": ["{python}", "-m", "plexcache"]},
-  {"name": "python -m plexcache.healthcheck", "run": ["{python}", "-m", "plexcache.healthcheck"]},
-  {"name": "python -m plexcache.optimize", "run": ["{python}", "-m", "plexcache.optimize"]},
-  {"name": "python3 plexcache/tools/rewrite_blocks.py", "run": ["{python}", "plexcache/tools/rewrite_blocks.py"]},
+  {"name": "python -m dionysus", "run": ["{python}", "-m", "dionysus"]},
+  {"name": "python -m dionysus.healthcheck", "run": ["{python}", "-m", "dionysus.healthcheck"]},
+  {"name": "python -m dionysus.optimize", "run": ["{python}", "-m", "dionysus.optimize"]},
+  {"name": "python3 dionysus/tools/rewrite_blocks.py", "run": ["{python}", "dionysus/tools/rewrite_blocks.py"]},
   {"name": "python3 dev/codecs.py", "run": ["{python}", "dev/codecs.py"]},
   {"name": "python3 dev/languages.py", "run": ["{python}", "dev/languages.py"]},
   {"name": "python3 dev/make_fixtures.py", "run": ["{python}", "dev/make_fixtures.py"]},

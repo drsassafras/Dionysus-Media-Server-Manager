@@ -2,7 +2,7 @@
 """Does the Syncthing that's coming still have every REST call Dionysus makes?
 
 Syncthing's REST API moves between releases (paths are added, a few retired). The app keeps the calls it makes in
-plexcache/syncthing.py CALLS, and tries each against the running Syncthing when it connects (the API compatibility
+dionysus/syncthing.py CALLS, and tries each against the running Syncthing when it connects (the API compatibility
 light). This script looks ahead: it reads Syncthing's source on GitHub (its main branch, which becomes the next release,
 or a release tag) and says, for every call, whether its path is still declared there — and fails when one isn't, so a
 change shows up before the release reaches anyone's NAS. The weekly workflow (.github/workflows/truenas-api.yml) runs
@@ -29,7 +29,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from plexcache.syncthing import CALLS
+from dionysus.syncthing import CALLS
 
 REPO = "https://github.com/syncthing/syncthing.git"
 PACKAGE = "lib/api"
@@ -101,7 +101,7 @@ def identicon_cells(source_path: str, ids=SAMPLE_IDS) -> dict[str, set[tuple[int
 
 def check_identicon(root: str) -> list[str]:
     """The IDs whose picture Syncthing's source draws differently from ours (syncthing.st_cells): none, or the mismatch."""
-    from plexcache.syncthing import st_cells
+    from dionysus.syncthing import st_cells
     path = os.path.join(root, IDENTICON)
     if not os.path.exists(path):
         return ["(no identicon source at %s)" % IDENTICON]
@@ -138,7 +138,7 @@ def main() -> int:
         print(f"  {'ok ' if found[what] else 'GONE'}  {what}: {method} {path}")
     bad = 0
     if missing:
-        print(f"\n{len(missing)} call(s) whose path isn't declared — Syncthing moved or removed them; change plexcache/syncthing.py CALLS and the client:")
+        print(f"\n{len(missing)} call(s) whose path isn't declared — Syncthing moved or removed them; change dionysus/syncthing.py CALLS and the client:")
         for what in missing:
             print(f"  {what}: {CALLS[what][0]} {CALLS[what][1]}")
         bad = 1

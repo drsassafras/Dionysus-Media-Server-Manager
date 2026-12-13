@@ -1,4 +1,4 @@
-"""Plex Cache's own dev tools (the dependency check, the style guide, the future tests, the translations, the release
+"""Dionysus's own dev tools (the dependency check, the style guide, the future tests, the translations, the release
 checks…), built on callboard: the board, the rules (callboard.toml), the check tools' shared code and the callboard UI,
 which are a project of their own (~/Code/Callboard), installed once on a computer and used by every project.
 
@@ -37,7 +37,7 @@ def callboard_home() -> str:
 
 HOME = callboard_home()
 if not HOME:
-    raise ImportError("callboard isn't installed here: Plex Cache's dev tools and tests are built on it. Check it out beside "
+    raise ImportError("callboard isn't installed here: Dionysus's dev tools and tests are built on it. Check it out beside "
                       "this project (git clone https://github.com/drsassafras/Callboard ../Callboard) and put its "
                       "bin/callboard on your PATH, or set CALLBOARD_HOME to the checkout (dev/README.md).")
 if HOME not in sys.path:

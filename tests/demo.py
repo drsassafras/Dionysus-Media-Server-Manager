@@ -34,7 +34,7 @@ def _say(what: str) -> None:
 
 _say("making the sample library")
 
-tmp = tempfile.mkdtemp(prefix="plexcache-demo-")
+tmp = tempfile.mkdtemp(prefix="dionysus-demo-")
 # (its media and settings gone with it, stopped as the page checks stop it, a demo for each page, or with Ctrl-C)
 import atexit as _atexit  # noqa: E402 — (where the demo uses it)
 import shutil as _shutil  # noqa: E402 — (where the demo uses it)
@@ -108,16 +108,16 @@ if _mark:
     cat["episodes"][0]["title"] = _mark
     SHOW, AUTHOR = SHOW + " " + _mark, AUTHOR + " " + _mark
 # TV is on its own child dataset (set up well); the rest share the parent (left at metadata/128K).
-os.environ.setdefault("PLEXCACHE_OPTIMIZER_URL", "http://127.0.0.1:9")  # no optimizer service in the demo
-os.environ["PLEXCACHE_PROC"] = fakes.make_proc(tmp, media, extra=((os.path.join(media, "TV"), "tank/plexfiles/tv"),))
-os.environ["PLEXCACHE_SYS"] = fakes.make_sys(tmp, {"l2arc_noprefetch": 1, "l2arc_write_max": 8388608,
+os.environ.setdefault("DIONYSUS_OPTIMIZER_URL", "http://127.0.0.1:9")  # no optimizer service in the demo
+os.environ["DIONYSUS_PROC"] = fakes.make_proc(tmp, media, extra=((os.path.join(media, "TV"), "tank/plexfiles/tv"),))
+os.environ["DIONYSUS_SYS"] = fakes.make_sys(tmp, {"l2arc_noprefetch": 1, "l2arc_write_max": 8388608,
                                                    "l2arc_rebuild_enabled": 1, "l2arc_mfuonly": 0})
 
-from plexcache import mapping, peerlink, zfs  # noqa: E402
-from plexcache import plex as _plexmod  # noqa: E402
-from plexcache import syncthing as syncthing_mod  # noqa: E402
-from plexcache.app import App  # noqa: E402
-from plexcache.server import serve  # noqa: E402
+from dionysus import mapping, peerlink, zfs  # noqa: E402
+from dionysus import plex as _plexmod  # noqa: E402
+from dionysus import syncthing as syncthing_mod  # noqa: E402
+from dionysus.app import App  # noqa: E402
+from dionysus.server import serve  # noqa: E402
 
 # Never plex.tv itself, as the tests have it: nothing listens here. The demo's checks ask it as the app starts (the
 # addresses Plex publishes), and the real one held that start for as long as the network took (up to its 20 seconds):
@@ -285,7 +285,7 @@ _say("starting the app")
 # demo's L2ARC fill rate): paced, the warm-up at boot took longer than the time waited for it below, so every demo
 # waited all of them before it answered, and its Caching page still changed under a check after. Paced again once it's
 # answering, as a server's reads are.
-from plexcache.reader import Pacer as _Pacer  # noqa: E402 — (where the demo uses it)
+from dionysus.reader import Pacer as _Pacer  # noqa: E402 — (where the demo uses it)
 
 _unpaced = _mock.patch.object(_Pacer, "wait_for", return_value=0.0)
 _unpaced.start()
@@ -294,7 +294,7 @@ _unpaced.start()
 # was saved by the scheduler's next look, under a page only read (cachelog.json on /optimizer).
 import threading as _threading  # noqa: E402 — (where the demo uses it)
 
-from plexcache import playback as _playback  # noqa: E402 — (where the demo uses it)
+from dionysus import playback as _playback  # noqa: E402 — (where the demo uses it)
 
 _undelayed = _mock.patch.object(_playback, "start_delay", return_value=0.0)
 _undelayed.start()
@@ -347,7 +347,7 @@ if os.environ.get("DEMO_INLINE_STYLES"):
     # not as they were approved. Its demo takes them again; the After's, today's policy as it is.
     import re as _re
 
-    import plexcache.server as _srv
+    import dionysus.server as _srv
     # (only 'self' beside it: a browser ignores 'unsafe-inline' where a hash or nonce is given)
     _srv.CSP = _re.sub(r"style-src [^;]*", "style-src 'self' 'unsafe-inline'", _srv.CSP, count=1)
 httpd = serve(app, "127.0.0.1", port)

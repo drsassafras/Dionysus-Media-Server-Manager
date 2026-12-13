@@ -11,12 +11,12 @@ them without compression), styled subtitles with fonts, chapters, global and tra
 languages, track names and flags, HDR colour information, cover art (JPEG and PNG) and other
 attachments, some small enough to sit before the video.
 
-The snapshot is what the tests compare the optimized files with (tests/test_plexcache.py,
+The snapshot is what the tests compare the optimized files with (tests/test_dionysus.py,
 FixtureTests): the layout, the tracks and their properties, the attachments and our tags — not
 the tools' version strings. When an update of MKVToolNix or ffmpeg changes any of it (they place
 the index or attachments differently, or start optimizing something themselves), the tests fail:
 look at what changed, and if it's fine, run this with --snapshot. Needs ffmpeg and MKVToolNix
-(PLEXCACHE_TOOLS_PATH works here too).
+(DIONYSUS_TOOLS_PATH works here too).
 """
 
 import json
@@ -31,7 +31,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 OUT = os.path.join(HERE, "tests", "fixtures")
 
-from plexcache.optimize import mkv, tools  # noqa: E402
+from dionysus.optimize import mkv, tools  # noqa: E402
 
 
 # ------------------------------------------------------------------ PGS (Blu-ray subtitles)
@@ -205,7 +205,7 @@ def summary(path: str) -> dict:
 
 def snapshot(names):
     """What the optimizer makes of each fixture, for the tests to compare with."""
-    from plexcache.optimize.optimizer import optimize_file
+    from dionysus.optimize.optimizer import optimize_file
     out = {}
     with tempfile.TemporaryDirectory() as d:
         for n in names:

@@ -13,5 +13,5 @@
     "strict": false,
     "skipLibCheck": true
   },
-  "include": ["../plexcache/web/*.js", "web.d.ts"]
+  "include": ["../dionysus/web/*.js", "web.d.ts"]
 }

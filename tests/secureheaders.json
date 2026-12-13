@@ -1,16 +1,16 @@
 {
  "code": [
-  "plexcache/**/*.py",
-  "plexcache/web/*.html",
-  "plexcache/web/*.js"
+  "dionysus/**/*.py",
+  "dionysus/web/*.html",
+  "dionysus/web/*.js"
  ],
  "runtime": {
-  "plexcache": [
+  "dionysus": [
    "secureheaders.py"
   ]
  },
  "better_not": {
-  "plexcache/web/app.js": {
+  "dionysus/web/app.js": {
    "document.execCommand": "Copy buttons fall back to document.execCommand('copy') because the Clipboard API isn't available over plain HTTP on the LAN."
   }
  },

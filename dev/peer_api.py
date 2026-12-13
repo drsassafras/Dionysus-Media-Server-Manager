@@ -1,5 +1,5 @@
 """The link's API as recorded: tests/peer_api.json holds every command of the link between two Dionysus instances
-(plexcache/peerlink.py: COMMANDS, API_SHAPES) with its version and the fields of its request and its answer.
+(dionysus/peerlink.py: COMMANDS, API_SHAPES) with its version and the fields of its request and its answer.
 test_the_link_api_is_versioned compares the code with the record, so a command whose shape changes needs its
 version raised — and then this run, to record the new shape:
 
@@ -13,7 +13,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from plexcache import peerlink  # noqa: E402
+from dionysus import peerlink  # noqa: E402
 
 PATH = os.path.join(ROOT, "tests", "peer_api.json")
 

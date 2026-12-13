@@ -58,7 +58,7 @@ jobs:
       # waiting for their OK (python3 dev/style.py sample, then they approve), not a broken test
       - name: Style guide
         if: ${{ !cancelled() }}   # (its answer either way, whatever the tests did)
-        run: python -W error::DeprecationWarning -W error::PendingDeprecationWarning -m unittest tests.test_plexcache.StyleGuideTests -v
+        run: python -W error::DeprecationWarning -W error::PendingDeprecationWarning -m unittest tests.test_dionysus.StyleGuideTests -v
       # the Python validation (callboard tool typecheck), as callboard's Python Validation block runs it: the type check
       # (pyrightconfig.json: an error is a fault — an undefined name, a variable read before it's set — a warning an
       # annotation that says less than the code does) and Ruff's lint (ruff.toml: unused imports, likely bugs, the import
@@ -94,7 +94,10 @@ jobs:
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6
         with:
-          images: ghcr.io/${{ github.repository_owner }}/plex-cache
+          # (plex-cache: the name before the app was renamed, published too for the installs whose YAML still names it)
+          images: |
+            ghcr.io/${{ github.repository_owner }}/dionysus
+            ghcr.io/${{ github.repository_owner }}/plex-cache
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
@@ -106,22 +109,22 @@ jobs:
           context: .
           platforms: linux/amd64
           load: true
-          tags: plex-cache:test
+          tags: dionysus:test
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            PLEXCACHE_CHANNEL=${{ github.ref == 'refs/heads/dev' && 'dev' || 'stable' }}
-            PLEXCACHE_COMMIT=${{ github.sha }}
+            DIONYSUS_CHANNEL=${{ github.ref == 'refs/heads/dev' && 'dev' || 'stable' }}
+            DIONYSUS_COMMIT=${{ github.sha }}
           pull: true  # (the pinned digest of python:3.15-slim-trixie fetched afresh, not a cached one; upkeep moves the digest to the tag's newest)
       - name: The image's Python has what the code needs (ZSTD, for the block estimates)
-        run: docker run --rm --entrypoint python plex-cache:test -c "import compression.zstd as z; print('zstd', z.zstd_version)"
+        run: docker run --rm --entrypoint python dionysus:test -c "import compression.zstd as z; print('zstd', z.zstd_version)"
       - name: What this image carries (dev/README.md, Python and the other dependencies)
-        run: docker run --rm -v "$PWD:/src:ro" -w /src --entrypoint python plex-cache:test dev/versions.py
+        run: docker run --rm -v "$PWD:/src:ro" -w /src --entrypoint python dionysus:test dev/versions.py
       - name: Optimizer tests inside the image
         run: >
           docker run --rm -v "$PWD:/src:ro" -v "$CALLBOARD_HOME:/callboard:ro" -e CALLBOARD_HOME=/callboard -w /src
-          --entrypoint python plex-cache:test
-          -W ignore -m unittest -v tests.test_plexcache.FixtureTests tests.test_plexcache.OptimizerTests
-          tests.test_plexcache.CoverArtTests
+          --entrypoint python dionysus:test
+          -W ignore -m unittest -v tests.test_dionysus.FixtureTests tests.test_dionysus.OptimizerTests
+          tests.test_dionysus.CoverArtTests
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
           python-version: "3.15"
@@ -131,21 +134,26 @@ jobs:
       - name: CVEs to act on
         if: ${{ !cancelled() }}
         continue-on-error: true   # (whatever happens here, the image is still pushed)
-        run: callboard tool upkeep --cves plex-cache:test
+        run: callboard tool upkeep --cves dionysus:test
       - name: Push
         id: push
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           for tag in $TAGS; do
-            docker tag plex-cache:test "$tag"
+            docker tag dionysus:test "$tag"
             docker push "$tag"
           done
           # the digest every tag now points at: what the attestation below vouches for, and what Update Now checks
-          digest="$(docker inspect --format '{{index .RepoDigests 0}}' plex-cache:test | cut -d@ -f2)"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' dionysus:test | cut -d@ -f2)"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       # This build's provenance, signed with the workflow's own identity and kept in the repository's attestations: an app
-      # pressing Update Now pulls only an image attested here (plexcache/updates.py verify_image, F-1-2026-043)
+      # pressing Update Now pulls only an image attested here (dionysus/updates.py verify_image, F-1-2026-043)
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/dionysus
+          subject-digest: ${{ steps.push.outputs.digest }}
+      # (and under the name before the app was renamed: the same digest)
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-name: ghcr.io/${{ github.repository_owner }}/plex-cache

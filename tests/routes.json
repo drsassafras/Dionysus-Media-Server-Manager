@@ -1,24 +1,24 @@
 {
  "code": [
-  "plexcache/**/*.py"
+  "dionysus/**/*.py"
  ],
  "runtime": {
-  "plexcache": [
+  "dionysus": [
    "routes.py"
   ]
  },
  "table": [
-  "plexcache/routes.json",
-  "plexcache/routes_setup.json",
-  "plexcache/optimize/routes.json"
+  "dionysus/routes.json",
+  "dionysus/routes_setup.json",
+  "dionysus/optimize/routes.json"
  ],
  "routes_in": [
-  "plexcache/peerlink.py"
+  "dionysus/peerlink.py"
  ],
  "not_routes": {},
  "reporting": "the tables are new: each door only says what it would refuse until its table has been proven against the app in use, then it refuses",
  "untried": {
-  "plexcache/routes_setup.json": "the setup page is up only while the config folder can't be written; the page checks start the app itself",
-  "plexcache/optimize/routes.json": "the optimizer is a service of its own with no pages; the app is the only thing that asks it"
+  "dionysus/routes_setup.json": "the setup page is up only while the config folder can't be written; the page checks start the app itself",
+  "dionysus/optimize/routes.json": "the optimizer is a service of its own with no pages; the app is the only thing that asks it"
  }
 }

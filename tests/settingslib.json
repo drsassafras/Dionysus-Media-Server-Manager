@@ -1,6 +1,6 @@
 {
- "file": "plexcache/settings.toml",
- "code": ["plexcache/*.py", "plexcache/optimize/*.py", "plexcache/tools/*.py", "plexcache/web/*.js"],
- "runtime": {"plexcache/settingslib": ["settingslib.py", "settings.js"]},
+ "file": "dionysus/settings.toml",
+ "code": ["dionysus/*.py", "dionysus/optimize/*.py", "dionysus/tools/*.py", "dionysus/web/*.js"],
+ "runtime": {"dionysus/settingslib": ["settingslib.py", "settings.js"]},
  "saved": {}
 }

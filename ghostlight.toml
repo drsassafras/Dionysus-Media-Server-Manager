@@ -8,7 +8,7 @@ aliases = ['TrueNAS-Plex-Caching']   # its name before the rename: records made 
 mode = 'owner'
 
 [code]
-include = ['plexcache/**/*.py', 'plexcache/web/*.js', 'plexcache/web/*.html', 'plexcache/web/*.css', 'Dockerfile', 'compose.yaml', '.github/workflows/*.yml', 'dev/auditgui.py', 'dev/auditgui.html', 'dev/auditrun.py', 'dev/auditor_*.py', 'dev/style.py']
+include = ['dionysus/**/*.py', 'dionysus/web/*.js', 'dionysus/web/*.html', 'dionysus/web/*.css', 'Dockerfile', 'compose.yaml', '.github/workflows/*.yml', 'dev/auditgui.py', 'dev/auditgui.html', 'dev/auditrun.py', 'dev/auditor_*.py', 'dev/style.py']
 
 [records]
 public = 'security/audits'
