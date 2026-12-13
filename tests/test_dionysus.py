@@ -21039,6 +21039,14 @@ class IntegrationStandardTests(unittest.TestCase):
             got = light()  # (Cloudflare's proxy turned the check away: none reached, said as Cloudflare's, never green)
             self.assertEqual((got["status"], en(got["text"])), ("warn", "Plex wasn’t reached from this NAS at 2 custom access URLs"))
             self.assertIn("Cloudflare answered HTTP 403, not Plex — from this NAS", en(got["detail"]))
+        def turned(self, browser=False):  # (Cloudflare turns this app away, error 1010, but lets a browser through)
+            if not browser:
+                raise _PE(M("Plex returned HTTP {code} for {path}", code="403", path="/identity"), 403, "cloudflare", "1010")
+            return {"version": "1", "machine_id": "abc", "ms": 1}
+        with mock.patch.object(_PC, "identity", turned):
+            got = light()  # (its error number said, and a browser let through where this check wasn't)
+            self.assertIn("Cloudflare answered HTTP 403 (error 1010), not Plex: a web browser gets through, but this check doesn’t — from this NAS", en(got["detail"]))
+            self.assertTrue(any("Browser Integrity Check" in en(a) for a in got["each"][0]["advice"]))
         from dionysus.peerlink import PeerLinks as _PL
         with mock.patch.object(_PL, "reach", lambda self, urls, mid: ("Cabin", {u: {"ok": True, "why": ""} for u in urls})):
             got = light()  # (the other site reaches it: fine)
@@ -30153,7 +30161,39 @@ class ReachViaTests(unittest.TestCase):
             raise urllib.error.HTTPError("https://plex.example.com/identity", 403, "Forbidden", headers, None)
         with mock.patch("urllib.request.urlopen", refused), self.assertRaises(PlexError) as got:
             PlexClient("https://plex.example.com", "").identity()
-        self.assertEqual((got.exception.code, got.exception.seen), (403, "cloudflare"))
+        self.assertEqual((got.exception.code, got.exception.seen, got.exception.block), (403, "cloudflare", ""))
+        # why it turned the request away, as its answer said: its error number, a challenge, Access's sign-in
+        self.assertEqual(reachvia.block(headers, b"error code: 1010"), "1010")
+        self.assertEqual(reachvia.block({}, b'<span class="cf-error-code">1020</span>'), "1020")
+        self.assertEqual(reachvia.block({"cf-mitigated": "challenge"}, b"<html>Just a moment...</html>"), "challenge")
+        self.assertEqual(reachvia.block({}, b'<a href="https://team.cloudflareaccess.com/cdn-cgi/access/login">'), "access")
+        self.assertEqual(reachvia.block({}, b"Forbidden"), "")
+        self.assertEqual(reachvia.edge({"Server": "cloudflare", "CF-RAY": "8f00-YYZ", "X-Plex-Protocol": "1.0"}), "")  # (Plex's own answer, passed through)
+        sent = []
+
+        def turned_away(req, *_a, **_k):  # (Cloudflare's Browser Integrity Check, as plex.example.com's answered Python's own User-Agent)
+            sent.append(req.get_header("User-agent"))
+            raise urllib.error.HTTPError("https://plex.example.com/identity", 403, "Forbidden", headers, io.BytesIO(b"error code: 1010"))
+        with mock.patch("urllib.request.urlopen", turned_away), self.assertRaises(PlexError) as got:
+            PlexClient("https://plex.example.com", "").identity()
+        self.assertEqual((got.exception.code, got.exception.seen, got.exception.block), (403, "cloudflare", "1010"))
+        self.assertTrue(sent[0].startswith("Dionysus/"))  # (its own name, never Python-urllib: the one Cloudflare turns away)
+        with mock.patch("urllib.request.urlopen", turned_away):
+            with self.assertRaises(PlexError):
+                PlexClient("https://plex.example.com", "").identity(browser=True)
+        self.assertEqual(sent[-1], reachvia.BROWSER_UA)  # (asked as a browser asks)
+
+        class Answer(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a) -> None:
+                return None
+        with mock.patch("urllib.request.urlopen", lambda *a, **k: Answer(b'<MediaContainer machineIdentifier="abc"/>')):
+            self.assertEqual(PlexClient("https://plex.example.com", "").identity(browser=True)["machine_id"], "abc")
+        with mock.patch("urllib.request.urlopen", lambda *a, **k: Answer(b"<html><body>Sign in</body></html>")):
+            with self.assertRaises(PlexError):  # (a page, not Plex)
+                PlexClient("https://plex.example.com", "").identity(browser=True)
 
     def test_what_to_check_for_each_service(self):
         from dionysus import reachvia
@@ -30162,6 +30202,20 @@ class ReachViaTests(unittest.TestCase):
         for part in ("Security → Analytics → Events", "Bot Fight Mode", "Bypass policy", "DNS only (grey cloud)"):
             self.assertIn(part, cf)
         self.assertNotIn("only passes ports", cf)
+        self.assertIn("Browser Integrity Check", cf)
+        told = lambda block, browser=None: " | ".join(en(a) for a in reachvia.advice("cloudflare", "https://plex.example.com", 403, block, browser))
+        sig = told("1010", True)  # (Cloudflare's error 1010, and a browser gets through: its Browser Integrity Check, said first)
+        self.assertTrue(sig.startswith("A web browser gets through to plex.example.com, but Cloudflare turned this check away"))
+        self.assertIn("Browser Integrity Check turned it away by its User-Agent (error 1010)", sig)
+        self.assertIn("skips it for plex.example.com", sig)
+        self.assertNotIn("Bot Fight Mode", sig)
+        self.assertIn("One of your security rules blocked it (error 1020)", told("1020"))
+        self.assertIn("IP access rules", told("1009"))
+        self.assertIn("rate limiting rule", told("1015"))
+        self.assertIn("Bot Fight Mode", told("challenge"))
+        self.assertEqual(told("access"), en(reachvia.advice("cloudflare", "https://plex.example.com", 403, "access")[0]))
+        self.assertIn("Bypass policy", told("access"))
+        self.assertFalse(told("", True).startswith("Cloudflare turned the request away"))  # (a browser gets in: never said it doesn't)
         self.assertIn("port 32400 on plex.example.com never reaches the server", said("cloudflare", "https://plex.example.com:32400", 403))
         self.assertIn("SSL/TLS mode", said("cloudflare", "https://plex.example.com", 522))
         self.assertIn("DNS record in Cloudflare", said("cloudflare", "https://plex.example.com"))

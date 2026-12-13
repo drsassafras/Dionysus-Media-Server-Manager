@@ -215,6 +215,10 @@ GUIDES: dict[str, dict[str, M]] = {
         "media players.")},
     "cloudflare.waf_skip": {"2026-10": M("Add a custom rule (Security → Security rules → Create rule) that skips the managed rules and rate limits for {host}."),
         "": M("Add a custom rule (Security → WAF) that skips the managed rules and rate limits for {host}.")},
+    "cloudflare.browser_check": {"2026-10": M("Turn off Browser Integrity Check (Security → Settings) for this site, or add a custom rule (Security → Security rules → Create rule) that skips it for {host}."),
+        "": M("Turn off Browser Integrity Check (Security → Settings) for this site, or add a custom rule (Security → WAF) that skips it for {host}.")},
+    "cloudflare.ip_rules": {"2026-10": M("Check your custom rules and IP access rules (Security → Security rules) for one that blocks this NAS’s address, network or country, and let {host} through."),
+        "": M("Check your custom rules and IP access rules (Security → WAF) for one that blocks this NAS’s address, network or country, and let {host} through.")},
     "cloudflare.access_bypass": {"": M(
         "If Cloudflare Access protects {host}, give it a Bypass policy: media players can’t sign in to Access.")},
     "cloudflare.dns_only": {"": M(

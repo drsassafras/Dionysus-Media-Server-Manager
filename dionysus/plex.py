@@ -190,6 +190,9 @@ class PlexClient(MediaServer):
         url = f"{self.url}{path}" + (f"?{query}" if query else "")
         req = urllib.request.Request(url, method=method, data=data)
         req.add_header("Accept", "application/xml")
+        # the app's own name, as Plex's apps give theirs: Python's default (Python-urllib) is one Cloudflare's Browser
+        # Integrity Check turns away (error 1010), so an address behind Cloudflare would never be reached
+        req.add_header("User-Agent", f"{PRODUCT}/{__version__}")
         req.add_header("X-Plex-Product", PRODUCT)
         req.add_header("X-Plex-Version", __version__)
         if self.token and url.lower().startswith("http://") and not tlspin.on_this_machine(url):
@@ -206,12 +209,20 @@ class PlexClient(MediaServer):
                 self.after_tls(True)
             return got
         except urllib.error.HTTPError as e:
+            seen = reachvia.edge(e.headers)
+            said = b""
+            if seen:  # (what turned it away says why in its answer: read before the connection is let go)
+                try:
+                    said = e.read(8192)
+                except (OSError, ValueError, AttributeError):
+                    said = b""
             e.close()  # it holds the connection open
             if self.after_tls is not None:
                 self.after_tls(True)  # (an answer: the connection itself was made and verified)
             if e.code == 401:
                 raise PlexError(M("Plex rejected the token (401 Unauthorized)"), 401) from None
-            raise PlexError(M("Plex returned HTTP {code} for {path}", code=str(e.code), path=path), e.code, reachvia.edge(e.headers)) from None
+            raise PlexError(M("Plex returned HTTP {code} for {path}", code=str(e.code), path=path), e.code, seen,
+                            reachvia.block(e.headers, said) if seen else "") from None
         except urllib.error.URLError as e:
             if self.after_tls is not None:
                 self.after_tls(False)
@@ -350,10 +361,13 @@ class PlexClient(MediaServer):
             raise PlexError(M("Plex returned something that isn’t XML for {path}", path=path)) from None
 
     # --------------------------------------------------------------- server
-    def identity(self) -> dict:
-        """Is a Plex server answering here? Works without a token."""
+    def identity(self, *, browser: bool = False) -> dict:
+        """Is a Plex server answering here? Works without a token.
+
+        ``browser``: asked as a web browser asks (reachvia.BROWSER_UA), to learn whether what's in front of Plex lets a
+        browser through where it turned this app away."""
         start = time.monotonic()
-        body = self._request("/identity", auth=False)
+        body = self._request("/identity", auth=False, headers={"User-Agent": reachvia.BROWSER_UA, "Accept": reachvia.BROWSER_ACCEPT} if browser else None)
         ms = int((time.monotonic() - start) * 1000)
         try:
             root = ET.fromstring(body)

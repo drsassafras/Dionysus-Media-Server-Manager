@@ -6,6 +6,7 @@ A light that tries addresses (App._urls_light, App._lan_light) gives each one it
 logo (app.js BRANDS)."""
 
 import ipaddress
+import re
 import socket
 import urllib.parse
 from collections.abc import Mapping
@@ -25,18 +26,42 @@ CLOUDFLARE_NETS = tuple(ipaddress.ip_network(n) for n in (
 CLOUDFLARE_PORTS = frozenset((80, 8080, 8880, 2052, 2082, 2086, 2095, 443, 2053, 2083, 2087, 2096, 8443))
 TAILNET = ipaddress.ip_network("100.64.0.0/10")  # Tailscale's range (as syncthing.TAILNET)
 
+# how a web browser asks (as a current Chrome does), to learn whether Cloudflare lets a browser through where it turned
+# this app away (PlexClient.identity(browser=True))
+BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+BROWSER_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+# Cloudflare's own error numbers, on the page it answers with instead of the server, by what turned the request away
+# (developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/)
+CLOUDFLARE_BLOCKS = {1005: "address", 1006: "address", 1007: "address", 1008: "address", 1009: "country", 1010: "signature",
+                     1012: "address", 1015: "rate", 1020: "rule"}
+_ERROR_NUMBER = re.compile(rb"(?:error code:?\s*|cf-error-code\">\s*)(1\d{3})\b", re.IGNORECASE)
+
 # each service's name as the page says it (its logo is app.js BRANDS[via], where there's one)
 SERVICES = {"cloudflare": M("Cloudflare"), "tailscale": M("Tailscale"), "lan": M("Home network"), "internet": M("Internet (direct)")}
 
 
 def edge(headers: Mapping[str, str] | Message | None) -> str:
     """What answered in front of the server, told by an answer's ``headers``: "cloudflare" (its Server header or a CF-RAY),
-    else ""."""
-    if not headers:
+    else "" — also when the server's own answer only passed through it (Plex's X-Plex-Protocol header)."""
+    if not headers or headers.get("X-Plex-Protocol") or headers.get("x-plex-protocol"):
         return ""
     server = str(headers.get("Server") or headers.get("server") or "").lower()
     if server.startswith("cloudflare") or headers.get("CF-RAY") or headers.get("cf-ray"):
         return "cloudflare"
+    return ""
+
+
+def block(headers: Mapping[str, str] | Message | None, body: bytes = b"") -> str:
+    """Why Cloudflare turned a request away, told by its answer (``headers`` and the first of its ``body``): its error number
+    ("1010", read from its error page), "challenge" (a page only a browser passes: its cf-mitigated header), "access" (its
+    Access sign-in), else ""."""
+    if headers and str(headers.get("cf-mitigated") or headers.get("CF-Mitigated") or "").lower() == "challenge":
+        return "challenge"
+    found = _ERROR_NUMBER.search(body or b"")
+    if found:
+        return found.group(1).decode()
+    if b"cloudflareaccess.com" in (body or b""):
+        return "access"
     return ""
 
 
@@ -79,9 +104,47 @@ def service(url: str, seen: str = "") -> str:
     return "internet"
 
 
-def advice(via: str, url: str, code: int = 0) -> list[M]:
+def _turned_away(host: str, code_text: str, why: str, browser: bool | None) -> list[M]:
+    """What to look at when Cloudflare turned a request for ``host`` away (HTTP ``code_text``): told by ``why`` (block: its
+    error number, "challenge", "access" or ""), and by whether a web browser gets through there (``browser``; None: not asked)."""
+    kind = CLOUDFLARE_BLOCKS.get(int(why), "") if why.isdigit() else why
+    out = [M("A web browser gets through to {host}, but Cloudflare turned this check away before it reached the server (HTTP {code}): it tells them apart, so look at what it checks.", host=host, code=code_text)] if browser else []
+    if kind == "signature":
+        return out + [M("Cloudflare’s Browser Integrity Check turned it away by its User-Agent (error {n}): browsers and Plex’s apps get through, but scripts and some players don’t.", n=why),
+                      howto.say("cloudflare.browser_check", host=host),
+                      howto.say("cloudflare.events")]
+    if kind == "rule":
+        return out + [M("One of your security rules blocked it (error {n}).", n=why),
+                      howto.say("cloudflare.events"),
+                      howto.say("cloudflare.waf_skip", host=host)]
+    if kind in ("address", "country"):
+        return out + [M("Cloudflare blocks the address, network or country this check comes from (error {n}).", n=why),
+                      howto.say("cloudflare.ip_rules", host=host),
+                      howto.say("cloudflare.events")]
+    if kind == "rate":
+        return out + [M("A rate limiting rule held it back (error {n}).", n=why),
+                      howto.say("cloudflare.events"),
+                      howto.say("cloudflare.waf_skip", host=host)]
+    if kind == "challenge":
+        return out + [M("Cloudflare asked for a challenge only a browser can pass: Bot Fight Mode, or a rule set to challenge, stops media players too."),
+                      howto.say("cloudflare.bot_fight"),
+                      howto.say("cloudflare.waf_skip", host=host),
+                      howto.say("cloudflare.events")]
+    if kind == "access":
+        return out + [howto.say("cloudflare.access_bypass", host=host)]
+    lead = [] if browser else [M("Cloudflare turned the request away before it reached the server (HTTP {code}): a browser passes its checks, but media players and this check don’t.", code=code_text)]
+    return out + lead + [howto.say("cloudflare.events"),
+                         howto.say("cloudflare.bot_fight"),
+                         howto.say("cloudflare.browser_check", host=host),
+                         howto.say("cloudflare.waf_skip", host=host),
+                         howto.say("cloudflare.access_bypass", host=host),
+                         howto.say("cloudflare.dns_only", host=host)]
+
+
+def advice(via: str, url: str, code: int = 0, block: str = "", browser: bool | None = None) -> list[M]:
     """What to look at when ``url``, through ``via``, didn't answer as the server: ``code`` the HTTP status something
-    answered with (0: nothing answered)."""
+    answered with (0: nothing answered); ``block`` why Cloudflare turned it away, as its answer said (block()), and
+    ``browser`` whether a web browser gets through there (None: not asked)."""
     u = urllib.parse.urlsplit(url)
     host, number = u.hostname or "", u.port or (443 if u.scheme == "https" else 80)
     port, code_text = str(number), str(code)  # (as written: never "32,400")
@@ -90,12 +153,7 @@ def advice(via: str, url: str, code: int = 0) -> list[M]:
         if number not in CLOUDFLARE_PORTS:
             out.append(howto.say("cloudflare.ports", port=port, host=host))
         if code in (401, 403, 429):
-            out += [M("Cloudflare turned the request away before it reached the server (HTTP {code}): a browser passes its checks, but media players and this check don’t.", code=code_text),
-                    howto.say("cloudflare.events"),
-                    howto.say("cloudflare.bot_fight"),
-                    howto.say("cloudflare.waf_skip", host=host),
-                    howto.say("cloudflare.access_bypass", host=host),
-                    howto.say("cloudflare.dns_only", host=host)]
+            out += _turned_away(host, code_text, block, browser)
         elif code >= 500:
             out += [M("Cloudflare answered, but the server behind it didn’t (HTTP {code}).", code=code_text),
                     howto.say("cloudflare.origin"),
@@ -128,8 +186,9 @@ def advice(via: str, url: str, code: int = 0) -> list[M]:
             M("If your provider shares one public address among its customers (CGNAT), port forwarding can’t work: use Tailscale or a Cloudflare Tunnel instead.")]
 
 
-def item(url: str, why, code: int = 0, seen: str = "", status: str = "warn") -> dict:
+def item(url: str, why, code: int = 0, seen: str = "", status: str = "warn", block: str = "", browser: bool | None = None) -> dict:
     """One address a light tried, as its "each" gives it: {"url", "via", "service", "why", "advice", "status"} — ``status``
-    its own light ("ok" reached, "warn" not reached, "fail" not this server); one reached has nothing to check."""
+    its own light ("ok" reached, "warn" not reached, "fail" not this server); one reached has nothing to check. ``block``
+    and ``browser``: why Cloudflare turned it away and whether a browser gets through (advice)."""
     via = service(url, seen)
-    return {"url": url, "via": via, "service": SERVICES[via], "why": why, "advice": [] if status == "ok" else advice(via, url, code), "status": status}
+    return {"url": url, "via": via, "service": SERVICES[via], "why": why, "advice": [] if status == "ok" else advice(via, url, code, block, browser), "status": status}

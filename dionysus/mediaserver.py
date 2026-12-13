@@ -67,12 +67,14 @@ PLAY_ORDER = ("show_episodes", "album_tracks", "artist_albums", "movie_collectio
 class MediaServerError(Exception):
     """A media server couldn't be asked, or refused. ``code``: the HTTP status when it answered with one (0 otherwise)."""
 
-    def __init__(self, why, code: int = 0, seen: str = ""):
+    def __init__(self, why, code: int = 0, seen: str = "", block: str = ""):
         """The error ``why``, with the server's HTTP status ``code``; ``seen``: what answered in front of the server when
-        its answer said (reachvia.edge: "cloudflare"), else ""."""
+        its answer said (reachvia.edge: "cloudflare"), else ""; ``block``: why that turned the request away, as its answer
+        said (reachvia.block: Cloudflare's error number, "challenge" or "access"), else ""."""
         super().__init__(why)
         self.code = code
         self.seen = seen
+        self.block = block
 
 
 class Unsupported(MediaServerError):

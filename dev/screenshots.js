@@ -5,6 +5,7 @@
 //   DEMO_SHOWCASE=1 DEMO_NO_L2ARC=1 python3 tests/demo.py 8651     # a pool without an SSD cache
 // then:
 //   NODE_PATH=$(npm root -g) node dev/screenshots.js      # needs: npm ci --prefix dev && npx --prefix dev playwright install chromium
+//   (CHROME=/path/to/chrome uses that browser instead of Playwright's own Chromium)
 //
 // The demo runs its fake Plex and TrueNAS on 127.0.0.1; the pictures show a typical home
 // address instead (192.168.1.10), like a real install would.
@@ -35,8 +36,17 @@ async function tidy(page) {
   });
 }
 
-async function shot(browser, { url, name, scheme = "light", height = 1000, full = false, element, before }) {
+// The demo has no posters: each is drawn as a plain frame in the theme's wine, so a card's poster doesn't show as a
+// broken image in the pictures.
+const POSTER = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="300"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">' +
+  '<stop offset="0" stop-color="#8B3A62"/><stop offset="1" stop-color="#3B1A2C"/></linearGradient></defs><rect width="200" height="300" fill="url(#g)"/></svg>';
+
+// theme, mode: this device's own choice (System → Themes, localStorage "pc-theme"), so a picture shows that theme and
+// mode whatever the demo's settings say (Dionysus, light, as a new install starts).
+async function shot(browser, { url, name, scheme = "light", theme = "dionysus", mode = scheme, height = 1000, full = false, element, clip, before }) {
   const page = await browser.newPage({ viewport: { width: 1280, height }, deviceScaleFactor: 2, colorScheme: scheme });
+  await page.addInitScript((own) => { localStorage.setItem("pc-theme", JSON.stringify(own)); }, { theme, mode });
+  await page.route(/\/api\/poster\?/, (route) => route.fulfill({ contentType: "image/svg+xml", body: POSTER }));
   await fontsFirst(page);
   await page.goto(url);
   await page.waitForTimeout(2500);
@@ -46,7 +56,12 @@ async function shot(browser, { url, name, scheme = "light", height = 1000, full 
   const file = path.join(OUT, name + ".png");
   if (element) {
     const el = await element(page);
-    await el.screenshot({ ...SHOT, path: file });
+    if (clip) {
+      const box = await el.boundingBox();
+      await page.screenshot({ ...SHOT, path: file, fullPage: true, clip: { x: box.x, y: box.y, width: box.width, height: Math.min(box.height, clip) } });
+    } else {
+      await el.screenshot({ ...SHOT, path: file });
+    }
   } else {
     await page.screenshot({ ...SHOT, path: file, fullPage: full });
   }
@@ -60,15 +75,20 @@ const card = (title) => async (page) => {
 };
 
 (async () => {
-  const b = await chromium.launch();
+  const b = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : {});
+  await shot(b, { url: MAIN + "/tools", name: "tools", height: 900 });
+  await shot(b, { url: MAIN + "/tools", name: "tools-dark", scheme: "dark", height: 900 });
+  await shot(b, { url: MAIN + "/tools", name: "tools-classic", theme: "classic", height: 900 });
+  await shot(b, { url: MAIN + "/tools", name: "tools-classic-dark", theme: "classic", scheme: "dark", height: 900 });
   await shot(b, { url: MAIN + "/activity", name: "activity", height: 1060 });
-  await shot(b, { url: MAIN + "/activity", name: "activity-dark", scheme: "dark", height: 1060 });
   await shot(b, { url: MAIN + "/health", name: "health", height: 1400 });
   await shot(b, { url: MAIN + "/caching", name: "features", full: true });
-  await shot(b, { url: MAIN + "/system", name: "media-mappings", element: card("Media mappings") });
+  await shot(b, { url: MAIN + "/filechecks", name: "file-checks", element: card("File Checks"), clip: 700 });
+  await shot(b, { url: MAIN + "/versions", name: "duplicate-versions", element: card("Duplicate Versions"), clip: 560 });
+  await shot(b, { url: MAIN + "/system", name: "media-mappings", element: card("Media Mappings") });
   await shot(b, { url: NO_L2 + "/ssd", name: "l2arc-sizing", element: async (p) => (await p.$$("section.card"))[1] });
   await shot(b, {
-    url: MAIN + "/activity", name: "activity-chart", element: card("Over time"),
+    url: MAIN + "/activity", name: "activity-chart", element: card("Over Time"),
     before: async (p) => { await p.click('[data-period="month"]'); await p.waitForTimeout(400); },
   });
   await b.close();

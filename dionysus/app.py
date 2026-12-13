@@ -964,9 +964,19 @@ class App:
                 else:
                     have.append({"url": raw, "status": "ok", "why": ""})
             except PlexError as e:
-                said = M("Cloudflare answered HTTP {code}, not Plex", code=str(e.code)) if e.seen == "cloudflare" and e.code else msg(e)  # (its proxy turned it away)
+                said, browser = msg(e), None
+                if e.seen == "cloudflare" and e.code:  # (its proxy turned it away: why, as its answer said, and whether a browser gets in)
+                    said = M("Cloudflare answered HTTP {code} (error {n}), not Plex", code=str(e.code), n=e.block) if e.block.isdigit() else M("Cloudflare answered HTTP {code}, not Plex", code=str(e.code))
+                    if e.code in (401, 403, 429):
+                        try:
+                            PlexClient(raw, "", timeout=5).identity(browser=True)
+                            browser = True
+                        except PlexError:
+                            browser = False
+                        if browser:
+                            said = M("{why}: a web browser gets through, but this check doesn’t", why=said)
                 have.append({"url": raw, "status": "unreached", "why": M("{why} — from this NAS; a public address may still work from outside", why=said),
-                             "code": e.code, "seen": e.seen})
+                             "code": e.code, "seen": e.seen, "block": e.block, "browser": browser})
         unreached = [h for h in have if h["status"] == "unreached"]
         there = self.peerlinks.reach([h["url"] for h in unreached], machine_id) if unreached and getattr(self, "peerlinks", None) is not None else None
         if there is not None:
@@ -992,7 +1002,7 @@ class App:
         ok = [h for h in have if h["status"] == "ok"]
         nowhere = [h for h in have if h["status"] == "nowhere"]
         mark = {"ok": "ok", "bad": "fail", "wrong": "fail"}
-        out: dict = {"each": [reachvia.item(h["url"], h["why"], h.get("code", 0), h.get("seen", ""), mark.get(h["status"], "warn")) for h in have]} if have else {}
+        out: dict = {"each": [reachvia.item(h["url"], h["why"], h.get("code", 0), h.get("seen", ""), mark.get(h["status"], "warn"), h.get("block", ""), h.get("browser")) for h in have]} if have else {}
         if got["missing"]:
             out["add"] = got["missing"]
         tail = [M("A tailnet viewer reaches this server through Plex’s relay unless Plex advertises {urls}. Add URLs to Plex adds it, keeping what’s there ({have}).",
