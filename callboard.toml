@@ -232,12 +232,14 @@ present = "off"
 
 [release]
 notes_dir = "changes"
+notes_from = "2b6d7f349051f77f20dd4ec7c01bf0651d33e4d5"   # (the last commit before typed change notes: every commit after it carries one)
 own_checks = ["MQTT settings: python3 dev/mqtt_checks.py settings", "MQTT docs: python3 dev/mqtt_checks.py docs"]
 version_also = ["dionysus/tools/rewrite_blocks.py"]
 manual_items = ["Read the release notes through", "Check the README's screenshots still match"]
 
 [release.dev]
 version = "info"
+tags = "info"
 translations = "info"
 own = "info"
 coverage = "info"
@@ -248,6 +250,7 @@ manual = "info"
 
 [release.stable]
 version = "fail"
+tags = "fail"
 translations = "fail"
 own = "fail"
 looks = "fail"

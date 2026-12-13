@@ -89,7 +89,7 @@
     "@mdn/browser-compat-data": "8.1.13",
     "browserslist": "4.29.6",
     "html-minifier-terser": "7.2.0",
-    "html-validate": "11.28.0",
+    "html-validate": "11.29.0",
     "stylelint-no-unsupported-browser-features": "8.1.2"
   }
 }
