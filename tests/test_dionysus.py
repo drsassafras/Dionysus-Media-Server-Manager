@@ -14246,8 +14246,8 @@ class MirrorMigrationTests(unittest.TestCase):
                              (None, None, "A folder inside tank/Betty, mounted by itself", "split", True, None))
             c = cand("/")   # (the dataset itself)
             self.assertEqual((c["advice"], en(c["why"]), c.get("is_dataset"), c.get("apple_music")), ("resize", "Dedicated dataset already", True, None))
-            c = cand("/", source="tank/Betty/Music/Media.localized")   # (an Apple library's media folder a dataset of its own: left too)
-            self.assertEqual((c["advice"], c["suggested"], c.get("is_dataset"), c.get("apple_music")), ("apple", False, True, True))
+            c = cand("/", source="tank/Betty/Music/Media.localized")   # (its media folder a dataset of its own: its record size its own to change)
+            self.assertEqual((c["advice"], c["suggested"], c.get("is_dataset"), c.get("apple_music"), c["apple"]["step"]), ("resize", False, True, True, "done"))
         with mock.patch.object(checks, "library_record", lambda app, key, rs=None: {"status": "ideal", "rs": 512 * 1024, "best": 512 * 1024, "alt": 1024 * 1024}):
             c = cand("/Music/Media.localized/Music")   # (ideal already stays ideal)
             self.assertEqual((c["advice"], c.get("apple_music")), ("ideal", True))
@@ -14257,14 +14257,82 @@ class MirrorMigrationTests(unittest.TestCase):
         # the record size suggested for each part: the media folder's, and the rest of the library's (its database)
         with mock.patch.object(checks, "library_record", record):
             c = cand("/Music/Media.localized/Music")
-            self.assertEqual(c["apple"], {"library": "/mnt/tank/Betty/Music", "media": "/mnt/tank/Betty/Music/Media.localized",
-                                          "media_rs": 512 * 1024, "rest_rs": 128 * 1024})
+            self.assertEqual({k: c["apple"][k] for k in ("library", "media", "media_rs", "rest_rs")},
+                             {"library": "/mnt/tank/Betty/Music", "media": "/mnt/tank/Betty/Music/Media.localized",
+                              "media_rs": 512 * 1024, "rest_rs": 128 * 1024})
             self.assertNotIn("apple", cand("/Media/Tunes"))
         self.assertEqual(migrating.apple_library("/mnt/tank/media/Music"), ("", ""))
         self.assertIn("c.apple.media_rs", _read(os.path.join(ROOT, "dionysus", "web", "app.js"), encoding="utf-8"))
         self.assertTrue(zfs.whole({"root": "/"}) and zfs.whole({"root": ""}) and not zfs.whole({"root": "/Music"}))
         js = _read(os.path.join(ROOT, "dionysus", "web", "app.js"), encoding="utf-8")   # (the page draws it by its own name)
         self.assertIn('apple: badge("info", T("Apple Music library"))', js)
+
+    def test_an_apple_music_library_is_converted_by_hand_step_by_step(self):
+        """With only the media folder mounted here, the optimizer can't copy the library: the page gives the commands, and
+        where it is comes from what's seen — TrueNAS's datasets and the dataset the folder is mounted from, nothing kept.
+        The library's folder becomes a dataset (128K, or 64K) with the media folder a child of it (the library's size);
+        a library folder that is a dataset already has only its media folder converted; one deeper can't be."""
+        from dionysus import checks
+        app, mig, d, folder, mounted, props = self._setup(mirror=False)
+        K = 1024
+        record = lambda app, key, rs=None: {"status": "warn", "rs": 32 * K, "best": 512 * K, "alt": 1024 * K}
+
+        def plan(root, source="tank/Betty"):
+            self.ml[:] = [{"mountpoint": folder, "fstype": "zfs", "source": source, "root": root, "options": ["rw"], "optional": []}]
+            mig._cand = None
+            (c,) = mig.candidates()
+            return c
+        with mock.patch.object(checks, "library_record", record):
+            a = plan("/Music/Media.localized/Music")["apple"]
+            self.assertEqual((a["step"], a["src"], a["dst"], a["rename"], a["child"]),
+                             ("create", "/mnt/tank/Betty/Music", "/mnt/tank/Betty/Music-new", ["tank/Betty/Music-new", "tank/Betty/Music"], "tank/Betty/Music/Media.localized"))
+            self.assertEqual([(x["name"], x["rs"], x["there"], x["ok"]) for x in a["create"]],
+                             [("tank/Betty/Music-new", 128 * K, False, False), ("tank/Betty/Music-new/Media.localized", 512 * K, False, False)])
+            self.assertEqual(a["old"], [["/mnt/tank/Betty/.Music.plexcache-old", "/mnt/tank/Betty/Music"]])
+            # the page: the steps by hand, drawn as every guided process (the first to do now boxed, with its commands)
+            app.zfs = {"datasets": [{"dataset": "tank/Betty", "pool": "tank", "keys": ["9"]}], "pools": {}}
+            html = PageStructureTests()._render(app.state(), "dataset")["html"]
+            self.assertEqual(re.findall(r'<li class="gstep (done|now|later)"', html), ["now", "later", "later", "later"])
+            self.assertEqual(html.count('id="guide-now"'), 1)
+            self.assertIn("sudo zfs create -o recordsize=128K -o compression=zstd &#39;tank/Betty/Music-new&#39;", html)
+            self.assertIn("recordsize=512K -o compression=zstd &#39;tank/Betty/Music-new/Media.localized&#39;", html)
+            self.assertIn("Hide the Steps", html)
+            self.assertNotIn('data-mig="plan"', html)                                    # (no Start: the optimizer can't copy it)
+            # the datasets made, one with a record size that suits neither way: still Create, and said
+            props.update({"tank/Betty/Music-new": {"recordsize": 64 * K}, "tank/Betty/Music-new/Media.localized": {"recordsize": 128 * K}})
+            a = plan("/Music/Media.localized/Music")["apple"]
+            self.assertEqual((a["step"], [(x["there"], x["now"], x["ok"]) for x in a["create"]]), ("create", [(True, 64 * K, True), (True, 128 * K, False)]))
+            props["tank/Betty/Music-new/Media.localized"] = {"recordsize": 512 * K}
+            self.assertEqual(plan("/Music/Media.localized/Music")["apple"]["step"], "copy")
+            html = PageStructureTests()._render(app.state(), "dataset")["html"]
+            self.assertEqual(re.findall(r'<li class="gstep (done|now|later)"', html), ["done", "now", "later", "later"])
+            for said in ("sudo rsync -aHAX --info=progress2 &#39;/mnt/tank/Betty/Music/&#39; &#39;/mnt/tank/Betty/Music-new/&#39;",
+                         "sudo mv &#39;/mnt/tank/Betty/Music&#39; &#39;/mnt/tank/Betty/.Music.plexcache-old&#39;",
+                         "sudo zfs rename &#39;tank/Betty/Music-new&#39; &#39;tank/Betty/Music&#39;", "/Music-new\n/.Music.plexcache-old"):
+                self.assertIn(said, html)
+            # renamed into place, this app still mounted from the old folder: Restart
+            props.clear()
+            props.update({"tank/Betty/Music": {"recordsize": 128 * K}, "tank/Betty/Music/Media.localized": {"recordsize": 512 * K}})
+            c = plan("/Music/Media.localized/Music")
+            self.assertEqual((c["apple"]["step"], c["advice"]), ("restart", "apple"))
+            # restarted: mounted from the media folder's dataset — done, and its record size said as a dataset's
+            ideal = lambda app, key, rs=None: {"status": "ideal", "rs": 512 * K, "best": 512 * K, "alt": 1024 * K}
+            with mock.patch.object(checks, "library_record", ideal):
+                c = plan("/Music", source="tank/Betty/Music/Media.localized")
+                self.assertEqual((c["apple"]["step"], c["advice"], c["apple"]["old"][0][0]), ("done", "ideal", "/mnt/tank/Betty/.Music.plexcache-old"))
+            # the library's folder a dataset already: only the media folder is converted
+            props.clear()
+            a = plan("/Media.localized/Music", source="tank/Betty/Music")["apple"]
+            self.assertEqual((a["step"], a["src"], [(x["name"], x["rs"]) for x in a["create"]], a["rename"]),
+                             ("create", "/mnt/tank/Betty/Music/Media.localized", [("tank/Betty/Music/Media.localized-new", 512 * K)],
+                              ["tank/Betty/Music/Media.localized-new", "tank/Betty/Music/Media.localized"]))
+            # deeper than a folder directly inside its dataset: can't be, and why
+            a = plan("/Music/Music/Media.localized/Music", source="tank/Dr")["apple"]
+            self.assertIn("isn’t directly inside its dataset tank/Dr", en(a["why"]))
+            self.assertNotIn("step", a)
+            # TrueNAS not asked: said, the commands all the same
+            with mock.patch.object(mig, "_props", return_value="no-api"):
+                self.assertEqual(plan("/Music/Media.localized/Music")["apple"]["step"], "api")
 
     def test_partly_converted_here_found_on_disk(self):
         """A conversion left partway here, whatever migration.json says: the new dataset there (Create, the copy picking up),

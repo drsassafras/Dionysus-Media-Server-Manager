@@ -190,6 +190,16 @@ GUIDES: dict[str, dict[str, M]] = {
         "Pause the folder in Syncthing on this server (Folders → {name} → Pause), or whatever else syncs it, before the "
         "old folder is set aside, and leave it paused until the dataset is in place. What the other site changes "
         "meanwhile waits there, and comes over once it’s resumed.")},
+    "syncthing.ignore_by_hand": {"": M(
+        "If Syncthing’s folder is one above {folder}, first add these lines to its ignore patterns on this server "
+        "(Syncthing → the folder → Edit → Ignore Patterns), so the new dataset isn’t sent to the other side as a second "
+        "copy, nor the set-aside as every file deleted:")},
+    "truenas.acl_by_hand": {"24.10": M(
+        "rsync may not carry permissions given as an ACL in TrueNAS. If the folder has one, give each new dataset the "
+        "same before the switch (Datasets → select it → Edit Permissions).")},
+    "truenas.restart_media_apps": {"24.10": M(
+        "In TrueNAS, restart every app that mounts the folder (Apps → the app → Restart): Plex, Dionysus, its optimizer, "
+        "and Syncthing. Until then each still holds the old folder. Then resume the folder in Syncthing.")},
     # ---- Home Assistant
     "homeassistant.mosquitto_tls": {"2026.2": M(". Port 1883 is open, so the broker is running without TLS. Turn on its TLS listener (Home Assistant’s Mosquitto app only opens 8883 when its certificate files exist), or use 1883 without TLS"),
         "": M(

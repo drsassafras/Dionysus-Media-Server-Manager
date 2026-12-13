@@ -1559,6 +1559,7 @@ PCI18N.ready.then(function () {
   // ------------------------------------------------------------ a folder into its own dataset
   // The steps (migrating.py): Create → Copy → Switch → Verify. Each step's checks come from the
   // server; this shows them, what to do (shell and TrueNAS web UI), and the buttons.
+  let MIG_APPLE = null;  // the Apple Music library whose steps by hand are open (its folder; "" none; null: the first not yet done): one at a time, the box to do now being one
   let MIG_CONFIRM_DELETE = false;
   let MIG_CHECKING = false;
   let MIG_BUSY = "";  // a step's button pressed, its answer not in yet: drawn turning and pressed no more, through every redraw till then  // Check Again pressed, its answer not in yet: the badges keep what they last said, their borders turning
@@ -1783,6 +1784,42 @@ PCI18N.ready.then(function () {
     return t.failed ? " " + howtoH("plex.empty_trash_back_failed")
       : t.was && t.now ? " " + H("Plex’s Empty trash automatically after every scan is back on.") : "";
   }
+  // An Apple Music library converted by hand (migrating.py _apple_plan): only its media folder is mounted here, so the
+  // optimizer can't copy it. The commands for the TrueNAS shell, and where it is from what Dionysus sees: TrueNAS's
+  // datasets, and the dataset the folder is mounted from. Nothing is kept, so it's read again each time.
+  function migApple(c) {
+    const a = c.apple, at = ["create", "copy", "restart", "done"].indexOf(a.step === "api" ? "create" : a.step);
+    const made = a.create || [], old = (a.old || [])[0] || [], rename = a.rename || [];
+    const shell = function (cmd) { return '<div class="fix"><strong>' + H("In the TrueNAS shell") + "</strong>" + cmdBox(cmd) + "</div>"; };
+    const rsync = function (flags, from, to) { return "sudo rsync -aHAX " + flags + shq(from + "/") + " " + shq(to + "/"); };
+    const steps = [
+      { title: H("Create the datasets"), sum: H("TrueNAS has them, with their record sizes."),
+        body: (a.step === "api" ? '<div class="det">' + H("Dionysus checks them through the TrueNAS API, which isn’t connected: <a href=\"/system#truenas\" data-nav>System → TrueNAS</a>.") + "</div>" : "") +
+          H("Create them with these settings. They’re checked here before you copy.") +
+          shell(made.map(function (d) { return "sudo zfs create -o recordsize=" + rsOr(d.rs) + " -o compression=zstd " + shq(d.name); }).join("\n")) +
+          made.map(function (d) {
+            return '<div class="det"><span class="mono">' + esc(d.name) + "</span>: " + (!d.there ? H("not there yet")
+              : d.ok ? H("record size {size}", { size: rsOr(d.now) }) : H("record size {size}: it should be {best} or {alt}", { size: rsOr(d.now), best: rsOr(d.rs), alt: rsOr(d.alt) })) + "</div>";
+          }).join("") },
+      { title: H("Copy, then switch"), sum: H("{name} is in its place.", { name: rename[1] || "" }),
+        body: howtoH("plex.empty_trash") + '<div class="s-mt6">' + H("First the copy, while everything carries on. Run again, it only copies what changed.") + "</div>" +
+          shell(rsync("--info=progress2 ", a.src, a.dst)) + '<div class="s-mt6">' + howtoH("truenas.acl_by_hand") + "</div>" +
+          '<div class="s-mt6">' + howtoH("syncthing.pause_folder", { name: c.title }) + " " + howtoH("syncthing.ignore_by_hand", { folder: a.src }) + "</div>" +
+          cmdBox("/" + (a.dst || "").split("/").pop() + "\n/" + (old[0] || "").split("/").pop()) +
+          '<div class="s-mt6">' + H("Then the last pass, the old folder set aside, and the new dataset given its name:") + "</div>" +
+          shell(rsync("--delete ", a.src, a.dst) + "\nsudo mv " + shq(a.src) + " " + shq(old[0] || "") + "\nsudo zfs rename " + shq(rename[0] || "") + " " + shq(rename[1] || "")) },
+      { title: H("Restart the apps"), sum: H("Dionysus finds the folder on {name}.", { name: a.child }),
+        body: howtoH("truenas.restart_media_apps") + '<div class="det">' + H("Done once Dionysus, restarted, finds the folder on {name}.", { name: a.child }) + "</div>" },
+      { title: H("Check, then delete the old copy"),
+        body: H("Play something from {library} first. This lists what differs between the old copy and the dataset, changing nothing:", { library: c.title }) +
+          shell((a.old || []).map(function (o) { return rsync("-n --delete --itemize-changes ", o[0], o[1]); }).join("\n")) +
+          ((a.old || []).length > 1 ? '<div class="det">' + H("The old copy is at one of these two, by which folder was converted: the other line finds nothing.") + "</div>" : "") +
+          '<div class="s-mt6">' + H("Then delete the old copy, which frees its space:") + "</div>" +
+          shell((a.old || []).map(function (o) { return "sudo rm -rf " + shq(o[0]); }).join("\n")) }
+    ].map(function (s, i) { return Object.assign(s, { state: i < at ? "done" : i === at ? "now" : "later" }); });
+    return '<div class="det"><strong>' + esc(c.title) + "</strong>: " + H("an Apple Music library, converted by hand. Only its media folder is mounted here, so Dionysus can’t copy it: it gives the commands, and checks what it can see, about once a minute.") +
+      "</div>" + guideSteps(steps);
+  }
   function migrationCard() {
     const mg = ST.migration || {}, st = mg.state, checks = mg.checks || [];
     // (one heading, its explanation behind one ⓘ: an ⓘ inside another can't be opened)
@@ -1809,6 +1846,8 @@ PCI18N.ready.then(function () {
           ' <button class="link" type="button" data-act="mig" data-mig="cancel">' + H("Close") + "</button></div>";
       }
       const cands = mg.candidates || [], dc = countOf("dataset");
+      const toDo = cands.filter(function (c) { return c.apple && c.apple.step && c.apple.step !== "done"; })[0];
+      const openApple = MIG_APPLE == null ? (toDo ? toDo.folder : "") : MIG_APPLE;
       if (dc.s !== "done") return out + countBox(dc) + "</section>";  // (what each folder would become: once the datasets are looked at — or why it doesn't apply)
       if (!cands.length) return out + '<p class="muted">' + (librariesPending() ? H("Reading your libraries from {server}…") : H("No library folders yet.")) + "</p></section>";
       const mv = mg.mirror && mg.mirror.watched ? mg.mirror : null;  // with a mirror watched: each folder as it is there (migrating.py mirror_view)
@@ -1823,13 +1862,17 @@ PCI18N.ready.then(function () {
           "</td><td>" + (c.child ? '<span class="mono">' + esc(c.child) + '</span><div class="det">' + H("Record size {size}, ZSTD-3", { size: rsOr(c.rs) }) + "</div>" : '<span class="muted">' + esc(c.why || "") + "</span>") +
           (c.apple && c.apple.media ? '<div class="det">' + H("Suggested: record size {media} for the media folder {folder}, {rest} for the rest of the library (Music’s own database).",
             { media: rsOr(c.apple.media_rs), folder: c.apple.media, rest: rsOr(c.apple.rest_rs) }) + "</div>" : "") +
+          (c.apple && c.apple.why ? '<div class="det">' + esc(c.apple.why) + "</div>" : "") +
           (c.partial ? '<div class="det">' + badge("warn", T("Partly converted")) + " " + H("Left at {step}: picked up where it is.", { step: migStep(c.partial.step) }) + "</div>" : "") +
           (c.leftover ? '<div class="det">' + badge("warn", T("Left over")) + " " + H("The new dataset {name} is still there beside it: delete it in TrueNAS.", { name: c.leftover.split("/").pop() }) + "</div>" : "") +
           '</td><td class="nw">' + esc(fmtGB(c.size)) + "</td>" + (mv ? "<td>" + migThere((mv.folders || {})[c.folder]) + "</td>" : "") +
           "<td>" + (c.child ? '<button class="btn" type="button" data-act="mig" data-mig="plan" data-lib="' + esc(c.library) +
-          '" data-folder="' + esc(c.folder) + '">' + (c.partial ? H("Pick Up This Conversion") : H("Start")) + "</button>" : "") + "</td></tr>";
+          '" data-folder="' + esc(c.folder) + '">' + (c.partial ? H("Pick Up This Conversion") : H("Start")) + "</button>"
+            : c.apple && c.apple.step ? '<button class="btn" type="button" data-act="mig-apple" data-folder="' + esc(openApple === c.folder ? "" : c.folder) + '">' +
+              (openApple === c.folder ? H("Hide the Steps") : H("Show the Steps")) + "</button>" : "") + "</td></tr>";
       });
-      return out + "</tbody></table></div></section>";
+      const byHand = cands.filter(function (c) { return c.apple && c.apple.step && openApple === c.folder; })[0];
+      return out + "</tbody></table></div>" + (byHand ? migApple(byHand) : "") + "</section>";
     }
     const steps = [["create", T("Create the dataset")], ["copy", T("Copy")], ["switch", T("Switch")], ["verify", T("Verify")]];
     const at = steps.map(function (s) { return s[0]; }).indexOf(st.step);
@@ -6856,6 +6899,7 @@ PCI18N.ready.then(function () {
       api("/api/job", { action: "remove", id: el.dataset.id }).then(function () { toast(T("Removed from the queue")); load(); procFetch(true); });
     }
     else if (act === "mig-nodelete") { MIG_CONFIRM_DELETE = false; render(); }
+    else if (act === "mig-apple") { MIG_APPLE = el.dataset.folder || ""; render(); }  // (its folder to open; none to close)
     else if (act === "proc-open") {
       const pj = el.dataset.job;
       procOpen = procOpen === pj ? null : pj;

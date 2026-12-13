@@ -291,18 +291,61 @@ class Migration:
                 c["advice"] = {"ideal": "ideal", "pass": "sufficient", "warn": "resize" if c.get("is_dataset") else "split"}.get(rec.get("status") or "")
                 # the media folder of an Apple Music or iTunes library: its dataset also holds Music's own library database
                 # beside the media, so a record size chosen for the media isn't advised for the whole dataset
-                if host and in_apple_music(host):
+                if m and host and in_apple_music(host):
                     c["apple_music"] = True
                     # the record size suggested for each part: the media folder's as the library's, the rest (the database) ZFS's own
                     lib_dir, media_dir = apple_library(host)
                     c["apple"] = {"library": lib_dir, "media": media_dir, "media_rs": rec.get("best"), "rest_rs": APPLE_REST_RS}
+                    c["apple"].update(self._apple_plan(m, lib_dir, media_dir, rec))
                     c["suggested"] = False
-                    if c["advice"] in ("split", "resize"):
+                    # (the media folder a dataset of its own by now: its record size is its own, and said as any dataset's)
+                    if c["advice"] in ("split", "resize") and c["apple"].get("step") != "done":
                         c["advice"] = "apple"
                 c["now_rs"] = rec.get("rs")
                 out.append(c)
         self._cand = (time.time(), out)
         return out
+
+    def _apple_plan(self, m: dict, lib_dir: str, media_dir: str, rec: dict) -> dict:
+        """Converting an Apple Music library's media folder by hand, with only that folder (or one in it) mounted here: the
+        optimizer can't copy what it can't see, so the page gives the commands for the TrueNAS shell, and this says where
+        it is from what can be seen — TrueNAS's datasets (its API) and the dataset this folder is mounted from. Nothing is
+        kept: {"step": "api" (TrueNAS can't be asked) | "create" | "copy" | "restart" | "done", "src" and "dst" (the folder
+        copied and the new dataset's, on the host), "create": [{"name", "rs", "alt", "there", "now", "ok"}], "rename":
+        [from, to], "child": the media folder's dataset, "old": [[the old copy, what took its place]]}; or {"why"} where
+        it can't be. The library's own folder becomes a dataset too where it's a folder directly inside one (a dataset
+        can only be made directly inside another), with the record size for the rest of the library; where it's a
+        dataset already, only the media folder is converted."""
+        ds_root = "/mnt/" + m["source"]
+        child = media_dir[len("/mnt/"):]
+        olds = [[_old_path(lib_dir), lib_dir], [_old_path(media_dir), media_dir]]
+        if ds_root == media_dir or ds_root.startswith(media_dir + "/"):  # mounted from the media folder's own dataset
+            return {"step": "done", "child": child, "old": olds}
+        best, alt = rec.get("best"), rec.get("alt")
+        if not best:
+            return {"why": M("Its files aren’t read yet, so no record size is recommended for it.")}
+        name = os.path.basename(media_dir)
+        if lib_dir == ds_root:  # the library's folder a dataset already: only its media folder to convert
+            src, create = media_dir, [{"name": child + "-new", "rs": best, "alt": alt}]
+        elif os.path.dirname(lib_dir) == ds_root:
+            src, new = lib_dir, lib_dir[len("/mnt/"):] + "-new"
+            create = [{"name": new, "rs": APPLE_REST_RS, "alt": APPLE_REST_ALT}, {"name": f"{new}/{name}", "rs": best, "alt": alt}]
+        else:
+            return {"why": M("The library’s folder {folder} isn’t directly inside its dataset {dataset}, and a dataset can only be made directly inside another.",
+                             folder=lib_dir, dataset=m["source"])}
+        plan = {"src": src, "dst": src + "-new", "create": create, "rename": [src[len("/mnt/"):] + "-new", src[len("/mnt/"):]], "child": child,
+                "old": [o for o in olds if o[1] == src]}
+        got = self._props(child)
+        if got == "no-api":
+            return dict(plan, step="api")
+        if isinstance(got, dict):  # renamed into place, this app still mounted from the old folder: restarted, it's done
+            return dict(plan, step="restart")
+        for d in create:
+            p = self._props(d["name"])
+            d["there"] = isinstance(p, dict)
+            d["now"] = p.get("recordsize") if isinstance(p, dict) else None
+            d["ok"] = d["there"] and d["now"] in (d["rs"], d["alt"])
+        return dict(plan, step="copy" if all(d["ok"] for d in create) else "create")
 
     # ------------------------------------------------------------ the steps
     def plan(self, library: str, folder: str) -> dict:
@@ -1567,8 +1610,10 @@ APPLE_MEDIA = ("media.localized", "itunes media", "itunes music")  # an Apple Mu
 
 
 # The record size suggested for the rest of an Apple Music library, its database (Music Library.musiclibrary) beside the media
-# folder: ZFS's own default, small enough for files changed in place
-APPLE_REST_RS = 128 * 1024
+# folder: ZFS's own default. Library.musicdb is one encrypted, compressed block, written whole, so no small size helps
+# it; the few SQLite files beside it (Extras.itdb, Genius.itdb) are what OpenZFS's Workload Tuning says 64K for, the
+# second best here.
+APPLE_REST_RS, APPLE_REST_ALT = 128 * 1024, 64 * 1024
 
 
 def in_apple_music(path: str) -> bool:
