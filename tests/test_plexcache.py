@@ -7087,6 +7087,77 @@ class OtherServerTests(unittest.TestCase):
         app.settings.remove_server(third)
         self.assertEqual(list(cast(servers.Servers, app.media_server()).clients), ["plex", "s1"])
 
+    def test_what_names_no_server_is_the_first_servers(self):
+        """What's asked of the servers together with no key (who the server is, whether it answers, what of its API
+        answers) is the first Plex's, or the first added server's where no Plex is set up, and with none set up it says
+        so; each call with a key (a library's trash emptied, a poster) goes to the server the key names, refused where
+        that server hasn't the capability or isn't set up; and Plex's own calls that aren't the layer's (the next
+        episode) are the first Plex's, refused for an added server's key, while a name of its own is never taken for one."""
+        from plexcache import servers
+
+        def same(got: dict) -> dict:
+            return {k: v for k, v in got.items() if k != "ms"}   # (how long it took: each asking's own)
+        app, jf = self._app("jellyfin", alone=False)
+        sid = app.settings.add_server("audiobookshelf")
+        app.settings.update({"servers": {sid: {"url": self.abs.url, "api_key": "abs-key", "name": "Books"}}})
+        every = cast(servers.Servers, app.media_server())
+        plex, jelly = every.clients["plex"], every.clients["s1"]
+        self.assertEqual(same(every.identity()), same(plex.identity()))
+        self.assertEqual(same(every.ping()), same(plex.ping()))
+        self.assertEqual(every.identity()["machine_id"], "abc")
+        self.assertEqual(every.verify_api(), plex.verify_api())
+        # with no Plex set up, the first added server answers for them; with none at all, it says so
+        alone, _ = self._app("jellyfin")
+        only = cast(servers.Servers, alone.media_server())
+        self.assertEqual(list(only.clients), ["s1"])
+        self.assertEqual(same(only.identity()), same(jf_identity := only.clients["s1"].identity()))
+        self.assertEqual(jf_identity["machine_id"], same(jelly.identity())["machine_id"])
+        self.assertEqual(same(only.ping()), same(only.clients["s1"].ping()))
+        none = servers.Servers({})
+        for call in (none.identity, none.ping, none.verify_api):
+            with self.assertRaises(mediaserver.MediaServerError) as said:
+                call()
+            self.assertEqual(en(str(said.exception)), "No media server is set up here.")
+        # what's playing: a server that can't be asked is left out while another answers; when none can, the first's error
+        with mock.patch.object(plex, "sessions", side_effect=mediaserver.MediaServerError("plex gone")), \
+                mock.patch.object(jelly, "sessions", side_effect=mediaserver.MediaServerError("jellyfin gone")), \
+                mock.patch.object(every.clients[sid], "sessions", side_effect=mediaserver.MediaServerError("books gone")):
+            with self.assertRaises(mediaserver.MediaServerError) as said:
+                every.sessions()
+        self.assertEqual(en(str(said.exception)), "plex gone")
+        self.assertEqual(set(every.errors), {"plex", "s1", sid})
+        # a library's trash emptied on the server its key names: Plex asked, Jellyfin with nothing to ask, Audiobookshelf refused
+        app.scan_library()
+        lib = {servers.split(str(i["key"]))[0]: str(i["key"]) for i in app.libraries}
+        requests, posts = len(PLEX.requests), len(jf.posts)
+        every.empty_trash(lib["plex"])
+        self.assertIn(f"PUT /library/sections/{lib['plex']}/emptyTrash", PLEX.requests[requests:])
+        every.empty_trash(lib["s1"])
+        self.assertEqual(len(jf.posts), posts)
+        with self.assertRaises(mediaserver.Unsupported):
+            every.empty_trash(lib[sid])
+        with self.assertRaises(mediaserver.MediaServerError) as said:   # (a server that isn't set up here)
+            every.empty_trash("s9_1")
+        self.assertEqual(en(str(said.exception)), "No media server is set up here for this (s9_1).")
+        # a poster, from the server its path names, with the path as that server knows it
+        poster = {"plex": f"/library/metadata/{CAT['movies'][0]['key']}/thumb/1",
+                  "s1": next(f.poster for f in app.files if servers.split(f.library_key)[0] == "s1" and f.poster)}
+        self.assertTrue(every.image(poster["plex"]))
+        self.assertEqual(every.image(poster["plex"]), plex.image(poster["plex"]))
+        self.assertTrue(every.image(poster["s1"]).startswith(b"JPEG:"))
+        self.assertEqual(every.image(poster["s1"]), jelly.image(servers.split(poster["s1"])[1]))
+        # Plex's own calls: the first Plex's; an added server's key refused before anything is sent
+        last_s1 = [e for e in CAT["episodes"] if e["season"] == 1][-1]["key"]
+        self.assertEqual(every.next_episode(last_s1, "500"), cast(_plexmod.PlexClient, plex).next_episode(last_s1, "500"))
+        requests = len(PLEX.requests)
+        with self.assertRaises(mediaserver.Unsupported):
+            every.next_episode("s1_" + last_s1, "500")
+        self.assertEqual(len(PLEX.requests), requests)
+        with self.assertRaises(mediaserver.Unsupported):   # (no Plex here at all: said as Plex's, not sent to the added server)
+            only.next_episode(last_s1, "500")
+        for name in ("_cache", "__deepcopy__"):   # (a name of its own, or Python's: never one of the first server's calls)
+            self.assertFalse(hasattr(every, name), name)
+
     def test_the_system_page_has_a_card_for_each_server(self):
         """System: a card for each media server, as Plex's is — its kind's logo, its identity at the top right once it
         answers, its own lights in the standard's order, its settings drawn by the drawer for that server
@@ -16772,6 +16843,18 @@ class PasskeyTests(unittest.TestCase):
         # not signed in: nothing
         self.assertEqual(ask("POST", "/api/account/passkey/options", {}, **self.HTTPS)[0], 401)
 
+    def test_a_call_it_doesnt_have_and_what_isnt_text_are_refused(self):
+        """System → Access's passkey calls take text only, none too long; a call under /api/account/passkey/ that isn't
+        one of them isn't found; and with no password set there's no passkey to make, said before anything else."""
+        app, ask, cookie = self.signed_in()
+        for body in ({"name": 5}, {"current": ["the-first-password"]}, {"client": "x" * 24001, "attestation": "x"}):
+            self.assertEqual(ask("POST", "/api/account/passkey/add", body, Cookie=cookie, **self.HTTPS)[0], 400, body)
+        self.assertEqual(ask("POST", "/api/account/passkey/nothing", {}, Cookie=cookie, **self.HTTPS)[0], 404)
+        self.assertEqual(app.auth.passkeys, [])
+        _, ask = self.served(lambda d: self.authmod.Auth(d))
+        status, said, _ = ask("POST", "/api/account/passkey/options", {})   # (this computer: the one place it answers without a sign-in)
+        self.assertEqual((status, en(said["error"])), (400, "There’s no password to change: no sign-in is set."))
+
     def test_only_over_https_at_the_apps_name(self):
         app, ask, cookie = self.signed_in()
         key = SoftPasskey(-7, self.folder)
@@ -17192,6 +17275,57 @@ class OwnHttpsTests(unittest.TestCase):
         profile = plistlib.loads(body)
         self.assertEqual((status, said["Content-Type"], profile["PayloadContent"][0]["PayloadType"]), (200, "application/x-apple-aspen-config", "com.apple.security.root"))
         self.assertNotIn(b"PRIVATE KEY", body)
+
+    def test_the_trust_worker_and_use_a_name_are_there_with_https_on_only(self):
+        """Two of System → Access's own: /trust/sw.js, the service worker a page over HTTPS registers (and takes away) to
+        tell whether this browser trusts the certificate, which does nothing; and Use {name} (/api/https/remake), a name
+        the authority signs for put in the certificate, one it doesn't refused. With the app's own HTTPS off, there's
+        no worker and nothing to remake."""
+        import ssl
+
+        from plexcache import server as srv
+        app, port = self.served({"PLEXCACHE_HTTPS": "on", "PLEXCACHE_HTTPS_NAMES": "nas.local"})
+        assert app.https is not None
+        trusting = ssl.create_default_context(cafile=os.path.join(app.config_dir, "https", "authority.crt"))
+        base = f"https://localhost:{port}"
+        with urllib.request.urlopen(base + "/trust/sw.js", context=trusting) as got:
+            self.assertEqual((got.status, got.headers["Content-Type"], got.read()), (200, "text/javascript; charset=utf-8", srv.TRUST_WORKER))
+        ask = urllib.request.Request(base + "/login", data=b'{"username": "admin", "password": "hunter2"}', method="POST",
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(ask, context=trusting) as got:
+            cookie = got.headers["Set-Cookie"].split(";")[0]
+
+        def remake(name: str) -> dict:
+            asked = urllib.request.Request(base + "/api/https/remake", data=json.dumps({"name": name}).encode(), method="POST",
+                                           headers={"Content-Type": "application/json", "Cookie": cookie})
+            with urllib.request.urlopen(asked, context=trusting) as got:
+                return json.loads(got.read())
+        kept = app.https.fingerprint()
+        self.assertNotIn("192.168.1.77", app.https.names)
+        said = remake("192.168.1.77")   # (an address on the local network: the authority signs for it already)
+        self.assertEqual((said["ok"], said["names"]), (True, app.https.names))
+        self.assertIn("192.168.1.77", said["names"])
+        self.assertEqual(app.https.fingerprint(), kept)   # (no new authority: nothing for a device to trust again)
+        said = remake("nas.example.com")   # (a name it may not sign for, and never offered: no authority made for it)
+        self.assertFalse(said["ok"])
+        self.assertNotIn("nas.example.com", said["names"])
+        self.assertEqual(app.https.fingerprint(), kept)
+        off, port = self.served({"PLEXCACHE_HTTPS": "off"})
+        self.assertIsNone(off.https)
+        ask = urllib.request.Request(f"http://127.0.0.1:{port}/login", data=b'{"username": "admin", "password": "hunter2"}', method="POST",
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(ask) as got:
+            cookie = got.headers["Set-Cookie"].split(";")[0]
+        with self.assertRaises(urllib.error.HTTPError) as refused:   # (signed in, so it's the worker that isn't there)
+            urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/trust/sw.js", headers={"Cookie": cookie}))
+        self.assertEqual(refused.exception.code, 404)
+        refused.exception.close()
+        asked = urllib.request.Request(f"http://127.0.0.1:{port}/api/https/remake", data=b'{"name": "192.168.1.77"}', method="POST",
+                                       headers={"Content-Type": "application/json", "Cookie": cookie})
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(asked)
+        with refused.exception as e:
+            self.assertEqual((e.code, en(json.loads(e.read())["error"])), (400, "the app’s own HTTPS is off"))
 
     def test_the_networks_own_domain_is_one_the_authority_signs_under(self):
         """The container's search domain (one word: the router's) goes into a new authority, so the NAS's name there is
