@@ -14104,6 +14104,168 @@ class MirrorMigrationTests(unittest.TestCase):
         self.assertEqual((c["ok"], c["level"]), (False, "warn"))
         self.assertIn("aren’t talking", en(c["detail"]))
 
+    def test_plex_automatic_empty_trash_ends_as_it_started(self):
+        """Plex's "Empty trash automatically after every scan": read from Plex (its preferences), turned off as the old folder
+        is set aside, and set back to what it was when the conversion started at the end (the old copy deleted) or as the
+        set-aside is undone. Said on the page at step 2 and at the end; where Plex can't be asked, you're asked to, as before."""
+        import shutil as sh
+        from types import SimpleNamespace
+        app, mig, d, folder, mounted, props = self._setup(mirror=False)
+        prefs, sets, refuse = {"autoEmptyTrash": "1"}, [], {"v": False}
+
+        def set_pref(pref, value):
+            sets.append((pref, value))
+            if not refuse["v"]:
+                prefs[pref] = value
+        plex = SimpleNamespace(library_count=lambda key: 12, prefs=lambda: dict(prefs), set_pref=set_pref)
+        self.enterContext(mock.patch.object(app, "plex", lambda timeout=None: plex))
+        app.zfs = {"datasets": [{"dataset": "tank/media", "pool": "tank", "keys": ["9"]}], "pools": {}}
+        draw = lambda: PageStructureTests()._render(app.state(), "dataset")["html"]
+        old = os.path.join(d, ".Books.plexcache-old")
+
+        def to_switch():
+            mounted.discard(folder)                                                      # (a folder again, its new dataset made beside it)
+            props.pop("tank/media/Books", None)
+            self._ready_dataset(folder, mounted, props)
+            mig._cand = None
+            mig.plan("9", folder)
+            sh.copytree(folder, folder + "-new", symlinks=True, dirs_exist_ok=True)
+            some(mig.state).update(step="switch", compare={"same": True, "files": 3, "bytes": 3e9}, compare_at=time.time(),
+                                   last_pass={"copied": 0, "removed": 0}, sync_paused=True)
+            mig.refresh(force=True)
+            return some(mig.state)
+
+        def to_verify():
+            os.rename(folder + "-new", folder)                                           # (the dataset renamed, in TrueNAS)
+            mounted.add(folder)
+            props["tank/media/Books"] = props.pop("tank/media/Books-new")
+            self.assertEqual(mig.refresh()["state"]["step"], "verify")
+            some(mig.state).update(plex_restarted=True, sync_resumed=True)
+            mig.refresh(force=True)
+        # on at the start: said at step 2, nothing changed yet
+        st = to_switch()
+        self.assertEqual((st["trash"], sets), ({"now": True, "was": True}, []))
+        html = draw()
+        self.assertIn("Empty trash automatically after every scan</strong> is on. Dionysus turns it off as the folder is set aside", html)
+        self.assertNotIn("First, in Plex, turn off", html)
+        # Plex won't have it: the folder isn't set aside
+        refuse["v"] = True
+        with self.assertRaisesRegex(ValueError, "couldn’t be turned off"):
+            mig.rename_old()
+        self.assertTrue(os.path.isdir(folder) and not st.get("old_path"))
+        refuse["v"] = False
+        # set aside: off, and said; undone: on again; set aside again: off again
+        mig.rename_old()
+        self.assertEqual((prefs["autoEmptyTrash"], st["trash"], os.path.isdir(old)), ("0", {"now": False, "was": True}, True))
+        self.assertIn("Dionysus turned Plex’s Empty trash automatically after every scan off until the end.", draw())
+        mig.undo_rename()
+        self.assertEqual((prefs["autoEmptyTrash"], st["trash"]["now"]), ("1", True))
+        st["compare_at"] = time.time()
+        mig.rename_old()
+        self.assertEqual(prefs["autoEmptyTrash"], "0")
+        # put back by hand, the app not told: on again as it's found
+        os.rename(old, folder)
+        mig.refresh()
+        self.assertEqual((prefs["autoEmptyTrash"], st.get("old_path")), ("1", None))
+        st["compare_at"] = time.time()
+        mig.rename_old()
+        # the end: said in the last step, and on again once the old copy is deleted — as it started
+        to_verify()
+        self.assertEqual([c["id"] for c in mig.blocking()], [])
+        self.assertIn("is off for now. Deleting the old copy turns it back on, as it was when you started.", draw())
+        self.assertEqual(mig.delete_old()["state"]["step"], "done")
+        self.assertEqual((prefs["autoEmptyTrash"], some(mig.state)["trash"]), ("1", {"now": True, "was": True}))
+        self.assertIn("Plex’s Empty trash automatically after every scan is back on.", draw())
+        # off at the start: left alone, from start to end — and it can't be set back: said
+        prefs["autoEmptyTrash"] = "0"
+        del sets[:]
+        st = to_switch()
+        self.assertEqual(st["trash"], {"now": False, "was": False})
+        self.assertIn("is off already", draw())
+        mig.rename_old()
+        to_verify()
+        self.assertIn("was off when you started, so it’s left off.", draw())
+        prefs["autoEmptyTrash"] = "1"                                                # (turned on in Plex meanwhile, and Plex won't have it off)
+        refuse["v"] = True
+        self.assertEqual(mig.delete_old()["state"]["step"], "done")
+        self.assertEqual((sets, some(mig.state)["trash"]), ([("autoEmptyTrash", "0")], {"now": True, "was": False, "failed": True}))
+        self.assertIn("couldn’t be set back to how it was when you started", draw())
+        # Plex not asked (no such preference read): you're asked to, as before, and nothing is set
+        del prefs["autoEmptyTrash"]
+        del sets[:]
+        st = to_switch()
+        self.assertNotIn("trash", st)
+        self.assertIn("First, in Plex, turn off", draw())
+        mig.rename_old()
+        to_verify()
+        self.assertIn("Then turn Plex’s Empty trash automatically after every scan back on, if you use it.", draw())
+        self.assertEqual(mig.delete_old()["state"]["step"], "done")
+        self.assertEqual(sets, [])
+
+    def test_a_dataset_of_its_own_isnt_told_to_split(self):
+        """A record size that suits a library neither way: a folder in a dataset is one to convert (Split dataset); a dataset
+        of its own already has nothing to split, and is told to change its record size."""
+        from dionysus import checks
+        app, mig, d, folder, mounted, props = self._setup(mirror=False)
+        record = lambda app, key, rs=None: {"status": "warn", "rs": 128 * 1024, "best": 512 * 1024, "alt": 1024 * 1024}
+        with mock.patch.object(checks, "library_record", record):
+            mig._cand = None
+            (c,) = mig.candidates()
+            self.assertEqual((c["advice"], bool(c.get("child")), c.get("is_dataset")), ("split", True, None))
+            self.ml.append({"mountpoint": folder, "fstype": "zfs", "source": "tank/media/Books", "root": "/", "options": ["rw"], "optional": []})
+            mig._cand = None
+            (c,) = mig.candidates()
+            self.assertEqual((c["advice"], en(c["why"]), c.get("child"), c["now_rs"], c["rs"]),
+                             ("resize", "Dedicated dataset already", None, 128 * 1024, 512 * 1024))
+        js = _read(os.path.join(ROOT, "dionysus", "web", "app.js"), encoding="utf-8")   # (the page draws it by its own name)
+        self.assertIn('resize: badge("warn", T("Change record size"))', js)
+
+    def test_a_folder_mounted_by_itself_is_no_dataset_and_apple_music_is_left(self):
+        """A folder inside a dataset, mounted by itself (the mount's root a folder, not the dataset's): no dataset of its own,
+        and nothing to convert from here. The media folder of an Apple Music or iTunes library, told by its host path, isn't
+        advised a change: its dataset holds Music's own database too."""
+        from dionysus import checks, migrating
+        app, mig, d, folder, mounted, props = self._setup(mirror=False)
+        record = lambda app, key, rs=None: {"status": "warn", "rs": 128 * 1024, "best": 512 * 1024, "alt": 1024 * 1024}
+
+        def cand(root, source="tank/Betty"):
+            self.ml[:] = [{"mountpoint": folder, "fstype": "zfs", "source": source, "root": root, "options": ["rw"], "optional": []}]
+            mig._cand = None
+            (c,) = mig.candidates()
+            return c
+        with mock.patch.object(checks, "library_record", record):
+            c = cand("/Music/Media.localized/Music")
+            self.assertEqual((c.get("is_dataset"), c.get("child"), en(c["why"]), c["advice"], c["suggested"], c.get("apple_music")),
+                             (None, None, "A folder inside tank/Betty, mounted by itself", "apple", False, True))
+            self.assertEqual((c["dataset"], c["host_folder"]), ("tank/Betty", "/mnt/tank/Betty/Music/Media.localized/Music"))
+            self.assertEqual([r["state"] for r in mig.folders("9")], ["other"])
+            with self.assertRaises(ValueError):
+                mig.plan("9", folder)
+            c = cand("/Media/Tunes")   # (no Apple library: a folder to split off, though not from here)
+            self.assertEqual((c.get("is_dataset"), c.get("child"), en(c["why"]), c["advice"], c["suggested"], c.get("apple_music")),
+                             (None, None, "A folder inside tank/Betty, mounted by itself", "split", True, None))
+            c = cand("/")   # (the dataset itself)
+            self.assertEqual((c["advice"], en(c["why"]), c.get("is_dataset"), c.get("apple_music")), ("resize", "Dedicated dataset already", True, None))
+            c = cand("/", source="tank/Betty/Music/Media.localized")   # (an Apple library's media folder a dataset of its own: left too)
+            self.assertEqual((c["advice"], c["suggested"], c.get("is_dataset"), c.get("apple_music")), ("apple", False, True, True))
+        with mock.patch.object(checks, "library_record", lambda app, key, rs=None: {"status": "ideal", "rs": 512 * 1024, "best": 512 * 1024, "alt": 1024 * 1024}):
+            c = cand("/Music/Media.localized/Music")   # (ideal already stays ideal)
+            self.assertEqual((c["advice"], c.get("apple_music")), ("ideal", True))
+        for path, apple in (("/mnt/tank/Betty/Music/Media.localized/Music", True), ("/mnt/tank/iTunes/iTunes Media/Music", True),
+                            ("/mnt/tank/old/ITUNES MUSIC/Artist", True), ("/mnt/tank/media/Music", False), ("/mnt/tank/My iTunes Media Backup", False), ("", False)):
+            self.assertEqual(migrating.in_apple_music(path), apple, path)
+        # the record size suggested for each part: the media folder's, and the rest of the library's (its database)
+        with mock.patch.object(checks, "library_record", record):
+            c = cand("/Music/Media.localized/Music")
+            self.assertEqual(c["apple"], {"library": "/mnt/tank/Betty/Music", "media": "/mnt/tank/Betty/Music/Media.localized",
+                                          "media_rs": 512 * 1024, "rest_rs": 128 * 1024})
+            self.assertNotIn("apple", cand("/Media/Tunes"))
+        self.assertEqual(migrating.apple_library("/mnt/tank/media/Music"), ("", ""))
+        self.assertIn("c.apple.media_rs", _read(os.path.join(ROOT, "dionysus", "web", "app.js"), encoding="utf-8"))
+        self.assertTrue(zfs.whole({"root": "/"}) and zfs.whole({"root": ""}) and not zfs.whole({"root": "/Music"}))
+        js = _read(os.path.join(ROOT, "dionysus", "web", "app.js"), encoding="utf-8")   # (the page draws it by its own name)
+        self.assertIn('apple: badge("info", T("Apple Music library"))', js)
+
     def test_partly_converted_here_found_on_disk(self):
         """A conversion left partway here, whatever migration.json says: the new dataset there (Create, the copy picking up),
         the old folder set aside (Switch, both compared again), the switch done with the old copy still there (Verify), the
@@ -14324,7 +14486,7 @@ class MirrorMigrationTests(unittest.TestCase):
         self.assertEqual([c["id"] for c in mig.refresh(force=True)["checks"]], ["dataset", "sync_resumed", "mirror_files"])
         out.clear()
         mig._check_mirror_files(st, check, {"via": "marker"}, "Cabin", lib, True)
-        self.assertEqual((out[0]["ok"], out[0]["level"]), (False, "warn"))
+        self.assertEqual((out[0]["ok"], out[0]["level"], out[0]["action"]), (False, "", "mirror_files_checked"))  # (not compared: a step to do, by hand)
         theirs["ready"] = False
         self.assertEqual(mig._compare_with_mirror(st, lib), {"pending": True})
 
@@ -14507,7 +14669,8 @@ class OptimizerSetupTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"DIONYSUS_PORT": ""}):
                 self.assertEqual(dionysus.envvar("PORT", "8642"), "")
         with mock.patch.dict(os.environ):
-            os.environ.pop("DIONYSUS_PORT", None), os.environ.pop("PLEXCACHE_PORT", None)
+            os.environ.pop("DIONYSUS_PORT", None)
+            os.environ.pop("PLEXCACHE_PORT", None)
             self.assertEqual((dionysus.envvar("PORT", "8642"), dionysus.envvar("PORT")), ("8642", ""))
         # (the image sets neither default, or an old YAML's PLEXCACHE_PORT would lose to it)
         docker = _read(os.path.join(ROOT, "Dockerfile"), encoding="utf-8")
@@ -28829,7 +28992,7 @@ class MigratingEdgeTests2(unittest.TestCase):
             mig._check_mirror_files(st, check, {"via": "link"}, "Cabin", {"key": "7"}, True)
         with mock.patch.object(mig, "_compare_with_mirror", return_value={"pending": True}):
             mig._check_mirror_files(st, check, {"via": "link"}, "Cabin", {"key": "7"}, True)
-        self.assertEqual([c[2][:22] for c in checks], ["Not compared: the two ", "Not compared: quiet", "Reading the files on b"])
+        self.assertEqual([c[2][:22] for c in checks], ["Not compared: the two ", "Not compared: quiet. C", "Reading the files on b"])
         with mock.patch.object(app.libdata, "fast_track") as ft:
             self.assertEqual(mig._compare_with_mirror(st, {"key": "7"}), {"pending": True})
             ft.assert_called_once_with("1")
@@ -29040,6 +29203,135 @@ class MigratingEdgeTests3(unittest.TestCase):
                 mock.patch.object(mig, "_folder", return_value={"error": "in use"}), self.assertRaisesRegex(ValueError, "in use"):
             mig.delete_old()
         mig.state = None
+
+    def test_a_comparison_that_did_not_run_stops_the_deletion_until_you_say(self):
+        """The files here and at the other site, not compared (the two not talking, or the comparison failing): a step to
+        do, which stops the old copy's deletion, until you say you compared them by hand — forgotten once they're really
+        compared, so that result is what counts."""
+        app = _new_app()
+        mig = app.migration
+        st = mig.state = {"step": "verify", "folder": "/m/A", "library": "1", "old_path": "/m/.A.plexcache-old", "child": "c"}
+        lib, out = {"key": "7"}, []
+        check = mig._checker(out)
+
+        def look(f, **patch):
+            out.clear()
+            with mock.patch.object(mig, "_save"), mock.patch.object(mig, "_compare_with_mirror", **patch):
+                mig._check_mirror_files(st, check, f, "Cabin", lib, True)
+            mig.checks = list(out)
+            return out[0]
+
+        for f, patch in ((None, {}), ({"via": "marker"}, {}), ({"via": "link"}, {"side_effect": RuntimeError("quiet")})):
+            st.pop("mirror_files_checked", None)
+            c = look(f, **patch)
+            self.assertEqual((c["id"], c["ok"], c["level"], c["action"]), ("mirror_files", False, "", "mirror_files_checked"))
+            self.assertIn("then press I Compared Them by Hand", en(c["detail"]))
+            self.assertEqual([b["id"] for b in mig.blocking()], ["mirror_files"])
+            with mock.patch.object(mig, "_not_while_optimizing"), mock.patch.object(mig, "refresh"), self.assertRaisesRegex(ValueError, "verify first"):
+                mig.delete_old()
+            with mock.patch.object(mig, "_save") as save, mock.patch.object(mig, "refresh"):
+                mig.confirm("mirror_files_checked")
+            save.assert_called_once()
+            self.assertIs(st["mirror_files_checked"], True)
+            c = look(f, **patch)
+            self.assertEqual((c["ok"], c["action"], en(c["detail"])), (True, "", "Not compared here: you said you compared the folder on both sides by hand."))
+            self.assertEqual(mig.blocking(), [])
+        # really compared (the two talking again): what you said is dropped, and the real result counts — while it's still
+        # being read, nothing is decided yet
+        self.assertEqual(look({"via": "link"}, return_value={"pending": True})["level"], "waiting")
+        self.assertIn("mirror_files_checked", st)
+        c = look({"via": "link"}, return_value={"files": 3, "missing": ["b.mkv"], "different": [], "extra": []})
+        self.assertEqual((c["ok"], c["action"]), (False, ""))
+        self.assertNotIn("mirror_files_checked", st)
+        self.assertEqual([b["id"] for b in mig.blocking()], ["mirror_files"])
+        self.assertEqual(look(None)["action"], "mirror_files_checked")                               # (not talking again: asked again)
+        st["step"] = "switch"
+        with self.assertRaisesRegex(ValueError, "nothing to confirm"):
+            mig.confirm("mirror_files_checked")
+        mig.state = None
+
+    def test_the_apps_own_bookkeeping_is_no_file_of_the_library(self):
+        """The old copy compared with the dataset: what's under .plexcache (each system's marker, the claims, a sync's
+        conflict copies of them) changes all the time and is left out of what's gone, changed and new — a claim released
+        never stops the old copy's deletion — and never crowds the library's own files out of the comparison's lists."""
+        from dionysus.optimize import migrate
+        app = _new_app()
+        mig = app.migration
+        st = mig.state = {"step": "verify", "folder": "/m/A", "library": "1", "old_path": "/m/.A.plexcache-old", "child": "c"}
+        out = []
+        check = mig._checker(out)
+        ours = [".plexcache/systems/system-b.json", ".plexcache/claims/abcdefgh.system-b.json", ".plexcache/systems/system-b.sync-conflict-20261212-101500-ABCDEF7.json"]
+        cmp = {"same": False, "files": 4, "bytes": 4e9, "missing": list(ours), "different": list(ours), "extra": list(ours)}
+        with mock.patch.object(mig, "_folder", return_value=cmp):
+            mig._check_files(st, check)
+            self.assertEqual((out[-1]["id"], out[-1]["ok"], out[-1]["action"]), ("files", True, ""))
+            self.assertNotIn(".plexcache", en(out[-1]["detail"]))
+            self.assertNotIn("since the switch", en(out[-1]["detail"]))
+            for k in ("missing", "different", "extra"):
+                cmp[k] = ours + [f"{k}.mkv", ".plexcache-not/ours.mkv"]
+            mig._check_files(st, check)
+            self.assertEqual((out[-1]["ok"], out[-1]["action"]), (False, "files_checked"))
+            self.assertIn("from the old copy: missing.mkv, .plexcache-not/ours.mkv. Deleted", en(out[-1]["detail"]))
+            with mock.patch.object(mig, "_save"), mock.patch.object(mig, "refresh"):
+                mig.confirm("files_checked")
+            self.assertEqual(st["files_checked"], ["missing.mkv", ".plexcache-not/ours.mkv"])
+            mig._check_files(st, check)
+            self.assertTrue(out[-1]["ok"])
+            self.assertIn("Changed since the switch: different.mkv, .plexcache-not/ours.mkv. .A.plexcache-old has them as they were. "
+                          "New since the switch: extra.mkv, .plexcache-not/ours.mkv. Removed since the switch, as you said: missing.mkv, .plexcache-not/ours.mkv.", en(out[-1]["detail"]))
+            self.assertNotIn(".plexcache/", en(out[-1]["detail"]))
+        mig.state = None
+        # the comparison itself (the optimizer's side): up to 20 of each, the library's own files first
+        d = tempfile.mkdtemp(dir=TMP)
+        a, b = os.path.join(d, "a"), os.path.join(d, "b")
+        for root, names in ((a, [f".plexcache/claims/key{i:04d}.system-b.json" for i in range(25)] + ["z.mkv"]),
+                            (b, [f".plexcache/systems/sys{i:04d}.json" for i in range(25)] + ["y.mkv"])):
+            for n in names:
+                os.makedirs(os.path.dirname(os.path.join(root, n)), exist_ok=True)
+                with open(os.path.join(root, n), "wb") as fh:
+                    fh.write(b"x")
+        got = migrate.compare(a, b)
+        self.assertEqual((got["same"], got["files"], len(got["missing"]), len(got["extra"])), (False, 26, 20, 20))
+        self.assertEqual((got["missing"][0], got["extra"][0]), ("z.mkv", "y.mkv"))
+
+    def test_a_syncs_conflict_copies_of_the_markers_are_tidied_away(self):
+        """A marker written here by the peer link and brought by the folder sync too leaves Syncthing's conflict copies
+        in .plexcache/systems: nothing reads them, and writing a marker removes them — those named exactly so, files
+        straight in that folder, and nothing else. A claim's conflict copies go when its key is next claimed."""
+        from dionysus.optimize import claims
+        d = tempfile.mkdtemp(dir=TMP)
+        sdir, cdir = os.path.join(d, ".plexcache", "systems"), os.path.join(d, ".plexcache", "claims")
+        os.makedirs(os.path.join(sdir, "deeper"))
+        os.makedirs(cdir)
+        gone = ["system-b.sync-conflict-20261212-101500-ABCDEF7.json", "system-a.sync-conflict-20260101-000000-Z9Y8X7W.json"]
+        kept = ["system-b.json", "notes.txt", "system-b.sync-conflict-20261212-101500-ABCDEF7.json.tmp", "system-b.sync-conflict-2026-101500-ABCDEF7.json",
+                "system-b.sync-conflict-20261212-101500-ABCDE_7.json", "system-b.sync-conflict-20261212-101500-ABCDEF78.json",
+                "a b.sync-conflict-20261212-101500-ABCDEF7.json", "abc.sync-conflict-20261212-101500-ABCDEF7.json", "system-b.sync-conflict-20261212-101500-ABCDEF7.mkv"]
+        for name in gone + kept + [os.path.join("deeper", gone[0])]:
+            with open(os.path.join(sdir, name), "w") as fh:
+                fh.write('{"instance": "system-b", "at": 1}')
+        os.mkdir(os.path.join(sdir, "folder-x.sync-conflict-20261212-101500-ABCDEF7.json"))           # (a folder named so: not a file, left)
+        os.symlink(os.path.join(sdir, "notes.txt"), os.path.join(sdir, "link-x.sync-conflict-20261212-101500-ABCDEF7.json"))
+        with open(os.path.join(d, gone[0]), "w") as fh:                                                # (the library's own, named so: never touched)
+            fh.write("x")
+        claims.mark(d, "system-a", {"name": "Here"})
+        self.assertEqual(sorted(os.listdir(sdir)), sorted(kept + ["system-a.json", "deeper", "folder-x.sync-conflict-20261212-101500-ABCDEF7.json",
+                                                                  "link-x.sync-conflict-20261212-101500-ABCDEF7.json"]))
+        self.assertTrue(os.path.exists(os.path.join(sdir, "deeper", gone[0])) and os.path.exists(os.path.join(d, gone[0])))
+        with mock.patch.object(claims.os, "remove", side_effect=OSError("busy")):                  # (one that can't be removed: left, nothing said)
+            with open(os.path.join(sdir, gone[0]), "w") as fh:
+                fh.write("{}")
+            with mock.patch.object(claims, "_write"):
+                claims.mark(d, "system-a")
+        self.assertTrue(os.path.exists(os.path.join(sdir, gone[0])))
+        # a claim's: this key's only, when it's claimed
+        mine, others = "abcdefgh.system-b.sync-conflict-20261212-101500-ABCDEF7.json", "otherkey.system-b.sync-conflict-20261212-101500-ABCDEF7.json"
+        for name in (mine, others, "abcdefgh.sync-conflict-20261212-101500-ABCDEF7.json.bak"):
+            with open(os.path.join(cdir, name), "w") as fh:
+                fh.write('{"instance": "system-b", "at": %f}' % time.time())
+        got = claims.claim(d, "abcdefgh", "system-a")
+        self.assertEqual([c["instance"] for c in got["claims"]], ["system-a"])
+        self.assertEqual(sorted(os.listdir(cdir)), sorted(["abcdefgh.system-a.json", others, "abcdefgh.sync-conflict-20261212-101500-ABCDEF7.json.bak"]))
 
 
 class PlaybackEdgeTests2(unittest.TestCase):

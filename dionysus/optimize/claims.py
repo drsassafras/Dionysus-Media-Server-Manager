@@ -15,11 +15,15 @@ import json
 import math
 import os
 import re
+import stat
 import time
 
 STALE = 6 * 3600         # a claim older than this is ignored (and removed)
 PEER_DAYS = 30           # another system counts as sharing the folder if seen this recently
 _ID = re.compile(r"[A-Za-z0-9_-]{4,64}")
+_CONFLICT = r"\.sync-conflict-[0-9]{8}-[0-9]{6}-[A-Z0-9]{7}\.json"  # Syncthing's conflict copy of a .json file: date, time, device
+_MARKER_CONFLICT = re.compile(r"[A-Za-z0-9_-]{4,64}" + _CONFLICT)
+_CLAIM_CONFLICT = re.compile(r"[A-Za-z0-9_-]{4,64}\.[A-Za-z0-9_-]{4,64}" + _CONFLICT)
 MAX_SYNCED = 1024 * 1024  # a claim or marker larger than this isn't read: the other site's files are synced in, not ours (F-1-2026-059)
 
 
@@ -64,7 +68,27 @@ def mark(folder: str, instance: str, info: dict | None = None, now: float | None
     data.update(info or {})
     data.update(instance=instance, at=now or time.time())
     _write(path, data)
+    _tidy_conflicts(os.path.dirname(path))
     return path
+
+
+def _tidy_conflicts(sdir: str) -> None:
+    """Syncthing's conflict copies of the markers in .plexcache/systems (a marker written here by the peer link and
+    brought by the folder sync too) removed: nothing reads them, and they pile up. Only files named exactly so,
+    straight in that folder; anything else stays."""
+    try:
+        names = os.listdir(sdir)
+    except OSError:
+        return
+    for name in names:
+        if not _MARKER_CONFLICT.fullmatch(name):
+            continue
+        p = os.path.join(sdir, name)
+        try:
+            if stat.S_ISREG(os.lstat(p).st_mode):
+                os.remove(p)
+        except OSError:
+            pass
 
 
 def claim(folder: str, key: str, instance: str, release: bool = False, now: float | None = None) -> dict:
@@ -93,6 +117,12 @@ def claim(folder: str, key: str, instance: str, release: bool = False, now: floa
     cdir = os.path.join(base, "claims")
     for name in os.listdir(cdir) if os.path.isdir(cdir) else []:
         if not (name.startswith(key + ".") and name.endswith(".json")) or ".sync-conflict-" in name:  # (a sync's conflict copy: not a claim)
+            if _CLAIM_CONFLICT.fullmatch(name) and name.startswith(key + "."):  # (this key's: tidied away, as the markers' are)
+                try:
+                    if stat.S_ISREG(os.lstat(os.path.join(cdir, name)).st_mode):
+                        os.remove(os.path.join(cdir, name))
+                except OSError:
+                    pass
             continue
         p = os.path.join(cdir, name)
         c = read_synced(p)

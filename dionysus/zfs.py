@@ -168,9 +168,15 @@ def host_path(path: str, mount_list: list[dict] | None = None) -> str | None:
     m = mount_for(path, mount_list)
     if not m or m["fstype"] != "zfs" or m["mountpoint"] == "/":
         return None
-    root = "" if m["root"] in ("", "/") else m["root"]
+    root = "" if whole(m) else m["root"]
     rest = os.path.abspath(path)[len(m["mountpoint"].rstrip("/")):]
     return "/mnt/" + m["source"] + root + rest
+
+
+def whole(m: dict) -> bool:
+    """Whether a mount is of the dataset itself, not of a folder inside it mounted by itself (mountinfo's root: the
+    path inside the filesystem that is mounted)."""
+    return m.get("root") in (None, "", "/")
 
 
 def mount_for(path: str, mount_list: list[dict] | None = None) -> dict | None:

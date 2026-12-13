@@ -73,6 +73,7 @@ HOLD_STEPS = ("switch", "verify")  # past the copy: the other side holds its fil
 SYNC_MARK, SYNC_IGNORE = ".stfolder", ".stignore"  # Syncthing's folder marker, and its ignore patterns, at its folder's root
 RECENT = 3600  # a file changed this recently may still be syncing: not compared with the other site's
 FILES_EVERY = 600  # seconds between comparisons with the other site's files (Verify), but on Check Again
+TRASH_PREF = "autoEmptyTrash"  # Plex's "Empty trash automatically after every scan" (Settings → Library), in its preferences
 
 
 class Migration:
@@ -172,10 +173,72 @@ class Migration:
         except Exception:  # noqa: BLE001
             return None
 
+    # ------------------------------------------------------------ Plex's "Empty trash automatically after every scan"
+    # Read from Plex's preferences, turned off as the old folder is set aside (files briefly out of sight would lose their
+    # metadata to it) and set back at the end to what it was when the conversion started. st["trash"]: "was" as it was
+    # at the start, "now" as last read (None: Plex can't be asked — then the page asks you to do it), "failed" when it
+    # couldn't be set back.
+    def _trash_now(self, st: dict) -> bool | None:
+        """Whether the library's server empties its trash by itself after every scan, as its preferences say now. None: it
+        can't be asked (not reached, or a server without that preference)."""
+        from .servers import MAIN, split
+        if split(str(st.get("library") or ""))[0] != MAIN:  # (preferences are the first Plex's: not an added server's library)
+            return None
+        try:
+            value = self.app.media_server(timeout=10).prefs().get(TRASH_PREF)
+        except Exception:  # noqa: BLE001 — not connected, or a server without preferences
+            return None
+        return None if value is None else str(value).strip().lower() in ("1", "true")
+
+    def _trash_set(self, st: dict, on: bool) -> bool:
+        """The preference set, and read again: whether it's now as asked."""
+        try:
+            self.app.media_server(timeout=10).set_pref(TRASH_PREF, "1" if on else "0")
+        except Exception:  # noqa: BLE001
+            return False
+        return self._trash_now(st) is on
+
+    def _trash_look(self, st: dict) -> None:
+        """The preference read for the page; as it's first read, before the old folder is set aside, is how it started."""
+        now, t = self._trash_now(st), st.get("trash")
+        if now is None and t is None:
+            return
+        t = st.setdefault("trash", {})
+        t["now"] = now
+        if now is not None and "was" not in t and not st.get("old_path"):
+            t["was"] = now
+
+    def _trash_off(self, st: dict) -> None:
+        """Before the old folder is set aside: turned off if it's on (a ValueError when Plex won't have it)."""
+        self._trash_look(st)
+        t = st.get("trash") or {}
+        if t.get("now"):
+            if not self._trash_set(st, False):
+                raise ValueError(howto.say("plex.empty_trash_off_failed"))
+            t["now"] = False
+
+    def _trash_back(self, st: dict) -> None:
+        """At the end, or the set-aside undone: set back to what it was when the conversion started."""
+        t = st.get("trash") or {}
+        if "was" not in t:
+            return
+        now = self._trash_now(st)
+        t.pop("failed", None)
+        if now is not t["was"]:
+            if self._trash_set(st, t["was"]):
+                now = t["was"]
+            else:
+                t["failed"] = True
+        t["now"] = now
+
     # ------------------------------------------------------------ what can be moved
     def candidates(self) -> list[dict]:
         """Every library folder, with whether it can become a dataset of its own and what it would
-        be: {"library", "title", "folder", "dataset", "child", "rs", "size", "suggested", "why"}."""
+        be: {"library", "title", "folder", "dataset", "child", "rs", "size", "suggested", "why", "advice": "ideal",
+        "sufficient", "split" (a folder to convert), "resize" (a dataset of its own, its record size to change) or "apple"
+        (the media folder of an Apple Music or iTunes library: left as it is), "apple_music": True for such a folder}. A
+        folder inside a dataset that is mounted by itself is no dataset of its own, and can't be converted from here: only
+        the folder is seen, not the dataset around it, where the new one would be made."""
         if self._cand and time.time() - self._cand[0] < 60:
             return self._cand[1]
         from . import checks
@@ -194,6 +257,9 @@ class Migration:
                      "rs": rec.get("best"), "alt": rec.get("alt"), "size": sum(f.size for f in files if f.path.startswith(loc.rstrip("/") + "/"))}
                 if not m or m["fstype"] != "zfs" or not host:
                     c["why"] = M("not on a ZFS dataset here")
+                elif m["mountpoint"] == folder and not zfs.whole(m):
+                    c.update(dataset=m["source"], host_folder=host)
+                    c["why"] = M("A folder inside {dataset}, mounted by itself", dataset=m["source"])
                 elif m["mountpoint"] == folder:
                     c["why"] = M("Dedicated dataset already")
                     c["is_dataset"] = True
@@ -220,8 +286,19 @@ class Migration:
                         elif os.path.isdir(folder + "-new"):
                             c["partial"] = {"step": "create"}
                 c["suggested"] = bool(rec.get("status") == "warn")
-                # what to do: its dataset's record size is the one recommended for it, the second best, or neither
-                c["advice"] = {"ideal": "ideal", "pass": "sufficient", "warn": "split"}.get(rec.get("status") or "")
+                # what to do: its dataset's record size is the one recommended for it, the second best, or neither — and
+                # neither, on a dataset of its own already, isn't a folder to split off: the dataset's record size to change
+                c["advice"] = {"ideal": "ideal", "pass": "sufficient", "warn": "resize" if c.get("is_dataset") else "split"}.get(rec.get("status") or "")
+                # the media folder of an Apple Music or iTunes library: its dataset also holds Music's own library database
+                # beside the media, so a record size chosen for the media isn't advised for the whole dataset
+                if host and in_apple_music(host):
+                    c["apple_music"] = True
+                    # the record size suggested for each part: the media folder's as the library's, the rest (the database) ZFS's own
+                    lib_dir, media_dir = apple_library(host)
+                    c["apple"] = {"library": lib_dir, "media": media_dir, "media_rs": rec.get("best"), "rest_rs": APPLE_REST_RS}
+                    c["suggested"] = False
+                    if c["advice"] in ("split", "resize"):
+                        c["advice"] = "apple"
                 c["now_rs"] = rec.get("rs")
                 out.append(c)
         self._cand = (time.time(), out)
@@ -303,7 +380,13 @@ class Migration:
         if what == "files_checked":  # (the files of the old copy not in the dataset now, said to be gone on purpose)
             if st.get("step") != "verify" or not st.get("old_path"):
                 raise ValueError("nothing to confirm")
-            st[what] = self._folder("compare", path=st["old_path"], to=st["folder"]).get("missing") or []
+            st[what] = _not_ours(self._folder("compare", path=st["old_path"], to=st["folder"]).get("missing"))
+            self._save()
+            return self.refresh()
+        if what == "mirror_files_checked":  # (the folder not compared with the other site's from here: compared by hand, you say)
+            if st.get("step") != "verify":
+                raise ValueError("nothing to confirm")
+            st[what] = True
             self._save()
             return self.refresh()
         if what not in ("sync_paused", "sync_resumed", "sync_checked", "plex_restarted"):
@@ -329,6 +412,8 @@ class Migration:
         if copying:
             self.app.jobs.cancel()  # (the job, not only the optimizer: logged as cancelled, the next in the queue started)
         self._folder("stop")
+        if st and st.get("step") in HOLD_STEPS:  # (cancelled past the copy: Plex's automatic empty trash as it started)
+            self._trash_back(st)
         told = None
         if st and st.get("step") in UNDER_WAY:
             temp = st.get("temp_folder") or (st.get("folder") or "") + "-new"
@@ -371,6 +456,8 @@ class Migration:
             self._check_switch(st, check)
         elif step == "verify":
             self._check_verify(st, check)
+        if step in HOLD_STEPS or (step in UNDER_WAY and "was" not in (st.get("trash") or {})):
+            self._trash_look(st)  # (Plex's automatic empty trash: how it started, and as it is now for the page)
         if step in UNDER_WAY:
             self._check_mirror(st, check, force)  # (the mirror first: chosen, or not, decides what the folder sync is asked)
             self._check_sync(st, check)
@@ -602,7 +689,7 @@ class Migration:
         def listed(names):
             return ", ".join(names[:5]) + (" …" if len(names) > 5 else "")
 
-        missing, changed, added = cmp.get("missing") or [], cmp.get("different") or [], cmp.get("extra") or []
+        missing, changed, added = (_not_ours(cmp.get(k)) for k in ("missing", "different", "extra"))
         name = os.path.basename(old)
         if missing and st.get("files_checked") != missing:
             check("files", False, M("Every file there"),
@@ -750,6 +837,7 @@ class Migration:
         elif st.get("old_path") and not os.path.isdir(st["old_path"]):
             if step == "switch" and os.path.isdir(st.get("temp_folder") or ""):
                 said = M("The old folder is back at its name: set it aside again when ready.")
+                self._trash_back(st)  # (as undo_rename)
             else:
                 said = M("The old folder isn’t there any more: nothing is left to compare the dataset with.")
             st.pop("old_path", None)
@@ -1025,11 +1113,20 @@ class Migration:
 
     def _check_mirror_files(self, st: dict, check, f: dict | None, name, lib: dict, force: bool) -> None:
         """Once switched: the files here, the same as the other site's (through the link), a file changed in the last hour
-        left out — it may still be syncing. Compared at most every FILES_EVERY, or on Check Again."""
+        left out — it may still be syncing. Compared at most every FILES_EVERY, or on Check Again. Where it can't be compared
+        from here (the two not talking, the comparison failing), it stops the old copy's deletion until you say you
+        compared them by hand (mirror_files_checked) — forgotten once they're really compared: that result is what counts."""
         title = M("The same files as on {name}", name=name)
+
+        def by_hand(why) -> None:
+            if st.get("mirror_files_checked"):
+                check("mirror_files", True, title, M("Not compared here: you said you compared the folder on both sides by hand."))
+            else:
+                check("mirror_files", False, title, why, action="mirror_files_checked")
+
         if not f or f.get("via") != "link" or not lib.get("key"):
-            check("mirror_files", False, title, M("Not compared: the two Dionysus instances aren’t talking ([System → Mirror Dionysus](/system#peer)). Compare the folder on both "
-                                                  "sides by hand, or pair them and check again."), level="warn")
+            by_hand(M("Not compared: the two Dionysus instances aren’t talking ([System → Mirror Dionysus](/system#peer)). Compare the folder on both "
+                      "sides by hand, then press I Compared Them by Hand; or pair them and check again."))
             return
         cached = getattr(self, "_mf", None)
         if force or not cached or cached[0] != st["folder"] or cached[2].get("pending") or time.time() - cached[1] > FILES_EVERY:
@@ -1044,8 +1141,10 @@ class Migration:
                   late=lambda waited: M("Still reading after {waited}. Check that the two Dionysus instances are talking ([System → Mirror Dionysus](/system#peer)), "
                                         "then press Check Again.", waited=waited))
         elif got.get("error"):
-            check("mirror_files", False, title, M("Not compared: {why}", why=got["error"]), level="warn")
+            by_hand(M("Not compared: {why}. Compare the folder on both sides by hand, then press I Compared Them by Hand; or check again.", why=got["error"]))
         else:
+            if st.pop("mirror_files_checked", None) is not None:  # really compared now: what you said by hand counts no more
+                self._save()
             bad = got["missing"] + got["different"] + got["extra"]
             check("mirror_files", not bad, title,
                   M("{files} files, the same as there.", files=got["files"]) if not bad else
@@ -1245,9 +1344,12 @@ class Migration:
         if stop:
             raise ValueError(str(stop[0]["title"]))
         st.pop("move_error", None)
+        self._trash_off(st)  # (Plex's automatic empty trash off first: the folder's files are out of its sight from here)
         name = "." + os.path.basename(st["folder"]) + ".plexcache-old"
         r = self._folder("rename", path=st["folder"], name=name)
         if r.get("error"):
+            self._trash_back(st)
+            self._save()
             raise ValueError(r["error"])
         st["old_path"] = r["path"]
         self._save()
@@ -1262,6 +1364,7 @@ class Migration:
         if r.get("error"):
             raise ValueError(r["error"])
         st.pop("old_path", None)
+        self._trash_back(st)  # (Plex's automatic empty trash as it was: turned off again when the folder is next set aside)
         self._save()
         self._released()  # (other file jobs no longer wait)
         return self.refresh()
@@ -1284,6 +1387,7 @@ class Migration:
                                                                     "compression": props.get("compression")}})
         st.update(step="done", finished=time.time())
         st.pop("old_path", None)
+        self._trash_back(st)  # (the end: Plex's automatic empty trash as it was when the conversion started)
         self._save()
         self.app.activity.event("optimizer", M("{folder} is now the dataset {name}", folder=st["folder"], name=st["child"]))
         return self.snapshot()
@@ -1457,6 +1561,33 @@ def their_folder(rows, name: str) -> dict | None:
     """The other side's folder that is this one: the one of the same name, else the library's only folder there."""
     rows = [r for r in rows or [] if isinstance(r, dict)]
     return next((r for r in rows if r.get("name") == name), None) or (rows[0] if len(rows) == 1 else None)
+
+
+APPLE_MEDIA = ("media.localized", "itunes media", "itunes music")  # an Apple Music or iTunes library's media folder, as named on disk
+
+
+# The record size suggested for the rest of an Apple Music library, its database (Music Library.musiclibrary) beside the media
+# folder: ZFS's own default, small enough for files changed in place
+APPLE_REST_RS = 128 * 1024
+
+
+def in_apple_music(path: str) -> bool:
+    """Whether a path is inside the media folder of an Apple Music or iTunes library, by its folders' names alone."""
+    return any(part.lower() in APPLE_MEDIA for part in str(path or "").split("/"))
+
+
+def apple_library(path: str) -> tuple[str, str]:
+    """An Apple Music or iTunes library's own folder (the one its database is in) and the media folder in it, for a path
+    inside that media folder: ("", "") for any other."""
+    parts = str(path or "").split("/")
+    at = next((i for i, part in enumerate(parts) if part.lower() in APPLE_MEDIA), None)
+    return ("", "") if at is None else ("/".join(parts[:at]), "/".join(parts[:at + 1]))
+
+
+def _not_ours(names) -> list:
+    """A comparison's file names without the app's own bookkeeping (the library folder's .plexcache: each system's marker,
+    the claims), which changes all the time and is no file of the library's."""
+    return [n for n in names or [] if not str(n).startswith(".plexcache/")]
 
 
 def _gb(n) -> str:

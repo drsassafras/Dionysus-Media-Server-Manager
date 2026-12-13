@@ -525,6 +525,9 @@ PCI18N.ready.then(function () {
       const n = i + 1;
       if (s.state === "done") return '<li class="gstep done"><span class="gnum" aria-hidden="true">✓</span><div class="gbody"><div class="what">' + (s.chip || badge("pass", T("Done"))) + " " +
         n + ". " + s.title + "</div>" + (s.sum ? '<div class="det">' + s.sum + "</div>" : "") + "</div></li>";
+      // said, stopping nothing, and not done: its number as a step not done has it (no tick), its chip the warning
+      if (s.state === "warn") return '<li class="gstep"><span class="gnum" aria-hidden="true">' + n + '</span><div class="gbody"><div class="what">' + (s.chip || badge("warn", T("Warning"))) + " " +
+        n + ". " + s.title + "</div>" + (s.sum ? '<div class="det">' + s.sum + "</div>" : "") + "</div></li>";
       if (s.state === "later" || boxed) return '<li class="gstep later"><span class="gnum" aria-hidden="true">' + n + '</span><div class="gbody"><div class="what">' + badge("info", T("Not yet")) + " " +
         n + ". " + s.title + '</div><div class="det">' + (s.why || H("Not yet: after step {n}.", { n: n - 1 })) + "</div></div></li>";
       boxed = true;
@@ -534,7 +537,7 @@ PCI18N.ready.then(function () {
   }
   // The last step of a guided process, its button: to do now once every step before it is done, else not yet
   function guideLast(steps, title, body) {
-    const open = !steps.some(function (s) { return s.state !== "done"; });
+    const open = !steps.some(function (s) { return s.state !== "done" && s.state !== "warn"; });
     return { state: open ? "now" : "later", title: title, body: body, why: H("Not yet: after step {n}.", { n: steps.length }) };
   }
 
@@ -1610,7 +1613,7 @@ PCI18N.ready.then(function () {
   function migSteps(checks, own, tail) {
     let now = 0;
     return (checks || []).map(function (c, i) {
-      if (migClear(c)) return { state: "done", title: esc(c.title), sum: (c.detail ? links(c.detail) : "") + (c.action === "scope" ? migAction(c) : ""), chip: c.ok ? "" : badge("warn", T("Warning"), MIG_CHECKING) };
+      if (migClear(c)) return { state: c.ok ? "done" : "warn", title: esc(c.title), sum: (c.detail ? links(c.detail) : "") + (c.action === "scope" ? migAction(c) : ""), chip: c.ok ? "" : badge("warn", T("Warning"), MIG_CHECKING) };
       if (now) return { state: "later", title: esc(c.title), why: H("Not yet: after step {n}.", { n: now }) };
       now = i + 1;
       const mine = own ? own(c) : null;
@@ -1634,6 +1637,7 @@ PCI18N.ready.then(function () {
     if (c.action === "sync_checked") return row(b("sync_checked", H("Nothing Else Carries Them Away"), true));
     if (c.action === "plex_restarted") return row(b("plex_restarted", H("I’ve Restarted Plex"), true));
     if (c.action === "files_checked") return row(b("files_checked", H("They Were Removed on Purpose"), true));
+    if (c.action === "mirror_files_checked") return row(b("mirror_files_checked", H("I Compared Them by Hand"), true));
     // through Syncthing's API (System → Syncthing)
     if (c.action === "sync_ignore") return row(b("sync_ignore", H("Add Them in Syncthing"), true));
     if (c.action === "sync_pause") return row(b("sync_pause", H("Pause the Folder in Syncthing"), true));
@@ -1756,12 +1760,38 @@ PCI18N.ready.then(function () {
     return '<div class="migprog"><div class="what">' + (job.mirror ? H("The last pass: copying what changed, then comparing") : H("Copying")) + "</div>" +
       jobProgress(job, jobFailures(job)) + '<div class="s-mt8">' + jobButtons(job) + "</div></div>";
   }
+  // Plex's "Empty trash automatically after every scan" (migrating.py, st.trash): read from Plex, turned off by Dionysus as the
+  // old folder is set aside and set back at the end to what it was at the start. Where Plex can't be asked: done by you.
+  function migTrashFirst(st) {
+    const t = st.trash || {};
+    if (t.now == null) return howtoH("plex.empty_trash");
+    return (t.now ? H("Plex’s <strong>Empty trash automatically after every scan</strong> is on. Dionysus turns it off as the folder is set aside, so files briefly out of sight don’t lose their metadata, and back on at the end.")
+      : t.was ? H("Plex’s <strong>Empty trash automatically after every scan</strong> is off now, and was on when you started: Dionysus turns it back on at the end.")
+        : H("Plex’s <strong>Empty trash automatically after every scan</strong> is off already, so files briefly out of sight keep their metadata. It stays off.")) +
+      " " + H("Pause anything else that writes to this folder: downloads, Sonarr or Readarr.");
+  }
+  function migTrashLast(st) {
+    const t = st.trash || {};
+    if (t.now == null || t.was == null) return H("Then turn Plex’s Empty trash automatically after every scan back on, if you use it.");
+    return t.was ? (t.now ? H("Plex’s Empty trash automatically after every scan is on, as it was when you started.")
+        : H("Plex’s Empty trash automatically after every scan is off for now. Deleting the old copy turns it back on, as it was when you started."))
+      : t.now ? H("Plex’s Empty trash automatically after every scan was off when you started. Deleting the old copy turns it off again.")
+        : H("Plex’s Empty trash automatically after every scan was off when you started, so it’s left off.");
+  }
+  function migTrashDone(st) {
+    const t = st.trash || {};
+    return t.failed ? " " + howtoH("plex.empty_trash_back_failed")
+      : t.was && t.now ? " " + H("Plex’s Empty trash automatically after every scan is back on.") : "";
+  }
   function migrationCard() {
     const mg = ST.migration || {}, st = mg.state, checks = mg.checks || [];
     // (one heading, its explanation behind one ⓘ: an ⓘ inside another can't be opened)
     let out = '<section class="card" id="child-dataset">' + heading(icon("dataset") + esc(T("Convert Folder to Child Dataset")),
       H("A record size suits some media better than others, and a dataset has just one. A library folder that needs a different one than the rest of its dataset can become a dataset of its own — a child dataset, at the same path, with the record size that suits it.") +
       "<br><br>" + H("<strong>Ideal already</strong>: its dataset has the record size recommended for it. <strong>Sufficient</strong>: the second best — fine as it is. <strong>Split dataset</strong>: neither; converting the folder lets it read in the size that suits it.") +
+      " " + H("<strong>Change record size</strong>: neither, on a dataset of its own already, so there’s nothing to convert. To change it:") + " " + howtoH("truenas.record_size_library") +
+      " " + H("Files written before keep their old size until they’re written again: the optimizer does that.") +
+      " " + H("<strong>Apple Music library</strong>: the folder is the media folder of an Apple Music or iTunes library, whose dataset also holds Music’s own database, so no change is advised.") +
       "<br><br>" + H("How: a new dataset is made next to the folder, the files are copied into it (which also gives them its record size and compression), and it takes the folder’s place. {server} keeps every file’s metadata, and is restarted once, at the end. You’ll need room for a second copy until the old one is deleted; snapshots keep the old copy’s space until they expire."));
     out += migMirror(mg.mirror);
     const cx = mg.cancelled;  // a conversion just cancelled: what that did, and what's left to do (migrating.py cancel)
@@ -1772,7 +1802,7 @@ PCI18N.ready.then(function () {
     if (!st || st.step === "done") {
       if (st && st.step === "done") {
         const mvd = mg.mirror && mg.mirror.watched ? mg.mirror : null, thereD = mvd && st.scope === "both" ? (mvd.folders || {})[st.folder] : null;
-        out += '<div class="note">' + H("{folder} is now the dataset {name}.", { folder: st.host_folder || st.folder, name: st.child }) +
+        out += '<div class="note">' + H("{folder} is now the dataset {name}.", { folder: st.host_folder || st.folder, name: st.child }) + migTrashDone(st) +
           (mvd && st.scope === "both" ? " " + (thereD && thereD.state === "dataset" ? H("{name} has converted its copy too: both servers are done.", { name: mvd.name })
             : H("Now it’s {name}’s turn: open its Convert Folder to Child Dataset page and start this library there.", { name: mvd.name }) +
               (mvd.url ? ' <a href="' + esc(mvd.url) + '" target="_blank" rel="noopener">' + H("Open {name}", { name: mvd.name }) + "</a>" : "")) : "") +
@@ -1785,10 +1815,14 @@ PCI18N.ready.then(function () {
       out += '<div class="tbl-wrap"><table class="tbl"><thead><tr><th scope="col">' + H("Library folder") + '</th><th scope="col">' + H("Would become") +
         '</th><th scope="col">' + H("Size") + "</th>" + (mv ? '<th scope="col">' + esc(mv.name) + "</th>" : "") + '<th scope="col"><span class="sr-only">' + H("Actions") + '</span></th></tr></thead><tbody>';
       cands.forEach(function (c) {
-        const advice = { ideal: badge("pass", T("Ideal already")), sufficient: badge("pass", T("Sufficient")), split: badge("warn", T("Split dataset")) }[c.advice];
+        const advice = { ideal: badge("pass", T("Ideal already")), sufficient: badge("pass", T("Sufficient")), split: badge("warn", T("Split dataset")), resize: badge("warn", T("Change record size")), apple: badge("info", T("Apple Music library")) }[c.advice];
         out += "<tr><td>" + libIcon(c.library) + esc(c.title) + '<div class="det mono">' + esc(c.folder) + "</div>" +
-          (advice ? '<div class="det">' + advice + (c.now_rs ? ' <span class="muted">' + H("record size {size} now", { size: rsOr(c.now_rs) }) + "</span>" : "") + "</div>" : "") +
+          (advice ? '<div class="det">' + advice + (c.now_rs ? ' <span class="muted">' + (c.advice === "resize" && c.rs ? H("record size {size} now, {best} recommended", { size: rsOr(c.now_rs), best: rsOr(c.rs) })
+            : c.advice === "apple" ? H("record size {size} now: its dataset also holds Music’s own library files, so it’s left as it is", { size: rsOr(c.now_rs) })
+            : H("record size {size} now", { size: rsOr(c.now_rs) })) + "</span>" : "") + "</div>" : "") +
           "</td><td>" + (c.child ? '<span class="mono">' + esc(c.child) + '</span><div class="det">' + H("Record size {size}, ZSTD-3", { size: rsOr(c.rs) }) + "</div>" : '<span class="muted">' + esc(c.why || "") + "</span>") +
+          (c.apple && c.apple.media ? '<div class="det">' + H("Suggested: record size {media} for the media folder {folder}, {rest} for the rest of the library (Music’s own database).",
+            { media: rsOr(c.apple.media_rs), folder: c.apple.media, rest: rsOr(c.apple.rest_rs) }) + "</div>" : "") +
           (c.partial ? '<div class="det">' + badge("warn", T("Partly converted")) + " " + H("Left at {step}: picked up where it is.", { step: migStep(c.partial.step) }) + "</div>" : "") +
           (c.leftover ? '<div class="det">' + badge("warn", T("Left over")) + " " + H("The new dataset {name} is still there beside it: delete it in TrueNAS.", { name: c.leftover.split("/").pop() }) + "</div>" : "") +
           '</td><td class="nw">' + esc(fmtGB(c.size)) + "</td>" + (mv ? "<td>" + migThere((mv.folders || {})[c.folder]) + "</td>" : "") +
@@ -1870,9 +1904,10 @@ PCI18N.ready.then(function () {
             migChecks(rest) + looked(btn("catchup", H("Copy Changes &amp; Compare"), true) + btn("cancel", H("Cancel"))) },
         { title: H("Set the old folder aside"),
           sum: H("Now {name}, in the same place. Nothing is deleted until after Verify. Dionysus’s other file jobs wait until the dataset is renamed.", { name: (st.old_path || aside).split("/").pop() }) +
+            ((st.trash || {}).was && (st.trash || {}).now === false ? " " + H("Dionysus turned Plex’s Empty trash automatically after every scan off until the end.") : "") +
             ' <button class="link" type="button" data-act="mig" data-mig="undo_rename">' + H("Undo: Put the Old Folder Back") + "</button>",
           body: H("The new dataset needs the folder’s name, so the folder is renamed to {name}, in the same place. Nothing is deleted (that’s at the very end, after Verify), and Put Back undoes it.", { name: aside }) +
-            '<div class="det">' + howtoH("plex.empty_trash") + "</div>" +
+            '<div class="det">' + migTrashFirst(st) + "</div>" +
             '<div class="det">' + H("The button runs the last pass again first: anything changed since is copied and both copies are compared, and only if they’re the same is the folder set aside.") + "</div>" +
             migChecks(gates.concat(rest)) + (st.move_error ? '<div class="det bad">' + esc(st.move_error) + "</div>" : "") +
             '<div class="s-mt10">' + btn("pass_then_move", H("Compare, Then Set the Old Folder Aside"), true, gated) + checkBtn() + btn("cancel", H("Cancel")) + "</div>" +
@@ -1893,7 +1928,7 @@ PCI18N.ready.then(function () {
       plan.push(guideLast(plan, H("Delete the old copy"), '<div class="s-mt10">' + (MIG_CONFIRM_DELETE ? '<span class="det">' + H("Delete {path} for good?", { path: (st.old_path || "").split("/").pop() }) + "</span> " +
           btn("delete_old", H("Delete"), true) + '<button class="link" type="button" data-act="mig-nodelete">' + H("Cancel") + "</button>"
         : btn("ask_delete", H("Delete the Old Copy"), true, !ok)) + "</div>" +
-        '<p class="help">' + H("Then turn Plex’s Empty trash automatically after every scan back on, if you use it.") + "</p>"));
+        '<p class="help">' + migTrashLast(st) + "</p>"));
       out += guideSteps(plan);
     }
     return out + "</section>";

@@ -582,7 +582,7 @@
   },
   "POST /api/migration": {
    "body": {
-    "action!": "one of plan|check|scope|sync_paused|sync_resumed|sync_checked|sync_ignore|sync_pause|sync_resume|copy|catchup|pause|resume|stop|pass_then_move|rename_old|undo_rename|delete_old|restart|cancel|dismiss",
+    "action!": "one of plan|check|scope|sync_paused|sync_resumed|sync_checked|sync_ignore|sync_pause|sync_resume|mirror_files_checked|copy|catchup|pause|resume|stop|pass_then_move|rename_old|undo_rename|delete_old|restart|cancel|dismiss",
     "library": "text 64",
     "folder": "text 4096",
     "scope": "text 30"

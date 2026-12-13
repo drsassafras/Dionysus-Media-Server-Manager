@@ -209,7 +209,12 @@ def copy_tree(src: str, dst: str, ctl: Paused, report=lambda **kw: None, mirror:
 
 def compare(src: str, dst: str) -> dict:
     """Both folders, file by file (names, sizes, modification times): {"same", "files", "bytes",
-    "missing": [...], "different": [...], "extra": [...]} (up to 20 of each)."""
+    "missing": [...], "different": [...], "extra": [...]} (up to 20 of each: the library's own files first, the app's
+    bookkeeping under .plexcache — markers, claims, which change all the time — last, so it never crowds them out)."""
+    def first(names):
+        ours = [n for n in names if n.startswith(".plexcache" + os.sep)]
+        return ([n for n in names if not n.startswith(".plexcache" + os.sep)] + ours)[:20]
+
     def listing(root):
         out = {}
         for dirpath, _dirnames, filenames in os.walk(root):
@@ -229,7 +234,7 @@ def compare(src: str, dst: str) -> dict:
     extra = sorted(set(b) - set(a))
     different = sorted(k for k in set(a) & set(b) if a[k] != b[k])
     return {"same": not (missing or extra or different), "files": len(a), "bytes": sum(s for s, _ in a.values()),
-            "missing": missing[:20], "different": different[:20], "extra": extra[:20]}
+            "missing": first(missing), "different": first(different), "extra": first(extra)}
 
 
 def probe(path: str) -> dict:
