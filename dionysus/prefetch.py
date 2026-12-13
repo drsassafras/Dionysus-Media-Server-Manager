@@ -189,7 +189,7 @@ def movie_steps(collections: list[list[dict]], current_rk: str) -> list[tuple[st
     return [("next", nxt), ("rest", rest), ("whole", rest + before)]
 
 
-def plan_steps(steps: list[tuple[str, list]], level: str, library_items: list | None = None) -> list[tuple[str, dict]]:
+def plan_steps(steps: list[tuple[str, list]] | None, level: str, library_items: list | None = None) -> list[tuple[str, dict]]:
     """(step, item) to read for ``level``, in order. The library step adds ``library_items``."""
     if level in ("off", "none") or steps is None:
         return []

@@ -134,7 +134,7 @@ class allowed:
     """A write a read may make, of a kind (KINDS), with why: a block (``with allowed("log", "…"):``) or a function
     (``@allowed("cache", "…")``)."""
 
-    def __init__(self, kind: str, why: str):
+    def __init__(self, kind: str, why: object):
         """Take the kind of write and why a read may make it: a kind there isn't, or no reason, is refused (ValueError)."""
         if kind not in KINDS:
             raise ValueError(f"allowed({kind!r}, …): not a kind of write a read may make ({', '.join(KINDS)})")

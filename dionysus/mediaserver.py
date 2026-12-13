@@ -339,7 +339,9 @@ def register[T: MediaServer](cls: type[T]) -> type[T]:
 def kind(name: str) -> type[MediaServer]:
     """The class of the servers of kind ``name`` (KINDS), Plex's for a name there's none for: what an install from before
     the layer has."""
-    from . import audiobookshelf, jellyfin, plex  # noqa: F401 — (each registers its kinds as it loads)
+    from . import audiobookshelf as audiobookshelf  # (each registers its kinds as it loads: imported for that alone)
+    from . import jellyfin as jellyfin
+    from . import plex as plex
     return KINDS.get(name) or KINDS["plex"]
 
 

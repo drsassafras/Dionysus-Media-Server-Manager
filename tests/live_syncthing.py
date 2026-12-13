@@ -28,7 +28,7 @@ from dataclasses import dataclass
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-import dev  # noqa: E402, F401 — (puts the callboard install on the path: dev/__init__.py)
+import dev as dev  # noqa: E402 — (puts the callboard install on the path: dev/__init__.py)
 
 from callboard import previewsimage  # noqa: E402 — the choice of a pre-release every GitHub project the Previews take has (pick_github)
 

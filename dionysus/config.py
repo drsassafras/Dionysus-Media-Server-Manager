@@ -789,7 +789,7 @@ class Settings:
             sv["api_key"] = SECRET_MASK if sv.get("api_key") else ""
         return data
 
-    def update(self, patch: dict, *, api: bool = False) -> dict:
+    def update(self, patch: object, *, api: bool = False) -> dict:
         """Apply a partial update like ``{"warmup": {"pacing_percent": 20}}``. ``api``: the request came from the web
         API (the page, or anyone who can reach it with the login off): the pins can't be set that way (F-1-2026-035), and
         a service moved to another host loses its saved secret and pin (``moved``: see ``_keep_secrets_home``)."""

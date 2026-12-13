@@ -201,7 +201,7 @@ class LibraryData:
                 "mirror": self.mirror, "mirror_at": self.mirror_at, "mirror_for": self.mirror_for, "mirror_changed": self.mirror_changed}
 
     @classmethod
-    def from_json(cls, d: dict) -> LibraryData | None:
+    def from_json(cls, d: object) -> LibraryData | None:
         """A library's data from saved JSON, or None where it's another version's."""
         if not isinstance(d, dict) or d.get("v") != VERSION or not d.get("key"):
             return None

@@ -374,7 +374,7 @@ def cbor_decode(data: bytes, at: int = 0, depth: int = 0) -> tuple[object, int]:
     raise PasskeyError("CBOR tag, float or simple value")
 
 
-def cbor_whole(data: bytes) -> object:
+def cbor_whole(data: object) -> object:
     """``data`` as one CBOR item and nothing after it (at most CBOR_MOST bytes)."""
     if not isinstance(data, (bytes, bytearray)) or len(data) > CBOR_MOST:
         raise PasskeyError("CBOR too long")
@@ -384,7 +384,7 @@ def cbor_whole(data: bytes) -> object:
     return item
 
 
-def auth_data(raw: bytes, attested: bool) -> dict:
+def auth_data(raw: object, attested: bool) -> dict:
     """An authenticatorData (WebAuthn §6.1) read: {"rp": its RP ID's SHA-256, "flags", "count", and with ``attested``
     (a passkey made) "id" and "key" (its COSE key)}. Strict: attested credential data only where it's asked for and
     always there, extensions read past, nothing after them."""
@@ -452,7 +452,7 @@ def cose_key(key) -> tuple[int, str]:
     return alg, "-----BEGIN PUBLIC KEY-----\n" + "\n".join(text[i:i + 64] for i in range(0, len(text), 64)) + "\n-----END PUBLIC KEY-----\n"
 
 
-def verify_signature(pem: str, alg: int, data: bytes, signature: bytes, openssl: str = "openssl") -> bool:
+def verify_signature(pem: str, alg: int, data: bytes, signature: object, openssl: str = "openssl") -> bool:
     """Whether ``signature`` is the key's over ``data`` (SHA-256; ES256's DER, or RS256's PKCS #1 v1.5), as the
     ``openssl`` command tells: the key and the signature in a folder of this run's own (the owner's alone, taken away
     after), the data on its standard input, never a shell; OPENSSL_SECONDS at most. False for anything else."""
@@ -476,7 +476,7 @@ def verify_signature(pem: str, alg: int, data: bytes, signature: bytes, openssl:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def client_data(raw: bytes, kind: str) -> dict:
+def client_data(raw: object, kind: str) -> dict:
     """The browser's clientDataJSON (WebAuthn §5.8.1): JSON of ``kind`` (webauthn.create or webauthn.get), with a
     challenge and an origin, never from a frame of another site (crossOrigin, topOrigin)."""
     if not isinstance(raw, (bytes, bytearray)) or len(raw) > CLIENT_DATA_MOST:
@@ -1082,7 +1082,7 @@ class Auth:
                 return "unsaved"
         return entry
 
-    def passkey_made(self, client: bytes, attestation: bytes, address: str, site: tuple[str, str], name: str = "") -> dict | str:
+    def passkey_made(self, client: bytes, attestation: bytes, address: str, site: tuple[str, str], name: object = "") -> dict | str:
         """A passkey made in the browser (navigator.credentials.create), checked, not kept yet: its client
         data (for ``site``'s origin, the challenge given to ``address``) and attestation object (its authenticator data
         for the site's RP ID, the user verified, the credential's id and COSE key; the attestation statement itself

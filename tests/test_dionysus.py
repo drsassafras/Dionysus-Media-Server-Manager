@@ -626,7 +626,10 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(app.map_path("/database/x"), "/database/x")
 
     def test_host_header_parsing(self):
-        from dionysus.app import _host_only
+        from dionysus.app import _split_host
+
+        def _host_only(header: str) -> str | None:
+            return _split_host(header)[0]
         self.assertEqual(_host_only("192.168.50.222:8643"), "192.168.50.222")
         self.assertEqual(_host_only("nas.local"), "nas.local")
         self.assertEqual(_host_only("[fe80::1]:8642"), "fe80::1")
@@ -3893,7 +3896,7 @@ class ThemeTests(unittest.TestCase):
         self.assertGreater(len(bars), 10)
         for cls, rest in bars:
             self.assertTrue("usage" in cls or 'role="progressbar"' in rest, (cls, rest))
-        self.assertEqual(len(re.findall(r'role="progressbar"', js)), sum(1 for cls, rest in bars if 'role="progressbar"' in rest))
+        self.assertEqual(len(re.findall(r'role="progressbar"', js)), sum(1 for _cls, rest in bars if 'role="progressbar"' in rest))
         for name in ("app.js", "bubble.js", "decor.js", "login.js", "i18n.js", "prove.js", "trust.js"):
             self.assertNotIn("<progress", _read(self._root("dionysus", "web", name), encoding="utf-8"), name)
         decor = _read(self._root("dionysus", "web", "decor.js"), encoding="utf-8")
@@ -6209,7 +6212,7 @@ class MediaServerLayerTests(unittest.TestCase):
         self.assertIs(_plexmod.Library, mediaserver.Library)
         self.assertIs(_plexmod.MediaFile, mediaserver.MediaFile)
         self.assertIs(_plexmod.Session, mediaserver.Session)
-        self.assertTrue(issubclass(PlexError, mediaserver.MediaServerError))
+        self.assertIn(mediaserver.MediaServerError, PlexError.__mro__)
         self.assertEqual(PlexError("no", 404).code, 404)
 
     def test_a_server_is_held_to_the_layer_as_its_registered(self):
@@ -6415,7 +6418,7 @@ class OtherServerTests(unittest.TestCase):
         self.assertEqual((JellyfinClient.product, EmbyClient.product, AudiobookshelfClient.product), ("Jellyfin", "Emby", "Audiobookshelf"))
         for cls in (JellyfinClient, EmbyClient, AudiobookshelfClient):
             with self.subTest(server=cls.kind):
-                self.assertTrue(issubclass(cls, RestServer))
+                self.assertIn(RestServer, cls.__mro__)
                 for call in mediaserver.CORE:
                     self.assertIsNot(getattr(cls, call), getattr(mediaserver.MediaServer, call), call)
                 self.assertTrue(cls.CALLS and all(path.startswith("/") for path in cls.CALLS.values()))
@@ -13276,7 +13279,7 @@ class MigrateTests(unittest.TestCase):
         ctl.wait = stop_soon
         with self.assertRaises(InterruptedError):
             migrate.copy_tree(src, dst, ctl)
-        self.assertFalse([n for root, _, names in os.walk(dst) for n in names if n.endswith(migrate.PART)])
+        self.assertFalse([n for _root, _, names in os.walk(dst) for n in names if n.endswith(migrate.PART)])
         # the whole copy; then the last pass removes what's gone from the source (and part files)
         r = migrate.copy_tree(src, dst, migrate.Paused())
         self.assertEqual(r["result"], "copied")
@@ -13655,12 +13658,6 @@ class MigrateTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     mig.restart()                                                      # no TrueNAS API: said, not done
             # the copy: a file job, like optimizing
-            def wait_job():
-                for _ in range(200):
-                    if not app.jobs.busy():
-                        return app.jobs.snapshot()
-                    time.sleep(0.05)
-                return None
             def settled(cond):
                 for _ in range(300):
                     if cond() and not app.jobs.busy() and not some(mig.state).get("copying"):
@@ -18574,7 +18571,7 @@ class MQTTTests(unittest.TestCase):
         self.assertIn("warmup_progress", devices["Dionysus Warm-up"])
         self.assertIn("arc_size", devices["Dionysus RAM & ZFS"])
         self.assertIn("run_warmup", devices["Dionysus"])  # controls stay together
-        sub = next(v for t, v in disc.items() if v["device"]["name"] == "Dionysus Metrics")
+        sub = next(v for v in disc.values() if v["device"]["name"] == "Dionysus Metrics")
         self.assertEqual(sub["device"]["via_device"], health["device"]["identifiers"][0])
         self.assertFalse(any("_device" in v for v in disc.values()))
         self.assertEqual(next(v for t, v in disc.items() if "/health_passed/" in t)["entity_category"], "diagnostic")
@@ -20687,7 +20684,7 @@ class SyncthingTests(unittest.TestCase):
         items = checks._syncthing_items(app)
         self.assertEqual((items[0]["status"], en(items[0]["title"])), ("warn", "Syncthing isn’t answering"))
         self.assertIn("Open System", en(items[0]["link"]["text"]))
-        self.assertTrue(any(en(i["title"]) == "Syncthing isn’t answering" for i in checks.run_all(app)["items"]) if isinstance(checks.run_all(app), dict) and "items" in checks.run_all(app) else True)
+        self.assertTrue(any(en(i["title"]) == "Syncthing isn’t answering" for g in checks.run_all(app)["groups"] for i in g["items"]))
         # where paths are on the host, from TrueNAS's mounts of the two apps
         app.syncthing._mounts = (time.time(), {"syncthing": [("/mnt/tank/plexfiles", "/plexfiles")], "mine": [("/mnt/tank/plexfiles", "/media")]})
         self.assertEqual(app.syncthing.host_of("/plexfiles/Movies", "syncthing"), "/mnt/tank/plexfiles/Movies")
@@ -28012,7 +28009,7 @@ class ToolBaseTests(unittest.TestCase):
             got = tools.Tool.choose(tool, dict(row), dict(choice))                     # (the base merge, which every choice goes through)
             self.assertEqual({k: got[k] for k in row}, row, name)                      # nothing of the row overwritten
             self.assertLessEqual(set(got) - set(row), set(tool.choice_keys), name)     # nothing undeclared added
-            self.assertTrue(all(isinstance(k, str) for k in tool.choice_keys), name)
+            self.assertTrue(all(isinstance(k, str) for k in cast(tuple[object, ...], tool.choice_keys)), name)   # (as each tool declares them, held to the annotation)
         self.assertEqual(app.tools["merge"].choose(dict(row), dict(choice))["keep_key"], "/l/b.mkv")  # the page's arrow still lands
         self.assertNotIn("keep_key", tools.Tool.choose(app.tools["unlink"], dict(row), dict(choice)))  # a tool without choices takes nothing
 

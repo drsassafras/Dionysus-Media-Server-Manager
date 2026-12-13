@@ -213,6 +213,7 @@ def view(mix: dict, kinds: dict, tail: int | None, out: dict | None = None, out_
     out, by kind; ``tail``: None when not known (all the video counts as the start's)."""
     out = {k: n for k, n in (out or {}).items() if n}
     out_raw = sum(out.values())
+    split = tail is not None   # (the start's video told from the tail's: the tail is known, before it's held to the video)
     video, tail = mix.get("video", 0), min(tail or 0, mix.get("video", 0))
     still = 0 if gone else out_raw  # (now, what's to go is part of what's cached)
     stream = {"lead": video - tail, "tail": tail, "meta": max(0, mix.get("meta", 0) - still), "out": out_raw}
@@ -244,7 +245,7 @@ def view(mix: dict, kinds: dict, tail: int | None, out: dict | None = None, out_
     cache["useful_meta"], cache["useful"] = cmeta, cache["lead"] + cmeta
     return {"stream": stream, "meaningful": meaningful, "useful_kinds": useful, "left_out": left,
             "cache": cache, "kinds": {k: n for k, n in kept.items() if n}, "out_kinds": out,
-            "unused_disk": mix.get("unused_disk", 0), "blocks": mix.get("blocks", 0), "split": tail is not None, "gone": gone}
+            "unused_disk": mix.get("unused_disk", 0), "blocks": mix.get("blocks", 0), "split": split, "gone": gone}
 
 
 def add_view(a: dict | None, b: dict) -> dict:

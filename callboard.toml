@@ -169,6 +169,7 @@ pep440 = true
 pep508 = true
 pep723 = true
 likely_bugs = true
+dead_code = true
 
 [types.dev]
 errors = "fail"

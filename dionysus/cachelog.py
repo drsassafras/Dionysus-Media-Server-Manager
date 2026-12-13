@@ -70,7 +70,7 @@ def _load_ages(ages: list) -> list | None:
     return [[int(a), int(b)] for a, b in ages] if len(ages) == len(AGES) else None
 
 
-def _load_lib(got: dict, fine_ok: bool) -> dict | None:
+def _load_lib(got: object, fine_ok: bool) -> dict | None:
     """``fine_ok``: the file's finer ages are the same steps as FINE (if not, they start again)."""
     if not isinstance(got, dict):
         return None

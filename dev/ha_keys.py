@@ -16,7 +16,7 @@ import urllib.error
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:  # (run as a script: dev/ is on the path, not the project)
     sys.path.insert(0, ROOT)
-import dev  # noqa: E402, F401 — (puts the callboard install on the path: dev/__init__.py)
+import dev as dev  # noqa: E402 — (puts the callboard install on the path: dev/__init__.py)
 
 from callboard import upkeep  # noqa: E402 — its connections to upstream (every address tried, the proxy's settings)
 

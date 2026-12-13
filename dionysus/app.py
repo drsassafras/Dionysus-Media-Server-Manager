@@ -13,7 +13,6 @@ import threading
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 
 from . import (
     cachemode,
@@ -135,10 +134,6 @@ def _split_host(host_header: str | None) -> tuple[str | None, int | None]:
             or not all(c.isalnum() or c in ".-:" for c in h)):
         return None, None
     return h, port
-
-
-def _host_only(host_header: str | None) -> str | None:
-    return _split_host(host_header)[0]
 
 
 LOCAL_SUFFIXES = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost")

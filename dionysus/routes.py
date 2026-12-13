@@ -73,7 +73,7 @@ _NUM = re.compile(r"-?\d{1,18}(\.\d{1,18})?\Z")
 _KIND = re.compile(r"(text) (\d+)\Z|(int|number) (-?\d+)\.\.(-?\d+)\Z|(bool|id|path|url|object|json)\Z|(one of) (\S(?:.*\S)?)\Z|(list of) (.+)\Z")
 
 
-def kind(said: str) -> tuple:
+def kind(said: object) -> tuple:
     """A kind as the table says it, read: ("text", n), ("int", lo, hi), ("number", lo, hi), ("bool",), ("id",),
     ("path",), ("url",), ("object",), ("json",), ("one of", (words)), ("list of", kind). A TableError where it's none of them."""
     m = _KIND.match(said.strip()) if isinstance(said, str) else None
@@ -165,7 +165,7 @@ class Asked:
 class Table:
     """The table, read and held to its own rules (a TableError where it breaks one)."""
 
-    def __init__(self, routes: dict):
+    def __init__(self, routes: object):
         """The table from {route: entry}, each entry read and checked."""
         if not isinstance(routes, dict):
             raise TableError("the table isn't {route: entry}")

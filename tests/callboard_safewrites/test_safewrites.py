@@ -287,7 +287,7 @@ def _extra(plan: dict) -> tuple[str, ...]:
     return tuple(str(e) for e in said if isinstance(e, str) and e.strip()) if isinstance(said, list) else ()
 
 
-def _writers(plan: dict) -> dict[str, str]:
+def _writers(plan: dict) -> dict[str, object]:
     said = plan.get("writers")
     return {str(k): v for k, v in said.items()} if isinstance(said, dict) else {}
 

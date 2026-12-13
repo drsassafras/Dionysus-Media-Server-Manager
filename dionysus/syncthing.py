@@ -283,7 +283,7 @@ def luhn32(s: str) -> str:
     factor, total = 1, 0
     for c in s:
         addend = factor * ALPHA32.index(c)
-        factor = 1 if factor == 2 else 2
+        factor = 3 - factor   # (1, 2, 1, 2…)
         total += addend // 32 + addend % 32
     return ALPHA32[(32 - total % 32) % 32]
 
