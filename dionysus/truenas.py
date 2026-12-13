@@ -43,8 +43,8 @@ METHODS = {
 def missing_methods(known) -> dict:
     """What the app can't do on a TrueNAS that knows the methods ``known``: {what: the names tried}, for
     every call none of whose names is there."""
-    known = set(known or ())
-    return {what: names for what, names in METHODS.items() if not any(n in known for n in names)}
+    have: set[str] = set(known or ())
+    return {what: names for what, names in METHODS.items() if not any(n in have for n in names)}
 
 
 def ws_url(url: str) -> str:

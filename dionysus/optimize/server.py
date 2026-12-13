@@ -300,7 +300,7 @@ def make_handler(svc: Service):
             if self.path == "/healthz":
                 # (open to anything on the app's network: ok and the version only. While there's no token there's nothing to
                 # protect yet and nothing it can do, so it says what's wrong with the token, for the app's setup page: F-1-2026-045)
-                hz = {"ok": True, "service": "optimizer", "version": VERSION, "token": bool(svc.token)}
+                hz: dict = {"ok": True, "service": "optimizer", "version": VERSION, "token": bool(svc.token)}
                 if not svc.token:
                     hz.update(token_problem=svc.token_problem(), token_file=svc.token_file, uid=os.getuid())
                 return self._send(200, hz)

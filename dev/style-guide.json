@@ -1001,13 +1001,19 @@
    "files": "kept again",
    "looks": 0,
    "on": "no look changed"
+  },
+  {
+   "date": "2026-12-13",
+   "files": "kept again",
+   "looks": 0,
+   "on": "no look changed"
   }
  ],
- "seal": "2d6afd6305e68132894d6ea423badc81152debd32348afe95b1343f9959c8233",
+ "seal": "17362e943d9a8b03bedfe76a9924a2a25a1e51d583a461cb58655320d1d581fa",
  "files": {
-  "dionysus/themes.py": "6c57a314f20558e0527fa32ea6cfee415cbe7041",
+  "dionysus/themes.py": "46fe4983ada985cc0d6969c9d871f987626c3f69",
   "dionysus/web/app.css": "8db7a4565a6f80a4bdcb4a4a26ec1dc554dc925c",
-  "dionysus/web/app.js": "72401cba1a50c80aa7623ffae97b0772083bf6b8",
+  "dionysus/web/app.js": "a28ca31b2241c4eb9ec1b1c7ec116a9d2fde46e6",
   "dionysus/web/apple-touch-icon.png": "5c81853ad26b960043b08ce08002ba01fc43e8c1",
   "dionysus/web/bubble.js": "fc896348fd5df6a590bff32388247591e2ba43ee",
   "dionysus/web/decor.js": "c656d22f6a6c5a12ec1eb76b820c28c8388896bc",
@@ -1022,7 +1028,7 @@
   "dionysus/web/fonts/sourcesans3-italic-latin.woff2": "7c4bc85b493cd84381dd1c95e655a673fdb6147b",
   "dionysus/web/fonts/sourcesans3-latin-ext.woff2": "7f78ca99b433c5e3ef9a72779397c30efa5c3169",
   "dionysus/web/fonts/sourcesans3-latin.woff2": "2622b1332b25c5a6f41264d563c43498b19c1c0d",
-  "dionysus/web/i18n.js": "cd0bc7e8a4d61e536cf35dd4fdf39e90c4191a20",
+  "dionysus/web/i18n.js": "ae684b87252dc03f46ec05f262691e7853d6d263",
   "dionysus/web/icon-192.png": "ade999d83e58ae40d7775f1793bada1c04ec2135",
   "dionysus/web/icon-512.png": "716dc6055c488fa3c03792f8d0a8d174f3627381",
   "dionysus/web/icon-maskable-512.png": "b2830ebae60c2f8dc2471cbd5ad5b2e6d194145b",

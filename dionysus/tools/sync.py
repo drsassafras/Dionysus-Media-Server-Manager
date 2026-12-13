@@ -95,7 +95,7 @@ class SyncLibraries(Tool):
         lib = self.app.library_info(key) or {}
         source = self.enabled(key).get("source") or "this"
         m = data.mirror
-        out = {"library": key, "rows": [], "total": 0, "records": None, "matched": 0, "source": source, "names": self.names(key), "regroup": [],
+        out: dict = {"library": key, "rows": [], "total": 0, "records": None, "matched": 0, "source": source, "names": self.names(key), "regroup": [],
                "mirror": (m or {}).get("title") or "", "disk": None}
         if not m:  # (no mirror chosen, the library not paired with one there, not read yet, or the mirror away)
             out["why"] = "error" if data.errors.get("mirror") else "reading" if not data.mirror_at else "none"

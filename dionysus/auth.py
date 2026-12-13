@@ -1136,7 +1136,7 @@ class Auth:
             handle = self._account.get("passkey_user")
             # (the signature is checked whatever else is wrong, with a key that verifies nothing where the passkey isn't
             # known, so the time an answer takes doesn't say whether it is)
-            key = known[0] if known else {"key": _NOBODY, "alg": ES256}
+            key: dict = known[0] if known else {"key": _NOBODY, "alg": ES256}
             signed = verify_signature(key["key"], key["alg"], bytes(data) + hashlib.sha256(bytes(client)).digest(), signature)
             if fresh and known and signed and hmac.compare_digest(said["origin"].encode(), origin.encode()) \
                     and hmac.compare_digest(seen["rp"], hashlib.sha256(rp_id.encode()).digest()) \

@@ -211,7 +211,7 @@ def block_sizes(paths) -> dict:
     Files that fit in one block are stored in one block sized to fit, so they're
     counted apart (``single``): their block size says nothing about the recordsize
     they were written with. The rest are counted by block size."""
-    out = {"checked": 0, "single": 0, "sizes": {}}
+    out: dict = {"checked": 0, "single": 0, "sizes": {}}
     for p in paths:
         try:
             st = os.stat(p)
@@ -230,7 +230,7 @@ def scan_block_sizes(root: str, progress=None, stop=None, examples: int = 5) -> 
     """Every file under ``root`` on the same dataset (child datasets are skipped: they
     have their own recordsize), counted like block_sizes(), with a few example paths
     per block size. ``progress(n)`` is called now and then; ``stop()`` ends it early."""
-    out = {"checked": 0, "single": 0, "sizes": {}, "examples": {}, "complete": False}
+    out: dict = {"checked": 0, "single": 0, "sizes": {}, "examples": {}, "complete": False}
     try:
         dev = os.stat(root).st_dev
     except OSError as e:

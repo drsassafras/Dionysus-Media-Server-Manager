@@ -506,7 +506,7 @@ class Catalog:
 
     def add(self, settings: dict, groups: dict | None = None, sets: dict | None = None) -> None:
         """Settings that are themselves data (a formula's), added to the file's and held to the format with them."""
-        data = {"format": {"version": FORMAT, "app": self.app}, "groups": {**self.groups, **(groups or {})}, "sets": {**self.sets, **(sets or {})},
+        data: dict[str, Any] = {"format": {"version": FORMAT, "app": self.app}, "groups": {**self.groups, **(groups or {})}, "sets": {**self.sets, **(sets or {})},
                 "settings": {**self.settings, **settings}}
         bad = problems(data)
         if bad:

@@ -203,7 +203,7 @@ def build_state(app, period: str = "week", lang: str = "en") -> dict:
                 "cache_settings": cache.get("text"), "cache_status": cache.get("status"),
             }
     l2 = (st.get("zfs") or {}).get("l2_total")
-    out = {
+    out: dict = {
         "version": st["version"],
         # Health
         "health": "checking" if st.get("checking") and not summary else
@@ -713,7 +713,7 @@ class HomeAssistantBridge:
         self.stop = threading.Event()
         self.wake = threading.Event()  # set to publish straight away (e.g. after a command)
         self.retry_now = threading.Event()  # "Reconnect now" in System
-        self.status = {"state": "off", "error": None, "since": None, "entities": 0, "last_publish": None,
+        self.status: dict = {"state": "off", "error": None, "since": None, "entities": 0, "last_publish": None,
                        "next_retry": None, "ha_seen": None, "steps": self._steps("off")}
         self._client: MQTTClient | None = None
         self._published: set[str] = set()

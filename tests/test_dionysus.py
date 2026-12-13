@@ -3676,8 +3676,9 @@ class ThemeTests(unittest.TestCase):
         classic = themes.built_in("classic")["light"]["colors"]
         self.assertGreater(len(fallback), 30)
         self.assertEqual({k: v for k, v in classic.items() if k in fallback}, fallback)
-        self.assertEqual([t["id"] for t in themes.BUILT_IN], ["classic", "dionysus"])
-        for t in themes.BUILT_IN:
+        built: list[dict] = themes.BUILT_IN   # (each theme a table of its own: its colours, fonts and decorations)
+        self.assertEqual([t["id"] for t in built], ["classic", "dionysus"])
+        for t in built:
             for mode in ("light", "dark"):
                 self.assertEqual(set(t[mode]["colors"]), set(themes.COLORS), (t["id"], mode))
             up = {m: {"colors": {k: v.upper() for k, v in t[m]["colors"].items()}} for m in ("light", "dark")}
@@ -3694,7 +3695,7 @@ class ThemeTests(unittest.TestCase):
             self.assertEqual(themes.built_in("classic")[mode]["colors"]["lost"], themes.built_in("classic")[mode]["colors"]["bad"])
             dio = themes.built_in("dionysus")[mode]["colors"]
             self.assertNotEqual(dio["lost"], dio["bad"])
-        self.assertEqual({t["id"]: t["decor"]["grapes"] for t in themes.BUILT_IN}, {"classic": False, "dionysus": True})
+        self.assertEqual({t["id"]: t["decor"]["grapes"] for t in built}, {"classic": False, "dionysus": True})
         self.assertLessEqual({"film", "film-mark", "vine", "vine-leaf", "menu-vine", "panel"}, used)
         # the app goes to the window's edges in every theme (the vine round it is gone): a theme file made with that
         # vine's colours still uploads, without them
@@ -3711,7 +3712,7 @@ class ThemeTests(unittest.TestCase):
         from dionysus import themes
         self.assertLessEqual(set(themes.FOLLOWS) | set(themes.FOLLOWS.values()), set(themes.COLORS))
         self.assertFalse(set(themes.FOLLOWS) & set(themes.FOLLOWS.values()))   # (one step: a colour followed follows none)
-        built = {t["id"]: t for t in themes.BUILT_IN}
+        built: dict = {t["id"]: t for t in themes.BUILT_IN}
         for (tid, mode), (base, own) in themes.AUTHORED.items():
             whole = built[tid][mode]["colors"]
             self.assertEqual(themes.follow(own, built[base[0]][base[1]]["colors"] if base else None), whole, (tid, mode))
@@ -5143,7 +5144,7 @@ class TestRunnerTests(unittest.TestCase):
         self.assertFalse(s.keyed)
         self.assertIn("3 looks need your approval: callboard tool style review", s.lines(80)[2])
         from callboard import plan, policy
-        req = {"want": "check", "code": "local", "src": ROOT, "root": ROOT, "config": os.path.join(ROOT, "callboard.toml"), "tty": True,
+        req: dict = {"want": "check", "code": "local", "src": ROOT, "root": ROOT, "config": os.path.join(ROOT, "callboard.toml"), "tty": True,
                "env": _policy_env("development"), "label": "Local Copy"}
         sec = next(x for x in plan.build(req, policy.Config(req["config"]))[0]["sections"] if x["id"] == "style")   # (the block as callboard plans it)
         self.assertEqual((sec["key"]["key"], sec["key"]["cmd"], sec["key"]["cwd"]), ("r", "callboard tool style review --board", ROOT))
@@ -5163,7 +5164,7 @@ class TestRunnerTests(unittest.TestCase):
         self.assertEqual([(b["label"], b["workers"], b["done"] == b["total"]) for b in bars], [("looks · against the style guide", 1, True)])
         self.assertNotIn("sample", " ".join(str(b) for b in bars))
         from callboard import plan, policy
-        req = {"want": "check", "code": "local", "src": ROOT, "root": ROOT, "config": os.path.join(ROOT, "callboard.toml"), "tty": True,
+        req: dict = {"want": "check", "code": "local", "src": ROOT, "root": ROOT, "config": os.path.join(ROOT, "callboard.toml"), "tty": True,
                "env": _policy_env("development"), "label": "Local Copy", "no_sample": True}
         got, _ = plan.build(req, policy.Config(req["config"]))
         sec = got["sections"][-1]   # (--no-sample: no "then", no finale, the check as it was, CALLBOARD_SAMPLE=0)
@@ -6392,6 +6393,7 @@ class OtherServerTests(unittest.TestCase):
     def _app(self, kind: str, alone: bool = True):
         """An app with the fake of ``kind`` added as a media server (the first added: its id is "s1") — alone, the first
         Plex not set up, unless ``alone`` is False (Plex and it side by side)."""
+        fake: Any
         fake, key = {"jellyfin": (self.jellyfin, "jf-key"), "emby": (self.emby, "emby-key"), "audiobookshelf": (self.abs, "abs-key")}[kind]
         return self._added(kind, alone, url=fake.url, api_key=key), fake
 
@@ -10502,7 +10504,7 @@ class OptimizerTests(unittest.TestCase):
         app.settings.update({"plex2": {"libraries": {"1": {"state": "none", "server": "", "key": ""}}}})
         self.assertIsNone(app.mirrors.where({"library": "1", "plex_original": b}, time.time()))
         # plex.tv's list of servers, and the first address that answers as that server
-        got = [{"provides": "server", "clientIdentifier": "abc", "name": "Cabin", "owned": True, "accessToken": "srv",
+        got: list[dict] = [{"provides": "server", "clientIdentifier": "abc", "name": "Cabin", "owned": True, "accessToken": "srv",
                 "connections": [{"uri": "https://relay", "relay": True, "local": False}, {"uri": "http://192.168.9.2:32400", "relay": False, "local": True},
                                 {"uri": "https://93.184.216.34:32400", "relay": False, "local": False}]},
                {"provides": "player", "clientIdentifier": "tv"}]
@@ -10537,7 +10539,7 @@ class OptimizerTests(unittest.TestCase):
         self.assertEqual(plexmod.direct_uri("https://100-100-1-2.abc.plex.direct:32400", lan_only=True), "https://100.100.1.2:32400")  # (a VPN's)
         self.assertEqual([c["uri"] for c in plexmod.rank_connections([{"uri": "https://93.184.216.34:32400"}, {"uri": "https://192-168-1-20.abc.plex.direct:32400"}])],
                          ["https://192-168-1-20.abc.plex.direct:32400", "https://93.184.216.34:32400"])
-        relay = {"uri": "https://93-184-216-34.abc.plex.direct:8443", "relay": True}
+        relay: dict = {"uri": "https://93-184-216-34.abc.plex.direct:8443", "relay": True}
         self.assertTrue(plexmod.is_relay({"connections": [relay]}, relay["uri"]))
         self.assertFalse(plexmod.is_relay({"connections": [relay]}, "https://93.184.216.34:8443"))
         app.settings.update({"plex2": {"servers": {"abc": {"name": "Cabin", "url": "https://192-168-9-2.abc.plex.direct:32400", "token": "srv"}}}})
@@ -10892,6 +10894,10 @@ class OptimizerTests(unittest.TestCase):
         txt = en(libhealth.audio_checks({"tracks": [{"type": "video", "codec": "V_X"}, dts()]}, video_on, "/m/f.mkv", 15000, kind="movie", streams=plex())[0]["text"])
         self.assertIn("DTS at 1,509 kbps", txt)
         self.assertIn("922 kbps", txt)
+        # the DTS compatibility note: its own template, so it's translated, the estimate and the bitrate filled into it
+        why = next(r for r in libhealth.audio_checks({"tracks": [{"type": "video", "codec": "V_X"}, dts()]}, video_on, "/m/f.mkv", 15000, kind="movie", streams=plex())
+                   if r["id"] == "audio_compatibility")["text"].params["why"]
+        self.assertEqual((why.tmpl, why.params), (libhealth.INCOMPATIBLE["dts"][1].tmpl, {"flac": "922 kbps", "now": "1509 kbps"}))
         # compatibility: TrueHD and ALAC in a video — about the same size as FLAC, played by few clients as they are; Atmos left alone
         self.assertEqual(with_streams({"type": "audio", "codec": "A_TRUEHD", "channels": 6}, []), ["audio_compatibility"])
         self.assertEqual(with_streams({"type": "audio", "codec": "A_TRUEHD", "channels": 8}, []), [])
@@ -11741,7 +11747,7 @@ class OptimizerTests(unittest.TestCase):
 
     def test_check(self):
         from dionysus.optimize import mkv
-        cases = [
+        cases: list[tuple[dict, bool, list[str]]] = [
             ({"pgs_algo": 0}, True, []),
             ({"pgs_algo": "none"}, True, ["subs_uncompressed"]),
             ({"pgs_algo": 0, "front_atts": [FONT]}, True, ["attachments_front"]),
@@ -12974,7 +12980,7 @@ class OptimizerTests(unittest.TestCase):
         calls = {"n": 0}
         real = client.optimize
 
-        def busy_first(*a, **kw):                    # still finishing a file from before a restart
+        def busy_first(*a, **kw) -> dict:                    # still finishing a file from before a restart
             calls["n"] += 1
             return {"started": False, "error": "busy"} if calls["n"] == 1 else real(*a, **kw)
         client.optimize = busy_first
@@ -13460,7 +13466,7 @@ class MigrateTests(unittest.TestCase):
         app = _new_app()
         mig = migrating.Migration(app)
         mig.state = {"folder": "/media/Books", "title": "Books", "library": "9", "step": "verify", "child": "tank/media/Books"}
-        apps = [{"name": "dionysus", "state": "RUNNING", "active_workloads": {"container_details": [{"id": "me" * 32, "image": "x/plex-cache"}]}},
+        apps: list[dict] = [{"name": "dionysus", "state": "RUNNING", "active_workloads": {"container_details": [{"id": "me" * 32, "image": "x/plex-cache"}]}},
                 {"name": "plex", "state": "RUNNING", "active_workloads": {"container_details": [{"id": "a1", "image": "plexinc/pms-docker:latest"}]}},
                 {"name": "plex-auto-languages", "state": "RUNNING", "active_workloads": {"container_details": [{"id": "b1", "image": "remirigal/plex-auto-languages"}]}}]
         calls = []
@@ -13555,7 +13561,7 @@ class MigrateTests(unittest.TestCase):
 
             def call(self, method, params=None):
                 calls.append((method, params))
-        calls, opt = [], {"prop": True, "since": 0}
+        calls, opt = [], {"prop": True, "since": 0.0}
         self.enterContext(mock.patch.object(app, "truenas", TN))
         self.enterContext(mock.patch.object(app, "plex", lambda timeout=None: SimpleNamespace(library_count=lambda key: count["n"])))
         self.enterContext(mock.patch.object(app, "run_checks_async", lambda **kw: None))  # (Health is told when what's next changes: not this test's)
@@ -14831,7 +14837,7 @@ class OptimizerSetupTests(unittest.TestCase):
         app = _new_app()
         op = Optimizing(app)
         ids = lambda: [(x["id"], x["ok"]) for x in op.diagnose()["steps"]]
-        containers = {"app": "dionysus-dev", "me": "dionysus-dev", "optimizer": None}
+        containers: dict | None = {"app": "dionysus-dev", "me": "dionysus-dev", "optimizer": None}
         hz = {"error": "[Errno 8] nodename nor servname provided"}
         st = {"error": "not set up"}
         with mock.patch.dict(os.environ, {"DIONYSUS_OPTIMIZER_URL": ""}), \
@@ -14846,8 +14852,8 @@ class OptimizerSetupTests(unittest.TestCase):
             self.assertIn("dionysus-dev has no optimizer service", en(step["detail"]))
             self.assertIn("- /mnt/ssd/AppConfigs/dionysus-dev/src/dionysus:/app/dionysus:ro", step["cmd"])
             # 2. there, but stopped right after starting: the test copy's code isn't mounted into it
-            containers["optimizer"] = {"service_name": "dionysus-optimizer", "state": "exited", "targets": ["/config", "/data"],
-                                       "has_config": True}
+            stopped: dict[str, Any] = {"service_name": "dionysus-optimizer", "state": "exited", "targets": ["/config", "/data"], "has_config": True}
+            containers["optimizer"] = stopped
             self.assertEqual(ids(), [("yaml", True), ("running", False)])
             step = op.setup["steps"][1]
             self.assertIn("exited", en(step["detail"]))
@@ -14914,7 +14920,7 @@ class OptimizerSetupTests(unittest.TestCase):
         app = _new_app()
         op = Optimizing(app)
         last = lambda: op.diagnose()["steps"][-1]
-        containers = {"app": "dionysus", "me": "dionysus", "optimizer": {"service_name": "dionysus-optimizer", "state": "running"}}
+        containers: dict = {"app": "dionysus", "me": "dionysus", "optimizer": {"service_name": "dionysus-optimizer", "state": "running"}}
         hz = {"service": "web", "version": 1}
         st = {"missing": ["mkvmerge"], "roots": []}
         with mock.patch.dict(os.environ, {"DIONYSUS_OPTIMIZER_URL": ""}), \
@@ -19780,7 +19786,7 @@ class MQTT5StandardsTests(unittest.TestCase):
         from dionysus.mqttclient import MQTTClient
         broker = fakes.FakeMQTTBroker()
         self.addCleanup(broker.close)
-        kw = {"username": "ha", "password": "secret", "client_id": "pc1", "will": ("pc/availability", "offline", True)}
+        kw: dict = {"username": "ha", "password": "secret", "client_id": "pc1", "will": ("pc/availability", "offline", True)}
 
         def client(delay, expiry):
             c = MQTTClient("127.0.0.1", broker.port, will_delay=delay, session_expiry=expiry, **kw)
@@ -20293,7 +20299,7 @@ class SyncthingTests(unittest.TestCase):
                 return self
             def __exit__(self, *a):
                 pass
-            def apps(self):
+            def apps(self) -> list[dict]:
                 return [{"name": "syncthing", "active_workloads": {"used_ports": [{"container_port": 8384, "host_ports": [{"host_port": 20910}]}, {"container_port": 22000, "host_ports": [{"host_port": 22000}]}]}},
                         {"name": "plex", "active_workloads": {"used_ports": [{"container_port": 8384, "host_ports": [{"host_port": 1}]}]}}]
         del sy.candidates
@@ -21101,7 +21107,7 @@ class IntegrationStandardTests(unittest.TestCase):
         self.assertIn("wasn’t checked", en(app._lan_light("", "abc")["detail"]))  # (plex.tv not reached: the tailnet not told, so offered)
         # Plex reached on the subnets: what plex.tv says Plex publishes, each address tried as this Plex (its /identity)
         import ipaddress
-        mine = {"id": "abc", "connections": [{"uri": "http://100.101.102.103:32400", "relay": False}, {"uri": "https://relay.plex.direct:8443", "relay": True}]}
+        mine: dict = {"id": "abc", "connections": [{"uri": "http://100.101.102.103:32400", "relay": False}, {"uri": "https://relay.plex.direct:8443", "relay": True}]}
         with mock.patch.object(_plexmod, "servers", lambda cid, tok: [mine]), mock.patch.object(App, "_plex_answers", staticmethod(lambda url, mid: "100.101.102.103" in url)):
             self.assertEqual(app.plex_reach([ipaddress.ip_network("100.64.0.0/10")], "abc"), {"100.64.0.0/10": {"status": "ok", "address": "100.101.102.103", "url": "http://100.101.102.103:32400"}})
             r = app._lan_light("", "abc")
@@ -22472,7 +22478,7 @@ class StyleGuideTests(unittest.TestCase):
         def pair(label, x, y, w, h, name):
             return {"label": label, "before": name + "-b.png", "after": name + "-a.png", "diff": None,
                     "clip": {"x": x, "y": y, "width": w, "height": h}}
-        groups = [{"pairs": [pair("light", 0, 0, 640, 200, "a"), pair("dark", 0, 0, 640, 200, "a2")], "items": [{"id": 1}], "alike": []},
+        groups: list[dict] = [{"pairs": [pair("light", 0, 0, 640, 200, "a"), pair("dark", 0, 0, 640, 200, "a2")], "items": [{"id": 1}], "alike": []},
                   {"pairs": [pair("light", 0, 50, 640, 400, "b"), pair("dark", 0, 50, 640, 400, "b2")], "items": [{"id": 2}], "alike": ["x"]},
                   {"pairs": [pair("light", 0, 900, 640, 200, "c")], "items": [{"id": 3}], "alike": []}]
         got = s.one_spot(groups)
@@ -22761,7 +22767,7 @@ class StyleGuideTests(unittest.TestCase):
         """Two looks for a sample made while its page is open: one seen on a page, one drawn on no demo page."""
         items = [{"id": 0, "state": "changed", "look": "css .a", "was": "color:red", "now": "color:blue", "find": {"how": "selector"}},
                  {"id": 1, "state": "changed", "look": "css .b", "was": "gap:0", "now": "gap:1px", "find": {"how": "selector"}}]
-        pair = {"label": "Dionysus light · /system", "before": "look0-before.png", "after": "look0-after.png", "same": False,
+        pair: dict = {"label": "Dionysus light · /system", "before": "look0-before.png", "after": "look0-after.png", "same": False,
                 "diff": "look0-diff.png", "px": 9, "areas": 1}
         return items, {"0": [pair]}
 
@@ -27664,7 +27670,7 @@ class PeerLinkEdgeTests(unittest.TestCase):
         with mock.patch.object(a.mirrors, "pairs", return_value={"1": there, "2": None}), mock.patch("dionysus.peers.read", side_effect=RuntimeError("no")):
             self.assertEqual(link.folder_sync(), {"1": {"status": "fail", "out": None, "in": None, "link": False}})   # (neither side's markers ever reach the other)
         mine, theirs = link.instance(), some(link.paired)["instance"]
-        rows = {"1": {"seen": {mine: now - 3 * 3600}, "published": now, "first": now - 4 * 3600}}
+        rows: dict[str, dict[str, Any]] = {"1": {"seen": {mine: now - 3 * 3600}, "published": now, "first": now - 4 * 3600}}
         link.status["libraries"] = {"7": rows["1"]}
         with mock.patch.object(a.mirrors, "pairs", return_value={"1": there}), mock.patch("dionysus.peers.read", return_value={theirs: {"by_library": {"1": {"at": now - 3 * 3600}}}}):
             got = link.folder_sync()["1"]

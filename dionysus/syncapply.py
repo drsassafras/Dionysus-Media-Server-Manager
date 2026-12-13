@@ -46,7 +46,7 @@ def apply(row: dict, kinds: list[str], e: dict, log) -> dict:
     "type", "server"}."""
     src_client, dst_client, section = e["src"], e["dst"], e["section"]
     src, dst = row.get("src"), row.get("dst")
-    out = {"done": [], "dst_key": (dst or {}).get("key"), "merged": [], "scanned": [], "before": {}, "after": {}, "section": section,
+    out: dict = {"done": [], "dst_key": (dst or {}).get("key"), "merged": [], "scanned": [], "before": {}, "after": {}, "section": section,
            "type": (dst or src or {}).get("type", ""), "server": e["server"], "mirror_id": e.get("mirror_id") or ""}
     if "missing" in kinds and row.get("scan"):
         for folder in row["scan"]:
@@ -74,7 +74,7 @@ def apply(row: dict, kinds: list[str], e: dict, log) -> dict:
     if "edits" in kinds:
         sf, df = src.get("fields") or {}, dst.get("fields") or {}
         sl, dl = set(src.get("locked") or []), set(dst.get("locked") or [])
-        values = {}
+        values: dict = {}
         for f in EDIT_FIELDS:
             if f in sf and (f not in df or str(sf[f]) != str(df[f])):
                 values[f"{f}.value"], values[f"{f}.locked"] = sf[f], 1

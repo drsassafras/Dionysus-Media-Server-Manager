@@ -1324,7 +1324,7 @@ class LibraryTests(unittest.TestCase):
                          'const B = trustedTypes.createPolicy("files", { createScriptURL: function (x) { if (!/^\\/static\\//.test(x)) throw new TypeError("no"); return x; } });\n'
                          "const C = trustedTypes.createPolicy('old', {createHTML: function (s) { return s; }, createScript(s) { return clean(s); }});\n"
                          'const D = trustedTypes.createPolicy("clean", {createHTML: (s) => DOMPurify.sanitize(s)});\n')
-            plan = {"code": ["app/*.js"], "allow": {"policies": {"files": "the page loads its own scripts", "clean": "what a plugin says of itself, cleaned first"}}}
+            plan: dict = {"code": ["app/*.js"], "allow": {"policies": {"files": "the page loads its own scripts", "clean": "what a plugin says of itself, cleaned first"}}}
             found = policies(root, plan)
             self.assertEqual([(p["line"], p["name"], [(k["kind"], k["any"]) for k in p["makes"]]) for p in found],
                              [(1, "icons", [("createHTML", True)]), (2, "files", [("createScriptURL", False)]),

@@ -670,7 +670,7 @@ class App:
             excluded = set(self.settings.section("general")["excluded_libraries"])
             files, lib_info = [], []
             for lib in libs:
-                info = {"key": lib.key, "title": lib.title, "type": lib.type, "kind": lib.kind, "changed": lib.changed,
+                info: dict = {"key": lib.key, "title": lib.title, "type": lib.type, "kind": lib.kind, "changed": lib.changed,
                         "locations": lib.locations, "excluded": lib.key in excluded or lib.title in excluded, "count": 0}
                 if lib.kind and not info["excluded"]:
                     lf = client.library_files(lib)
@@ -1351,7 +1351,7 @@ class App:
                 md = ((json.loads(resp.read() or b"{}").get("MediaContainer") or {}).get("Metadata") or [{}])[0]
             kind = md.get("type") or m.group(1)
             slug = md.get("slug")
-            got = {"title": md.get("title", ""), "year": md.get("year"), "type": kind, "summary": md.get("summary", ""),
+            got: dict | None = {"title": md.get("title", ""), "year": md.get("year"), "type": kind, "summary": md.get("summary", ""),
                    # (its public page as Plex names it; else built from its slug)
                    "url": _https_only(md.get("publicPagesURL")) or (f"https://watch.plex.tv/{kind}/{urllib.parse.quote(slug)}" if slug and kind in ("movie", "show") else None)
                    or self._public_page(md),
@@ -2177,7 +2177,7 @@ class App:
         # first seen against now)
         sv = dict.fromkeys(("all", "all_after"))
         # the files the optimizer would rewrite: what caching keeps of them now, and would after (projection.py)
-        proj = {"files": 0, "now": dict.fromkeys(MIX_KEYS + ("blocks",), 0), "after": dict.fromkeys(MIX_KEYS + ("blocks",), 0),
+        proj: dict = {"files": 0, "now": dict.fromkeys(MIX_KEYS + ("blocks",), 0), "after": dict.fromkeys(MIX_KEYS + ("blocks",), 0),
                 "removed": {}, "removed_disk": 0}
         for f in files:
             path = self.map_path(f.path)

@@ -51,7 +51,7 @@ OUTDATED = {
     "ra": M("RealAudio: the streaming codec of the dial-up years, made to squeeze through a modem, poor by any standard now, and read by almost nothing current.")}
 VIDEO_AUDIO_OK = ("ac3",)  # (a film's AC-3 track is the normal thing: not outdated there)
 OUTDATED_LINK = "https://wiki.hydrogenaud.io/index.php?title=Lossy_codec_comparison"
-CHECKS = {
+CHECKS: dict[str, list[dict]] = {
     "file": [
         {"id": "no_audio", "name": M("No audio"), "applies": VIDEO, "help": M("A video file with no audio track at all.")},
         {"id": "no_subtitles", "name": M("No subtitles"), "applies": VIDEO, "help": M("A film with spoken audio and no subtitle track — any language, any format. Files whose audio is marked as having no linguistic content (zxx) aren’t flagged. The two options under it narrow what counts: a subtitle in one language, or one in a text format.")},
@@ -282,7 +282,7 @@ def audio_checks(m: dict | None, on: dict, path: str, kbps: int | None, channels
                 est, now = flac_estimate(t), int(t.get("bitrate") or 0) or None
                 if not (est and now and est <= now * 1.1):
                     continue
-                why = M(str(why._t) if hasattr(why, "_t") else str(why), flac=f"{est} kbps", now=f"{now} kbps")
+                why = M(why.tmpl, flac=f"{est} kbps", now=f"{now} kbps")
             out.append({"id": "audio_compatibility", "category": "file", "status": "warn", "text": M("{what}: {why}", what=_track_label(t), why=why)})
     for codec in codecs:
         if on.get("audio_outdated") and codec in OUTDATED and not (kind != "audio" and codec in VIDEO_AUDIO_OK):
@@ -638,7 +638,7 @@ def base_health(app, key: str) -> dict:
                 results.append(dict(r, file=os.path.basename(path)))
             for r in audio_checks(m, on, path, f.get("kbps") or 0, level=level, kind=kind or "movie", streams=data.streams(rk, path)):
                 results.append(dict(r, file=os.path.basename(path)))
-        item = {"files": [f["path"] for f in group], "durations": [f.get("duration") or 0 for f in group], "locked": None}
+        item: dict = {"files": [f["path"] for f in group], "durations": [f.get("duration") or 0 for f in group], "locked": None}
         detail = data.details.get(str(rk))
         if detail:  # (the item's own page, as the data layer read it: the fields you locked)
             item.update(locked=detail.get("locked") or [], fields=detail.get("fields") or {}, tags=detail.get("tags") or {})

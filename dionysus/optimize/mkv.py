@@ -108,7 +108,7 @@ def read_layout(path: str) -> dict:
             raise NotMatroska("no Segment")
         seg_size, n2 = _vint(head, p + n1, False)
         data = p + n1 + n2
-        out = {"segment_data": data, "segment_size": seg_size, "segment_size_at": p + n1, "segment_size_len": n2,
+        out: dict = {"segment_data": data, "segment_size": seg_size, "segment_size_at": p + n1, "segment_size_len": n2,
                "front": [], "first_cluster": None, "seek": {}, "tracks": [], "attachments": [], "file_size": os.fstat(fh.fileno()).st_size}
         # Elements before the first Cluster, by seeking from one to the next: MAX_PARTS at most (F-1-2026-060)
         p, parts = data, 0
@@ -226,7 +226,7 @@ def _tracks(body: bytes) -> list[dict]:
     for eid, s, size in _children(body):
         if eid != TRACK_ENTRY:
             continue
-        t = {"number": None, "codec": "", "compression": None}
+        t: dict = {"number": None, "codec": "", "compression": None}
         for cid, cs, csz in _children(body, s, s + size):
             if cid == TRACK_NUMBER:
                 t["number"] = _uint(body[cs:cs + csz])
@@ -259,7 +259,7 @@ def _attachments(fh, start: int, size: int) -> list[dict]:
         eid, n1 = _vint(hdr, 0, True)
         fsize, n2 = _vint(hdr, n1, False)
         if eid == ATTACHED_FILE:
-            a = {"name": "", "mime": "", "description": "", "uid": None, "size": 0, "offset": p}
+            a: dict = {"name": "", "mime": "", "description": "", "uid": None, "size": 0, "offset": p}
             q, qend, children = p + n1 + n2, p + n1 + n2 + fsize, 0
             while q < qend:
                 children += 1

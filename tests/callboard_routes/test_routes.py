@@ -648,7 +648,7 @@ class LibraryTests(unittest.TestCase):
                                    '    if self.path == "/api/hidden": pass\n    open("/tmp")\n')
             write("app/api.go", 'func serve(w http.ResponseWriter, r *http.Request) { if r.URL.Path == "/api/go" {} }\n')
             write("app/other.py", 'PATH = "/not/a/server"\n')
-            plan = {"code": ["app/*.py", "app/*.go"], "runtime": {"app": ["routes.py"]}, "table": "app/routes.json"}
+            plan: dict = {"code": ["app/*.py", "app/*.go"], "runtime": {"app": ["routes.py"]}, "table": "app/routes.json"}
             self.assertRegex("\n".join(routes_declared(root, plan)), r"app/routes.py: not there[^\n]*\napp/routes.json: [^\n]*the table the app loads$")
             with open(os.path.join(HERE, "routes.py"), "rb") as a, open(os.path.join(root, "app", "routes.py"), "wb") as b:
                 b.write(a.read())

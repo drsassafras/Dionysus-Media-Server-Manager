@@ -85,7 +85,7 @@ def make_mp4(path: str, size: int, moov_size: int = 300_000, faststart: bool = F
 
 def make_media(root: str, movies: int = 4, seasons: int = 2, episodes: int = 3, tracks: int = 3) -> dict:
     """Create small sparse media files. Returns a catalogue for FakePlex."""
-    cat = {"movies": [], "episodes": [], "tracks": [], "tracks_b": [], "root": root}
+    cat: dict = {"movies": [], "episodes": [], "tracks": [], "tracks_b": [], "root": root}
 
     def mk(path, size):
         os.makedirs(os.path.dirname(path), exist_ok=True)

@@ -101,7 +101,7 @@ class CacheLog:
         self.reads: list[list] = []
         self._measured = 0  # bumped on every read noted (so the page's figures are worked out again)
         # Automatic's cooldowns, worked out at most every AUTO_EVERY: per route {"at", "all", "libs"}
-        self.auto = {r: {"at": 0.0, "all": None, "libs": {}} for r in ROUTES}
+        self.auto: dict[str, dict] = {r: {"at": 0.0, "all": None, "libs": {}} for r in ROUTES}
         self._dirty = False
         if path:
             self._load()
@@ -154,7 +154,7 @@ class CacheLog:
         with self._lock:
             self.stats = _new_stats()
             self.reads = []
-            self.auto = {r: {"at": 0.0, "all": None, "libs": {}} for r in ROUTES}
+            self.auto: dict[str, dict] = {r: {"at": 0.0, "all": None, "libs": {}} for r in ROUTES}
             self._measured += 1
             self.since = time.time()
             self._dirty = True
@@ -279,7 +279,7 @@ class CacheLog:
         def point(reads):
             fc = fully_cached_age([(a, h) for _t, _r, _k, a, h in reads])
             return [fc["age"], int(fc["bound"]), fc["n"], fc["miss"]] if fc else None
-        out = {"step": step, "starts": starts, "all": [point(b) for b in buckets], "libs": {}}
+        out: dict = {"step": step, "starts": starts, "all": [point(b) for b in buckets], "libs": {}}
         for k in libraries:
             out["libs"][k] = [point([x for x in b if x[2] == k]) for b in buckets]
         return out
@@ -361,7 +361,7 @@ class CacheLog:
         with self._lock:
             stats = json.loads(json.dumps(self.stats))
         names, cached, l2arc = names or {}, cached or {}, l2arc or {}
-        out = {"since": self.since, "ages": list(AGES), "fine": list(FINE), "routes": {}}
+        out: dict = {"since": self.since, "ages": list(AGES), "fine": list(FINE), "routes": {}}
         for r in ROUTES:
             rows = _rows(stats[r]["ages"])
             libs = []

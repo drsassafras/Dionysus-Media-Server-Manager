@@ -344,7 +344,7 @@ class Sync:
                 continue
             sv = self.app.mirrors.with_site(sv)  # (its Plex also where its site's Dionysus is reached: plex2.with_site)
             url = reachable(sv)
-            cand = {"id": sv["id"], "name": sv["name"], "url": url or "", "libraries": [], "rate": None}
+            cand: dict = {"id": sv["id"], "name": sv["name"], "url": url or "", "libraries": [], "rate": None}
             if url:
                 # every server is read the way everything else reads it (mirrors.run: its kept address, the certificate
                 # checked, reconnect); a failure is its light's to say when it's in use, said under the look when not

@@ -93,7 +93,7 @@ class Coverage:
                 return None
             return [[round(1000 * sum(r[i] for r in rows) / nf) for i in range(5)],
                     [round(1000 * sum(r[5 + i] for r in rows) / nb) if nb else 0 for i in range(5)]]
-        out = {"spans": list(SPANS), "hours": [h["t"] for h in hours], "names": [[k, v] for k, v in names.items()],
+        out: dict = {"spans": list(SPANS), "hours": [h["t"] for h in hours], "names": [[k, v] for k, v in names.items()],
                "all": [share(list(h["libs"].values())) for h in hours], "libs": {}}
         for key in names:
             out["libs"][key] = [share([h["libs"][key]]) if key in h["libs"] else None for h in hours]

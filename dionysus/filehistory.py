@@ -171,7 +171,7 @@ class FileHistory:
             e = self.files.pop(path, None) if new_path else self.files.get(path)
             if e is None:
                 snap = snapshot(before, comp_before)
-                e = {"lib": str(key), "ours": {}, "origin": "seen", "first": now, "original": snap, "runs": 0}
+                e: dict | None = {"lib": str(key), "ours": {}, "origin": "seen", "first": now, "original": snap, "runs": 0}
             e.update(id=list(ident), ours=dict(ours or {}), now=snapshot(after, comp_after) or e.get("now"), runs=(e.get("runs") or 0) + 1,
                      gone=None, lib=str(key))
             self.files[new_path or path] = e

@@ -43,7 +43,7 @@ class Job:
         """A job of ``jobs``, new with ``info``, or the one resumed after a restart from its saved state."""
         self.jobs, self.app = jobs, jobs.app
         self.stop_event = threading.Event()
-        self.state = {"kind": self.kind, "running": True, "started": time.time(), "phase": "checking", "checked": 0,
+        self.state: dict = {"kind": self.kind, "running": True, "started": time.time(), "phase": "checking", "checked": 0,
                       "files": 0, "done": 0, "total": 0, "done_bytes": 0, "todo_bytes": 0, "work_seconds": 0.0,
                       "work_bytes": 0, "eta": None, "current": None, "step": None, "paused": False, "paused_by": None,
                       "paused_why": None, "resumed": bool(resumed), "errors": [], "optimized": 0, "rewritten": 0,

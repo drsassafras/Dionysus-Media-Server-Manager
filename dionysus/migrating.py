@@ -325,6 +325,7 @@ class Migration:
         if not best:
             return {"why": M("Its files aren’t read yet, so no record size is recommended for it.")}
         name = os.path.basename(media_dir)
+        create: list[dict]
         if lib_dir == ds_root:  # the library's folder a dataset already: only its media folder to convert
             src, create = media_dir, [{"name": child + "-new", "rs": best, "alt": alt}]
         elif os.path.dirname(lib_dir) == ds_root:
@@ -1310,7 +1311,7 @@ class Migration:
             status, title = "warn", M("Mirror: {name}, not heard from", name=name)
             detail = M("Neither the link ([System → Mirror Dionysus](/system#peer)) nor its marker in the shared folder says anything "
                        "of {name} yet, so it can’t be checked: pair the two, or let the folder sync carry .plexcache. {how}", name=name, how=how)
-        out = {"watched": True, "status": status, "title": title, "detail": detail, "name": name, "via": via,
+        out: dict = {"watched": True, "status": status, "title": title, "detail": detail, "name": name, "via": via,
                "url": url.rstrip("/") + "/dataset" if url else "", "folders": {}}
         libs = (f or {}).get("libraries") or {}
         for c in self.candidates():

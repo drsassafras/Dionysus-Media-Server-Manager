@@ -68,7 +68,7 @@ REFUSED_CSS = "p{font:16px system-ui;margin:3em auto;max-width:36em}"
 # worker, /trust/sw.js, registered and taken away again to tell whether the browser trusts the page's certificate:
 # worker-src 'self'). The browser features the pages use: copying a command (clipboard-write), and passkeys, made and
 # used on System → Access and the sign-in page (publickey-credentials-create and -get, for the app's own pages alone).
-SOURCES = {"style": ("'sha256-" + base64.b64encode(hashlib.sha256(REFUSED_CSS.encode()).digest()).decode() + "'",),
+SOURCES: dict = {"style": ("'sha256-" + base64.b64encode(hashlib.sha256(REFUSED_CSS.encode()).digest()).decode() + "'",),
            "img": ("'self'", "data:"), "font": ("'self'",), "connect": ("'self'",), "manifest": ("'self'",), "form": "'self'",
            "worker": ("'self'",), "policies": ("dionysus", "dionysus-decor", "dionysus-theme", "dionysus-trust")}
 ALLOW = ("clipboard-write", "publickey-credentials-create", "publickey-credentials-get")

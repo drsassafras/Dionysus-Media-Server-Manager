@@ -132,7 +132,7 @@ def copy_tree(src: str, dst: str, ctl: Paused, report=lambda **kw: None, mirror:
             if stat.S_ISREG(st.st_mode):
                 total_files += 1
                 total_bytes += st.st_size
-    c = {"files_total": total_files, "bytes_total": total_bytes, "files_done": 0, "bytes_done": 0,
+    c: dict = {"files_total": total_files, "bytes_total": total_bytes, "files_done": 0, "bytes_done": 0,
          "copied": 0, "skipped": 0, "removed": 0, "owners_not_kept": 0, "current": None}
     report(**c)
 
@@ -240,7 +240,7 @@ def compare(src: str, dst: str) -> dict:
 def probe(path: str) -> dict:
     """What the wizard needs to know about a folder: there, a folder, writable, its own mount (a
     dataset), its filesystem's block size (a dataset's record size), owner and mode."""
-    out = {"path": path, "exists": os.path.exists(path)}
+    out: dict = {"path": path, "exists": os.path.exists(path)}
     if not out["exists"]:
         return out
     st = os.stat(path)

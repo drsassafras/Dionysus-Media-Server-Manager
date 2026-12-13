@@ -128,7 +128,7 @@ def _buckets(period: str, now: float) -> list[tuple[float, float, str]]:
         return [((midnight + dt.timedelta(hours=h)).timestamp(), (midnight + dt.timedelta(hours=h + 1)).timestamp(),
                  f"{h:02d}:00") for h in range(t.hour + 1)]
     if period in ("week", "month"):
-        days = PERIODS[period]
+        days = PERIODS[period] or 0   # (a week's or a month's: a number of days)
         today = t.replace(hour=0, minute=0, second=0, microsecond=0)
         out = []
         for i in range(days - 1, -1, -1):

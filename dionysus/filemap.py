@@ -82,7 +82,7 @@ def _tracks(buf: bytes) -> list[dict]:
     for eid, a, b in _children(buf, 0, len(buf)):
         if eid != 0xAE or len(out) >= MAX_TRACKS:
             continue
-        t = {"number": None, "type": None, "codec": "", "language": "", "name": "", "compression": None, "forced": False, "default": True}
+        t: dict = {"number": None, "type": None, "codec": "", "language": "", "name": "", "compression": None, "forced": False, "default": True}
         bcp47 = ""
         for cid, ca, cb in _children(buf, a, b):
             v = buf[ca:cb]
@@ -156,7 +156,7 @@ def _attachments(fd: int, at: int, size: int) -> list[dict]:
                     name = head[fa:fb].decode("utf-8", "replace")
                 elif fid == layout.FILE_MIME:
                     mime = head[fa:fb].decode("utf-8", "replace")
-            a = {"name": name, "mime": mime, "pos": p, "size": chl + csize, "image": layout._is_image(name, mime)}
+            a: dict = {"name": name, "mime": mime, "pos": p, "size": chl + csize, "image": layout._is_image(name, mime)}
             if a["image"] and data_at is not None:
                 a["jpeg_tables"] = jpeg_tables(_pread(fd, data_at, 64 * 1024))
             out.append(a)
@@ -266,7 +266,7 @@ AUDIO_EXT = (".mp3", ".flac", ".m4a", ".m4b", ".aac", ".ogg", ".oga", ".opus", "
 
 def _picture(fd: int, pos: int, size: int, data_at: int, name: str, mime: str) -> dict:
     """Cover art in an audio file's tags, as an attachment (its frame or block, whole)."""
-    a = {"name": name, "mime": mime, "pos": pos, "size": size, "image": True}
+    a: dict = {"name": name, "mime": mime, "pos": pos, "size": size, "image": True}
     a["jpeg_tables"] = jpeg_tables(_pread(fd, data_at, 64 * 1024)) if data_at < pos + size else None
     return a
 
@@ -284,7 +284,8 @@ def _id3(fd: int, size: int) -> tuple[list[dict], list[dict], int]:
     if ver not in (3, 4):  # (ID3v2.2: read as one block of tags)
         parts.append({"part": "tags", "pos": 10, "size": total - 10})
         return parts, pics, total
-    p, run = 10, None
+    p = 10
+    run: dict | None = None
     while p + 10 <= total:
         h = _pread(fd, p, 10)
         if h[0] == 0:
@@ -408,7 +409,7 @@ def describe(path: str) -> dict:
     it: ``meta`` (the metadata ranges, layout.tail_ranges) and ``video_start``."""
     st = os.stat(path)
     size = st.st_size
-    out = {"size": size, "disk": st.st_blocks * 512, "blksize": st.st_blksize if size > st.st_blksize else None,
+    out: dict = {"size": size, "disk": st.st_blocks * 512, "blksize": st.st_blksize if size > st.st_blksize else None,
            "format": "other", "parts": [], "tracks": [], "attachments": []}
     try:
         fd = os.open(path, os.O_RDONLY)
@@ -616,11 +617,11 @@ def block_map(m: dict | None, size: int, plan: dict, record: int | None) -> dict
         return None
     # a file whose layout isn't read (a format the inspector doesn't open: "stream") still takes blocks —
     # one, for most music — drawn as one piece of unmapped content
-    parts = pieces(m) if m.get("parts") else [{"kind": "other", "pos": 0, "size": size}]
+    parts: list[dict] = pieces(m) if m.get("parts") else [{"kind": "other", "pos": 0, "size": size}]
 
     def block(n: int) -> dict:
         a, b = n * record, (n + 1) * record
-        got = []
+        got: list[dict] = []
         for p in parts:
             lo, hi = max(a, p["pos"]), min(b, p["pos"] + p["size"])
             if hi > lo:

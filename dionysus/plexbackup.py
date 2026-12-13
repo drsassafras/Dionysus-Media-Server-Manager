@@ -78,7 +78,7 @@ def read(client, rating_key: str) -> dict | None:
         return None
     from .plex import item_summary
     s = item_summary(item)
-    rec = {"key": str(rating_key), "type": s["type"], "section": item.get("librarySectionID", ""), "label": s["label"], "guid": s["guid"], "matched": s["matched"],
+    rec: dict = {"key": str(rating_key), "type": s["type"], "section": item.get("librarySectionID", ""), "label": s["label"], "guid": s["guid"], "matched": s["matched"],
            "values": {f: item.get(f, "") for f in EDIT_FIELDS}, "locked": list(s["locked"]) + list(s["art_locked"]),
            "tags": {f: [t.get("tag", "") for t in item.findall(tag) if t.get("tag")] for f, tag in TAG_FIELDS.items()},
            "edition": s["edition"], "images": {}, "files": [p for p, _ in s["files"]]}

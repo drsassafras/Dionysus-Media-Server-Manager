@@ -200,7 +200,7 @@ def summarize(results: list[list[dict]]) -> dict:
     files it warned of, said in words (``warnings``: [{"id", "n", "text"}], most first); and of the
     files with cover art, how many have it compressed losslessly (``cover``: {"files", "compressed"}).
     The cover art setting isn't listed: it follows the library's own choice."""
-    out = {"ideal": 0, "pass": 0, "warn": 0, "checked": 0, "warnings": [], "cover": {"files": 0, "compressed": 0}}
+    out: dict = {"ideal": 0, "pass": 0, "warn": 0, "checked": 0, "warnings": [], "cover": {"files": 0, "compressed": 0}}
     warned = {}
     for checks in results:
         w = worst(checks)

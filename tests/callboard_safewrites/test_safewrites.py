@@ -707,7 +707,7 @@ class LibraryTests(unittest.TestCase):
             def put(name: str, text: str) -> None:
                 with open(os.path.join(root, "app", name), "w", encoding="utf-8") as fh:
                     fh.write(text)
-            plan = {"code": ["app/*.py", "app/*.go"], "runtime": {"app": ["safewrites.py"]}, "writers": {}}
+            plan: dict = {"code": ["app/*.py", "app/*.go"], "runtime": {"app": ["safewrites.py"]}, "writers": {}}
             put("server.py", "self.send_response(200)\n")
             put("store.py", "import os\ndef save(p):\n    with open(p, 'w') as fh:\n        fh.write('x')\n    os.replace(p, p)\n")
             put("views.py", "def page(p):\n    return open(p).read()\n")

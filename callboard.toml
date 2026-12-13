@@ -170,6 +170,7 @@ pep508 = true
 pep723 = true
 likely_bugs = true
 dead_code = true
+strict_inference = true
 
 [types.dev]
 errors = "fail"

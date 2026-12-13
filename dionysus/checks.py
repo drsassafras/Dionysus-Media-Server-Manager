@@ -149,7 +149,7 @@ def _dataset_row(app, d: dict, pools: dict, tn_ok: bool) -> dict:
     any_on = s["nowplaying"]["enabled"] or app.prefetch_active() or app.warmup_active()
     l2_wanted = not s["general"]["no_l2arc"]  # caching is planned around an L2ARC unless switched off
     name = d["dataset"] or d["mountpoint"]
-    row = {"dataset": name, "mountpoint": d["mountpoint"], "pool": d["pool"], "libraries": d["libraries"],
+    row: dict = {"dataset": name, "mountpoint": d["mountpoint"], "pool": d["pool"], "libraries": d["libraries"],
            "off": d["off"], "keys": d["keys"], "in_use": None, "cache": None, "recordsize": None, "file_rs": None, "compression": None, "atime": None,
            "l2arc": None, "fixes": []}
     fixes = row["fixes"]

@@ -282,7 +282,7 @@ def tool_conflict(app, key: str, tool: str, found: dict | None = None) -> M | No
 def summary(app) -> dict:
     """For Health and the state: the other systems, and what fights."""
     found = read(app)
-    out = {"name": getattr(app, "plex_name", "") or "",  # (this side, as the Optimizer page names it beside the other)
+    out: dict = {"name": getattr(app, "plex_name", "") or "",  # (this side, as the Optimizer page names it beside the other)
            "systems": [{"instance": i, "name": e["marker"].get("name") or i, "version": e["marker"].get("version"), "libraries": e["libraries"],
                         "sync": e["marker"].get("sync"), "tools": e["marker"].get("tools") or {}, "at": e["marker"].get("at")} for i, e in found.items()],
            "publishing": bool(getattr(getattr(app, "optimizing", None), "client", None) and app.optimizing.client.configured),

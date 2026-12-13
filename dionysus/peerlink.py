@@ -1715,7 +1715,7 @@ class PeerLink:
         now = time.time()
         for key, there in self._pairs().items():
             t = (st.get("libraries") or {}).get(str(there.key)) or {}
-            row = {"status": "ok", "out": None, "in": None, "link": max(self.carried.get(str(key), 0), self.received.get(str(key), 0)) > now - CARRIED_FRESH}
+            row: dict = {"status": "ok", "out": None, "in": None, "link": max(self.carried.get(str(key), 0), self.received.get(str(key), 0)) > now - CARRIED_FRESH}
             # ours, there
             ours_at, seen_there = published.get(str(key)), (t.get("seen") or {}).get(mine)
             if ours_at and talking:
