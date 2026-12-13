@@ -46,10 +46,11 @@ services:
       - /tmp:size=16m
 
 # Adds a "Web UI" button in TrueNAS. Only read when the app is first installed,
-# and must sit at the top level (not under services). Uses your NAS's real IP.
+# and must sit at the top level (not under services). 0.0.0.0 means "this NAS": TrueNAS
+# puts the address you opened TrueNAS by in its place.
 x-portals:
   - name: Web UI
     scheme: http
-    host: 192.168.50.222
+    host: 0.0.0.0
     port: 8643
     path: /

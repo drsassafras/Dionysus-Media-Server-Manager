@@ -12,18 +12,19 @@
 #   3. The optimizer (optional, the second service): give it the same two kinds of
 #      line — the settings folder, read-only, and the media it may rewrite, writable.
 #      Leave out any media you don't want changed, or the whole service.
-#   4. Put your NAS's IP in x-portals at the bottom.
 #   (Two services: plex-cache, which only reads media, and plex-cache-optimizer, the only part
 #   that writes it — it rewrites files when you ask it to, from the web UI.)
-#   5. Set your own DIONYSUS_TEMPORARY_PASSWORD below. Type it in the web UI's
+#   4. Set your own DIONYSUS_TEMPORARY_PASSWORD below. Type it in the web UI's
 #      password field, then choose a new password, which the app keeps itself
 #      (hashed, never in this file). The example is refused.
 #
 # Everything else (Plex address, sign-in, TrueNAS API key, features, MQTT /
 # Home Assistant) is set in the web UI at http://<your-nas-ip>:8642 after it starts.
 #
-# x-portals adds a "Web UI" button in TrueNAS. TrueNAS only reads it when the
-# app is first installed, so add it then (not by editing later).
+# x-portals (at the bottom) adds a "Web UI" button in TrueNAS. Its host, 0.0.0.0, means "this NAS":
+# TrueNAS puts the address you opened TrueNAS by in its place, so there is nothing to fill in.
+# TrueNAS only reads x-portals when the app is first installed: editing the app later doesn't
+# change the button (delete the app and install it again for that; your settings folder is kept).
 services:
   plex-cache:
     image: ghcr.io/drsassafras/plex-cache:latest
@@ -95,6 +96,6 @@ services:
 x-portals:
   - name: Web UI
     scheme: http
-    host: 192.168.1.10                       # CHANGE ME: your NAS's IP
+    host: 0.0.0.0                            # leave as it is: TrueNAS swaps in the address you opened TrueNAS by
     port: 8642
     path: /

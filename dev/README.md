@@ -175,7 +175,7 @@ The page is served to this computer only, to the browser that opened the printed
 ### 3. The test app
 
 1. Run `callboard push local` once **before** installing the test app (its restart fails then: the app isn't there yet), so its code folder exists (otherwise Docker creates an empty one and the app won't start).
-2. Open `compose.dev.yaml`, make the media lines match your real `plex-cache` app (and Plex), and set your NAS's IP in `x-portals`.
+2. Open `compose.dev.yaml`, make the media lines match your real `plex-cache` app (and Plex).
 3. TrueNAS: Apps → Discover Apps → ⋮ → **Install via YAML**, name it `plex-cache-dev`, paste the file.
 
 After that, `callboard push local` is all you need (or `callboard local`, and p on the board when you want it on the NAS).

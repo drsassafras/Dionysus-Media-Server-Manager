@@ -14477,6 +14477,20 @@ class OptimizerSetupTests(unittest.TestCase):
         self.assertGreater(seen, 0)  # (other containers' mounts were looked at)
         self.assertEqual(bad, [])
 
+    def test_compose_web_ui_button_has_no_fixed_address(self):
+        """TrueNAS's Web UI button (x-portals) opens the NAS it is pressed on: its host is 0.0.0.0, which TrueNAS swaps
+        for the address TrueNAS was opened by. An example address there (192.168.1.10) is where the button went on any
+        NAS whose owner missed changing it, and TrueNAS only reads it at install, so it couldn't be fixed by editing."""
+        for rel, port in (("compose.yaml", "8642"), (os.path.join("dev", "compose.dev.yaml"), "8643")):
+            text = _read(os.path.join(ROOT, rel), encoding="utf-8")
+            self.assertEqual(len(re.findall(r"(?m)^x-portals:$", text)), 1, rel)  # (top level: TrueNAS reads it nowhere else)
+            portal = text.split("\nx-portals:\n", 1)[1]
+            fields = dict(re.findall(r"(?m)^\s+(?:- )?(\w+): (\S+)", portal))
+            self.assertEqual(fields.get("host"), "0.0.0.0", rel)
+            self.assertEqual((fields.get("scheme"), fields.get("port"), fields.get("path")), ("http", port, "/"), rel)
+            # ...and that port is the one the app's own service publishes
+            self.assertIn(f'- "{port}:8642"', text, rel)
+
     def test_optimizer_check(self):
         from plexcache import checks
         from plexcache.optimizing import DEFAULT_URL
