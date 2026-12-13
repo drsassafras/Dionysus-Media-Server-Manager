@@ -27,6 +27,8 @@
     ["tr", "Türkçe"], ["sv", "Svenska"], ["uk", "Українська"]
   ];
   const CODES = LANGUAGES.map(function (l) { return l[0]; });
+  // The languages offered as a preview: still in progress, partly translated (dionysus/i18n.py's PREVIEW, the same).
+  const PREVIEW = ["es", "fr", "de", "pt-BR", "it", "nl", "pl", "ru", "ja", "zh-CN", "ko", "zh-TW", "tr", "sv", "uk"];
   const KEY = "pc-lang";
   const PSEUDO = "qps-ploc";
   const REPO = "https://github.com/drsassafras/Dionysus-Media-Server-Manager";
@@ -381,8 +383,10 @@
       item("auto", esc(T("Automatic (browser)")), ' <span class="muted">· ' + esc(nameOf(browserLang())) + "</span>") +
       '<li role="none" class="orig"><div class="orig-head">' + esc(T("Original")) + "</div><ul role=\"group\">" +
       LANGUAGES.slice(0, 3).map(function (l) { return item(l[0], esc(l[1])); }).join("") + "</ul></li>" +
-      LANGUAGES.slice(3).map(function (l) { return item(l[0], esc(l[1])); }).join("") +
-      '</ul><p class="langnote">' + esc(T("Other languages were translated with AI and may contain mistakes.")) +
+      LANGUAGES.slice(3).filter(function (l) { return PREVIEW.indexOf(l[0]) < 0; }).map(function (l) { return item(l[0], esc(l[1])); }).join("") +
+      '<li role="none"><div class="orig-head">' + esc(T("In progress")) + '</div><ul role="group">' +
+      LANGUAGES.filter(function (l) { return PREVIEW.indexOf(l[0]) >= 0; }).map(function (l) { return item(l[0], esc(l[1])); }).join("") + "</ul></li>" +
+      '</ul><p class="langnote">' + esc(T("Languages in progress are partly translated, with AI, and may contain mistakes.")) +
       ' <a href="' + REPO + '/issues" target="_blank" rel="noopener">' + esc(T("Suggest a fix")) + "</a></p></div>";
     wrap.innerHTML = trusted(html);
     const btn = wrap.querySelector(".langbtn"), menu = wrap.querySelector(".langmenu");
@@ -418,7 +422,7 @@
 
   window.PCI18N = {
     T: T, H: H, P: P, PH: PH, N: N, msg: msg, standing: standing, esc: esc, lang: lang, locale: locale, choice: choice,
-    ready: ready, picker: picker, match: match, LANGUAGES: LANGUAGES, html: trusted,
+    ready: ready, picker: picker, match: match, LANGUAGES: LANGUAGES, PREVIEW: PREVIEW, html: trusted,
     howto: howto, howtoH: howtoH, howtoData: howtoData, howtoVersion: howtoVersion, howtoPick: howtoPick, versionCmp: versionCmp, system: system, save: save
   };
 })();

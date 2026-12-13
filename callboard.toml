@@ -211,15 +211,19 @@ release_rules = "fail"
 [i18n]
 leftover_scripts = ["dionysus/web/app.js"]
 variants = ["en-US", "en-GB"]
+spelling = "en-CA"
+preview = ["es", "fr", "de", "pt-BR", "it", "nl", "pl", "ru", "ja", "zh-CN", "ko", "zh-TW", "tr", "sv", "uk"]
 
 [i18n.dev]
 targets = {"*" = 0}
 present = "warn"
+spellings = "info"
 codes = "fail"
 
 [i18n.stable]
 targets = {"*" = 100}
 unused = "fail"
+spellings = "fail"
 plurals = "fail"
 quality = "warn"
 

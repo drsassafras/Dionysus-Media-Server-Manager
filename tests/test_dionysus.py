@@ -21350,7 +21350,7 @@ class TranslationTests(unittest.TestCase):
         quiet = _policy_env("development", CALLBOARD_PROGRESS="")
         catalogs = lambda code: {"Idle": "x", "Busy": "y" if code == "de" else None}
         patched = lambda: (mock.patch.object(self.tool, "all_keys", return_value={"Idle": None, "Busy": None}),
-                           mock.patch.object(self.tool, "TRANSLATED", ["de", "fr"]), mock.patch.object(self.tool, "_setup"),
+                           mock.patch.object(self.tool, "TRANSLATED", ["de", "fr"]), mock.patch.object(self.tool, "PREVIEW", ()), mock.patch.object(self.tool, "_setup"),
                            mock.patch.object(self.tool, "load", side_effect=catalogs))
         out = io.StringIO()
         with contextlib.ExitStack() as stack:
@@ -21378,7 +21378,7 @@ class TranslationTests(unittest.TestCase):
         out = io.StringIO()
         with contextlib.ExitStack() as stack:
             for m in (mock.patch.object(self.tool, "all_keys", return_value={"Idle": None}),
-                      mock.patch.object(self.tool, "TRANSLATED", ["de", "fr"]), mock.patch.object(self.tool, "_setup"),
+                      mock.patch.object(self.tool, "TRANSLATED", ["de", "fr"]), mock.patch.object(self.tool, "PREVIEW", ()), mock.patch.object(self.tool, "_setup"),
                       mock.patch.object(self.tool, "load", return_value={"Idle": "x"}),
                       mock.patch.dict(os.environ, quiet), contextlib.redirect_stdout(out)):
                 stack.enter_context(m)
@@ -21394,11 +21394,15 @@ class TranslationTests(unittest.TestCase):
     def test_catalogs_may_lag_until_a_release(self):
         keys = {"Idle": None, "{n} files": "{n} file"}
         stale = {"Idle": "Inactif", "Gone": "Parti"}            # "{n} files" not in it yet, "Gone" no longer used
-        self.assertEqual(self.tool.check_catalog("fr", keys, stale), [])
-        self.assertEqual(len(self.tool.check_catalog("fr", keys, stale, release=True)), 2)
-        self.assertEqual(self.tool.check_catalog("fr", keys, {"Idle": "Inactif", "{n} files": None}, release=True), [])
-        # a translation that doesn't match its English fails either way
-        self.assertEqual(len(self.tool.check_catalog("fr", {"{n} left": None}, {"{n} left": "restants"})), 1)
+        with mock.patch.object(self.tool, "PREVIEW", ()):       # (French as a language held to the release's rules)
+            self.assertEqual(self.tool.check_catalog("fr", keys, stale), [])
+            self.assertEqual(len(self.tool.check_catalog("fr", keys, stale, release=True)), 2)
+            self.assertEqual(self.tool.check_catalog("fr", keys, {"Idle": "Inactif", "{n} files": None}, release=True), [])
+            # a translation that doesn't match its English fails either way
+            self.assertEqual(len(self.tool.check_catalog("fr", {"{n} left": None}, {"{n} left": "restants"})), 1)
+        with mock.patch.object(self.tool, "PREVIEW", ("fr",)):  # (a preview: a release doesn't wait for it, its English still holds)
+            self.assertEqual(self.tool.check_catalog("fr", keys, stale, release=True), [])
+            self.assertEqual(len(self.tool.check_catalog("fr", {"{n} left": None}, {"{n} left": "restants"}, release=True)), 1)
 
     def test_the_translations_page_is_the_tools_one_account(self):
         """callboard/i18n.py's page (its detail for the callboard UI): every text once, as ``missing`` exports it, and each
@@ -21407,7 +21411,7 @@ class TranslationTests(unittest.TestCase):
         tool = self.tool
         keys = {"Idle": None, "{n} files": "{n} file", "Gone": None}
         cats = {"fr": {"Idle": "Inactif", "{n} files": {"one": "{n} fichier", "other": "{n} fichiers"}}, "de": {"Idle": "Leer", "Gone": "{x}"}, "en-GB": {}, "en-US": {}}
-        with mock.patch.object(tool, "TRANSLATED", ["fr", "de"]), mock.patch.object(tool, "_setup"), mock.patch.object(tool, "load", side_effect=lambda code: cats.get(code, {})), \
+        with mock.patch.object(tool, "TRANSLATED", ["fr", "de"]), mock.patch.object(tool, "PREVIEW", ()), mock.patch.object(tool, "_setup"), mock.patch.object(tool, "load", side_effect=lambda code: cats.get(code, {})), \
                 mock.patch.object(tool, "leftovers", return_value=["app.js:1: 'Hello there'"]):
             got = tool.page(keys, ["a note"], strict=False)
             self.assertEqual(tool.needed(keys, cats["de"]), {"{n} files": {"one": "{n} file", "other": "{n} files"}})
@@ -21427,7 +21431,7 @@ class TranslationTests(unittest.TestCase):
         path = os.path.join(folder, "i18n.json")
         for role, strict, rc in (("development", False, 0), ("release", True, 1)):
             with mock.patch.dict(os.environ, _policy_env(role, CALLBOARD_DETAIL=path, CALLBOARD_PROGRESS="")), \
-                    mock.patch.object(tool, "all_keys", return_value=keys), mock.patch.object(tool, "TRANSLATED", ["fr", "de"]), mock.patch.object(tool, "_setup"), \
+                    mock.patch.object(tool, "all_keys", return_value=keys), mock.patch.object(tool, "TRANSLATED", ["fr", "de"]), mock.patch.object(tool, "PREVIEW", ()), mock.patch.object(tool, "_setup"), \
                     mock.patch.object(tool, "load", side_effect=lambda code: cats.get(code, {})), mock.patch.object(tool, "leftovers", return_value=[]), \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(tool.main(["i18n.py", "--callboard"]), rc)
@@ -21519,6 +21523,24 @@ class TranslationTests(unittest.TestCase):
                                                        capture_output=True, text=True, timeout=60, check=True).stdout)
         self.assertEqual(run("qps-ploc"), ["en", "qps-ploc", "⟦Þóóļ tank íš 91% ƒúļļ ~~~~⟧", "⟦<b>Íðļé</b> &amp; &lt; ~~⟧", "⟦3 ƒíļéš ~~⟧", "⟦5 Ɓ ~⟧"])
         self.assertEqual(run("xx-nope")[1:3], ["auto", "Pool tank is 91% full"])   # (the browser's language: node's own navigator)
+
+    def test_the_languages_in_progress_are_one_list(self):
+        """The languages offered as a preview (still in progress) are the same in dionysus/i18n.py, i18n.js and
+        callboard.toml's [i18n] preview, and the two language lists the same: the menu, the server and the release checks agree."""
+        from dionysus import i18n
+        self.assertEqual(list(self.tool.PREVIEW), list(i18n.PREVIEW))
+        self.assertTrue(set(i18n.PREVIEW) <= set(i18n.CODES))
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node isn't on this computer")
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        script = ("global.window = {}; global.navigator = {languages: ['en-CA']}; global.localStorage = {getItem: () => null};"
+                  "global.fetch = () => Promise.reject(new Error('x'));"
+                  "global.document = {currentScript: null, documentElement: {}, querySelectorAll: () => []};"
+                  "require(process.argv[1]); console.log(JSON.stringify([window.PCI18N.LANGUAGES, window.PCI18N.PREVIEW]));")
+        got = json.loads(subprocess.run([node, "-e", script, os.path.join(root, "dionysus", "web", "i18n.js")],
+                                        capture_output=True, text=True, timeout=60, check=True).stdout)
+        self.assertEqual(got, [[list(lang) for lang in i18n.LANGUAGES], list(i18n.PREVIEW)])
 
     def test_untranslated_falls_back_to_english(self):
         from unittest import mock

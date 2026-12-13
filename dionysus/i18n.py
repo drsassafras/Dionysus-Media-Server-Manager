@@ -16,7 +16,11 @@ Catalogs live in web/i18n/<code>.json, keyed by the English template:
 has one entry per CLDR category: ``{"{n} files": {"one": "{n} Datei", "other": "{n} Dateien"}}``.
 
 English is the original. The base text is Canadian English; en-US and en-GB only
-override the spellings that differ (behaviour/behavior, analyse/analyze...).
+override the spellings that differ (colour/color, analyze/analyse...: callboard's spellings rule
+holds them, from en-CA). en-GB is Oxford spelling: -ize, as the Canadian original.
+
+The other languages are a preview (PREVIEW): offered, but still in progress, so the language menu
+lists them apart and a release doesn't wait for them (callboard.toml's [i18n] preview).
 """
 
 import json
@@ -37,6 +41,9 @@ LANGUAGES = [
     ("tr", "Türkçe"), ("sv", "Svenska"), ("uk", "Українська"),
 ]
 CODES = [c for c, _ in LANGUAGES]
+# The languages offered as a preview: still in progress, partly translated. The same list is callboard.toml's [i18n]
+# preview and i18n.js's PREVIEW (TranslationTests holds the three the same).
+PREVIEW = ("es", "fr", "de", "pt-BR", "it", "nl", "pl", "ru", "ja", "zh-CN", "ko", "zh-TW", "tr", "sv", "uk")
 
 _PLACEHOLDER = re.compile(r"\{(\w+)\}")
 

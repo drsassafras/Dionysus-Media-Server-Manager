@@ -40,7 +40,7 @@ import subprocess
 import sys
 import time
 
-__version__ = "0.16.22"   # (the release it came with: dionysus/__init__.py's, which dev/release.py bump keeps it at)
+__version__ = "0.16.23"   # (the release it came with: dionysus/__init__.py's, which dev/release.py bump keeps it at)
 CHUNK = 1024 * 1024
 OPEN_FILES_TTL = 30  # seconds between re-scans of which files are open
 MOUNTINFO = "/proc/self/mountinfo"

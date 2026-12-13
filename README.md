@@ -390,11 +390,13 @@ Plex doesn't read a whole file at once — it buffers a little ahead of playback
 
 ## Languages
 
-The web UI follows your browser's language. To pick another one, use the language button at the top right (it's also on the sign-in page). English is the original, written in Canadian English, with US and UK spellings available. The other languages are Spanish, French, German, Portuguese (Brazil), Italian, Dutch, Polish, Russian, Ukrainian, Japanese, Korean, Chinese (Simplified and Traditional), Swedish and Turkish.
+The web UI follows your browser's language. To pick another one, use the language button at the top right (it's also on the sign-in page). English is the original, written in Canadian English, with US and UK spellings available (UK in Oxford spelling: *optimize*, *colour*).
+
+The other languages are in progress, listed under **In progress** in the menu: Spanish, French, German, Portuguese (Brazil), Italian, Dutch, Polish, Russian, Ukrainian, Japanese, Korean, Chinese (Simplified and Traditional), Swedish and Turkish. A future version will bring them fully translated and reviewed.
 
 Home Assistant entity names, descriptions and state text follow **Language in Home Assistant** in **System → MQTT** (English by default). Entity IDs and enum states (`ok`, `warning`, `running` …) stay in English, so automations keep working when you change it.
 
-The translations were made with AI and haven't been reviewed by native speakers yet, and some are still in progress. Anything not translated yet shows in English. To suggest a fix, use **Suggest a fix** in the language menu or open an issue.
+The languages in progress are partly translated, with AI, and haven't been reviewed by native speakers yet. Anything not translated yet shows in English. To suggest a fix, use **Suggest a fix** in the language menu or open an issue.
 
 ## Requirements
 
@@ -462,7 +464,7 @@ callboard tool i18n quality     # plurals short of their CLDR forms, and transla
 callboard tool i18n leftovers   # English in app.js that isn't marked for translation
 ```
 
-Keep every `{placeholder}` and HTML tag from the English. A plural is an object with the forms its language uses, e.g. `{"one": "{n} file", "other": "{n} files"}`; Russian, Ukrainian and Polish also use `few` and `many`, and Japanese, Korean and Chinese only `other`. French, Spanish, Italian and Portuguese also have a `many` for exact millions ("1 million de fichiers"): without it the app uses `other`, and a release adds it. The forms are the [Unicode CLDR plural rules](https://cldr.unicode.org/index/cldr-spec/plural-rules), the ones the browser's `Intl.PluralRules` uses; the tests hold `dionysus/i18n.py`'s copy of them to the browser's. `en-US.json` and `en-GB.json` only list the texts whose spelling differs from the Canadian original. The tests always fail if a translation doesn't match its English. They fail on a catalog out of step with the code only for a release: with `DIONYSUS_I18N_RELEASE=1`, which CI sets for `main`, version tags and pull requests into `main`, or under `callboard release` / `callboard beta`.
+Keep every `{placeholder}` and HTML tag from the English. A plural is an object with the forms its language uses, e.g. `{"one": "{n} file", "other": "{n} files"}`; Russian, Ukrainian and Polish also use `few` and `many`, and Japanese, Korean and Chinese only `other`. French, Spanish, Italian and Portuguese also have a `many` for exact millions ("1 million de fichiers"): without it the app uses `other`, and a release adds it. The forms are the [Unicode CLDR plural rules](https://cldr.unicode.org/index/cldr-spec/plural-rules), the ones the browser's `Intl.PluralRules` uses; the tests hold `dionysus/i18n.py`'s copy of them to the browser's. `en-US.json` and `en-GB.json` only list the texts whose spelling differs from the Canadian original (en-GB in Oxford spelling, -ize like the original); callboard's `spellings` rule finds any text they don't respell yet, and `callboard tool i18n missing en-US` prints those texts respelled, ready to `merge`. The languages in progress are `callboard.toml`'s `[i18n] preview` (and `PREVIEW` in `dionysus/i18n.py` and `i18n.js`, which the tests hold the same): told how far they are, but a release doesn't wait for them. The tests always fail if a translation doesn't match its English. They fail on a catalog out of step with the code only for a release: with `DIONYSUS_I18N_RELEASE=1`, which CI sets for `main`, version tags and pull requests into `main`, or under `callboard release` / `callboard beta`.
 
 #### The standards the catalogs are held to
 
@@ -472,6 +474,7 @@ Besides how much is translated, callboard's Translations block (`callboard tool 
 - `plurals`: every translated plural with all of its language's CLDR forms, and none it hasn't. At a release.
 - `quality`: the checks translation tools such as Weblate and the Translate Toolkit run: spaces at either end, doubled spaces, line breaks, the closing punctuation, the English left untranslated, and a translation far longer than its English. A warning at a release.
 - `targets`, `unused`, `present`: how much is translated, and the catalogs in step with the code (above).
+- `spellings`: every text with a word US or UK English spells another way than the Canadian original (*colour*, *grey*, *cancelled*; *analyze*) respelled in `en-US.json` and `en-GB.json`. At a release.
 
 To check the layout and find text that isn't marked for translation, switch the app to the pseudo-locale: run `localStorage.setItem("pc-lang", "qps-ploc")` in the browser's console and reload. Every marked text then shows as accented English a third longer, in `⟦ ⟧`. Plain English on the page was never marked, and a `⟦` without its `⟧` is text the layout cuts short. Picking a language from the menu turns it off.
 
