@@ -13879,7 +13879,7 @@ class MigrateTests(unittest.TestCase):
                 if method == "pool.snapshottask.query":  # (the periodic snapshot tasks, read: one recursive task over the pool)
                     return [{"dataset": "tank", "recursive": True, "exclude": []}]
                 if method.endswith(".snapshot.create"):  # (the snapshots taken first: before the copy, before the old copy goes)
-                    snaps.append(params[0])
+                    snaps.append((params or [{}])[0])
                     return None
                 calls.append((method, params))
                 return None
@@ -14139,8 +14139,7 @@ class MirrorMigrationTests(unittest.TestCase):
 
             def call(self, method, params=None):  # (a snapshot taken before the copy and before the old copy goes: noted)
                 if method.endswith(".snapshot.create"):
-                    snaps.append(params[0])
-                return None
+                    snaps.append((params or [{}])[0])
         snaps: list = []
         self.snaps = snaps
         self.enterContext(mock.patch.object(app, "truenas", TN))
@@ -14365,7 +14364,7 @@ class MirrorMigrationTests(unittest.TestCase):
         (snap,) = self.snaps
         self.assertEqual(snap["dataset"], "tank/media")
         self.assertRegex(snap["name"], r"^plexcache-dataset-books-old-copy-\d{8}-\d{4}$")
-        self.assertEqual([x["what"] for x in mig.state["snapshots"]], ["old-copy"])
+        self.assertEqual([x["what"] for x in some(mig.state)["snapshots"]], ["old-copy"])
         with self.assertRaises(ValueError):
             mig.confirm("nonsense")
         # none found, a mirror watched: said by you
