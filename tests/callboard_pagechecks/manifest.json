@@ -2,15 +2,15 @@
  "about": "Page checks: a copy of a shared test from your MyStandards, written by callboard. Never edit this folder by hand: say what's this project's in pagechecks.json, and leave a check out only in callboard.toml, with the reason.",
  "kind": "template",
  "name": "pagechecks",
- "version": 37,
+ "version": 38,
  "format": 2,
  "from": {
   "repo": "MyStandards"
  },
  "files": {
   "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  "pagechecks.js": "c4dc563e34aea8d6930d61d1d2bb01a6c2edb2b7bbd9a4b50e47754da1584b81",
-  "template.toml": "02c8c272c5fd2e4541adac142062db02f17af32ce80f44d6b1dba0081276dbe8",
+  "pagechecks.js": "eae5f5237c7577c94482fea11b0e62dc8bda5e554602ec2239379e19e558bf7e",
+  "template.toml": "e9dce1358451d0048e1fb3411961e3dda2b627efc15d6541f0dea398571bcc30",
   "test_pagechecks.py": "ca5a1d608d1ec0b438fcd8c491014cee33dfa3396a64e02ab0520ef516692dd4"
  }
 }

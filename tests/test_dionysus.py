@@ -2554,7 +2554,7 @@ class AppTests(unittest.TestCase):
         status, r = self.post("/api/settings", {"warmup": {"reserve_gb": -1}})
         self.assertEqual(status, 400)
         status, r = self.post("/api/settings", {"warmup": {"reserve_gb": 20}}, ctype="text/plain")
-        self.assertEqual(status, 415)
+        self.assertEqual(status, 400)   # (not sent as JSON: refused at the door)
 
     def test_warmup_run_via_api(self):
         # 3 s of each episode is far less than the file, so the index at the end is a separate read
@@ -3451,7 +3451,7 @@ class ServerTests(unittest.TestCase):
         try:
             app.settings.update({"plex": {"token": "owner-token"}, "plex2": {"account_token": "account-token", "servers": {}}})
             for route in sorted(srv.SIGNED_ONLY):  # the login off: refused, nothing sent
-                status, body, _ = self.req("POST", route, {"server": "m1", "url": url, "address": url, "host": url})
+                status, body, _ = self.req("POST", route, {"server": "m1", "url": url})   # (what its table declares)
                 self.assertEqual(status, 400, route)
                 self.assertIn("needs a sign-in", en(json.loads(body)["error"]))
             self.assertEqual(seen, [])
@@ -3583,7 +3583,7 @@ class ServerTests(unittest.TestCase):
         refused.exception.close()
         self.assertEqual(refused.exception.code, 403)
         # (and one the browser itself says another site's page sent, with no Origin to go by: Sec-Fetch-Site)
-        r = urllib.request.Request(self.base + "/api/plex/pin", data=b"{}", method="POST", headers={"Content-Type": "text/plain", "Sec-Fetch-Site": "cross-site"})
+        r = urllib.request.Request(self.base + "/api/plex/pin", data=b"{}", method="POST", headers={"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"})
         with self.assertRaises(urllib.error.HTTPError) as refused:
             urllib.request.urlopen(r)
         refused.exception.close()
@@ -3627,21 +3627,23 @@ class ServerTests(unittest.TestCase):
 
     def test_bad_requests(self):
         self.assertEqual(self.req("POST", "/api/test", raw=b"{nope")[0], 400)
-        self.assertEqual(self.req("POST", "/api/test", raw=b"{}", ctype="text/plain")[0], 415)
+        status, body, _ = self.req("POST", "/api/test", raw=b"{}", ctype="text/plain")   # (refused at the door: routes)
+        self.assertEqual((status, json.loads(body)["error"]), (400, "the body isn't sent as JSON"))
         self.assertEqual(self.req("POST", "/api/test", raw=b"[1, 2]")[0], 400)
-        # Too big: refused from the Content-Length alone, before any of the body is read
+        # Too big: refused from the Content-Length alone (413, at the door: routes, which waits a moment for the body it
+        # drops, so the browser that sent it gets the answer), never read into the app
         import http.client
-        conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1], timeout=10)
+        conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1], timeout=30)
         conn.putrequest("POST", "/api/test")
         conn.putheader("Content-Type", "application/json")
         conn.putheader("Content-Length", str(2 * 1024 * 1024))
         conn.endheaders()
-        self.assertEqual(conn.getresponse().status, 400)
+        self.assertEqual(conn.getresponse().status, 413)
         conn.close()
 
     def test_action_routes(self):
-        for path in ("/api/test", "/api/checks", "/api/benchmark"):
-            status, body, _ = self.req("POST", path, {"rescan": False})
+        for path, sent in (("/api/test", {}), ("/api/checks", {"rescan": False}), ("/api/benchmark", {})):   # (each with the body its table declares)
+            status, body, _ = self.req("POST", path, sent)
             self.assertEqual((status, json.loads(body)), (200, {"started": True}), path)
         self.assertEqual(json.loads(self.req("POST", "/api/warmup/stop", {})[1]), {"stopping": True})
         status, _, _ = self.req("POST", "/api/settings", {"truenas": {"verify_tls": False}})
@@ -3803,7 +3805,7 @@ class ThemeTests(unittest.TestCase):
         # the fonts that ship with the app are served with their type
         status, _, headers = self.req("GET", "/static/fonts/cinzel-latin.woff2")
         self.assertEqual((status, headers["Content-Type"]), (200, "font/woff2"))
-        self.assertEqual(self.req("GET", "/static/fonts/../app.css")[0], 404)
+        self.assertEqual(self.req("GET", "/static/fonts/../app.css")[0], 400)   # (an address with .. in it: refused at the door)
 
     def test_every_page_wears_the_theme(self):
         """The sign-in page, the app and the callboard page load the theme before they draw, and nothing else of it: the theme
@@ -4475,10 +4477,11 @@ class StartupTests(unittest.TestCase):
             self.assertIn("script-src-elem stopped https://other.example/x.js", logged.output[0])
             self.assertNotIn("SECRET", logged.output[0])
             with self.assertNoLogs("dionysus", level="WARNING"):
-                self.assertEqual(post(secureheaders.REPORTS + "?x=1", b"{bad"), 204)   # (no report: answered, nothing logged)
+                self.assertEqual(post(secureheaders.REPORTS + "?x=1", b"{bad"), 400)   # (a field it doesn't declare: refused at the door, with this page's headers)
+                self.assertEqual(post(secureheaders.REPORTS, b"{bad"), 204)            # (no report: answered, nothing logged)
                 self.assertEqual(post(secureheaders.REPORTS, b""), 204)
-                self.assertEqual(post("/elsewhere", report), 404)
-                self.assertEqual(post(secureheaders.REPORTS, b"", length="lots"), 404)   # (a length that's no number)
+                self.assertEqual(post("/elsewhere", report), 405)   # (only GET /* there: refused at the door)
+                self.assertEqual(post(secureheaders.REPORTS, b"", length="lots"), 400)   # (a length that's no number: the door)
             os.remove(blocker)  # fixed: it carries on by itself
             t.join(5)
             self.assertEqual(result, [True])
@@ -7599,6 +7602,67 @@ const shows = () => ({ open: p.text(main()).includes("Pairing is open"), unprove
         self.assertEqual(got["start"], {"open": True, "unproven": True})
         self.assertEqual(got["held"], {"open": True, "unproven": True})
         self.assertEqual(got["copied"], {"open": False, "unproven": False})
+
+    def test_header_update_now_updates_and_the_version_opens_updates(self):
+        """Under the logo, two things side by side that mustn't be confused: the version opens System's Updates card
+        (and asks nothing of the server), and Update now asks TrueNAS for the update — once, staying on the page.
+        Run in node on the shared stand-in page (tests/dom.js), with the app's own script."""
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node isn't installed")
+        app = ToolsTests()._app()[0]
+        state = jsonable(app.state())
+        state["updates"] = {"checked": time.time(), "available": True, "latest": "99.0.0", "channel": "stable", "repo": "https://github.com/x/y"}
+        state["platform"] = dict(state.get("platform") or {}, truenas=True)
+        state["connections"] = dict(state.get("connections") or {}, truenas_key={"status": "ok", "text": "TrueNAS API key accepted", "detail": ""})
+        state["testing"] = False
+        script = r"""
+const fs = require("fs"), path = require("path"), [dom, web, file] = process.argv.slice(2), { page } = require(dom);
+const st = JSON.parse(fs.readFileSync(file, "utf-8"));
+let asked = [], went = [];
+const answer = (got) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(got))) });
+const p = page(/<body[^>]*>([\s\S]*?)<script\b/i.exec(fs.readFileSync(path.join(web, "index.html"), "utf-8"))[1], {
+  base: "http://localhost/health",
+  fetch: (u) => { const w = new URL(u).pathname; if (w.startsWith("/api/updates")) asked.push(w);
+    return w.startsWith("/api/state") ? answer(st) : w === "/api/updates/apply" ? answer({ updating: true }) : new Promise(() => {}); },
+  globals: { location: { pathname: "/health", hash: "", search: "", origin: "http://localhost", href: "http://localhost/health", reload() {} },
+    navigator: { language: "en-CA", languages: ["en-CA"] } } });
+p.window.history.pushState = (a, b, u) => { went.push(String(u)); };
+for (const f of ["i18n.js", "bubble.js", "prove.js", "app.js"]) p.run(fs.readFileSync(path.join(web, f), "utf-8"));
+const ver = () => p.document.getElementById("version");
+const settle = () => new Promise((ok) => setTimeout(ok, 300));
+(async () => {
+  const out = {};
+  await p.wait(() => p.text(ver()).includes("Update now"), "the header's Update now");
+  p.click(ver().querySelector("a.verlink"));
+  await settle();
+  out.version = { asked, went, page: p.document.title };
+  asked = []; went = [];
+  p.click(p.button("Update now", ver()));
+  await settle();
+  out.update = { asked, went, shows: p.text(ver()) };
+  out.errors = p.errors.map(String);
+  p.close();
+  console.log(JSON.stringify(out));
+  process.exit(0);
+})().catch((e) => { console.error((e && e.stack || e) + "\nThe header: " + p.text(ver())); process.exit(1); });
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "state.json"), "w", encoding="utf-8") as fh:
+                json.dump(state, fh)
+            with open(os.path.join(tmp, "run.js"), "w", encoding="utf-8") as fh:
+                fh.write(script)
+            r = subprocess.run([node, os.path.join(tmp, "run.js"), os.path.join(ROOT, "tests", "dom.js"), os.path.join(ROOT, "dionysus", "web"),
+                                os.path.join(tmp, "state.json")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        self.assertEqual(got["errors"], [])
+        self.assertEqual(got["version"]["asked"], [], "the version only opens the Updates card")
+        self.assertEqual(got["version"]["went"], ["/system"])
+        self.assertEqual(got["update"]["asked"], ["/api/updates/apply"], "Update now asks for the update, once")
+        self.assertEqual(got["update"]["went"], [], "Update now stays on the page")
+        self.assertIn("Updating…", got["update"]["shows"])
 
     def test_mirror_page_lists_each_library_with_its_state(self):
         """The Mirror page: one card, Mirrored Libraries — one row per library, its mirror chosen from a list: not decided, no
@@ -12452,7 +12516,7 @@ class OptimizerTests(unittest.TestCase):
         base = f"http://127.0.0.1:{httpd.server_address[1]}"
 
         def call(path, body=None, headers=None):
-            req = urllib.request.Request(base + path, data=body, headers=dict({"X-Plexcache-Token": "a-long-test-token-123456"}, **(headers or {})))
+            req = urllib.request.Request(base + path, data=body, headers=dict({"X-Plexcache-Token": "a-long-test-token-123456", "Content-Type": "application/json"}, **(headers or {})))   # (as the app's client sends it)
             try:
                 with urllib.request.urlopen(req, timeout=5) as r:
                     return r.status, json.loads(r.read())
@@ -12499,7 +12563,7 @@ class OptimizerTests(unittest.TestCase):
 
         def call(path, body=None, token="a-long-test-token-123456"):
             req = urllib.request.Request(base + path, data=json.dumps(body).encode() if body is not None else None,
-                                         headers={"X-Plexcache-Token": token})
+                                         headers={"X-Plexcache-Token": token, "Content-Type": "application/json"})   # (as the app's client sends it)
             try:
                 with urllib.request.urlopen(req, timeout=5) as r:
                     return r.status, json.loads(r.read())
@@ -16226,7 +16290,7 @@ class LoginTests(unittest.TestCase):
         signed_in = self.app.web_url   # (the sign-in's own address, noted as it signed in)
         self.req("GET", "/api/state", headers={"Cookie": cookie, "Host": "10.9.8.7:9999"})
         self.assertEqual(self.app.web_url, signed_in)   # (signed in, a read still changes nothing: safewrites)
-        self.req("POST", "/api/nothing-here", {}, headers={"Cookie": cookie, "Host": "10.9.8.7:9999"})
+        self.req("POST", "/api/warmup/stop", {}, headers={"Cookie": cookie, "Host": "10.9.8.7:9999"})
         self.assertEqual(self.app.web_url, "http://10.9.8.7:9999")   # (a change sent: noted)
         # Bad request sizes
         r = urllib.request.Request(self.base + "/login", data=b"{}", method="POST",
@@ -16713,8 +16777,8 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(auth.temporary_state(), "waiting")
         self.assertTrue(any("over plain HTTP" in str(e["message"]) for e in app.activity.snapshot()["events"]))
         # signed in so, the account's changes still aren't taken there
-        for path in ("/api/account/password", "/api/account/remove"):
-            status, answer, _ = ask("POST", path, {"current": "the-first-password", "new_password": "the-second-password"}, Cookie=cookie, **lan)
+        for path, extra in (("/api/account/password", {"new_password": "the-second-password"}), ("/api/account/remove", {})):   # (each with its table's fields)
+            status, answer, _ = ask("POST", path, {"current": "the-first-password", **extra}, Cookie=cookie, **lan)
             self.assertEqual(status, 403, path)
             self.assertIn("over HTTPS only", en(answer["error"]))
         self.assertTrue(auth.has_password)
@@ -17064,11 +17128,11 @@ class AuthenticatorTests(unittest.TestCase):
         self.assertFalse(auth.state()["totp"])
         now = a.hotp(self.key(secret), int(time.time()) // 30)
         wrong = "000000" if now != "000000" else "111111"
-        self.assertEqual(ask("POST", "/api/account/totp/finish", {"current": "the-first-password", "code": wrong}, Cookie=cookie)[0], 403)
+        self.assertEqual(ask("POST", "/api/account/totp/finish", {"code": wrong}, Cookie=cookie)[0], 403)
         self.assertEqual(auth._fails["127.0.0.1"][0], 2)                         # (counted, after the wrong password: a right one proves the step, and clears nothing)
         self.assertFalse(auth.state()["totp"])
         auth._fails["127.0.0.1"] = (a.LOCKOUT_FAILS, time.time())
-        self.assertEqual(ask("POST", "/api/account/totp/finish", {"current": "the-first-password", "code": now}, Cookie=cookie)[0], 429)
+        self.assertEqual(ask("POST", "/api/account/totp/finish", {"code": now}, Cookie=cookie)[0], 429)
         auth._fails.clear()
         self.assertEqual([ask("GET", "/api/state", Cookie=c)[0] for c in (other, cookie)], [200, 200])
         status, answer, fresh = ask("POST", "/api/account/totp/finish", {"code": now}, Cookie=cookie)   # (its code alone: proved at its setup)
@@ -18145,8 +18209,8 @@ class OwnHttpsTests(unittest.TestCase):
             self.assertIn(b'src="/static/trust.js', body, path)
         for path in ("/static/trust.js", "/static/app.css", "/healthz", "/authority.crt", "/authority.mobileconfig", "/theme.css"):
             self.assertEqual(self._plain(port, "GET", path, host)[0], 200, path)
-        status, said, _ = self._plain(port, "GET", "/api/state?x=1", host)
-        self.assertEqual((status, said.get("Location")), (308, f"https://{host}/api/state?x=1"))
+        status, said, _ = self._plain(port, "GET", "/api/state?focus=x", host)
+        self.assertEqual((status, said.get("Location")), (308, f"https://{host}/api/state?focus=x"))
         self.assertEqual(self._plain(port, "GET", "/api/state", "other.example/x")[0], 400)
         status, said, body = self._plain(port, "POST", "/login", host, b'{"username": "admin", "password": "hunter2"}',
                                          {"Content-Type": "application/json", "Origin": f"http://{host}"})
@@ -18732,7 +18796,8 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual(post("/api/settings", {"warmup": {"reserve_gb": "20"}})[0], 400)
             self.assertEqual(post("/api/settings", {"warmup": {"reserve_gb": 20}})[0], 200)
             self.assertEqual(post("/api/checks", {"rescan": "yes"})[0], 400)
-            self.assertEqual(post("/login", {"username": ["a"], "password": "b"})[0], 200)  # login off: always fine
+            self.assertEqual(post("/login", {"username": ["a"], "password": "b"})[0], 400)  # (not text: refused at the door, login off or on)
+            self.assertEqual(post("/login", {"username": "a", "password": "b"})[0], 200)    # login off: always fine
             # A prefetch choice must be for a library Prefetch covers, from the web UI as from MQTT
             tv = next(l for l in app.libraries if l["kind"] == "tv")
             photos = next(l for l in app.libraries if l["title"] == "Photos")
@@ -18756,7 +18821,7 @@ class ValidationTests(unittest.TestCase):
             # Checking the Plex sign-in saves the token, so it's a POST (a link or image can't trigger it)
             with self.assertRaises(urllib.error.HTTPError) as cm:
                 urllib.request.urlopen(base + "/api/plex/pin/1")
-            self.assertEqual(cm.exception.code, 404)
+            self.assertEqual(cm.exception.code, 405)   # (a POST route asked by GET: refused at the door)
             cm.exception.close()
             # a body length that isn't a number
             import http.client
@@ -18766,7 +18831,7 @@ class ValidationTests(unittest.TestCase):
             conn.putheader("Content-Length", "lots")
             conn.endheaders()
             resp = conn.getresponse()
-            self.assertEqual((resp.status, json.loads(resp.read())["error"]), (400, "bad Content-Length"))
+            self.assertEqual((resp.status, json.loads(resp.read())["error"]), (400, "the body's length can't be read"))   # (the door)
             conn.close()
 
             def get(path):
@@ -27344,8 +27409,8 @@ class ServerRouteTests(unittest.TestCase):
         with mock.patch("builtins.open", side_effect=OSError("no")):
             self.assertEqual(len(server._build_id()), 12)                                             # (a file that can't be read: left out)
         import http.client
-        for length, want in (("abc", 400), (str(2 * 1024 * 1024), 400)):
-            conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1], timeout=10)
+        for length, want in (("abc", 400), (str(2 * 1024 * 1024), 413)):   # (past the route's most: the door, after waiting a moment for the body)
+            conn = http.client.HTTPConnection("127.0.0.1", self.httpd.server_address[1], timeout=30)
             conn.putrequest("POST", "/peer/v1/pair")
             conn.putheader("Content-Type", "application/json")
             conn.putheader("Content-Length", length)
@@ -27362,12 +27427,15 @@ class ServerRouteTests(unittest.TestCase):
         self.assertEqual(self.req("GET", "/api/tools/readiness?key=9")[0], 404)
         fake = lambda app, key, need, keeps=False, retained=0, tool="": {"key": key, "need": need, "keeps": keeps, "retained": retained, "tool": tool}
         with self._lib(), mock.patch("dionysus.safety.readiness", side_effect=fake), mock.patch.object(self.app.optimizing, "summary", {"1": {"todo_bytes": 77}}):
-            self.assertEqual(self.req("GET", "/api/tools/readiness?key=1&needed=abc&retained=x&keeps=1")[1], {"key": "1", "need": 0, "keeps": True, "retained": 0, "tool": ""})
+            self.assertEqual(self.req("GET", "/api/tools/readiness?key=1&retained=x")[0], 400)              # (not a whole number: the door)
+            self.assertEqual(self.req("GET", "/api/tools/readiness?key=1&needed=abc&keeps=1")[1], {"key": "1", "need": 0, "keeps": True, "retained": 0, "tool": ""})
             self.assertEqual(self.req("GET", "/api/tools/readiness?key=1&needed=largest&tool=optimizer")[1], {"key": "1", "need": "largest", "keeps": False, "retained": 77, "tool": "optimizer"})
             self.assertEqual(self.req("GET", "/api/tools/readiness?key=1&needed=500&retained=3")[1]["retained"], 3)
-            # (a number with no end is no fault: taken as the most a count of bytes may be, as the routes' table says)
+            # (a number with no end is refused at the door, past what the routes' table says; the most it allows is taken)
             huge = "9" * 400
-            self.assertEqual(self.req("GET", f"/api/tools/readiness?key=1&needed={huge}&retained={huge}")[1], {"key": "1", "need": 10 ** 15, "keeps": False, "retained": 10 ** 15, "tool": ""})
+            self.assertEqual(self.req("GET", f"/api/tools/readiness?key=1&needed={huge}")[0], 400)
+            self.assertEqual(self.req("GET", f"/api/tools/readiness?key=1&retained={huge}")[0], 400)
+            self.assertEqual(self.req("GET", f"/api/tools/readiness?key=1&needed={'9' * 20}&retained={10 ** 15}")[1], {"key": "1", "need": 10 ** 15, "keeps": False, "retained": 10 ** 15, "tool": ""})
             self.assertEqual(self.req("GET", "/api/optimizer/files?key=1&offset=abc")[0], 400)
 
     def test_library_health_kept_or_waited_for(self):
@@ -27410,7 +27478,7 @@ class ServerRouteTests(unittest.TestCase):
             self.assertEqual(self.req("POST", "/api/peer/unpair", {"server": "xyz"})[1], {"ok": 1})
             self.assertEqual(self.req("POST", "/api/peer/test", {})[1], {"ok": 1})
             self.assertEqual((pn.call_count, up.call_count, ta.call_count), (1, 1, 1))
-            self.assertEqual(self.req("POST", "/api/peer/nope", {"server": "xyz"})[0], 400)
+            self.assertEqual(self.req("POST", "/api/peer/nope", {"server": "xyz"})[0], 404)                 # (no such route: the door)
             self.assertEqual(self.req("POST", "/api/peer/pair", {})[0], 400)                        # (which mirror: its server)
         with mock.patch.object(self.app.sync, "discover_async") as d:
             self.assertEqual(self.req("POST", "/api/sync/discover", {})[1], {"started": True})
@@ -28999,7 +29067,7 @@ class OptimizerServiceRouteTests(unittest.TestCase):
                     sent = e.headers
             self.assertEqual(secureheaders.problems(sent.items()), [], path)
             self.assertTrue(sent["Content-Security-Policy"].startswith("default-src 'none'; script-src 'none'; style-src 'none';"), path)
-        self.assertEqual(post("/api/optimize", {"path": f, "tags": "weird"}), (400, {"error": "bad request"}))
+        self.assertEqual(post("/api/optimize", {"path": f, "tags": "weird"}), (400, {"error": "tags (in the body) isn't one of its words"}))   # (the door)
         with mock.patch.object(svc, "start", return_value={"started": True}) as st:
             self.assertEqual(post("/api/convert", {"path": f, "name": "/x/a MKV-AVI.mkv"})[1], {"started": True})
             self.assertEqual(st.call_args.kwargs, {"action": "convert", "tags": "keep", "name": "a MKV-AVI.mkv"})

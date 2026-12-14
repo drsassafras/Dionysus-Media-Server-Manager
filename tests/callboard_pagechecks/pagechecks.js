@@ -279,6 +279,10 @@ async function startServer(name, spec, root, guard = {}) {
 //                       refused), and its certificate is a sound one: an RSA key of 2048 bits or an elliptic curve of
 //                       P-256 at least, not signed with SHA-1 or MD5, lasting 398 days at most and not ended, and
 //                       naming the address it was asked by. A server over plain HTTP has none to hold
+//   tls_only            each server is reached over HTTPS and never falls back to plain HTTP: asked in plain HTTP at
+//                       its address, it answers nothing, or only a redirect to HTTPS. A server over plain HTTP alone
+//                       says why in its plan ("plain_http": "<why>": answers this computer only, a LAN behind its own
+//                       router), or is said
 //   slow_senders_dropped  no sender holds a server by sending nothing: a connection that says nothing, a request whose
 //                       head comes a byte at a time and one whose body stops arriving are each closed (or answered)
 //                       within the server's patience (its "patience" in the plan, seconds: 10 unless said), and five
@@ -316,6 +320,9 @@ async function startServer(name, spec, root, guard = {}) {
 //                       like) with anything but what it answers to an address that's no route; one in the server's
 //                       table or its routes is declared, and one the plan says is meant ("exposed": {address: why})
 //                       is let be
+//   calls_limited       a server holds how often one client asks one route (anti-automation): the page's own address,
+//                       asked over and over (4 at a time, up to 1500 times), is answered 429 before the end.
+//                       Asked last of the page's server, once for each server, as it leaves that address slowed
 //   no_jsonp            no JSON a page asked for is sent as script when it's asked with ?callback= (JSONP: any site
 //                       could load it as a script and read it)
 //   scripts_same_signed_out  of a server that says how it's signed in to: each script its page loads is the same, byte
@@ -389,6 +396,7 @@ const PROBE_SAYS = {
   secrets_unsaid: "where a password and a session are never said back, printed or logged",
   software_unnamed: "names the software that serves it, where no answer says what serves it or which version (a Server header that's a bare name at most, no X-Powered-By)",
   errors_stay_plain: "was answered with more than the app's own word, where an answer to what can't be served holds no trace of the code and no stock error page of the serving software",
+  tls_only: "where each server is reached over HTTPS, and plain HTTP is answered with nothing but a redirect to HTTPS (or the plan says why a server is plain HTTP: \"plain_http\")",
   tls_modern: "where a server reached over HTTPS takes TLS 1.2 and up only, with forward secrecy, and its certificate is a sound one (an RSA key of 2048 bits or a curve of P-256 at least, not signed with SHA-1 or MD5, lasting 398 days at most, naming the address it's asked by)",
   slow_senders_dropped: "where a server drops a sender that sends nothing, or a byte at a time, within its patience",
   connections_capped: "where a server holds no more connections at once than its most, and answers again when they've gone",
@@ -399,6 +407,7 @@ const PROBE_SAYS = {
   no_fetch_on_read: "made the server call an address it was handed, where a request that only reads never calls an address it's given",
   no_open_redirect: "sent the browser on to another site's address it was handed, where a request that only reads never redirects to an address it's given",
   no_command_on_read: "where no request that only reads hands what it's sent to a shell",
+  calls_limited: "answered every one, where a server answers a client that asks one route over and over with 429 before long",
   asks_as_declared: "was asked by the page, where a page asks only what its server's table of routes declares",
   no_script_urls: "points at it, where no link, form, frame or button points at a javascript: or vbscript: address, nor at a data: one but a picture's",
   no_clobbering: "stands in for it, where no element's name or id stands in for a property of the page's document, or of its form",
@@ -1819,6 +1828,34 @@ async function run(plan, opts = {}) {
       if (!(require("net").isIP(host) ? c.checkIP(host) : c.checkHost(host))) bad(`has a certificate that doesn't name ${host}, the address it was asked by`);
     }
   };
+  // Whether a server falls back to plain HTTP (once for each server of the plan): one over HTTPS is asked in plain HTTP
+  // at its own address, by a socket of this file's own, and may answer nothing (the handshake fails) or a redirect to
+  // HTTPS, never a page; one over plain HTTP alone says why in its plan ("plain_http").
+  const plainAsked = new Set();
+  const askPlain = async (servers, label) => {
+    for (const s of Object.values(servers)) {
+      if (plainAsked.has(s.name)) continue;
+      plainAsked.add(s.name);
+      const to = new URL(s.url), why = (plan.servers[s.name] || {}).plain_http;
+      if (to.protocol !== "https:") {
+        if (typeof why !== "string" || !why.trim()) say("tls_only", `the server ${s.name}, which answers over plain HTTP alone and doesn't say why,`, label);
+        continue;
+      }
+      const got = await new Promise((ok) => {
+        const parts = []; let n = 0;
+        const sock = require("net").connect({ host: to.hostname, port: Number(to.port) }, () => sock.write(`GET / HTTP/1.1\r\nHost: ${to.host}\r\nConnection: close\r\n\r\n`));
+        const done = () => { sock.destroy(); ok(Buffer.concat(parts).toString("latin1")); };
+        sock.setTimeout(10000, done);
+        sock.on("data", (d) => { if (n < 65536) { parts.push(d); n += d.length; } });
+        sock.on("end", done); sock.on("close", done); sock.on("error", done);
+      });
+      const m = /^HTTP\/\d(?:\.\d)? (\d{3})/.exec(got);
+      if (!m) continue;   // (no answer in HTTP: the connection is TLS's alone)
+      const head = got.slice(0, got.indexOf("\r\n\r\n") < 0 ? got.length : got.indexOf("\r\n\r\n"));
+      const where = (/\r\nlocation:\s*(\S+)/i.exec(head) || [])[1] || "";
+      if (!(/^30[1278]$/.test(m[1]) && /^https:\/\//i.test(where))) say("tls_only", `the server ${s.name}, which answered plain HTTP with ${m[1]}${where ? ` (to ${where})` : ""} rather than a redirect to HTTPS,`, label);
+    }
+  };
   // What a server's answers give away of what serves it (once for each server of the plan, with the first page's):
   // asked by a socket of this file's own, since two of the asks are ones no browser sends. An answer not given at all
   // (the socket closed) gives nothing away.
@@ -1934,6 +1971,32 @@ async function run(plan, opts = {}) {
         }
       }
     } finally { await ctx.close(); }
+  };
+  // Whether a server holds how often one client asks (once for each server, the last ask of its page: it leaves that
+  // address slowed for a while): the page's own address asked over and over by this file's own requests, AT_ONCE at a
+  // time (a few: more than a server's waiting connections would only be left unanswered), up to FLOOD, until one is
+  // answered 429.
+  const flooded = new Set(), FLOOD = 1500, AT_ONCE = 4;
+  const askFlood = async (job, servers, label) => {
+    const s = servers[job.server];
+    if (!s || flooded.has(s.name)) return;
+    flooded.add(s.name);
+    const way = wire(s.url), where = new URL(job.path || "/", "http://x").pathname;
+    const agent = new way.http.Agent({ keepAlive: true, maxSockets: AT_ONCE, ...way.trust });
+    const ask = () => new Promise((ok) => {
+      const req = way.http.get(s.url + where, { agent, timeout: 15000 }, (res) => { res.resume(); res.on("end", () => ok(res.statusCode)); res.on("error", () => ok(0)); });
+      req.on("timeout", () => { req.destroy(); ok(0); });
+      req.on("error", () => ok(0));
+    });
+    try {
+      let sent = 0, slowed = false;
+      while (sent < FLOOD && !slowed) {
+        const got = await Promise.all(Array.from({ length: AT_ONCE }, ask));
+        sent += got.length;
+        slowed = got.includes(429);
+      }
+      if (!slowed) say("calls_limited", `the server ${s.name}, asked GET ${where} ${sent} times over,`, label);
+    } finally { agent.destroy(); }
   };
   // Whether a server takes its pages' reports (once for each server, with its first page's): a copy of the page is
   // made to break a rule its policy stops (a picture asked of another address), and its browser's own report of it
@@ -2302,9 +2365,11 @@ async function run(plan, opts = {}) {
                 if (quiets && job.server) await task.run([i + 1, run.length], () => askQuiet(servers, label));
                 if (EXPOSED_CHECKS.some((k) => want.has(k)) && job.server) await task.run([i + 1, run.length], () => askExposed(job, servers, label));
                 if (want.has("tls_modern") && job.server) await task.run([i + 1, run.length], () => askTls(servers, label));
+                if (want.has("tls_only") && job.server) await task.run([i + 1, run.length], () => askPlain(servers, label));
                 if (LIMIT_CHECKS.some((k) => want.has(k)) && job.server) await task.run([i + 1, run.length], () => askLimits(job, servers, label));
                 if (want.has("reports_arrive") && job.server) await task.run([i + 1, run.length], () => askReports(job, servers, label));
                 if ((reads || want.has("foreign_routes_refused")) && job.server) await task.run([i + 1, run.length], async () => { await askRoutes(job, servers, label); sayKept(servers, label); });
+                if (want.has("calls_limited") && job.server) await task.run([i + 1, run.length], () => askFlood(job, servers, label));
                 await task.run([i + 1, run.length], () => sayHeard(job, label));
               })();
               // (a page's own findings said as soon as it's done, where they're asked for: --stream, a test a page)

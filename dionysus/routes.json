@@ -1,4 +1,5 @@
 {
+ "limit": {"burst": 600, "per_second": 60},
  "routes": {
   "GET /": {
    "serves": "the app's page; with plexauth=done, the plex.tv sign-in window come back to close itself",
@@ -308,10 +309,12 @@
   },
   "POST /api/account/password": {
    "body": {
-    "current!": "text 1024",
+    "current": "text 1024",
+    "code": "text 1024",
+    "passkey": "object",
     "new_password!": "text 1024"
    },
-   "changes": "keeps a new password for the sign-in (hashed) where the current one is given; every other session ends"
+   "changes": "keeps a new password for the sign-in (hashed) where any one proof is given (the password or recovery key, a code of the authenticator, or a passkey's answer; none where no way in is kept); every other session ends"
   },
   "POST /api/account/remove": {
    "body": {
@@ -346,16 +349,17 @@
   },
   "POST /api/account/totp/setup": {
    "body": {
-    "current!": "text 1024"
+    "current": "text 1024",
+    "code": "text 1024",
+    "passkey": "object"
    },
-   "changes": "where the current password is given: keeps a new authenticator secret, waiting 15 minutes for a code of it"
+   "changes": "where any one proof is given (the password or recovery key, a code of the authenticator, or a passkey's answer): keeps a new authenticator secret, waiting 15 minutes for a code of it"
   },
   "POST /api/account/totp/finish": {
    "body": {
-    "current!": "text 1024",
     "code!": "text 1024"
    },
-   "changes": "turns the authenticator on where the password and a code of the secret set up are given; ends every other session (the recovery key is left as it is)"
+   "changes": "turns the authenticator on where a code of the secret set up is given (set up already with a proof); ends every other session (the recovery key is left as it is)"
   },
   "POST /api/account/totp/cancel": {
    "body": {},
@@ -376,6 +380,12 @@
   "POST /api/account/passkey/proof": {
    "body": {},
    "changes": "over HTTPS at the app's name, for someone signed in with a passkey kept: a challenge for a passkey's answer proving it's them in a step, kept in memory a few minutes (nothing written)"
+  },
+  "POST /api/account/passkey/prove": {
+   "body": {
+    "passkey!": "object"
+   },
+   "changes": "where a passkey's answer checks out, notes this session as proved for a step that opens a box of its own (adding a passkey), a few minutes"
   },
   "POST /api/account/passkey/add": {
    "body": {

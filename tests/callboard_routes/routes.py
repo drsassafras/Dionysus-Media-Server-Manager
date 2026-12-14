@@ -29,6 +29,10 @@ it would refuse (ROUTES_LOG: a file, a line of JSON each; the log: logging's "ro
 server whose table is still being written; ROUTES_REFUSE=1 refuses whatever the code says (tests). A class answers a
 refusal its own way (its own headers) with a method routes_refused(self, status, message).
 
+The door also holds how often each client asks each route (anti-automation): BURST at once, PER_SECOND more each
+second after, and past that 429 with Retry-After, before the table is asked. The table's own "limit" says otherwise:
+{"limit": {"burst": 600, "per_second": 60}, "routes": {...}}. A client is the address the connection came from.
+
 routes.go is its twin; both are held to cases.json. A copy of the template, kept in step with it: never edit it here."""
 
 from __future__ import annotations
@@ -41,14 +45,17 @@ import math
 import os
 import re
 import threading
+import time
 import urllib.parse
 
-VERSION = 1
+VERSION = 2
 MAX_BODY = 1 << 20   # (bytes: a body's most, unless its route says "max")
 MAX_LIST = 1000
 LET_GO = 8 << 20     # (bytes of a refused request's unread body read and dropped before it's answered: see _let_go)
 READS = ("GET", "HEAD", "OPTIONS", "TRACE")
 KEYS = ("query", "body", "changes", "serves", "rest", "max", "note")   # (what an entry may say)
+BURST, PER_SECOND = 300, 30   # (how often one client may ask one route: this many at once, this many more each second after)
+CLIENTS = 10000      # (client and route pairs kept count of at once: past it, the longest quiet are let go)
 
 log = logging.getLogger("routes")
 _lock = threading.Lock()
@@ -61,10 +68,47 @@ class TableError(ValueError):
 class Refused(Exception):
     """A request the table doesn't allow: ``status`` to answer with, and why in words (never the value sent)."""
 
-    def __init__(self, status: int, why: str):
-        """A refusal: the status to answer with, and why."""
+    def __init__(self, status: int, why: str, wait: float = 0.0):
+        """A refusal: the status to answer with, and why (``wait``: the seconds till it may be asked again, a 429's)."""
         super().__init__(why)
-        self.status, self.why = status, why
+        self.status, self.why, self.wait = status, why, wait
+
+
+class Limit:
+    """How often one client may ask one route (a token bucket): ``burst`` at once, ``per_second`` more each second
+    after. ``wait(client, route)``: 0 where the request may go on (one is taken), else the seconds till one may."""
+
+    def __init__(self, burst: int = BURST, per_second: float = PER_SECOND, clock=time.monotonic):
+        """The limit, counted by ``clock`` (seconds)."""
+        self.burst, self.per_second, self.clock = burst, per_second, clock
+        self.held: dict[tuple[str, str], tuple[float, float]] = {}   # (client, route) -> (what's left, when)
+        self.lock = threading.Lock()
+
+    def wait(self, client: str, route: str) -> float:
+        """0 where ``client`` may ask ``route`` now (one taken), else the seconds till it may."""
+        now, key = self.clock(), (client, route)
+        with self.lock:
+            left, at = self.held.get(key, (float(self.burst), now))
+            left = min(float(self.burst), left + max(0.0, now - at) * self.per_second)
+            if left < 1:
+                self.held[key] = (left, now)
+                return (1 - left) / self.per_second
+            if key not in self.held and len(self.held) >= CLIENTS:   # (the longest quiet half let go: they're the fullest)
+                for old in sorted(self.held, key=lambda k: self.held[k][1])[:CLIENTS // 2]:
+                    del self.held[old]
+            self.held[key] = (left - 1, now)
+            return 0.0
+
+
+def _limit(said) -> Limit:
+    """The table's "limit" ({"burst": n, "per_second": n}; BURST and PER_SECOND where it says none), read."""
+    if said is None:
+        return Limit()
+    ok = isinstance(said, dict) and not set(said) - {"burst", "per_second"}
+    burst, per = (said.get("burst", BURST), said.get("per_second", PER_SECOND)) if ok else (0, 0)
+    if not ok or isinstance(burst, bool) or not isinstance(burst, int) or burst < 1 or isinstance(per, bool) or not isinstance(per, (int, float)) or not per > 0:
+        raise TableError('"limit" is {"burst": a whole number, 1 or more, "per_second": a number more than 0}')
+    return Limit(burst, float(per))
 
 
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
@@ -165,10 +209,11 @@ class Asked:
 class Table:
     """The table, read and held to its own rules (a TableError where it breaks one)."""
 
-    def __init__(self, routes: object):
-        """The table from {route: entry}, each entry read and checked."""
+    def __init__(self, routes: object, limit=None):
+        """The table from {route: entry}, each entry read and checked; ``limit`` its "limit" (see _limit)."""
         if not isinstance(routes, dict):
             raise TableError("the table isn't {route: entry}")
+        self.limit = _limit(limit)
         self.exact: dict[tuple[str, str], dict] = {}
         self.under: list[tuple[str, str, dict]] = []
         self.paths: set[str] = set()
@@ -219,6 +264,16 @@ class Table:
             if m == method and path.startswith(head):
                 return entry, path[len(head):]
         return None, ""
+
+    def wait(self, client: str, method: str, target: str) -> float:
+        """How often ``client`` asks: 0 where this request may go on (counted against its route, each address under a
+        /* route apart — its own file —, and every address that's no route as one), else the seconds till it may."""
+        try:
+            path = _plain((target or "").partition("?")[0].split("#", 1)[0], False)
+        except ValueError:
+            path = ""
+        entry, rest = self.entry((method or "").upper(), path)
+        return self.limit.wait(client, entry["key"] + rest if entry else "")
 
     def knows(self, path: str) -> bool:
         """Whether a path is some route's, by any method (an OPTIONS of it goes through)."""
@@ -335,7 +390,10 @@ def _say(k: tuple) -> str:
 def load(said) -> Table:
     """The table from its JSON (text, bytes, or already read): its "routes" where it has them, else itself."""
     data = json.loads(said) if isinstance(said, (str, bytes)) else said
-    return Table(data["routes"] if isinstance(data, dict) and isinstance(data.get("routes"), dict) else data)
+    whole = isinstance(data, dict) and isinstance(data.get("routes"), dict)
+    if whole and set(data) - {"routes", "limit"}:
+        raise TableError('a table says "routes" and "limit", and nothing else')
+    return Table(data["routes"] if whole else data, data.get("limit") if whole else None)
 
 
 def refusing(refuse: bool = True) -> bool:
@@ -395,6 +453,9 @@ def handler(table: Table, refuse: bool = True):
                     length = int(size) if size is not None else (None if self.headers.get("Transfer-Encoding") else 0)
                     if length is not None and length < 0:
                         raise ValueError(size)
+                    wait = table.wait(str((getattr(self, "client_address", None) or ("",))[0]), _method, self.path)
+                    if wait:
+                        raise Refused(429, "too many requests: ask again later", wait)
                     self.asked = table.ask(_method, self.path, length, self.headers.get("Content-Type") or "", read)
                     self.rfile = io.BytesIO(self.asked.raw)   # (the body, still there for the code that reads it itself)
                 except (Refused, ValueError) as e:
@@ -407,6 +468,8 @@ def handler(table: Table, refuse: bool = True):
                             return self.routes_refused(status, why)
                         body = json.dumps({"error": why}).encode()
                         self.send_response(status)
+                        if isinstance(e, Refused) and e.wait:
+                            self.send_header("Retry-After", str(math.ceil(e.wait)))
                         self.send_header("Content-Type", "application/json")
                         self.send_header("Content-Length", str(len(body)))
                         self.send_header("Cache-Control", "no-store")
@@ -442,6 +505,9 @@ def wsgi(app, table: Table, refuse: bool = True):
             return taken[-1]
         try:
             length = int(environ.get("CONTENT_LENGTH") or "0")
+            wait = table.wait(str(environ.get("REMOTE_ADDR") or ""), method, target)
+            if wait:
+                raise Refused(429, "too many requests: ask again later", wait)
             asked = table.ask(method, target, length, environ.get("CONTENT_TYPE", ""), read if sent else None)
             environ["wsgi.input"] = io.BytesIO(asked.raw)
         except (Refused, ValueError) as e:
@@ -451,7 +517,8 @@ def wsgi(app, table: Table, refuse: bool = True):
                 if sent:
                     _let_go(sent, length - sum(map(len, taken)))
                 body = json.dumps({"error": why}).encode()
-                start_response(f"{status} Refused", [("Content-Type", "application/json"), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")])
+                again = [("Retry-After", str(math.ceil(e.wait)))] if isinstance(e, Refused) and e.wait else []
+                start_response(f"{status} Refused", [*again, ("Content-Type", "application/json"), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")])
                 return [body]
             asked = Asked()
             if taken:   # (only reported: the body the door read is there for the app still)

@@ -358,7 +358,7 @@ def make_handler(svc: Service):
             return None
 
     # (each request said, so a read that writes is caught: safewrites; and before that, held to the table: routes)
-    return routes.handler(TABLE, refuse=False)(safewrites.handler(Handler))
+    return routes.handler(TABLE)(safewrites.handler(Handler))
 
 
 TOKEN_FILE = "/config/optimizer/token"  # noqa: S105 — (a path) made by the app in a folder of its own: all this container needs mounted

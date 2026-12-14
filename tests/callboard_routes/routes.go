@@ -12,7 +12,9 @@
 // The table, its kinds and its rules are routes.py's, word for word (see there); both are held to cases.json.
 // Options.Report only says what it would refuse (ROUTES_LOG, the log) and lets the request on, for a server whose
 // table is still being written; ROUTES_REFUSE=1 refuses whatever the code says (tests). Options.Refused answers a
-// refusal the app's own way (its own headers). A copy of the template, kept in step with it: never edit it here.
+// refusal the app's own way (its own headers). The door also holds how often each client asks each route (the
+// table's "limit", else Burst at once and PerSecond more each second after): past it, 429 with Retry-After. A copy of
+// the template, kept in step with it: never edit it here.
 package routes
 
 import (
@@ -24,6 +26,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -37,12 +40,20 @@ import (
 )
 
 // Version is the library's.
-const Version = 1
+const Version = 2
 
 // MaxBody is a body's most bytes unless its route says "max"; MaxList a list's most values.
 const (
 	MaxBody = 1 << 20
 	MaxList = 1000
+)
+
+// Burst and PerSecond are how often one client may ask one route, unless the table's "limit" says: this many at once,
+// this many more each second after. Clients is how many client and route pairs are counted at once.
+const (
+	Burst     = 300
+	PerSecond = 30
+	Clients   = 10000
 )
 
 var reads = map[string]bool{"GET": true, "HEAD": true, "OPTIONS": true, "TRACE": true}
@@ -52,11 +63,56 @@ var keys = []string{"query", "body", "changes", "serves", "rest", "max", "note"}
 type Refused struct {
 	Status int
 	Why    string
+	Wait   time.Duration // (a 429's: how long till it may be asked again)
 }
 
 func (e *Refused) Error() string { return e.Why }
 
-func refuse(status int, why string) *Refused { return &Refused{status, why} }
+func refuse(status int, why string) *Refused { return &Refused{Status: status, Why: why} }
+
+type bucket struct {
+	left float64
+	at   time.Time
+}
+
+// limit is how often one client may ask one route (a token bucket): burst at once, perSecond more each second after.
+type limit struct {
+	burst, perSecond float64
+	clock            func() time.Time
+	mu               sync.Mutex
+	held             map[[2]string]bucket
+}
+
+func (l *limit) wait(client, route string) time.Duration {
+	now, key := l.clock(), [2]string{client, route}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b, ok := l.held[key]
+	if !ok {
+		b = bucket{l.burst, now}
+	}
+	if gone := now.Sub(b.at).Seconds(); gone > 0 {
+		b.left = math.Min(l.burst, b.left+gone*l.perSecond)
+	}
+	b.at = now
+	if b.left < 1 {
+		l.held[key] = b
+		return time.Duration((1 - b.left) / l.perSecond * float64(time.Second))
+	}
+	if !ok && len(l.held) >= Clients { // (the longest quiet half let go: they're the fullest)
+		keys := make([][2]string, 0, len(l.held))
+		for k := range l.held {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool { return l.held[keys[i]].at.Before(l.held[keys[j]].at) })
+		for _, k := range keys[:Clients/2] {
+			delete(l.held, k)
+		}
+	}
+	b.left--
+	l.held[key] = b
+	return 0
+}
 
 // Kind is a kind as the table says it, read.
 type Kind struct {
@@ -297,6 +353,8 @@ type Table struct {
 	exact map[string]*Entry
 	under []*Entry
 	paths map[string]bool
+	limit *limit
+	Clock func() time.Time // (what the limit counts time by: time.Now unless set)
 }
 
 func fields(key string, said json.RawMessage, body bool) ([]field, error) {
@@ -341,13 +399,29 @@ func Load(said []byte) (*Table, error) {
 	if err := json.Unmarshal(said, &whole); err != nil {
 		return nil, errors.New("the table isn't {route: entry}")
 	}
+	t := &Table{exact: map[string]*Entry{}, paths: map[string]bool{}}
+	t.limit = &limit{burst: Burst, perSecond: PerSecond, held: map[[2]string]bucket{}, clock: func() time.Time {
+		if t.Clock != nil {
+			return t.Clock()
+		}
+		return time.Now()
+	}}
 	if inner, ok := whole["routes"]; ok {
 		var routes map[string]json.RawMessage
 		if json.Unmarshal(inner, &routes) == nil {
+			for k := range whole {
+				if k != "routes" && k != "limit" {
+					return nil, errors.New(`a table says "routes" and "limit", and nothing else`)
+				}
+			}
+			if said, ok := whole["limit"]; ok {
+				if err := t.limit.read(said); err != nil {
+					return nil, err
+				}
+			}
 			whole = routes
 		}
 	}
-	t := &Table{exact: map[string]*Entry{}, paths: map[string]bool{}}
 	for key, raw := range whole {
 		m := keyRE.FindStringSubmatch(key)
 		if m == nil || m[1] == "HEAD" || m[1] == "OPTIONS" || m[1] == "TRACE" {
@@ -411,6 +485,43 @@ func Load(said []byte) (*Table, error) {
 	}
 	sort.SliceStable(t.under, func(i, j int) bool { return len(t.under[i].Path) > len(t.under[j].Path) }) // (the longest first)
 	return t, nil
+}
+
+func (l *limit) read(said json.RawMessage) error {
+	bad := errors.New(`"limit" is {"burst": a whole number, 1 or more, "per_second": a number more than 0}`)
+	var got map[string]json.RawMessage
+	if json.Unmarshal(said, &got) != nil || got == nil {
+		return bad
+	}
+	for k, raw := range got {
+		var n float64
+		if json.Unmarshal(raw, &n) != nil {
+			return bad
+		}
+		switch {
+		case k == "burst" && n >= 1 && wholeRE.Match(bytes.TrimSpace(raw)):
+			l.burst = n
+		case k == "per_second" && n > 0:
+			l.perSecond = n
+		default:
+			return bad
+		}
+	}
+	return nil
+}
+
+// Wait says how often client asks: 0 where this request may go on (counted against its route, each address under a /*
+// route apart — its own file —, and every address that's no route as one), else how long till it may.
+func (t *Table) Wait(client, method, target string) time.Duration {
+	path, _, _ := strings.Cut(target, "?")
+	path, _, _ = strings.Cut(path, "#")
+	route := ""
+	if p, err := plain(path, false); err == nil {
+		if e, rest := t.entry(strings.ToUpper(method), p); e != nil {
+			route = e.Key + rest
+		}
+	}
+	return t.limit.wait(client, route)
 }
 
 // MustLoad is Load for a table the program can't run without (one it ships: go:embed).
@@ -697,12 +808,22 @@ func (t *Table) Middleware(next http.Handler, o Options) http.Handler {
 		}
 		var short bool
 		var taken []byte
-		asked, no := t.Ask(r.Method, r.URL.RequestURI(), length, r.Header.Get("Content-Type"), func(n int64) []byte {
-			raw, err := io.ReadAll(io.LimitReader(r.Body, n))
-			short = err != nil
-			taken = raw
-			return raw
-		})
+		var asked *Asked
+		var no *Refused
+		client, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			client = r.RemoteAddr
+		}
+		if wait := t.Wait(client, r.Method, r.URL.RequestURI()); wait > 0 {
+			no = &Refused{Status: 429, Why: "too many requests: ask again later", Wait: wait}
+		} else {
+			asked, no = t.Ask(r.Method, r.URL.RequestURI(), length, r.Header.Get("Content-Type"), func(n int64) []byte {
+				raw, err := io.ReadAll(io.LimitReader(r.Body, n))
+				short = err != nil
+				taken = raw
+				return raw
+			})
+		}
 		if no == nil && short {
 			no = refuse(400, "the body's length can't be read")
 		}
@@ -721,6 +842,9 @@ func (t *Table) Middleware(next http.Handler, o Options) http.Handler {
 					return
 				}
 				body, _ := json.Marshal(map[string]string{"error": no.Why})
+				if no.Wait > 0 {
+					w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(no.Wait.Seconds()))))
+				}
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("X-Content-Type-Options", "nosniff")

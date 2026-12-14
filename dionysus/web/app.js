@@ -6365,13 +6365,7 @@ PCI18N.ready.then(function () {
       if (on) a.title = a.querySelector(".lbl").textContent; else a.removeAttribute("title");
     });
   }
-  document.getElementById("version").addEventListener("click", /** @param {On<MouseEvent>} e */ function (e) {
-    const b = e.target.closest && e.target.closest("[data-act=updates-apply]");
-    if (!b) return;
-    b.disabled = true;
-    api("/api/updates/apply", {}).then(function () { UPDATING = true; render(); })
-      .catch(function (err) { toast(err.message); b.disabled = false; });
-  });
+  // (the header's Update now: the page's one click handler runs it, action's updates-apply, as System's Update Now)
   document.getElementById("sidetoggle").addEventListener("click", function () {
     const on = !document.querySelector(".shell").classList.contains("collapsed");
     setSideCollapsed(on);

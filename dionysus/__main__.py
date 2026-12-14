@@ -72,7 +72,12 @@ def _problem_server(host: str, port: int, message: str) -> ThreadingHTTPServer:
                 line = reports.take(self.rfile.read(n) if n else b"")
                 if line:
                     log.warning("The setup page's security policy stopped something, and the browser reported it: %s", line)
-            self.send_response(204 if took else 404)
+            self.routes_refused(204 if took else 404, "")
+
+        def routes_refused(self, status: int, message: str):
+            """An answer with nothing in it, with the shared standard's headers: this page's own, and the door's refusal
+            (routes) answered the same way (what it was refused for is in the log, not sent)."""
+            self.send_response(status)
             self.send_header("Content-Length", "0")
             for k, v in secureheaders.headers():
                 self.send_header(k, v)
@@ -82,10 +87,10 @@ def _problem_server(host: str, port: int, message: str) -> ThreadingHTTPServer:
             pass
 
     reports = secureheaders.Reports()
-    # (each request said: safewrites; held to the page's own table first: routes. Only reporting, as the app's server is)
+    # (each request said: safewrites; held to the page’s own table first: routes, which refuses what it doesn’t declare)
     with open(os.path.join(os.path.dirname(__file__), "routes_setup.json"), encoding="utf-8") as fh:
         table = routes.load(fh.read())
-    httpd = secureheaders.bounded(ThreadingHTTPServer)((host, port), routes.handler(table, refuse=False)(safewrites.handler(Handler)))
+    httpd = secureheaders.bounded(ThreadingHTTPServer)((host, port), routes.handler(table)(safewrites.handler(Handler)))
     httpd.daemon_threads = True
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd

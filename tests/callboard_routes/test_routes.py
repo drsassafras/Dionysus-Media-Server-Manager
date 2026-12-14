@@ -583,6 +583,66 @@ class LibraryTests(unittest.TestCase):
             with _Env(True, os.path.join(tmp, "routes.log")):
                 self.assertEqual(ask(report, "GET", "/nope")[0], 404)   # (told to refuse whatever the code says: the tests)
 
+    def test_a_client_that_asks_too_often_is_slowed(self):
+        """The door holds how often each client asks each route: so many at once (burst), so many more each second
+        after (per_second), and then 429 with Retry-After, before the table is asked; another route and another client
+        are counted apart, and time lets it on again. The table's "limit" says how many, BURST and PER_SECOND where it
+        says none, and one that isn't a limit is a TableError."""
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        now = [100.0]
+        t = lib.load({"limit": {"burst": 3, "per_second": 2}, "routes": {"GET /a": {}, "GET /b": {}, "GET /f/*": {}}})
+        t.limit.clock = lambda: now[0]
+        self.assertEqual([t.wait("192.0.2.1", "GET", "/a?x=1") for _ in range(3)], [0, 0, 0])
+        self.assertAlmostEqual(t.wait("192.0.2.1", "GET", "/a"), 0.5)
+        self.assertEqual((t.wait("192.0.2.1", "GET", "/b"), t.wait("192.0.2.2", "GET", "/a")), (0, 0))
+        now[0] += 0.5
+        self.assertEqual(t.wait("192.0.2.1", "GET", "/a"), 0)
+        self.assertGreater(t.wait("192.0.2.1", "GET", "/a"), 0)
+        self.assertGreater([t.wait("192.0.2.3", "GET", f"/nope{i}") for i in range(4)][-1], 0)   # (every address that's no route: one count)
+        self.assertEqual([t.wait("192.0.2.3", "GET", f"/f/{i}.js") for i in range(4)], [0, 0, 0, 0])   # (each file under a /* route: its own)
+        plain = lib.load({"GET /a": {}})
+        self.assertEqual((plain.limit.burst, plain.limit.per_second), (lib.BURST, lib.PER_SECOND))
+        for bad in ({"burst": 0}, {"per_second": 0}, {"burst": 1.5}, {"burst": True}, {"rate": 3}, [], "fast"):
+            with self.assertRaises(lib.TableError):
+                lib.load({"limit": bad, "routes": {}})
+        with self.assertRaises(lib.TableError):
+            lib.load({"routes": {}, "other": 1})
+
+        class Base(BaseHTTPRequestHandler):
+            def log_message(self, *args, **kwargs):
+                pass
+
+            def do_GET(self):
+                self.send_response(204)
+                self.end_headers()
+
+        door = lib.handler(lib.load({"limit": {"burst": 2, "per_second": 0.01}, "routes": {"GET /a": {}}}))(type("Door", (Base,), {}))
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), door)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        got = []
+        try:
+            with _Env(True, ""), self.assertLogs("routes", "WARNING"):
+                for _ in range(3):
+                    try:
+                        with urllib.request.urlopen(f"http://127.0.0.1:{srv.server_address[1]}/a", timeout=10) as r:
+                            got.append((r.status, r.headers.get("Retry-After")))
+                    except urllib.error.HTTPError as e:
+                        with e:
+                            got.append((e.code, e.headers.get("Retry-After")))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(got[:2], [(204, None), (204, None)])
+        self.assertEqual(got[2][0], 429)
+        self.assertGreater(int(got[2][1]), 0)
+        wsgi = lib.wsgi(lambda environ, start_response: start_response("204 No Content", []) or [], lib.load({"limit": {"burst": 1, "per_second": 0.01}, "routes": {"GET /a": {}}}))
+        said = []
+        env = {"REQUEST_METHOD": "GET", "PATH_INFO": "/a", "QUERY_STRING": "", "REMOTE_ADDR": "192.0.2.9"}
+        wsgi(dict(env), lambda status, headers: said.append((status, dict(headers).get("Retry-After"))))
+        with _Env(True, ""), self.assertLogs("routes", "WARNING"):
+            wsgi(dict(env), lambda status, headers: said.append((status, dict(headers).get("Retry-After"))))
+        self.assertEqual([s for s, _ in said], ["204 No Content", "429 Refused"])
+
     def test_a_wsgi_app_is_behind_the_door(self):
         """wsgi(app, TABLE): what was asked is environ["routes.asked"], its body still there to read; what isn't
         declared is answered at the door."""

@@ -2,7 +2,7 @@
  "about": "Routes: a copy of a shared test from your MyStandards, written by callboard. Never edit this folder by hand: say what's this project's in routes.json, and leave a check out only in callboard.toml, with the reason.",
  "kind": "template",
  "name": "routes",
- "version": 4,
+ "version": 5,
  "format": 2,
  "from": {
   "repo": "MyStandards"
@@ -10,10 +10,10 @@
  "files": {
   "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "cases.json": "252b3b2312f38064c62cc7583537d2c4f97365f82b572f5f00e43adabf03cfce",
-  "routes.go": "6b4adee7a069ba51e29f492bd1a343942fb94a04f6a2eee20b7a6b1678ee8fe3",
-  "routes.py": "9ef5ee7276c308ee19af8b1b6d862f2bbfef4d705411f837464176fb71409f86",
-  "routes_test.go": "e52a06e91469f12156f5a87969a173d7961d2078e2e6df36463d7bac5d9265e2",
-  "template.toml": "b09d858af042ce1cc3e3cd87df170ae2a9ce1f264020ff92d9e59b062e900d20",
-  "test_routes.py": "0c2416aa86d894d7072c9c2803747c8ffba63bdbe989cc922fb5c94d2cc159ac"
+  "routes.go": "0d5a2d5d483fc5710e6e3032012b81fb3d67167eec76389e360f0457a6c68ae8",
+  "routes.py": "73213d3beca9f15926194127b87f5c7a2a3d8a15928cd1359b16311e1296984c",
+  "routes_test.go": "314d02802a96a9c5cf44aa1e4bcf626e1864ab0187b9fb8db67a0c824f7fbe40",
+  "template.toml": "c5780d3c255f4dd51da3a7ed838de8364ce8d04387ff678ca2a911b4374cad05",
+  "test_routes.py": "b600b0deb5896adbb571aa5c703021a20310dbebb4b36aa7848217fa8c4aa843"
  }
 }

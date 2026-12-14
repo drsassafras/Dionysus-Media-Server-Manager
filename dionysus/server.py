@@ -1867,7 +1867,7 @@ def make_handler(app):
     handler = type("Handler", (_Handler,), {"app": app, "auth": getattr(app, "auth", None) or Auth(),
                                             "refused": {}, "refused_lock": threading.Lock(), "probes": TrustProbes()})
     # (each request said, so a read that writes is caught: safewrites; and before that, held to the table: routes)
-    return routes.handler(TABLE, refuse=False)(safewrites.handler(handler))
+    return routes.handler(TABLE)(safewrites.handler(handler))
 
 
 def serve(app, host: str, port: int):

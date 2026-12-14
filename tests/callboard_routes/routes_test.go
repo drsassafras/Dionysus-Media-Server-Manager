@@ -2,6 +2,7 @@ package routes
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 type oneCase struct {
@@ -166,6 +168,57 @@ func TestTheDoorInFrontOfAHandler(t *testing.T) {
 	}
 	if n := len(table.Listing()); n != 8 || table.Listing()[0].Route != "GET /" {
 		t.Errorf("the listing: %d %v", n, table.Listing())
+	}
+}
+
+// How often a client asks: so many at once, so many more each second after, then 429 with Retry-After; another route
+// and another client counted apart; time lets it on again; the table's "limit" says how many, and one that isn't is an error.
+func TestAClientThatAsksTooOftenIsSlowed(t *testing.T) {
+	table := MustLoad([]byte(`{"limit": {"burst": 3, "per_second": 2}, "routes": {"GET /a": {}, "GET /b": {}, "GET /f/*": {}}}`))
+	now := time.Unix(100, 0)
+	table.Clock = func() time.Time { return now }
+	for i := 0; i < 3; i++ {
+		if w := table.Wait("192.0.2.1", "GET", "/a?x=1"); w != 0 {
+			t.Fatalf("within the burst: %v", w)
+		}
+	}
+	if w := table.Wait("192.0.2.1", "GET", "/a"); w != 500*time.Millisecond {
+		t.Errorf("past the burst: %v", w)
+	}
+	if table.Wait("192.0.2.1", "GET", "/b") != 0 || table.Wait("192.0.2.2", "GET", "/a") != 0 {
+		t.Errorf("another route, another client: counted apart")
+	}
+	now = now.Add(500 * time.Millisecond)
+	if table.Wait("192.0.2.1", "GET", "/a") != 0 || table.Wait("192.0.2.1", "GET", "/a") == 0 {
+		t.Errorf("half a second on: one more, and no more")
+	}
+	for i := 0; i < 4; i++ {
+		if table.Wait("192.0.2.3", "GET", fmt.Sprintf("/f/%d.js", i)) != 0 {
+			t.Errorf("each file under a /* route: its own count")
+		}
+	}
+	if MustLoad([]byte(`{"GET /a": {}}`)).limit.burst != Burst {
+		t.Errorf("no limit said: Burst")
+	}
+	for _, bad := range []string{`{"burst": 0}`, `{"per_second": 0}`, `{"burst": 1.5}`, `{"burst": true}`, `{"rate": 3}`, `[]`, `"fast"`} {
+		if _, err := Load([]byte(`{"limit": ` + bad + `, "routes": {}}`)); err == nil {
+			t.Errorf("a limit that isn't one: %s", bad)
+		}
+	}
+	if _, err := Load([]byte(`{"routes": {}, "other": 1}`)); err == nil {
+		t.Errorf("a table that says more than routes and limit")
+	}
+	door := MustLoad([]byte(`{"limit": {"burst": 2, "per_second": 0.01}, "routes": {"GET /a": {}}}`)).Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }), Options{})
+	var codes []int
+	var again string
+	for i := 0; i < 3; i++ {
+		w := httptest.NewRecorder()
+		door.ServeHTTP(w, httptest.NewRequest("GET", "/a", nil))
+		codes = append(codes, w.Code)
+		again = w.Header().Get("Retry-After")
+	}
+	if fmt.Sprint(codes) != "[204 204 429]" || again == "" || again == "0" {
+		t.Errorf("at the door: %v, Retry-After %q", codes, again)
 	}
 }
 

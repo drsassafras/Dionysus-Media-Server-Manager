@@ -4,7 +4,7 @@
 #     [templates.pagechecks.checks]   <check> = "why that check doesn't apply here"
 
 title = "Page checks"
-version = 37
+version = 38
 about = "How each page behaves for the person using it, drawn in Chromium by Playwright."
 folder = "tests/callboard_pagechecks"           # (where the copy goes in a project)
 files = ["pagechecks.js", "test_pagechecks.py", "template.toml"]
@@ -91,6 +91,7 @@ wrong_passwords_held = "Wrong sign-ins over and over are slowed or refused befor
 secrets_unsaid = "A password sent to the sign-in is never said back in an answer, and neither it nor a session's cookie is in what the server prints or in the logs it keeps of its requests."
 software_unnamed = "No answer of a server's says what software serves it or which version: a Server header that's a bare name at most, and no X-Powered-By, on a page and on each answer to what can't be served."
 errors_stay_plain = "What's answered to what can't be served (no route, no such method, an address or a first line that can't be read) is the app's own word: no trace of where the code failed, and no stock error page of the serving software."
+tls_only = "Each server is reached over HTTPS and never falls back to plain HTTP: asked in plain HTTP at its address it answers nothing, or only a redirect to HTTPS. A server over plain HTTP alone says why in the plan (\"plain_http\": \"<why>\"), or is said."
 tls_modern = "A server drawn over HTTPS takes TLS 1.2 and up only, never a key exchange without forward secrecy, and hands a sound certificate: an RSA key of 2048 bits or a curve of P-256 at least, not signed with SHA-1 or MD5, lasting 398 days at most, and naming the address it's asked by."
 slow_senders_dropped = "No sender holds a server by sending nothing: a connection that says nothing, a request whose head comes a byte at a time and one whose body stops arriving are each closed within the server's patience (10 seconds unless its plan says)."
 connections_capped = "A server holds no more connections at once than its most (256 unless its plan says): the ones past it are closed as they're made, and it answers again once they've gone."
@@ -101,6 +102,7 @@ outside_files_kept = "No route that reads hands out a file from outside what the
 no_fetch_on_read = "No route that reads calls an address it's handed: every input that takes words is given a listener's address, and the listener hears nothing."
 no_open_redirect = "No route that reads sends the browser on to an address it's handed: every input that takes words is given another site's address (whole, as //host and as /\\host), and no answer redirects there (a 3xx's Location or a Refresh header)."
 no_command_on_read = "No route that reads hands what it's sent to a shell: each field that takes words is sent the words of a command, in every way that would end a command line and start another, and none runs."
+calls_limited = "A server holds how often one client asks one route: its page's own address, asked over and over (4 at a time, up to 1500 times), is answered 429 before the end."
 asks_as_declared = "A page asks only what its server's table of routes declares: nothing its own requests sent is refused at the door, or reported by a door that only reports."
 
 no_script_urls = "No link, form, frame, embed or button on any page points at a javascript: or vbscript: address, nor at a data: one but a picture's."
