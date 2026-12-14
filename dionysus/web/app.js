@@ -1845,6 +1845,51 @@ PCI18N.ready.then(function () {
       (cx.left ? " " + howtoH("truenas.delete_dataset", { name: cx.temp || (cx.temp_folder || "").split("/").pop() }) : "") +
       ' <button class="link" type="button" data-act="mig" data-mig="dismiss">' + H("Close") + "</button></div>";
     if (!st || st.step === "done") {
+      return migList();
+    }
+    const steps = [["create", T("Create the dataset")], ["copy", T("Copy")], ["switch", T("Switch")], ["verify", T("Verify")]];
+    const at = steps.map(function (s) { return s[0]; }).indexOf(st.step);
+    // what changes: the folder (as TrueNAS sees it) becomes a dataset of its own — nothing moves to another place
+    out += '<div class="det"><strong>' + esc(st.title) + "</strong>: " + H("the folder {folder} becomes the dataset {dataset}. Its path stays the same, so {server} and this app see the same files.",
+      { folder: st.host_folder || st.folder, dataset: st.child }) + "</div>";
+    out += '<div class="det s-m8-0">' + steps.map(function (s, i) {
+      return (i < at ? "✓ " : i === at ? "▶ " : "") + (i === at ? "<strong>" + esc(s[1]) + "</strong>" : esc(s[1]));
+    }).join(" &nbsp;→&nbsp; ") + "</div>";
+    if (st.corrected) out += '<div class="note">' + esc(st.corrected) + "</div>";
+    const optBusy = !!((ST.job || {}).running);  // one file job at a time
+    const btn = function (act, label, pri, disabled, spinning) {
+      const optBlocked = optBusy && ["copy", "catchup", "pass_then_move", "rename_old", "undo_rename", "delete_old", "ask_delete"].indexOf(act) >= 0;
+      const busy = MIG_BUSY === act;
+      return '<button class="btn' + (pri ? " pri" : "") + (spinning || busy ? " spinning" : "") + '" type="button" data-act="mig" data-mig="' + act + '"' + (disabled || optBlocked || busy ? " disabled" : "") + ">" + label + "</button> ";
+    };
+    // Check Again: Checking…, its border turning, until the answer is in
+    const checkBtn = function () { return MIG_CHECKING ? btn("check", H("Checking…"), false, true, true) : btn("check", H("Check Again")); };
+    const temp = st.temp, rs = rsOr(st.rs), owner = st.owner || {};
+    const lookedAt = (ST.migration || {}).checked_at;
+    // in the box of the step to do now: when it was last looked at (it moves on by itself), Check Again, and the step's own buttons
+    const looked = function (more) {
+      return '<div class="det muted s-mt6">' + (MIG_CHECKING ? H("Checking again…") : lookedAt ? H("Looked at {when}: not done yet. Dionysus looks again by itself every 30 seconds, and moves on once it’s done.", { when: ago(lookedAt) })
+        : H("Dionysus looks by itself every 30 seconds, and moves on once it’s done.")) + "</div>" + '<div class="s-mt10">' + checkBtn() + (more || "") + "</div>";
+    };
+    if (st.step === "create") {
+      migCreate();
+    } else if (st.step === "copy" || (st.step === "switch" && st.copying)) {
+      // the copy runs as the file job: its progress, Pause and Cancel are in the card above
+      if (st.copying && st.queued) out += '<p class="help">' + H("Waiting in the queue: it starts when the file jobs before it are done.") + "</p>" +
+        '<div class="s-mt10"><button class="btn" type="button" data-act="queue-remove" data-id="' + esc((queuedFor("copy", { folder: st.folder }) || {}).id || "") + '">' +
+        H("Remove from the Queue") + "</button></div>";
+      else if (st.copying) out += migProgress();
+      else out += '<div class="det">' + ((st.copy || {}).result === "stopped"
+          ? H("Copying stopped. What’s copied so far stays in {name}: Carry On Copying picks up from there; Cancel ends the conversion, the folder as it was.", { name: temp })
+          : H("Stopped: {why}", { why: (st.copy || {}).reason || (st.copy || {}).result || "" })) + "</div>" +
+        '<div class="s-mt10">' + btn("copy", H("Carry On Copying"), true) + btn("cancel", H("Cancel")) + "</div>";
+    } else if (st.step === "switch") {
+      migSwitch();
+    } else if (st.step === "verify") {
+      migVerify();
+    }
+    return out + "</section>";
+    function migList() {   // no conversion running: the folders, and what each would become
       if (st && st.step === "done") {
         const mvd = mg.mirror && mg.mirror.watched ? mg.mirror : null, thereD = mvd && st.scope === "both" ? (mvd.folders || {})[st.folder] : null;
         out += '<div class="note">' + H("{folder} is now the dataset {name}.", { folder: st.host_folder || st.folder, name: st.child }) + migTrashDone(st) +
@@ -1882,31 +1927,7 @@ PCI18N.ready.then(function () {
       const byHand = cands.filter(function (c) { return c.apple && c.apple.step && openApple === c.folder; })[0];
       return out + "</tbody></table></div>" + (byHand ? migApple(byHand) : "") + "</section>";
     }
-    const steps = [["create", T("Create the dataset")], ["copy", T("Copy")], ["switch", T("Switch")], ["verify", T("Verify")]];
-    const at = steps.map(function (s) { return s[0]; }).indexOf(st.step);
-    // what changes: the folder (as TrueNAS sees it) becomes a dataset of its own — nothing moves to another place
-    out += '<div class="det"><strong>' + esc(st.title) + "</strong>: " + H("the folder {folder} becomes the dataset {dataset}. Its path stays the same, so {server} and this app see the same files.",
-      { folder: st.host_folder || st.folder, dataset: st.child }) + "</div>";
-    out += '<div class="det s-m8-0">' + steps.map(function (s, i) {
-      return (i < at ? "✓ " : i === at ? "▶ " : "") + (i === at ? "<strong>" + esc(s[1]) + "</strong>" : esc(s[1]));
-    }).join(" &nbsp;→&nbsp; ") + "</div>";
-    if (st.corrected) out += '<div class="note">' + esc(st.corrected) + "</div>";
-    const optBusy = !!((ST.job || {}).running);  // one file job at a time
-    const btn = function (act, label, pri, disabled, spinning) {
-      const optBlocked = optBusy && ["copy", "catchup", "pass_then_move", "rename_old", "undo_rename", "delete_old", "ask_delete"].indexOf(act) >= 0;
-      const busy = MIG_BUSY === act;
-      return '<button class="btn' + (pri ? " pri" : "") + (spinning || busy ? " spinning" : "") + '" type="button" data-act="mig" data-mig="' + act + '"' + (disabled || optBlocked || busy ? " disabled" : "") + ">" + label + "</button> ";
-    };
-    // Check Again: Checking…, its border turning, until the answer is in
-    const checkBtn = function () { return MIG_CHECKING ? btn("check", H("Checking…"), false, true, true) : btn("check", H("Check Again")); };
-    const temp = st.temp, rs = rsOr(st.rs), owner = st.owner || {};
-    const lookedAt = (ST.migration || {}).checked_at;
-    // in the box of the step to do now: when it was last looked at (it moves on by itself), Check Again, and the step's own buttons
-    const looked = function (more) {
-      return '<div class="det muted s-mt6">' + (MIG_CHECKING ? H("Checking again…") : lookedAt ? H("Looked at {when}: not done yet. Dionysus looks again by itself every 30 seconds, and moves on once it’s done.", { when: ago(lookedAt) })
-        : H("Dionysus looks by itself every 30 seconds, and moves on once it’s done.")) + "</div>" + '<div class="s-mt10">' + checkBtn() + (more || "") + "</div>";
-    };
-    if (st.step === "create") {
+    function migCreate() {   // the dataset made by you, then Start Copying
       // the checks in order (the new dataset made by you, with the commands for it), then Start Copying
       const made = checks.some(function (c) { return c.id === "dataset" && c.ok; });
       const ready = checks.length && checks.every(migClear);
@@ -1921,17 +1942,8 @@ PCI18N.ready.then(function () {
       const plan = migSteps(checks, function (c) { return c.id === "dataset" && !c.ok ? create : null; }, looked(btn("cancel", H("Cancel"))));
       plan.push(guideLast(plan, H("Start copying"), gateM.html + '<div class="s-mt10">' + btn("copy", H("Start Copying"), true, !ready || !gateM.ready) + btn("cancel", H("Cancel")) + "</div>"));
       out += guideSteps(plan);
-    } else if (st.step === "copy" || (st.step === "switch" && st.copying)) {
-      // the copy runs as the file job: its progress, Pause and Cancel are in the card above
-      if (st.copying && st.queued) out += '<p class="help">' + H("Waiting in the queue: it starts when the file jobs before it are done.") + "</p>" +
-        '<div class="s-mt10"><button class="btn" type="button" data-act="queue-remove" data-id="' + esc((queuedFor("copy", { folder: st.folder }) || {}).id || "") + '">' +
-        H("Remove from the Queue") + "</button></div>";
-      else if (st.copying) out += migProgress();
-      else out += '<div class="det">' + ((st.copy || {}).result === "stopped"
-          ? H("Copying stopped. What’s copied so far stays in {name}: Carry On Copying picks up from there; Cancel ends the conversion, the folder as it was.", { name: temp })
-          : H("Stopped: {why}", { why: (st.copy || {}).reason || (st.copy || {}).result || "" })) + "</div>" +
-        '<div class="s-mt10">' + btn("copy", H("Carry On Copying"), true) + btn("cancel", H("Cancel")) + "</div>";
-    } else if (st.step === "switch") {
+    }
+    function migSwitch() {   // the last pass, the old folder set aside, the new dataset renamed
       // three steps: the last pass (ran by itself after the copy), the old folder set aside (its own checks with it), the
       // new dataset renamed (by you, in TrueNAS) — the step's other checks in the box of the one to do now
       const cmp = st.compare, lp = st.last_pass || {}, cat = st.compare_at || (st.copy || {}).finished;
@@ -1973,7 +1985,8 @@ PCI18N.ready.then(function () {
       ];
       out += guideSteps(plan.map(function (s, i) { return Object.assign(s, { state: i < cur ? "done" : i === cur ? "now" : "later", chip: i === cur ? s.chip : "" }); })
         .concat(renamed ? migSteps(rest, null, looked()).map(function (s) { return s.state === "later" ? Object.assign(s, { why: H("Not yet: after the step before it.") }) : s; }) : []));
-    } else if (st.step === "verify") {
+    }
+    function migVerify() {   // the checks after, then the old copy deleted
       const ok = checks.length && checks.every(migClear);
       const plan = migSteps(checks, null, looked());
       plan.push(guideLast(plan, H("Delete the old copy"), '<div class="s-mt10">' + (MIG_CONFIRM_DELETE ? '<span class="det">' + H("Delete {path} for good?", { path: (st.old_path || "").split("/").pop() }) + "</span> " +
@@ -1982,7 +1995,6 @@ PCI18N.ready.then(function () {
         '<p class="help">' + migTrashLast(st) + "</p>"));
       out += guideSteps(plan);
     }
-    return out + "</section>";
   }
   function fmtGB(n) { return ((n || 0) / 1e9).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " GB"; }
 
@@ -2117,23 +2129,10 @@ PCI18N.ready.then(function () {
   function runCard(j) {
     const titleJob = { kind: j.kind, mode: j.mode, library: j.library, title: j.title, tool: j.tool, resumes: j.events.filter(function (e) { return e.event === "resumed"; }).length };
     const live = ST.job && ST.job.id === j.job ? ST.job : null, now = live && (live.running || live.waiting);
-    const status = j.status === "running" ? (now ? badge("info", live.waiting ? T("Waiting") : T("Running")) : badge("warn", T("Stopped")))
-      : j.reverted ? badge("info", j.undone_how === "rolled_back" ? T("Rolled back") : T("Reverted")) : { finished: badge("pass", T("Finished")), cancelled: badge("warn", T("Cancelled")), failed: badge("warn", T("Not run")) }[j.status] || "";
+    const status = runStatus();
     const c = j.counts || {}, bk = j.backup || (live && live.backup) || null;
-    let progress = "";
-    if (now && live.running) {  // the run under way: its step and progress, on the card
-      progress = '<div class="migprog"><div class="what">' + (live.stopping ? H("Cancelling… (after the file in hand)") : live.phase === "backup" ? H("Backing up…") : H("Applying…")) + "</div>" +
-        (live.step ? '<div class="det">' + esc(live.step) + "</div>" : "") + (live.phase !== "backup" ? '<div class="det">' + H("{done} of {total}", { done: fmtNum(live.done || 0), total: fmtNum(live.total || 0) }) + (live.current ? " · " + esc(live.current) : "") + "</div>" : "") +
-        '<div class="meter thin' + (live.phase === "backup" ? " busy" : "") + '" role="progressbar" aria-label="' + esc(T("Progress")) + '"><div' + (live.phase === "backup" ? "" : ' data-css="width:' + (live.total ? Math.round(100 * (live.done || 0) / live.total) : 0) + '%"') + "></div></div></div>";
-    }
-    let backupLine = !bk ? "" : bk.kind === "snapshot" ? '<div class="det">' + badge("pass", T("Backup created")) + " " + esc(T("Snapshot {names}, kept until {until}.", { names: (bk.names || []).join(", "), until: fmtWhen(bk.until) })) + "</div>"
-      : bk.kind === "copies" ? '<div class="det">' + badge("pass", T("Backup")) + " " + esc(T("The copies this tool keeps, until {until}.", { until: fmtWhen(bk.until) })) + "</div>"
-      : bk.kind === "records" ? ""
-      : '<div class="det">' + badge("info", T("No backup")) + " " + esc(T("As chosen in Preferences: you back up yourself.")) + "</div>";
-    if (bk && bk.plex) {  // the Plex records the run changes, backed up before the first row (plexbackup.py)
-      backupLine += '<div class="det">' + badge("pass", T("Backup created")) + " " + esc(P(bk.plex.records || 0, "{n} Plex record as it was before, kept until {until}.", "{n} Plex records as they were before, kept until {until}.",
-        { n: fmtNum(bk.plex.records || 0), until: fmtWhen(bk.until) })) + "</div>";
-    }
+    const progress = runProgress();
+    const backupLine = runBackup();
     const failedWhy = j.status === "failed" ? '<div class="det bad">' + esc(msg((j.events.filter(function (e) { return e.event === "backup_failed"; })[0] || {}).why || "")) + "</div>" : "";
     return '<div class="row runcard" id="proc-' + esc(j.job) + '">' + status + '<div class="grow"><div class="what">' + jobIcon(titleJob) + esc(jobTitle(titleJob)) + "</div>" +
       '<div class="det">' + (j.planned > j.files ? H("{start} → {end} · {files} of {planned} files tried", { start: fmtWhen(j.started), end: j.ended ? fmtWhen(j.ended) : T("now"), files: fmtNum(j.files), planned: fmtNum(j.planned) })
@@ -2150,6 +2149,31 @@ PCI18N.ready.then(function () {
         '<ul class="help">' + j.events.filter(function (e) { return e.event !== "started"; }).map(procEvent).join("") + "</ul>") +
       '<div class="det"><button class="link" type="button" data-act="proc-open" data-job="' + esc(j.job) + '">' + (procOpen === j.job ? H("Hide files") : H("Show files")) + "</button></div>" +
       "</div></div>" + (procOpen === j.job ? '<div class="procfiles">' + procFilesTable(j.job) + "</div>" : "");
+    function runProgress() {   // the run under way: its step and progress, on the card
+      let prog = "";
+      if (now && live.running) {  // the run under way: its step and progress, on the card
+        prog = '<div class="migprog"><div class="what">' + (live.stopping ? H("Cancelling… (after the file in hand)") : live.phase === "backup" ? H("Backing up…") : H("Applying…")) + "</div>" +
+          (live.step ? '<div class="det">' + esc(live.step) + "</div>" : "") + (live.phase !== "backup" ? '<div class="det">' + H("{done} of {total}", { done: fmtNum(live.done || 0), total: fmtNum(live.total || 0) }) + (live.current ? " · " + esc(live.current) : "") + "</div>" : "") +
+          '<div class="meter thin' + (live.phase === "backup" ? " busy" : "") + '" role="progressbar" aria-label="' + esc(T("Progress")) + '"><div' + (live.phase === "backup" ? "" : ' data-css="width:' + (live.total ? Math.round(100 * (live.done || 0) / live.total) : 0) + '%"') + "></div></div></div>";
+      }
+      return prog;
+    }
+    function runBackup() {   // its backup: what was kept, and until when
+      let bline = !bk ? "" : bk.kind === "snapshot" ? '<div class="det">' + badge("pass", T("Backup created")) + " " + esc(T("Snapshot {names}, kept until {until}.", { names: (bk.names || []).join(", "), until: fmtWhen(bk.until) })) + "</div>"
+        : bk.kind === "copies" ? '<div class="det">' + badge("pass", T("Backup")) + " " + esc(T("The copies this tool keeps, until {until}.", { until: fmtWhen(bk.until) })) + "</div>"
+        : bk.kind === "records" ? ""
+        : '<div class="det">' + badge("info", T("No backup")) + " " + esc(T("As chosen in Preferences: you back up yourself.")) + "</div>";
+      if (bk && bk.plex) {  // the Plex records the run changes, backed up before the first row (plexbackup.py)
+        bline += '<div class="det">' + badge("pass", T("Backup created")) + " " + esc(P(bk.plex.records || 0, "{n} Plex record as it was before, kept until {until}.", "{n} Plex records as they were before, kept until {until}.",
+          { n: fmtNum(bk.plex.records || 0), until: fmtWhen(bk.until) })) + "</div>";
+      }
+      return bline;
+    }
+    function runStatus() {   // its badge: running, stopped, finished, reverted…
+      const badged = j.status === "running" ? (now ? badge("info", live.waiting ? T("Waiting") : T("Running")) : badge("warn", T("Stopped")))
+        : j.reverted ? badge("info", j.undone_how === "rolled_back" ? T("Rolled back") : T("Reverted")) : { finished: badge("pass", T("Finished")), cancelled: badge("warn", T("Cancelled")), failed: badge("warn", T("Not run")) }[j.status] || "";
+      return badged;
+    }
   }
   // A tool's run, file by file: the common columns — poster, the item as Plex names it, when, the result as a badge — then the
   // tool's own (its `history`, sent as the columns), each value as logged (a number, a size, a text)
@@ -2274,11 +2298,8 @@ PCI18N.ready.then(function () {
       if (first) for (let c = i; c < i + span; c++) if (d.files[c].views && procChart[id + "|" + d.files[c].file]) rows++;
       // the file being optimized now: Optimizing, and how far through it is
       const now = job && job.current_file === f.file;
-      let retry = f.result !== "failed" || f.kind !== "optimize" ? "" : (nowFiles[f.file] || queuedFiles[f.file] ? '<button class="btn sm" type="button" disabled>' + H("Retrying") + "</button>"
-        : '<button class="btn sm" type="button" data-act="proc-retry" data-job="' + esc(id) + '" data-file="' + esc(f.file) + '">' + H("Retry") + "</button>");
-      let res = { optimized: badge("pass", T("Optimized")), discovered: badge("info", T("Found optimized")), converted: badge("pass", T("Converted to MKV")), rewritten: badge("pass", T("Written again")), already: badge("info", T("Already done")),
-        copied: badge("pass", T("Copied")), skipped: badge("info", T("Skipped")), failed: badge("fail", T("Failed")),
-        waiting: badge("info", T("Waiting")), "not done": badge("info", T("Not done")), cancelled: badge("warn", T("Cancelled")) }[f.result] || esc(f.result || "");
+      let retry = retryButton();
+      let res = resultBadge();
       let tried = f.result !== "waiting" && f.result !== "not done" && f.result !== "cancelled";  // not tried yet: just the first line (the file as it is)
       if (now) {
         res = badge("info", T("Optimizing"));
@@ -2287,7 +2308,7 @@ PCI18N.ready.then(function () {
           Math.round(job.file_pct) + '" aria-label="' + esc(T("This file")) + '"><div data-css="width:' + Math.min(100, job.file_pct) + '%"></div></div>';
       }
       // each column: the file as it was on the first line, as written on the second (and a third: what changed)
-      const wrote = !now && (f.result === "optimized" || f.result === "rewritten" || f.result === "converted" || f.result === "discovered");
+      const wrote = !now && wroteIt();
       const ln = function (x, cls) { return '<div class="ln' + (cls ? " " + cls : "") + '">' + (x == null || x === "" ? "&nbsp;" : x) + "</div>"; };
       const pct = function (b, a) {  // how much smaller (−) or larger (+), to 3 decimals; nothing when that rounds to 0
         if (a == null || !b) return null;
@@ -2295,25 +2316,11 @@ PCI18N.ready.then(function () {
         return v ? '<span class="' + (v < 0 ? "good" : "muted") + '">' + esc((v < 0 ? "−" : "+") + dec(Math.abs(v), 3) + "%") + "</span>" : null;
       };
       const thumb = posterImg(f.poster);
-      const size = ln(esc(fmtBytesShort(f.size_before))) + (wrote ? ln(esc(fmtBytesShort(f.size_after))) + (pct(f.size_before, f.size_after) ? ln(pct(f.size_before, f.size_after)) : "") : "");
-      let zc = ln(esc(comp(f.compression_before))) + (wrote && f.compression_after ? ln(esc(comp(f.compression_after))) : "");
-      const onDisk = wrote && f.disk_before != null && f.disk_after != null && f.disk_after !== f.disk_before ? f.disk_after - f.disk_before : null;
-      if (onDisk != null) zc += ln('<span class="' + (onDisk < 0 ? "good" : "muted") + '">' + esc(T("{size} on disk", { size: (onDisk < 0 ? "−" : "+") + fmtBytesShort(Math.abs(onDisk)) })) + "</span>");
-      // the optimizer's version: the one already in the file (grey), and the one that just laid it out (green)
-      const v = function (x) { return "v" + String(x).replace(/^v/, ""); };
-      const opt = ln(f.version_before ? '<span class="muted">' + esc(v(f.version_before)) + "</span>" : "—") +
-        (f.layout ? ln(f.version ? '<span class="good">' + esc(v(f.version)) + "</span>" : esc(T("Yes"))) : "");
-      // cover art: the images it had; then what happened (removed, Plex's poster added, compressed: how much smaller)
-      const cov1 = f.images_before == null ? "" : f.images_before ? esc(P(f.images_before, "{n} image", "{n} images", { n: f.images_before })) : esc(T("None"));
-      const cov2 = f.images_before == null ? (f.cover ? esc(f.cover) : null)
-        : f.poster_added ? esc(T("{server} poster added"))
-        : (f.images_after || 0) < f.images_before ? esc(f.images_after ? T("{n} removed", { n: f.images_before - f.images_after }) : T("Removed"))
-        : f.images_saved ? '<span class="good">' + esc(T("Compressed, −{size}", { size: fmtBytesShort(f.images_saved) })) + "</span>"
-        : f.cover ? esc(f.cover) : null;
-      const cover = ln(cov1) + (cov2 ? ln(cov2) : "");
-      // a title with several files: its poster and title once, then each file on its own line
-      const name = span > 1 || (byTitle && !first) ? (first ? '<div class="what">' + esc(f.label) + "</div>" : "") + '<div class="det mono">' + esc((f.file || "").split("/").pop()) + "</div>"
-        : fileTitle(f.label, f.file);
+      const size = sizeCell();
+      const zc = compressionCell();
+      const opt = versionCell();
+      const cover = coverCell();
+      const name = nameCell();
       const more = byTitle && i + 1 < d.files.length && key(d.files[i + 1]) === key(f);  // the title's next file follows
       const chart = f.views && procChart[id + "|" + f.file];
       out += '<tr' + (more || chart ? ' class="ingrp"' : "") + ">" + (first ? "<td" + (rows > 1 ? ' rowspan="' + rows + '"' : "") + ">" + thumb + "</td>" : "") +
@@ -2329,6 +2336,49 @@ PCI18N.ready.then(function () {
       // what caching keeps of the file just before and just after this (hidden until asked for)
       if (chart) out += '<tr class="procchart' + (more ? " ingrp" : "") + '"><td colspan="9"><div class="lmixsum">' +
         mixChart([[T("Before"), f.views.before], [T("After"), f.views.after]]) + "</div></td></tr>";
+      function coverCell() {   // cover art: the images it had, then what happened to them
+        const cov1 = f.images_before == null ? "" : f.images_before ? esc(P(f.images_before, "{n} image", "{n} images", { n: f.images_before })) : esc(T("None"));
+        const cov2 = f.images_before == null ? (f.cover ? esc(f.cover) : null)
+          : f.poster_added ? esc(T("{server} poster added"))
+          : (f.images_after || 0) < f.images_before ? esc(f.images_after ? T("{n} removed", { n: f.images_before - f.images_after }) : T("Removed"))
+          : f.images_saved ? '<span class="good">' + esc(T("Compressed, −{size}", { size: fmtBytesShort(f.images_saved) })) + "</span>"
+          : f.cover ? esc(f.cover) : null;
+        const cells = ln(cov1) + (cov2 ? ln(cov2) : "");
+        return cells;
+      }
+      function compressionCell() {   // ZFS compression, before and as written, and what it did on disk
+        let zcol = ln(esc(comp(f.compression_before))) + (wrote && f.compression_after ? ln(esc(comp(f.compression_after))) : "");
+        const onDisk = wrote && f.disk_before != null && f.disk_after != null && f.disk_after !== f.disk_before ? f.disk_after - f.disk_before : null;
+        if (onDisk != null) zcol += ln('<span class="' + (onDisk < 0 ? "good" : "muted") + '">' + esc(T("{size} on disk", { size: (onDisk < 0 ? "−" : "+") + fmtBytesShort(Math.abs(onDisk)) })) + "</span>");
+        return zcol;
+      }
+      function sizeCell() {   // its size, before and as written, and how much it changed
+        const sz = ln(esc(fmtBytesShort(f.size_before))) + (wrote ? ln(esc(fmtBytesShort(f.size_after))) + (pct(f.size_before, f.size_after) ? ln(pct(f.size_before, f.size_after)) : "") : "");
+        return sz;
+      }
+      function retryButton() {   // a failed file: Retry, or Retrying while it waits or runs
+        const btn = f.result !== "failed" || f.kind !== "optimize" ? "" : (nowFiles[f.file] || queuedFiles[f.file] ? '<button class="btn sm" type="button" disabled>' + H("Retrying") + "</button>"
+          : '<button class="btn sm" type="button" data-act="proc-retry" data-job="' + esc(id) + '" data-file="' + esc(f.file) + '">' + H("Retry") + "</button>");
+        return btn;
+      }
+      function resultBadge() {   // what became of it, as a badge
+        const said = { optimized: badge("pass", T("Optimized")), discovered: badge("info", T("Found optimized")), converted: badge("pass", T("Converted to MKV")), rewritten: badge("pass", T("Written again")), already: badge("info", T("Already done")),
+          copied: badge("pass", T("Copied")), skipped: badge("info", T("Skipped")), failed: badge("fail", T("Failed")),
+          waiting: badge("info", T("Waiting")), "not done": badge("info", T("Not done")), cancelled: badge("warn", T("Cancelled")) }[f.result] || esc(f.result || "");
+        return said;
+      }
+      function versionCell() {   // the optimizer's version: the one already in the file (grey), and the one that just laid it out (green)
+        const v = function (x) { return "v" + String(x).replace(/^v/, ""); };
+        const cell = ln(f.version_before ? '<span class="muted">' + esc(v(f.version_before)) + "</span>" : "—") +
+          (f.layout ? ln(f.version ? '<span class="good">' + esc(v(f.version)) + "</span>" : esc(T("Yes"))) : "");
+        return cell;
+      }
+      function nameCell() {   // a title with several files: its poster and title once, then each file on its own line
+        const named = span > 1 || (byTitle && !first) ? (first ? '<div class="what">' + esc(f.label) + "</div>" : "") + '<div class="det mono">' + esc((f.file || "").split("/").pop()) + "</div>"
+          : fileTitle(f.label, f.file);
+        return named;
+      }
+      function wroteIt() { return f.result === "optimized" || f.result === "rewritten" || f.result === "converted" || f.result === "discovered"; }   // (written again: a second line in each column)
     });
     out += "</tbody></table></div>";
     out += pager(d, procOffset[id] || 0, 200, 'data-act="proc-page" data-job="' + esc(id) + '"');
@@ -2891,10 +2941,7 @@ PCI18N.ready.then(function () {
     // the Plex checks on this record (libhealth): its versions named for different films, say — data that looks bad
     // (an empty locked field is its own orange chip above: not said twice)
     const tagHtml = (tags || []).filter(function (t) { return t.id !== "locked_empty"; }).map(function (t) { return '<div class="det"><span title="' + esc(msg(t.text)) + '">' + badge("warn", T("Looks wrong")) + " " + esc(msg(t.text)) + "</span></div>"; }).join("");
-    // its border says where the poster's from: chosen by hand (green), the match's (grey), unmatched (yellow)
-    const pcls = (x.art || []).length ? " p-hand" : x.matched ? " p-match" : " p-warn";
-    const ptip = (x.art || []).length ? T("Poster chosen by hand") : x.matched ? T("Poster from its match") : T("Unmatched: the poster isn’t from a match");
-    const poster = x.thumb ? '<img class="ssposter' + pcls + '" title="' + esc(ptip) + '" src="/api/poster?path=' + encodeURIComponent(x.thumb) + (server ? "&server=" + encodeURIComponent(server) : "") + '" alt="" loading="lazy">' : '<div class="ssposter none' + pcls + '" title="' + esc(ptip) + '"></div>';
+    const poster = sidePoster();
     const lines = sideValues(x, other, kinds, isSource); let chipsHtml = "", shown = "";
     // its match: a button when the two are matched differently, its entry shown (a link to it) when pressed
     // its match: only when that's what differs (a button: a change); else nothing — the poster's border says unmatched
@@ -2922,6 +2969,12 @@ PCI18N.ready.then(function () {
     }
     return '<div class="sscard' + (isSource ? " src" : "") + '"><div class="ssbody">' + poster + '<div class="ssinfo"><div class="what">' + esc(x.label) + (x.year && String(x.label).indexOf("(" + x.year + ")") < 0 ? ' <span class="muted">(' + esc(x.year) + ")</span>" : "") + "</div>" +
       '<div class="sschips">' + facts + chipsHtml + (slots ? CHIP_SLOT : "") + "</div>" + shown + (slots ? SHOWN_SLOT : "") + tagHtml + "</div></div></div>";
+    function sidePoster() {   // its border says where the poster's from: chosen by hand (green), the match's (grey), unmatched (yellow)
+      const pcls = (x.art || []).length ? " p-hand" : x.matched ? " p-match" : " p-warn";
+      const ptip = (x.art || []).length ? T("Poster chosen by hand") : x.matched ? T("Poster from its match") : T("Unmatched: the poster isn’t from a match");
+      const img = x.thumb ? '<img class="ssposter' + pcls + '" title="' + esc(ptip) + '" src="/api/poster?path=' + encodeURIComponent(x.thumb) + (server ? "&server=" + encodeURIComponent(server) : "") + '" alt="" loading="lazy">' : '<div class="ssposter none' + pcls + '" title="' + esc(ptip) + '"></div>';
+      return img;
+    }
   }
   const CHIP_SLOT = "\u0001chips\u0001", SHOWN_SLOT = "\u0001shown\u0001";
   // The Library page's Health view: the content checks (libhealth.py) — file checks on the files as
@@ -2985,10 +3038,7 @@ PCI18N.ready.then(function () {
     // isn't counted — no stats, no counts by the checks, and on a check page the placeholder in place of the items, or, with
     // a partial count (the files still being inspected), above the items found so far
     const cnt = countOf(only ? CHECK_PAGES[only][0] : "library", key), ready = countDone(cnt), partial = !ready && cnt.s === "pending" && cnt.partial != null;
-    const hcNow = (ST.health_counts || {})[key];
-    if (d === undefined) healthFetch(key, hcNow && hcNow.rev);
-    else if (d && d.rev && hcNow && hcNow.rev && !hcNow.stale && hcNow.rev !== d.rev && hcNow.rev !== LH_ASKED[key]) healthFetch(key, hcNow.rev);
-    d = LIB.health[key];
+    d = healthGot();
     if (d && d.error) return head + '<p class="bad">' + H("The checks couldn’t be loaded.") + ' <button class="btn sm" type="button" data-act="lh-retry">' + H("Try Again") + "</button></p>";
     if (!d) return head + (ready || !only ? loadingBar(T("Running the checks…")) : countBox(cnt));
     // (a check page's category: its ⓘ on the Library page)
@@ -3077,43 +3127,15 @@ PCI18N.ready.then(function () {
       return optionGrid(rows.map(function (r) { return '<div class="optcell">' + r + "</div>"; }));
     }).join("");
     if (only) {
-      // what was found, as on every tool's page: the items read, those flagged by this page's checks as they're set, and
-      // with every check of the page on (each item once, whatever its chips)
-      // (an item whose findings are all ignored isn't an issue — as the tab's count — nor does it pass)
-      const total = (d.items || []).length, failAll = (d.items || []).filter(function (it) { return it.results.some(function (r) { return catOf[r.id] === only; }); }).length;
-      const issues = shownItems.filter(function (it) { return it.results.some(function (r) { return !r.ignored; }); }).length;
-      out += mig + toolTop({ tabs: tabs, options: checksHtml, scan: scanBar, stats: ready && { read: total, readText: P(total, "{n} item read", "{n} items read", { n: fmtNum(total) }), issues: issues,
-        passNow: total - flaggedItems, passAll: total - failAll,
-        extra: unchecked.map(function (u) {
-          return u.link ? '<a class="badge b-fail" href="' + esc(u.link) + '" data-nav title="' + esc(msg(u.why)) + '">' + esc(msg(u.label)) + "</a>" : statChip("fail", msg(u.label), msg(u.why));
-        }).concat(d.unread ? [statChip("grey", P(d.unread, "{n} file not inspected yet", "{n} files not inspected yet", { n: fmtNum(d.unread) }), T("Files the inspector hasn’t read yet: their tracks aren’t checked until it has."))] : []) } });
-      // what the category's source says above its findings (Mirror Checks: the link not healthy, the library held, what
-      // couldn't be compared): a warning boxed, the rest as a line
-      out += ((d.notes || {})[only] || []).map(function (n) {
-        return n.status === "warn" ? '<div class="note warnbox">' + links(msg(n.text)) + "</div>" : '<p class="muted">' + links(msg(n.text)) + "</p>";
-      }).join("");
+      checkPageTop();
       if (!ready) { out += countBox(cnt); if (!partial) return out; }
     } else {
-      // what was found, as chips — the tools' pages' (toolStats): the items checked, those with something shown here (each
-      // once), those with nothing, then those with more than one issue, the files not inspected yet and the items' pages read
-      const live = shownItems.filter(function (it) { return it.results.some(function (r) { return !r.ignored; }); });
-      const multi = live.filter(function (it) { const ids = {}; it.results.forEach(function (r) { if (!r.ignored) ids[r.id] = 1; }); return Object.keys(ids).length > 1; }).length;
-      const checked = d.checked || 0, extra = [];
-      if (multi) extra.push(statChip("grey", P(multi, "{n} item with more than one issue", "{n} items with more than one issue", { n: fmtNum(multi) })));
-      if (d.unread) extra.push(statChip("grey", P(d.unread, "{n} file not inspected yet", "{n} files not inspected yet", { n: fmtNum(d.unread) }), T("Files the inspector hasn’t read yet: their tracks aren’t checked until it has.")));
-      if (d.pages_read != null) extra.push(statChip("grey", T("{n} items’ pages read", { n: fmtNum(d.pages_read) }), T("The locked-field check needs them: they’re read after the records, and again as items change.")));
-      out += ready ? libStats({ read: checked, readText: P(checked, "{n} item read", "{n} items read", { n: fmtNum(checked) }), issues: live.length,
-        passNow: checked - flaggedItems - (d.total || 0) + (d.items || []).length, extra: extra }) : countBox(cnt);
-      out += '<div class="lhtools">' + checksHtml + "</div>";
+      healthChips();
     }
-    if (!shownItems.length) return out + (partial && only ? "" : '<p class="muted">' + (only && (d.items || []).length ? badge("pass", T("Nothing found")) + " " + H("No item has anything these checks flag.") : H("No items in this library yet.")) + "</p>");
+    if (!shownItems.length) return out + nothingFound();
     const hper = only ? cardsPer() : perPage();  // (a check page is a tool's page: the tools' page size)
     const hpages = { pages: pageRanges(shownItems.map(function (it) { return it.label; }), hper), total: shownItems.length };
-    if (REVEAL && String(REVEAL.lib) === String(key)) {  // (a link to a record: the page of the list that holds it)
-      const at = shownItems.map(function (it) { return String(it.key); }).indexOf(String(REVEAL.rk));
-      if (at >= 0) LIB.healthOffset = Math.floor(at / hper) * hper;
-    }
-    if (LIB.healthOffset >= shownItems.length) LIB.healthOffset = 0;
+    healthOffset();
     const hoff = LIB.healthOffset;
     shownItems = shownItems.slice(hoff, hoff + hper);
     // each item flagged as a record card — its poster, its name as Plex has it (title, year, edition) — with a chip per
@@ -3156,6 +3178,52 @@ PCI18N.ready.then(function () {
     out += pager(hpages, hoff, hper, 'data-act="lh-page"');
     if ((d.items || []).length < (d.total || 0)) out += '<p class="muted">' + H("The first {n} shown.", { n: fmtNum(d.items.length) }) + "</p>";
     return out;
+    function healthChips() {   // the Library page: what was found, as chips, then every tool a line of its own
+      // what was found, as chips — the tools' pages' (toolStats): the items checked, those with something shown here (each
+      // once), those with nothing, then those with more than one issue, the files not inspected yet and the items' pages read
+      const live = shownItems.filter(function (it) { return it.results.some(function (r) { return !r.ignored; }); });
+      const multi = live.filter(function (it) { const ids = {}; it.results.forEach(function (r) { if (!r.ignored) ids[r.id] = 1; }); return Object.keys(ids).length > 1; }).length;
+      const checked = d.checked || 0, extra = [];
+      if (multi) extra.push(statChip("grey", P(multi, "{n} item with more than one issue", "{n} items with more than one issue", { n: fmtNum(multi) })));
+      if (d.unread) extra.push(statChip("grey", P(d.unread, "{n} file not inspected yet", "{n} files not inspected yet", { n: fmtNum(d.unread) }), T("Files the inspector hasn’t read yet: their tracks aren’t checked until it has.")));
+      if (d.pages_read != null) extra.push(statChip("grey", T("{n} items’ pages read", { n: fmtNum(d.pages_read) }), T("The locked-field check needs them: they’re read after the records, and again as items change.")));
+      out += ready ? libStats({ read: checked, readText: P(checked, "{n} item read", "{n} items read", { n: fmtNum(checked) }), issues: live.length,
+        passNow: checked - flaggedItems - (d.total || 0) + (d.items || []).length, extra: extra }) : countBox(cnt);
+      out += '<div class="lhtools">' + checksHtml + "</div>";
+    }
+    function checkPageTop() {   // a check page: what was found, as on every tool's page, and what its source says
+      // what was found, as on every tool's page: the items read, those flagged by this page's checks as they're set, and
+      // with every check of the page on (each item once, whatever its chips)
+      // (an item whose findings are all ignored isn't an issue — as the tab's count — nor does it pass)
+      const total = (d.items || []).length, failAll = (d.items || []).filter(function (it) { return it.results.some(function (r) { return catOf[r.id] === only; }); }).length;
+      const issues = shownItems.filter(function (it) { return it.results.some(function (r) { return !r.ignored; }); }).length;
+      out += mig + toolTop({ tabs: tabs, options: checksHtml, scan: scanBar, stats: ready && { read: total, readText: P(total, "{n} item read", "{n} items read", { n: fmtNum(total) }), issues: issues,
+        passNow: total - flaggedItems, passAll: total - failAll,
+        extra: unchecked.map(function (u) {
+          return u.link ? '<a class="badge b-fail" href="' + esc(u.link) + '" data-nav title="' + esc(msg(u.why)) + '">' + esc(msg(u.label)) + "</a>" : statChip("fail", msg(u.label), msg(u.why));
+        }).concat(d.unread ? [statChip("grey", P(d.unread, "{n} file not inspected yet", "{n} files not inspected yet", { n: fmtNum(d.unread) }), T("Files the inspector hasn’t read yet: their tracks aren’t checked until it has."))] : []) } });
+      // what the category's source says above its findings (Mirror Checks: the link not healthy, the library held, what
+      // couldn't be compared): a warning boxed, the rest as a line
+      out += ((d.notes || {})[only] || []).map(function (n) {
+        return n.status === "warn" ? '<div class="note warnbox">' + links(msg(n.text)) + "</div>" : '<p class="muted">' + links(msg(n.text)) + "</p>";
+      }).join("");
+    }
+    function healthGot() {   // the library's answer: fetched (again) when there's none, or the state names a newer one
+      const hcNow = (ST.health_counts || {})[key];
+      if (d === undefined) healthFetch(key, hcNow && hcNow.rev);
+      else if (d && d.rev && hcNow && hcNow.rev && !hcNow.stale && hcNow.rev !== d.rev && hcNow.rev !== LH_ASKED[key]) healthFetch(key, hcNow.rev);
+      return LIB.health[key];
+    }
+    function nothingFound() {   // no item to list: nothing found, or no items yet
+      return (partial && only ? "" : '<p class="muted">' + (only && (d.items || []).length ? badge("pass", T("Nothing found")) + " " + H("No item has anything these checks flag.") : H("No items in this library yet.")) + "</p>");
+    }
+    function healthOffset() {   // the page of the list open: the one holding a record a link points to, else as it was
+      if (REVEAL && String(REVEAL.lib) === String(key)) {  // (a link to a record: the page of the list that holds it)
+        const at = shownItems.map(function (it) { return String(it.key); }).indexOf(String(REVEAL.rk));
+        if (at >= 0) LIB.healthOffset = Math.floor(at / hper) * hper;
+      }
+      if (LIB.healthOffset >= shownItems.length) LIB.healthOffset = 0;
+    }
   }
   function pageLibrary() {
     const libs = ((ST.library || {}).libraries || []).filter(function (l) { return l.kind; });
@@ -3202,10 +3270,7 @@ PCI18N.ready.then(function () {
     const d = LIB.data && LIB.data.library === LIB.key ? LIB.data : null;
     // while inspecting (or waiting to): a progress bar
     if (job) {
-      const pct = job.total ? Math.round(100 * (job.done || 0) / job.total) : 0;
-      out += '<div class="linspect"><div class="meter" role="progressbar" aria-label="' + esc(T("Progress")) + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><div data-css="width:' + pct + '%"></div></div>' +
-        '<div class="det">' + (job.paused ? H("Inspecting paused: {done} of {total} files", { done: fmtNum(job.done || 0), total: fmtNum(job.total || 0) })
-          : H("Inspecting files: {done} of {total}", { done: fmtNum(job.done || 0), total: fmtNum(job.total || 0) })) + "</div></div>";
+      inspectBar();
     }
     // the legend with the search after it (taking the room the legend's last line leaves), kept at the
     // top of the window while the files scroll under it, with the table's column names
@@ -3232,6 +3297,12 @@ PCI18N.ready.then(function () {
     out += "</tbody></table></div>";
     out += pager(d, d.offset, perPage(), 'data-act="lib-page"');
     return out + "</section></div>";
+    function inspectBar() {   // while inspecting (or waiting to): a progress bar
+      const pct = job.total ? Math.round(100 * (job.done || 0) / job.total) : 0;
+      out += '<div class="linspect"><div class="meter" role="progressbar" aria-label="' + esc(T("Progress")) + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><div data-css="width:' + pct + '%"></div></div>' +
+        '<div class="det">' + (job.paused ? H("Inspecting paused: {done} of {total} files", { done: fmtNum(job.done || 0), total: fmtNum(job.total || 0) })
+          : H("Inspecting files: {done} of {total}", { done: fmtNum(job.done || 0), total: fmtNum(job.total || 0) })) + "</div></div>";
+    }
   }
   let libTyping = null;
   document.addEventListener("input", /** @param {On<Event>} e */ function (e) {
@@ -4284,10 +4355,7 @@ PCI18N.ready.then(function () {
     if (!sy.ok) return '<div class="det muted">' + navLinks(H("Syncthing: not answering ([System → Syncthing](/system#syncthing))")) + "</div>";
     const cover = (sy.libraries || {})[key] || [], f = cover.length ? (sy.folders || []).filter(function (x) { return x.id === cover[0].folder; })[0] : null;
     const chosen = (((S.syncthing || {}).folders || {})[key] || {}).folder || "";
-    // the folder, chosen by hand when it isn't found by itself (a mount under another name, a listing Syncthing won't give)
-    const pick = '<select data-stfolder="' + esc(key) + '" aria-label="' + esc(T("The Syncthing folder of {library}", { library: key })) + '"><option value=""' + (chosen ? "" : " selected") + ">" + H("found by itself") + "</option>" +
-      (sy.folders || []).map(function (x) { return '<option value="' + esc(x.id) + '"' + (chosen === x.id ? " selected" : "") + ">" + esc(x.label) + " (" + esc(x.path) + ")</option>"; }).join("") + "</select>" +
-      (chosen ? ' <button type="button" class="revert" data-stfolder-revert="' + esc(key) + '" title="' + H("Back to the default ({value})", { value: T("found by itself") }) + '">↺</button>' : "");
+    const pick = folderPick();
     if (!f && sy.busy) return '<div class="det muted">' + H("Syncthing: looking at its folders…") + " " + pick + "</div>";  // (a mirror just chosen: its folder is looked for now)
     if (!f) {  // (none of its folders holds the library's folder: named, with the two ways out)
       const where = (ST.locations || []).filter(function (l) { return String(l.key) === String(key) && l.local_path; }).map(function (l) { return l.local_path; }).join(", ");
@@ -4301,13 +4369,23 @@ PCI18N.ready.then(function () {
       : f.out_n ? (outMore ? T("at least {n} files still to send", { n: fmtNum(f.out_n) }) : T("{n} files still to send", { n: fmtNum(f.out_n) }))
         : f.state === "syncing" || f.state === "scanning" ? T(f.state) : T("up to date");
     if (others.length && !f.paused && (inN || f.out_n)) {
-      const mine = tr.in ? (tr.more ? T("at least {n} of this library’s files on their way here", { n: fmtNum(tr.in) }) : T("{n} of this library’s files on their way here", { n: fmtNum(tr.in) }))
-        : tr.out ? (tr.more ? T("at least {n} of this library’s files still to send", { n: fmtNum(tr.out) }) : T("{n} of this library’s files still to send", { n: fmtNum(tr.out) }))
-          : tr.more ? T("none of this library’s files among the first 500 listed") : T("none of this library’s files on their way");
+      const mine = libraryShare();
       const names = others.map(function (k) { const l = ((ST.library || {}).libraries || []).filter(function (x) { return String(x.key) === String(k); })[0]; return l ? l.title : String(k); });
       how = T("{mine} · the whole folder, shared with {libraries}: {total}", { mine: mine, libraries: names.join(", "), total: how });
     }
     return '<div class="det muted">' + esc(T("Syncthing: “{label}” · {how}", { label: f.label, how: how })) + (cover[0].how === "chosen" ? " · " + esc(T("chosen by hand")) : "") + " " + pick + "</div>";
+    function folderPick() {   // the folder, chosen by hand when it isn't found by itself (a mount under another name, a listing Syncthing won't give)
+      const sel = '<select data-stfolder="' + esc(key) + '" aria-label="' + esc(T("The Syncthing folder of {library}", { library: key })) + '"><option value=""' + (chosen ? "" : " selected") + ">" + H("found by itself") + "</option>" +
+        (sy.folders || []).map(function (x) { return '<option value="' + esc(x.id) + '"' + (chosen === x.id ? " selected" : "") + ">" + esc(x.label) + " (" + esc(x.path) + ")</option>"; }).join("") + "</select>" +
+        (chosen ? ' <button type="button" class="revert" data-stfolder-revert="' + esc(key) + '" title="' + H("Back to the default ({value})", { value: T("found by itself") }) + '">↺</button>' : "");
+      return sel;
+    }
+    function libraryShare() {   // this library's own files on their way, in a folder over several libraries
+      const mine = tr.in ? (tr.more ? T("at least {n} of this library’s files on their way here", { n: fmtNum(tr.in) }) : T("{n} of this library’s files on their way here", { n: fmtNum(tr.in) }))
+        : tr.out ? (tr.more ? T("at least {n} of this library’s files still to send", { n: fmtNum(tr.out) }) : T("{n} of this library’s files still to send", { n: fmtNum(tr.out) }))
+          : tr.more ? T("none of this library’s files among the first 500 listed") : T("none of this library’s files on their way");
+      return mine;
+    }
   }
   // the list a library's mirror is chosen from: not decided, no mirror, then every library of its kind on each server — the
   // ones in use first (their libraries as read), then those found by looking — each named with its server, and with how
@@ -4880,16 +4958,7 @@ PCI18N.ready.then(function () {
     out += '<div class="stack s-maxw980">';
 
     // ---- Access: who may use the web UI and the API
-    const au = ST.auth || {}, tls = ST.https || {};
-    out += '<section class="card" id="access"><h2>' + icon("access") + H("Access") + '</h2><p class="hint">' + H("Who can open Dionysus and change its settings.") + "</p>" +
-      '<div class="det">' + (au.enabled ? badge("pass", T("Sign-in required")) + " " + H("Dionysus keeps your password itself, hashed.")
-        : badge(S.general.lan_only ? "info" : "warn", T("No sign-in")) + " " +
-          (S.general.lan_only ? H("Any device on your local network can change settings and run the optimizer.") : H("Any device that can reach it can change settings and run the optimizer.")) + " " +
-          howtoH("truenas.signin_yaml")) + "</div>" +
-      accountLights(au) + accountForm(au, tls) + recoveryForm(au, tls) + totpForm(au, tls) + passkeyForm(au, tls) +
-      // (how this browser reaches Dionysus: plain HTTP, HTTPS, and HTTPS on a domain — the aim: passkeys and notifications need it)
-      '<div class="lights s-mt10">' + reachLights(tls) + "</div>" + waysList(tls) +
-      '<div class="s-mt10">' + setRow("general_lan_only") + "</div></section>";
+    accessCard();
 
     // ---- the connections to other services, together, most used first: each folds to its heading and one light
     // (foldCard); Expand All and Collapse All set them all
@@ -4897,47 +4966,10 @@ PCI18N.ready.then(function () {
       '<button class="btn" type="button" data-act="fold-all" data-open="0">' + H("Collapse All") + "</button></div>";
 
     // ---- TrueNAS
-    const pf = ST.platform || {};
-    out += foldCard('<section class="card' + (integrationMark("truenas", "TrueNAS") ? " hasfp" : "") + '" id="truenas">' + integrationMark("truenas", "TrueNAS") + "<h2>" + brand("truenas") + 'TrueNAS <span class="muted s-fw400_fs14">· ' + H("optional, recommended") + "</span></h2>" +
-      // where this is running: TrueNAS for certain (the API, or the host's version file), or another Linux host
-      '<div class="lights">' + light(pf.truenas ? "ok" : pf.truenas === false ? "off" : "warn", T("Platform"), esc(msg(pf.label || "")) +
-        (pf.truenas === null || pf.truenas === undefined ? " · " + esc(T("Connect the API, or mount the host’s /etc/version at /host/etc/version in the app’s YAML, to be sure")) : pf.how === "kernel" ? " · " + esc(T("told by the kernel; the API would add the version")) : ""),
-        pf.truenas == null && (ST.pending || ST.checking || testing)) + "</div>" +
-      // not TrueNAS: the fields are there to see, greyed out, with the pitch
-      (pf.truenas === false ? '<div class="note pitch">' + H("Not running on TrueNAS, so there’s no API to connect here. Upgrade your server to TrueNAS to supercharge it with caching: SSD speeds from regular HDDs!") + "</div>" : "") +
-      '<fieldset class="plain' + (pf.truenas === false ? " greyed" : "") + '"' + (pf.truenas === false ? " disabled" : "") + ">" +
-      '<p class="hint">' + H("Read-only: checks cache devices and dataset settings.") + info(H("It’s also how the app sizes the L2ARC, pauses for scrubs and resilvers, and checks the optimizer’s service. It never changes anything."), "TrueNAS") + "</p>" +
-      '<div class="lights">' + integrationLights("truenas", testing, { api: info(H("TrueNAS renames API methods between releases (<code>zfs.snapshot.*</code> became <code>pool.snapshot.*</code> in 25.04). This light checks every call Dionysus makes — signing in, the version, pools, disks, dataset settings, apps, updates, snapshots — against the list of methods this TrueNAS offers, and is green when each has a name there. " +
-        "<strong>If it’s orange, please report it on GitHub</strong> with your TrueNAS version and the calls it names: the app then learns the new name, and the features that need it work again. A weekly check against the next TrueNAS release runs on GitHub too, so most renames are caught before they reach you."), T("API compatibility")) }) + certLight("truenas", "TrueNAS", testing) + "</div>" +
-      '<div class="grid">' +
-      setRow("truenas_url") +
-      setRow("truenas_api_key") + "</div>" +
-      '<div class="s-mt12">' + setRow("truenas_verify_tls") + setRow("truenas_keep_atime") + "</div>" +
-      details("apikey", H("How to create an API key"),
-        "<ol class=\"s-m8-0-0_pl20\"><li>" + howtoH("truenas.api_key_open") + "</li>" +
-        "<li>" + howtoH("truenas.api_key_add") + "</li>" +
-        "<li>" + howtoH("truenas.api_key_copy") + "</li></ol>",
-        !(c.truenas_key && c.truenas_key.status === "ok")) +
-      "</fieldset></section>");
+    truenasCard();
 
     // ---- Plex
-    const tokOk = c.plex_token && c.plex_token.status === "ok";
-    const listed = ST.servers || [{ id: "plex" }], plexListed = listed.some(function (x) { return x.id === "plex"; });
-    if (plexListed || addPlex) out += foldCard('<section class="card' + (integrationMark("plex", "Plex") ? " hasfp" : "") + '" id="plex">' + integrationMark("plex", "Plex") + "<h2>" + brand("plex") + 'Plex</h2><p class="hint">' + H("Used to list your libraries and see what’s playing.") + "</p>" +
-      '<div class="lights">' + integrationLights("plex", testing, { api: info(H("Plex publishes no list of its API, so this light tries every read the app makes — the server, its identity, the libraries, what’s playing, a library’s items and collections, an item, a show’s episodes — and is green when each one answers. The changes the tools make go to the same paths and aren’t tried."), T("API compatibility")) },
-        { lan: (c.plex_lan && c.plex_lan.add && c.plex_lan.add.length ? '<button class="btn" type="button" data-act="plex-lan" title="' + howtoH("plex.lan_button") + '">' + H("Add Subnets to Plex LAN") + "</button>" : "") +
-            (c.plex_lan && c.plex_lan.iface ? '<button class="btn" type="button" data-act="plex-iface" title="' + howtoH("plex.iface_button") + '">' + H("Answer on All Networks") + "</button>" : ""),
-          urls: c.plex_urls && c.plex_urls.add && c.plex_urls.add.length ? '<button class="btn" type="button" data-act="plex-urls" title="' + howtoH("plex.urls_button") + '">' + H("Add URLs to Plex") + "</button>" : "" }) + certLight("plex", "Plex", testing) + "</div>" +
-      '<div class="grid">' +
-      setRow("plex_url") +
-      setRow("plex_token") +
-      setRow("general_poll_seconds") + "</div>" +
-      (String((S.plex || {}).url || "").toLowerCase().indexOf("https://") === 0 ? '<div class="s-mt12">' + setRow("plex_verify_tls") + "</div>" : "") +
-      '<div class="acts"><button class="btn' + (tokOk ? "" : " pri") + '" data-act="plex-signin">' + (tokOk ? H("Sign In Again") : H("Sign In with Plex")) + "</button>" +
-      ((S.plex || {}).url || (S.plex || {}).token_set ? '<button class="btn" type="button" data-act="server-remove" data-server="plex" title="' + H("Takes this server, its key and its pinned certificate out of the settings. Nothing on the server changes.") + '">' + H("Remove {server}", { server: "Plex" }) + "</button>" : "") +
-      '<span class="muted s-fs13">' + H("Why sign in?") + info(H("Plex only shares your libraries and what’s playing with apps that hold a token for your account, so this step is required. " +
-      "“Sign In with Plex” opens plex.tv; once you approve “Dionysus”, Plex gives this app a token. It’s kept only in this app’s config folder and is used to read from your server — " +
-      "it can’t see your password. If you already have a token, you can paste it instead."), T("signing in")) + "</span></div></section>");
+    plexCard();
 
     // ---- the media servers added beside the first Plex (settings "servers"): a card each, as Plex's is — its kind's
     // logo, its identity at the top right, its own lights and settings (the state's "server_rows") — then the one place
@@ -4985,6 +5017,61 @@ PCI18N.ready.then(function () {
     out += diskSpeedCard();
     out += "</div>";
     return out;
+    function accessCard() {   // who may use the web UI and the API
+      const au = ST.auth || {}, tls = ST.https || {};
+      out += '<section class="card" id="access"><h2>' + icon("access") + H("Access") + '</h2><p class="hint">' + H("Who can open Dionysus and change its settings.") + "</p>" +
+        '<div class="det">' + (au.enabled ? badge("pass", T("Sign-in required")) + " " + H("Dionysus keeps your password itself, hashed.")
+          : badge(S.general.lan_only ? "info" : "warn", T("No sign-in")) + " " +
+            (S.general.lan_only ? H("Any device on your local network can change settings and run the optimizer.") : H("Any device that can reach it can change settings and run the optimizer.")) + " " +
+            howtoH("truenas.signin_yaml")) + "</div>" +
+        accountLights(au) + accountForm(au, tls) + recoveryForm(au, tls) + totpForm(au, tls) + passkeyForm(au, tls) +
+        // (how this browser reaches Dionysus: plain HTTP, HTTPS, and HTTPS on a domain — the aim: passkeys and notifications need it)
+        '<div class="lights s-mt10">' + reachLights(tls) + "</div>" + waysList(tls) +
+        '<div class="s-mt10">' + setRow("general_lan_only") + "</div></section>";
+    }
+    function truenasCard() {   // the TrueNAS API: read-only, for cache devices and dataset settings
+      const pf = ST.platform || {};
+      out += foldCard('<section class="card' + (integrationMark("truenas", "TrueNAS") ? " hasfp" : "") + '" id="truenas">' + integrationMark("truenas", "TrueNAS") + "<h2>" + brand("truenas") + 'TrueNAS <span class="muted s-fw400_fs14">· ' + H("optional, recommended") + "</span></h2>" +
+        // where this is running: TrueNAS for certain (the API, or the host's version file), or another Linux host
+        '<div class="lights">' + light(pf.truenas ? "ok" : pf.truenas === false ? "off" : "warn", T("Platform"), esc(msg(pf.label || "")) +
+          (pf.truenas === null || pf.truenas === undefined ? " · " + esc(T("Connect the API, or mount the host’s /etc/version at /host/etc/version in the app’s YAML, to be sure")) : pf.how === "kernel" ? " · " + esc(T("told by the kernel; the API would add the version")) : ""),
+          pf.truenas == null && (ST.pending || ST.checking || testing)) + "</div>" +
+        // not TrueNAS: the fields are there to see, greyed out, with the pitch
+        (pf.truenas === false ? '<div class="note pitch">' + H("Not running on TrueNAS, so there’s no API to connect here. Upgrade your server to TrueNAS to supercharge it with caching: SSD speeds from regular HDDs!") + "</div>" : "") +
+        '<fieldset class="plain' + (pf.truenas === false ? " greyed" : "") + '"' + (pf.truenas === false ? " disabled" : "") + ">" +
+        '<p class="hint">' + H("Read-only: checks cache devices and dataset settings.") + info(H("It’s also how the app sizes the L2ARC, pauses for scrubs and resilvers, and checks the optimizer’s service. It never changes anything."), "TrueNAS") + "</p>" +
+        '<div class="lights">' + integrationLights("truenas", testing, { api: info(H("TrueNAS renames API methods between releases (<code>zfs.snapshot.*</code> became <code>pool.snapshot.*</code> in 25.04). This light checks every call Dionysus makes — signing in, the version, pools, disks, dataset settings, apps, updates, snapshots — against the list of methods this TrueNAS offers, and is green when each has a name there. " +
+          "<strong>If it’s orange, please report it on GitHub</strong> with your TrueNAS version and the calls it names: the app then learns the new name, and the features that need it work again. A weekly check against the next TrueNAS release runs on GitHub too, so most renames are caught before they reach you."), T("API compatibility")) }) + certLight("truenas", "TrueNAS", testing) + "</div>" +
+        '<div class="grid">' +
+        setRow("truenas_url") +
+        setRow("truenas_api_key") + "</div>" +
+        '<div class="s-mt12">' + setRow("truenas_verify_tls") + setRow("truenas_keep_atime") + "</div>" +
+        details("apikey", H("How to create an API key"),
+          "<ol class=\"s-m8-0-0_pl20\"><li>" + howtoH("truenas.api_key_open") + "</li>" +
+          "<li>" + howtoH("truenas.api_key_add") + "</li>" +
+          "<li>" + howtoH("truenas.api_key_copy") + "</li></ol>",
+          !(c.truenas_key && c.truenas_key.status === "ok")) +
+        "</fieldset></section>");
+    }
+    function plexCard() {   // the first Plex: its URL, its token, and signing in
+      const tokOk = c.plex_token && c.plex_token.status === "ok";
+      const listed = ST.servers || [{ id: "plex" }], plexListed = listed.some(function (x) { return x.id === "plex"; });
+      if (plexListed || addPlex) out += foldCard('<section class="card' + (integrationMark("plex", "Plex") ? " hasfp" : "") + '" id="plex">' + integrationMark("plex", "Plex") + "<h2>" + brand("plex") + 'Plex</h2><p class="hint">' + H("Used to list your libraries and see what’s playing.") + "</p>" +
+        '<div class="lights">' + integrationLights("plex", testing, { api: info(H("Plex publishes no list of its API, so this light tries every read the app makes — the server, its identity, the libraries, what’s playing, a library’s items and collections, an item, a show’s episodes — and is green when each one answers. The changes the tools make go to the same paths and aren’t tried."), T("API compatibility")) },
+          { lan: (c.plex_lan && c.plex_lan.add && c.plex_lan.add.length ? '<button class="btn" type="button" data-act="plex-lan" title="' + howtoH("plex.lan_button") + '">' + H("Add Subnets to Plex LAN") + "</button>" : "") +
+              (c.plex_lan && c.plex_lan.iface ? '<button class="btn" type="button" data-act="plex-iface" title="' + howtoH("plex.iface_button") + '">' + H("Answer on All Networks") + "</button>" : ""),
+            urls: c.plex_urls && c.plex_urls.add && c.plex_urls.add.length ? '<button class="btn" type="button" data-act="plex-urls" title="' + howtoH("plex.urls_button") + '">' + H("Add URLs to Plex") + "</button>" : "" }) + certLight("plex", "Plex", testing) + "</div>" +
+        '<div class="grid">' +
+        setRow("plex_url") +
+        setRow("plex_token") +
+        setRow("general_poll_seconds") + "</div>" +
+        (String((S.plex || {}).url || "").toLowerCase().indexOf("https://") === 0 ? '<div class="s-mt12">' + setRow("plex_verify_tls") + "</div>" : "") +
+        '<div class="acts"><button class="btn' + (tokOk ? "" : " pri") + '" data-act="plex-signin">' + (tokOk ? H("Sign In Again") : H("Sign In with Plex")) + "</button>" +
+        ((S.plex || {}).url || (S.plex || {}).token_set ? '<button class="btn" type="button" data-act="server-remove" data-server="plex" title="' + H("Takes this server, its key and its pinned certificate out of the settings. Nothing on the server changes.") + '">' + H("Remove {server}", { server: "Plex" }) + "</button>" : "") +
+        '<span class="muted s-fs13">' + H("Why sign in?") + info(H("Plex only shares your libraries and what’s playing with apps that hold a token for your account, so this step is required. " +
+        "“Sign In with Plex” opens plex.tv; once you approve “Dionysus”, Plex gives this app a token. It’s kept only in this app’s config folder and is used to read from your server — " +
+        "it can’t see your password. If you already have a token, you can paste it instead."), T("signing in")) + "</span></div></section>");
+    }
   }
 
   const MQTT_STEPS = [["broker", T("Broker found")], ["tls", T("Encrypted (TLS)")], ["login", T("Login accepted")], ["publish", T("Publishing")]];
@@ -5914,8 +6001,7 @@ PCI18N.ready.then(function () {
     const all = rows.length && rows.every(function (r) { return u.sel[r.id]; });
     const job = toolJob(name), busy = !!(job && job.running) || (t.running && (t.progress || {}).what === "apply") || (ST.queue || []).some(function (q) { return q.kind === "tool" && (q.args || {}).tool === name; });
     const picked = rows.filter(function (r) { return u.sel[r.id]; });
-    const gate = FILE_TOOLS[name] ? readiness(name, u.key, picked.length ? picked : rows)  // (nothing ticked yet: the room all of them would take)
-      : PLEX_TOOLS[name] ? { ready: true, html: "", label: (ST.plex_backup || {}).label || "backup", backup: plexBackupText() } : { ready: true, html: "", label: "backup" };
+    const gate = applyGate();
     let out = gate.html;
     // the process: its steps while it runs (the backup first), and how it ended until dismissed
     if (job && !job.running && (job.errors || []).length && (job.done || 0) === 0 && !busy) {
@@ -5937,6 +6023,11 @@ PCI18N.ready.then(function () {
         (!gate.ready && n ? ' <span class="det">' + H("Apply opens once both lights above are green or grey.") + "</span>" : "");
     }
     return out + "</div>";
+    function applyGate() {   // what Apply waits on: the room and backup a file tool needs, the backup a Plex tool takes
+      const g = FILE_TOOLS[name] ? readiness(name, u.key, picked.length ? picked : rows)  // (nothing ticked yet: the room all of them would take)
+        : PLEX_TOOLS[name] ? { ready: true, html: "", label: (ST.plex_backup || {}).label || "backup", backup: plexBackupText() } : { ready: true, html: "", label: "backup" };
+      return g;
+    }
   }
   function toolCheck(name, r, off) {
     return '<input type="checkbox" data-act="tool-sel" data-tool="' + name + '" data-id="' + esc(r.id) + '"' + (TOOL[name].sel[r.id] && !off ? " checked" : "") + (off ? " disabled" : "") + ' aria-label="' + esc(r.title) + '">';
@@ -6455,56 +6546,9 @@ PCI18N.ready.then(function () {
   const HOLD_BACK = 3000;  // ms after a click
   function render(refresh) {
     if (!ST) return;
-    document.querySelectorAll(".nav").forEach(function (a) {
-      const on = a.dataset.page === page || (a.dataset.page === "tools" && !!TOOL_PAGES[page]);
-      if (a.classList.contains("on") !== on) a.classList.toggle("on", on);
-      if (on && a.getAttribute("aria-current") !== "page") a.setAttribute("aria-current", "page");
-      else if (!on && a.hasAttribute("aria-current")) a.removeAttribute("aria-current");
-    });
-    // the tools, under Tools in the menu while one of their pages is open
-    const sub = document.getElementById("toolsub");
-    if (sub) {
-      const onTools = page === "tools" || !!TOOL_PAGES[page];
-      if (sub.hidden !== !onTools) sub.hidden = !onTools;
-      if (onTools && sub.dataset.for !== page) {
-        sub.dataset.for = page;
-        setHtml(sub, TOOLS.map(function (t) { return '<a class="subnav' + (page === t.page ? " on" : "") + '" href="/' + t.page + '" data-nav' + (page === t.page ? ' aria-current="page"' : "") + ">" + icon(t.page) + esc(T(t.short || t.name)) + "</a>"; }).join(""));
-      }
-    }
-    const dot = document.getElementById("dot-health");
-    const c = ST.health ? ST.health.counts : null;
-    dot.className = "dot " + (!c ? "" : c.fail ? "fail" : c.warn ? "warn" : "ok");
-    menuCount(document.getElementById("count-tools"), countOf("tools"), TOOLS.some(function (t) { return toolBad(t.page); }));
-    const bfp = document.getElementById("brandfp"), ownId = (((ST.peer || {}).own || {}).identity || {}).id || ((ST.peer || {}).own || {}).fingerprint || "";
-    if (bfp && bfp.dataset.fp !== ownId) { bfp.dataset.fp = ownId; setHtml(bfp, ownId ? identicon(ownId, "menu") : ""); bfp.title = ownId ? T("{name} identity", { name: ((ST.peer || {}).own || {}).name || T("This Dionysus") }) + " " + ownId : ""; }
-    const ver = document.getElementById("version"), up = ST.updates || {};
-    // the stages: updating (asked of TrueNAS, until this page comes back on the new build), checking (just started, GitHub not
-    // asked yet), an update to have (a button when TrueNAS can do it, else a link), or nothing to say
-    const stage = updateStage(up);
-    setHtml(ver, '<a class="verlink" href="/system#updates" data-nav title="' + H("Updates") + '">v' + esc(ST.version) + "</a>" +  // (to System's Updates card)
-      (stage === "updating" ? '<span class="update quiet">' + H("Updating…") + "</span>"
-        : stage === "checking" ? '<span class="update quiet">' + H("checking…") + "</span>"
-        : stage === "button" ? '<button type="button" class="update" data-act="updates-apply">' + H("Update now") + "</button>"
-        : stage === "needkey" ? '<a class="update" href="/system#updates" data-nav>' + H("Update available") + "</a>"
-        : stage === "link" ? '<a class="update" href="' + esc(up.repo) + (up.channel === "dev" ? "/commits/dev" : "/releases") + '" target="_blank" rel="noopener">' +
-          (up.latest && up.latest !== ST.version.replace(/-dev$/, "") ? H("v{version} available ↗", { version: up.latest }) : H("newer dev build ↗")) + "</a>" : ""));
-    let bar = /** @type {HTMLElement | null} */ (document.getElementById("userbar"));
-    if (!bar) {
-      // Top right: the language menu and the sign-out button.
-      bar = document.createElement("div");
-      bar.id = "userbar";
-      bar.className = "userbar";
-      bar.appendChild(PCI18N.picker());
-      if (ST.auth && ST.auth.enabled) {
-        const who = document.createElement("span");
-        setHtml(who, '<button type="button" class="signout" title="' + H("Sign Out") + '" aria-label="' + H("Sign Out") + '">' +
-          '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/></svg></button>');
-        who.className = "whobox";
-        who.querySelector("button").addEventListener("click", function () { api("/logout", {}).then(function () { location.reload(); }); });
-        bar.appendChild(who);
-      }
-      document.querySelector(".shell").appendChild(bar);
-    }
+    drawMenu();
+    drawVersion();
+    drawUserbar();
     applyTheme();
     const held = middle();
     const y = window.scrollY, keep = refresh && held && held.clicked && Date.now() - CLICKED_AT < HOLD_BACK ? Array.prototype.slice.call(main.childNodes) : null;
@@ -6533,6 +6577,62 @@ PCI18N.ready.then(function () {
       return;
     }
     if (CLICKED && !main.contains(CLICKED) && document.body.contains(main)) CLICKED = held && held.clicked ? again : sameAs(CLICKED);  // (the button clicked, as it's drawn now)
+    function drawMenu() {   // the menu: the page open, the tools under Tools, the health dot, the identity
+      document.querySelectorAll(".nav").forEach(function (a) {
+        const on = a.dataset.page === page || (a.dataset.page === "tools" && !!TOOL_PAGES[page]);
+        if (a.classList.contains("on") !== on) a.classList.toggle("on", on);
+        if (on && a.getAttribute("aria-current") !== "page") a.setAttribute("aria-current", "page");
+        else if (!on && a.hasAttribute("aria-current")) a.removeAttribute("aria-current");
+      });
+      // the tools, under Tools in the menu while one of their pages is open
+      const sub = document.getElementById("toolsub");
+      if (sub) {
+        const onTools = page === "tools" || !!TOOL_PAGES[page];
+        if (sub.hidden !== !onTools) sub.hidden = !onTools;
+        if (onTools && sub.dataset.for !== page) {
+          sub.dataset.for = page;
+          setHtml(sub, TOOLS.map(function (t) { return '<a class="subnav' + (page === t.page ? " on" : "") + '" href="/' + t.page + '" data-nav' + (page === t.page ? ' aria-current="page"' : "") + ">" + icon(t.page) + esc(T(t.short || t.name)) + "</a>"; }).join(""));
+        }
+      }
+      const dot = document.getElementById("dot-health");
+      const c = ST.health ? ST.health.counts : null;
+      dot.className = "dot " + (!c ? "" : c.fail ? "fail" : c.warn ? "warn" : "ok");
+      menuCount(document.getElementById("count-tools"), countOf("tools"), TOOLS.some(function (t) { return toolBad(t.page); }));
+      const bfp = document.getElementById("brandfp"), ownId = (((ST.peer || {}).own || {}).identity || {}).id || ((ST.peer || {}).own || {}).fingerprint || "";
+      if (bfp && bfp.dataset.fp !== ownId) { bfp.dataset.fp = ownId; setHtml(bfp, ownId ? identicon(ownId, "menu") : ""); bfp.title = ownId ? T("{name} identity", { name: ((ST.peer || {}).own || {}).name || T("This Dionysus") }) + " " + ownId : ""; }
+    }
+    function drawVersion() {   // the version, and an update: being made, looked for, or to have
+      const ver = document.getElementById("version"), up = ST.updates || {};
+      // the stages: updating (asked of TrueNAS, until this page comes back on the new build), checking (just started, GitHub not
+      // asked yet), an update to have (a button when TrueNAS can do it, else a link), or nothing to say
+      const stage = updateStage(up);
+      setHtml(ver, '<a class="verlink" href="/system#updates" data-nav title="' + H("Updates") + '">v' + esc(ST.version) + "</a>" +  // (to System's Updates card)
+        (stage === "updating" ? '<span class="update quiet">' + H("Updating…") + "</span>"
+          : stage === "checking" ? '<span class="update quiet">' + H("checking…") + "</span>"
+          : stage === "button" ? '<button type="button" class="update" data-act="updates-apply">' + H("Update now") + "</button>"
+          : stage === "needkey" ? '<a class="update" href="/system#updates" data-nav>' + H("Update available") + "</a>"
+          : stage === "link" ? '<a class="update" href="' + esc(up.repo) + (up.channel === "dev" ? "/commits/dev" : "/releases") + '" target="_blank" rel="noopener">' +
+            (up.latest && up.latest !== ST.version.replace(/-dev$/, "") ? H("v{version} available ↗", { version: up.latest }) : H("newer dev build ↗")) + "</a>" : ""));
+    }
+    function drawUserbar() {   // top right, made once: the language menu and the sign-out button
+      let bar = /** @type {HTMLElement | null} */ (document.getElementById("userbar"));
+      if (!bar) {
+        // Top right: the language menu and the sign-out button.
+        bar = document.createElement("div");
+        bar.id = "userbar";
+        bar.className = "userbar";
+        bar.appendChild(PCI18N.picker());
+        if (ST.auth && ST.auth.enabled) {
+          const who = document.createElement("span");
+          setHtml(who, '<button type="button" class="signout" title="' + H("Sign Out") + '" aria-label="' + H("Sign Out") + '">' +
+            '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/></svg></button>');
+          who.className = "whobox";
+          who.querySelector("button").addEventListener("click", function () { api("/logout", {}).then(function () { location.reload(); }); });
+          bar.appendChild(who);
+        }
+        document.querySelector(".shell").appendChild(bar);
+      }
+    }
   }
   // Library Health's legend stays at the top of the window, and the table's column names just under it
   function stickHeights() {
@@ -6671,34 +6771,7 @@ PCI18N.ready.then(function () {
     // ↺ on the Optimizer page and the second server's pairs: back to the default
     const orv = e.target.closest("[data-optlib-revert], [data-p2lib-revert], [data-peerurl-revert], [data-stfolder-revert], [data-lhcheck-revert], [data-lhlang-revert], [data-lhquality-revert]");
     if (orv) {
-      e.preventDefault();
-      if (orv.dataset.lhlangRevert !== undefined) {
-        saveSetting("library_health_subtitle_language", null, undefined).catch(function (err) { toast(T("Not saved: {why}", { why: err.message })); });   // (back to its default)
-        LIB.health = {};
-      } else if (orv.dataset.lhqualityRevert !== undefined) {
-        saveSetting("library_health_audio_quality", null, undefined).catch(function (err) { toast(T("Not saved: {why}", { why: err.message })); });   // (back to its default)
-        LIB.health = {};
-      } else if (orv.dataset.optlibRevert !== undefined) {
-        const libs = JSON.parse(JSON.stringify((S.optimizer || {}).libraries || {}));
-        const lib = libs[orv.dataset.optlibRevert] = optChoices(orv.dataset.optlibRevert);
-        lib[orv.dataset.field] = ((ST.optimizer_defaults || {}).library || {})[orv.dataset.field];
-        queueSave("optimizer", "libraries", libs, true);
-      } else if (orv.dataset.lhcheckRevert !== undefined) {
-        const lh = JSON.parse(JSON.stringify((S.library_health || {}).checks || {}));
-        delete lh[orv.dataset.lhcheckRevert];
-        queueSave("library_health", "checks", lh, true);
-      } else if (orv.dataset.stfolderRevert !== undefined) {  // (a library's Syncthing folder: found by itself again)
-        const sfl = Object.assign({}, (S.syncthing || {}).folders || {});
-        delete sfl[orv.dataset.stfolderRevert];
-        queueSave("syncthing", "folders", sfl, true);
-      } else if (orv.dataset.peerurlRevert !== undefined) {  // (the other Dionysus's address: found by itself again)
-        const svs = JSON.parse(JSON.stringify((S.peer || {}).servers || {}));
-        delete svs[orv.dataset.peerurlRevert];
-        queueSave("peer", "servers", svs, true);
-      } else {
-        mirrorChoose(orv.dataset.p2libRevert, "unset");  // (the Mirror page's row: back to not decided)
-      }
-      render();
+      revertClick(e, orv);
       return;
     }
     const sr = e.target.closest("[data-libsec-revert]");
@@ -6711,24 +6784,12 @@ PCI18N.ready.then(function () {
     if (PCBubble.click(e)) return;   // (an ⓘ: its bubble, and nothing more)
     const goTile = e.target.closest("[data-goto]");  // (not "go": that's the page switcher, used below)
     if (goTile && !e.target.closest(".info")) {
-      const where = goTile.dataset.goto.split(":");
-      if (where[0] === "lasts" && where[1]) {
-        lastsView = where[1];
-        try { localStorage.setItem("pc-lasts-view", lastsView); } catch { /* storage unavailable */ }
-        render();
-      }
-      const el = document.getElementById(where[0]);
-      if (el) el.scrollIntoView({ block: "start" });  // (a smooth scroll would be cut short by the next refresh)
+      tileClick(goTile);
       return;
     }
     const cv = e.target.closest("[data-cov-lib], [data-cov-mode], [data-cov-by]");
     if (cv) {
-      if (cv.dataset.covLib) covLib = cv.dataset.covLib;
-      else if (cv.dataset.covMode) covMode = cv.dataset.covMode;
-      else covBy = Number(cv.dataset.covBy);
-      try { localStorage.setItem("pc-cov-mode", covMode); localStorage.setItem("pc-cov-by", String(covBy)); } catch { /* storage unavailable */ }
-      covHover = null;
-      render();
+      coverageClick(cv);
       return;
     }
     const sl = e.target.closest("[data-skips-lib]");
@@ -6763,11 +6824,7 @@ PCI18N.ready.then(function () {
     }
     const a = e.target.closest("a.nav, a[data-nav]");
     if (a && !e.metaKey && !e.ctrlKey) {
-      e.preventDefault();
-      const parts = a.getAttribute("href").split("#");
-      const toRecord = reveal(parts[1]);
-      go(parts[0].replace("/", ""), true);
-      if (parts[1]) { if (toRecord) history.replaceState({}, "", location.pathname + "#" + parts[1]); scrollToSoon(parts[1], toRecord ? -70 : 0); }  // (a record: up to 10 s, for its list to come in)
+      navClick(e, a);
       return;
     }
     // (proving who you are in a step, prove.js's buttons: another way picked, or a passkey's)
@@ -6789,480 +6846,736 @@ PCI18N.ready.then(function () {
       action(t.dataset.act, t);
     }
   });
+  function revertClick(e, orv) {   // ↺ pressed: the setting back to its default
+    e.preventDefault();
+    if (orv.dataset.lhlangRevert !== undefined) {
+      saveSetting("library_health_subtitle_language", null, undefined).catch(function (err) { toast(T("Not saved: {why}", { why: err.message })); });   // (back to its default)
+      LIB.health = {};
+    } else if (orv.dataset.lhqualityRevert !== undefined) {
+      saveSetting("library_health_audio_quality", null, undefined).catch(function (err) { toast(T("Not saved: {why}", { why: err.message })); });   // (back to its default)
+      LIB.health = {};
+    } else if (orv.dataset.optlibRevert !== undefined) {
+      const libs = JSON.parse(JSON.stringify((S.optimizer || {}).libraries || {}));
+      const lib = libs[orv.dataset.optlibRevert] = optChoices(orv.dataset.optlibRevert);
+      lib[orv.dataset.field] = ((ST.optimizer_defaults || {}).library || {})[orv.dataset.field];
+      queueSave("optimizer", "libraries", libs, true);
+    } else if (orv.dataset.lhcheckRevert !== undefined) {
+      const lh = JSON.parse(JSON.stringify((S.library_health || {}).checks || {}));
+      delete lh[orv.dataset.lhcheckRevert];
+      queueSave("library_health", "checks", lh, true);
+    } else if (orv.dataset.stfolderRevert !== undefined) {  // (a library's Syncthing folder: found by itself again)
+      const sfl = Object.assign({}, (S.syncthing || {}).folders || {});
+      delete sfl[orv.dataset.stfolderRevert];
+      queueSave("syncthing", "folders", sfl, true);
+    } else if (orv.dataset.peerurlRevert !== undefined) {  // (the other Dionysus's address: found by itself again)
+      const svs = JSON.parse(JSON.stringify((S.peer || {}).servers || {}));
+      delete svs[orv.dataset.peerurlRevert];
+      queueSave("peer", "servers", svs, true);
+    } else {
+      mirrorChoose(orv.dataset.p2libRevert, "unset");  // (the Mirror page's row: back to not decided)
+    }
+    render();
+  }
+  function tileClick(goTile) {   // a tile that opens a detailed view: scrolled to it
+    const where = goTile.dataset.goto.split(":");
+    if (where[0] === "lasts" && where[1]) {
+      lastsView = where[1];
+      try { localStorage.setItem("pc-lasts-view", lastsView); } catch { /* storage unavailable */ }
+      render();
+    }
+    const el = document.getElementById(where[0]);
+    if (el) el.scrollIntoView({ block: "start" });  // (a smooth scroll would be cut short by the next refresh)
+  }
+  function coverageClick(cv) {   // the coverage chart's library, mode or grouping picked
+    if (cv.dataset.covLib) covLib = cv.dataset.covLib;
+    else if (cv.dataset.covMode) covMode = cv.dataset.covMode;
+    else covBy = Number(cv.dataset.covBy);
+    try { localStorage.setItem("pc-cov-mode", covMode); localStorage.setItem("pc-cov-by", String(covBy)); } catch { /* storage unavailable */ }
+    covHover = null;
+    render();
+  }
+  function navClick(e, a) {   // a link to another page of the app: opened here, scrolled to the part it names
+    e.preventDefault();
+    const parts = a.getAttribute("href").split("#");
+    const toRecord = reveal(parts[1]);
+    go(parts[0].replace("/", ""), true);
+    if (parts[1]) { if (toRecord) history.replaceState({}, "", location.pathname + "#" + parts[1]); scrollToSoon(parts[1], toRecord ? -70 : 0); }  // (a record: up to 10 s, for its list to come in)
+  }
 
+  const ACTIONS = {   // each data-act (or data-change) and what it does
+    "theme-download": actThemeDownload,
+    "theme-upload": actThemeUpload,
+    "theme-remove": actThemeRemove,
+    "recheck": actRecheck,
+    "optimize-sel": actOptimizeSel,
+    "opt-all": actOptAll,
+    "opt-page": actOptAll,
+    "optimizer-survey": actOptimizerSurvey,
+    "opt-adopt": actOptAdopt,
+    "opt-retry": actOptRetry,
+    "opt-page-go": actOptPageGo,
+    "optimize-cancel": actOptimizeCancel,
+    "optimizer-check": actOptimizerCheck,
+    "updates-apply": actUpdatesApply,
+    "updates-check": actUpdatesCheck,
+    "tool-lib": actToolLib,
+    "tool-swap": actToolSwap,
+    "merge-field": actMergeField,
+    "sync-field": actSyncField,
+    "tool-switch": actToolSwitch,
+    "tool-switch-revert": actToolSwitch,
+    "tool-sel": actToolSel,
+    "lh-retry": actLhRetry,
+    "lh-scan": actLhScan,
+    "lh-action": actLhAction,
+    "lh-show": actLhShow,
+    "tool-page": actToolPage,
+    "tool-pagesel": actToolPagesel,
+    "tool-all": actToolAll,
+    "tool-scan": actToolScan,
+    "tool-apply": actToolApply,
+    "tool-backup": actToolBackup,
+    "job-revert": actJobRevert,
+    "plex-revert": actPlexRevert,
+    "job-rollback-ask": actJobRollbackAsk,
+    "job-rollback-no": actJobRollbackNo,
+    "job-rollback": actJobRollback,
+    "tool-chip": actToolChip,
+    "tool-history": actToolHistory,
+    "tool-apply-no": actToolApplyNo,
+    "tool-apply-yes": actToolApplyYes,
+    "trash": actTrash,
+    "conv": actConv,
+    "optimize-covers": actOptimizeCovers,
+    "mig": actMig,
+    "queue-remove": actQueueRemove,
+    "mig-nodelete": actMigNodelete,
+    "mig-apple": actMigApple,
+    "proc-open": actProcOpen,
+    "proc-failed": actProcFailed,
+    "proc-retry": actProcRetry,
+    "proc-chart": actProcChart,
+    "trust-steps": actTrustSteps,
+    "file-toggle": actFileToggle,
+    "lib-view": actLibView,
+    "lh-open": actLhOpen,
+    "lh-ignore": actLhIgnore,
+    "lh-restore": actLhIgnore,
+    "sync-discover": actSyncDiscover,
+    "mirror-set": actMirrorSet,
+    "lib-tab": actLibTab,
+    "lib-page": actLibPage,
+    "lh-page": actLhPage,
+    "lib-block": actLibBlock,
+    "lib-open": actLibOpen,
+    "lib-survey": actLibSurvey,
+    "proc-sort": actProcSort,
+    "proc-page": actProcPage,
+    "job": actJob,
+    "benchmark": actBenchmark,
+    "warmup-run": actWarmupRun,
+    "lasts-reset": actLastsReset,
+    "warmup-stop": actWarmupStop,
+    "mqtt-retry": actMqttRetry,
+    "https-add": actHttpsAdd,
+    "https-remake": actHttpsRemake,
+    "acct-step": actAcctStep,
+    "acct-cancel": actAcctCancel,
+    "prove-passkey": actProvePasskey,
+    "password-set": actPasswordSet,
+    "account-remove": actPasswordSet,
+    "recovery-new": actPasswordSet,
+    "recovery-remove": actPasswordSet,
+    "totp-off": actPasswordSet,
+    "passkey-remove": actPasswordSet,
+    "passkeys-remove": actPasswordSet,
+    "totp-setup": actTotpSetup,
+    "totp-finish": actTotpFinish,
+    "passkey-add": actPasskeyAdd,
+    "totp-cancel": actTotpCancel,
+    "recovery-next": actRecoveryNext,
+    "recovery-back": actRecoveryBack,
+    "recovery-cancel": actRecoveryCancel,
+    "recovery-keep": actRecoveryKeep,
+    "recovery-download": actRecoveryDownload,
+    "retest": actRetest,
+    "plex-signin": actPlexSignin,
+    "plex-lan": actPlexLan,
+    "plex-iface": actPlexIface,
+    "plex-urls": actPlexUrls,
+    "syncthing-address": actSyncthingAddress,
+    "plex2-signin": actPlex2Signin,
+    "plex2-address": actPlex2Address,
+    "fold-all": actFoldAll,
+    "server-add-open": actServerAddOpen,
+    "server-add": actServerAdd,
+    "server-remove": actServerRemove,
+    "tls-trust": actTlsTrust,
+    "syncthing-test": actSyncthingTest,
+    "peer-pair": actPeerPair,
+    "peer-unpair": actPeerPair,
+    "peer-test": actPeerPair
+  };
   function action(act, el) {
-    if (act === "theme-download") { location.href = "/api/themes/download?id=" + encodeURIComponent(el.dataset.id); }
-    else if (act === "theme-upload") { const tf = document.getElementById("theme-file"); if (tf) tf.click(); }
-    else if (act === "theme-remove") {
-      api("/api/themes/remove", { id: el.dataset.id }).then(function (r) { S = r.settings; if (ST) ST.settings = S; toast(T("Removed")); return load(); }).catch(function (e) { toast(e.message, true); });
-    }
-    else if (act === "recheck") { api("/api/checks", { rescan: true }).then(function () { toast(T("Checking…")); ST.checking = true; render(); }); }
-    else if (act === "optimize-sel") {
-      // the files ticked in one library — every one of them (All): the whole library, its conflict copies too
-      const ok = el.dataset.key, ou = TOOL.optimizer, opaths = (optState(ok).data || {}).paths || [];
-      const picked = opaths.filter(function (p) { return ou.sel[p]; });
-      if (!picked.length) return;
-      // ZFS settings not right yet: ask first (each file would be written now and again after the change)
-      const zs = ((((ST.optimizer || {}).libraries || {})[ok] || {}).zfs || {}).status;
-      if (zs === "warn" && optChoices(ok).sync && !el.dataset.confirmed) { OPT_CONFIRM = ok; render(); return; }
-      OPT_CONFIRM = null;
-      el.disabled = true;
-      api("/api/optimize/library", picked.length === opaths.length ? { library: ok } : { library: ok, files: picked }).then(function (r) {
-        picked.forEach(function (p) { delete ou.sel[p]; });
-        toast(r.started ? T("Optimizing…") : r.queued ? T("Added to the queue") : T("Already queued, or the optimizer isn’t set up"));
-        optState(ok).at = 0; load();
-      }).catch(function (e) { toast(e.message, true); render(); });
-    }
-    else if (act === "opt-all" || act === "opt-page") {  // every file of the library to optimize, on every page — or the page open
-      const ak = el.dataset.key, ad = optState(ak).data || {}, asel = TOOL.optimizer.sel;
-      (act === "opt-all" ? ad.paths || [] : (ad.files || []).map(function (f) { return f.path; })).forEach(function (p) { if (el.checked) asel[p] = true; else delete asel[p]; });
-      OPT_CONFIRM = null; render();
-    }
-    else if (act === "optimizer-survey") { el.disabled = true; api("/api/optimizer/survey", {}).then(function () { ST.optimizer.surveying = true; render(); setTimeout(load, 1500); }).catch(function (e) { toast(e.message, true); }); }
-    else if (act === "opt-adopt") {  // another Dionysus's optimizer choices copied to this library here (peers.adopt_choices)
-      el.disabled = true;
-      api("/api/optimize/adopt", { library: el.dataset.key, instance: el.dataset.instance }).then(function (r) {
-        S = r.settings; if (ST) ST.settings = S;
-        toast(r.changed.length ? T("The choices are the same as the other side’s now") : T("Already the same"));
-        return load();
-      }).catch(function (e) { toast(e.message, true); render(); });
-    }
-    else if (act === "opt-retry") { const ro = optState(el.dataset.key); ro.error = null; ro.asked = null; render(); }
-    else if (act === "opt-page-go") { optState(el.dataset.key).offset = Number(el.dataset.offset) || 0; render(); }
-    else if (act === "optimize-cancel") { OPT_CONFIRM = null; render(); }
-    else if (act === "optimizer-check") {
-      el.disabled = true;
-      api("/api/optimizer/check", {}).then(function () { load(); }).catch(function (e) { toast(e.message, true); load(); });
-    }
-    else if (act === "updates-apply") {
-      el.disabled = true;
-      api("/api/updates/apply", {}).then(function () { UPDATING = true; render(); })
-        .catch(function (e) { toast(e.message); el.disabled = false; });
-    }
-    else if (act === "updates-check") { el.disabled = true; api("/api/updates/check", {}).then(function () { setTimeout(load, 1500); }).catch(function (e) { toast(e.message); }); }
-    else if (act === "tool-lib") { OPT_CONFIRM = null; TOOL[el.dataset.tool].key = el.dataset.key; TOOL[el.dataset.tool].sel = {}; TOOL[el.dataset.tool].confirm = false; TOOL[el.dataset.tool].offset = 0; render(); load(); }  // (load: the library opened is worked out first)
-    else if (act === "tool-swap") {  // the comparison card's arrow: the next side of the row kept instead (round and round)
-      const wt = el.dataset.tool, wrow = (((toolState(wt).scan || {}).rows) || []).filter(function (r) { return r.id === el.dataset.id; })[0];
-      if (wrow) {
-        const keys = SWAP_KEYS[wt](wrow), kept = TOOL[wt].keep[el.dataset.id] || keys[0];
-        TOOL[wt].keep[el.dataset.id] = keys[(keys.indexOf(kept) + 1) % keys.length];
-        TOOL[wt].confirm = false;
-        render();
-      }
-    }
-    else if (act === "merge-field") { MERGE_FIELD = MERGE_FIELD && MERGE_FIELD.row === el.dataset.id && MERGE_FIELD.id === el.dataset.f ? null : { row: el.dataset.id, id: el.dataset.f }; delete TOOL_OPEN["merge:" + el.dataset.id]; renderStill(); }
-    else if (act === "sync-field") { SYNC_FIELD = SYNC_FIELD && SYNC_FIELD.row === el.dataset.id && SYNC_FIELD.id === el.dataset.f ? null : { row: el.dataset.id, id: el.dataset.f }; delete TOOL_OPEN["sync:" + el.dataset.id]; renderStill(); }
-    else if (act === "tool-switch" || act === "tool-switch-revert") {
-      // a tool's option for this library: saved under tools.<tool>.<library>, and the page redrawn at once from the rows it has
-      const sname = el.dataset.tool, skey = el.dataset.key, sopt = el.dataset.opt, st2 = toolState(sname);
-      const decl = (st2.options || []).filter(function (o) { return o.id === sopt; })[0] || {};
-      const sval = act === "tool-switch-revert" ? decl.default : el.tagName === "SELECT" ? el.value : el.checked;
-      const all = JSON.parse(JSON.stringify((S.tools || {})[sname] || {}));
-      all[skey] = Object.assign({}, all[skey] || {});
-      if (act === "tool-switch-revert") delete all[skey][sopt]; else all[skey][sopt] = sval;
-      if (!Object.keys(all[skey]).length) delete all[skey];
-      queueSave("tools", sname, all, true);
-      st2.enabled = st2.enabled || {}; st2.enabled[skey] = Object.assign({}, st2.enabled[skey] || {}); st2.enabled[skey][sopt] = sval;
-      TOOL[sname].sel = {}; TOOL[sname].confirm = false;
-      renderStill();
-    }
-    else if (act === "tool-sel") { TOOL[el.dataset.tool].sel[el.dataset.id] = el.checked; TOOL[el.dataset.tool].confirm = false; render(); }
-    else if (act === "lh-retry") { delete LIB.health[LIB.key]; render(); }
-    else if (act === "lh-scan") {  // Scan Again on a check page whose findings are worked out in the background (Mirror Checks)
-      el.disabled = true;
-      api("/api/library/health/scan", { library: el.dataset.key, category: el.dataset.cat }).then(function (r) { if (!r.started) toast(T("Already running")); load(); })
-        .catch(function (e) { toast(e.message, true); load(); });
-    }
-    else if (act === "lh-action") {  // a finding's action, under its chip (Mirror Checks' Scan Folder)
-      el.disabled = true;
-      api("/api/library/health/action", { library: el.dataset.key, item: el.dataset.item, check: el.dataset.check }).then(function (r) { toast(msg(r.said)); load(); })
-        .catch(function (e) { toast(e.message, true); render(); });
-    }
-    else if (act === "lh-show") {  // a tool's chips on the Library page shown or hidden: the view only, kept as the tools' switches are
-      const shown = JSON.parse(JSON.stringify((S.library_health || {}).checks || {}));
-      shown[el.dataset.id] = el.dataset.on === "1";
-      queueSave("library_health", "checks", shown, true);
+    const run = Object.prototype.hasOwnProperty.call(ACTIONS, act) ? ACTIONS[act] : null;
+    if (run) run(el, act);
+  }
+  function actThemeDownload(el) {
+    location.href = "/api/themes/download?id=" + encodeURIComponent(el.dataset.id);
+  }
+  function actThemeUpload() {
+    const tf = document.getElementById("theme-file"); if (tf) tf.click();
+  }
+  function actThemeRemove(el) {
+    api("/api/themes/remove", { id: el.dataset.id }).then(function (r) { S = r.settings; if (ST) ST.settings = S; toast(T("Removed")); return load(); }).catch(function (e) { toast(e.message, true); });
+  }
+  function actRecheck() {
+    api("/api/checks", { rescan: true }).then(function () { toast(T("Checking…")); ST.checking = true; render(); });
+  }
+  function actOptimizeSel(el) {
+    // the files ticked in one library — every one of them (All): the whole library, its conflict copies too
+    const ok = el.dataset.key, ou = TOOL.optimizer, opaths = (optState(ok).data || {}).paths || [];
+    const picked = opaths.filter(function (p) { return ou.sel[p]; });
+    if (!picked.length) return;
+    // ZFS settings not right yet: ask first (each file would be written now and again after the change)
+    const zs = ((((ST.optimizer || {}).libraries || {})[ok] || {}).zfs || {}).status;
+    if (zs === "warn" && optChoices(ok).sync && !el.dataset.confirmed) { OPT_CONFIRM = ok; render(); return; }
+    OPT_CONFIRM = null;
+    el.disabled = true;
+    api("/api/optimize/library", picked.length === opaths.length ? { library: ok } : { library: ok, files: picked }).then(function (r) {
+      picked.forEach(function (p) { delete ou.sel[p]; });
+      toast(r.started ? T("Optimizing…") : r.queued ? T("Added to the queue") : T("Already queued, or the optimizer isn’t set up"));
+      optState(ok).at = 0; load();
+    }).catch(function (e) { toast(e.message, true); render(); });
+  }
+  function actOptAll(el, act) {  // every file of the library to optimize, on every page — or the page open
+    const ak = el.dataset.key, ad = optState(ak).data || {}, asel = TOOL.optimizer.sel;
+    (act === "opt-all" ? ad.paths || [] : (ad.files || []).map(function (f) { return f.path; })).forEach(function (p) { if (el.checked) asel[p] = true; else delete asel[p]; });
+    OPT_CONFIRM = null; render();
+  }
+  function actOptimizerSurvey(el) {
+    el.disabled = true; api("/api/optimizer/survey", {}).then(function () { ST.optimizer.surveying = true; render(); setTimeout(load, 1500); }).catch(function (e) { toast(e.message, true); });
+  }
+  function actOptAdopt(el) {  // another Dionysus's optimizer choices copied to this library here (peers.adopt_choices)
+    el.disabled = true;
+    api("/api/optimize/adopt", { library: el.dataset.key, instance: el.dataset.instance }).then(function (r) {
+      S = r.settings; if (ST) ST.settings = S;
+      toast(r.changed.length ? T("The choices are the same as the other side’s now") : T("Already the same"));
+      return load();
+    }).catch(function (e) { toast(e.message, true); render(); });
+  }
+  function actOptRetry(el) {
+    const ro = optState(el.dataset.key); ro.error = null; ro.asked = null; render();
+  }
+  function actOptPageGo(el) {
+    optState(el.dataset.key).offset = Number(el.dataset.offset) || 0; render();
+  }
+  function actOptimizeCancel() {
+    OPT_CONFIRM = null; render();
+  }
+  function actOptimizerCheck(el) {
+    el.disabled = true;
+    api("/api/optimizer/check", {}).then(function () { load(); }).catch(function (e) { toast(e.message, true); load(); });
+  }
+  function actUpdatesApply(el) {
+    el.disabled = true;
+    api("/api/updates/apply", {}).then(function () { UPDATING = true; render(); })
+      .catch(function (e) { toast(e.message); el.disabled = false; });
+  }
+  function actUpdatesCheck(el) {
+    el.disabled = true; api("/api/updates/check", {}).then(function () { setTimeout(load, 1500); }).catch(function (e) { toast(e.message); });
+  }
+  function actToolLib(el) {  // (load: the library opened is worked out first)
+    OPT_CONFIRM = null; TOOL[el.dataset.tool].key = el.dataset.key; TOOL[el.dataset.tool].sel = {}; TOOL[el.dataset.tool].confirm = false; TOOL[el.dataset.tool].offset = 0; render(); load();
+  }
+  function actToolSwap(el) {  // the comparison card's arrow: the next side of the row kept instead (round and round)
+    const wt = el.dataset.tool, wrow = (((toolState(wt).scan || {}).rows) || []).filter(function (r) { return r.id === el.dataset.id; })[0];
+    if (wrow) {
+      const keys = SWAP_KEYS[wt](wrow), kept = TOOL[wt].keep[el.dataset.id] || keys[0];
+      TOOL[wt].keep[el.dataset.id] = keys[(keys.indexOf(kept) + 1) % keys.length];
+      TOOL[wt].confirm = false;
       render();
     }
-    else if (act === "tool-page") { TOOL[el.dataset.tool].offset = Number(el.dataset.offset) || 0; render(); }
-    else if (act === "tool-pagesel") {  // the rows on the page open that can be ticked
-      const pu = TOOL[el.dataset.tool];
-      (pu.pageCan || []).forEach(function (id) { if (el.checked) pu.sel[id] = true; else delete pu.sel[id]; });
-      pu.confirm = false; render();
-    }
-    else if (act === "tool-all") {
-      const tu = TOOL[el.dataset.tool];  // (the rows that can be ticked, as last drawn: toolCards)
-      tu.sel = {}; if (el.checked) (tu.can || []).forEach(function (id) { tu.sel[id] = true; });
-      tu.confirm = false; render();
-    }
-    else if (act === "tool-scan") {
-      el.disabled = true;
-      const su = TOOL[el.dataset.tool];
-      su.sel = {}; su.confirm = false; (su.tried = su.tried || {})[su.key] = true; su.scanAt = Date.now() / 1000;
-      render();
-      api("/api/tools/" + el.dataset.tool, { action: "scan", library: su.key, refresh: true }).then(function () { load(); }).catch(function (e) { su.scanAt = 0; toast(e.message, true); load(); });
-    }
-    else if (act === "tool-apply") { TOOL[el.dataset.tool].confirm = true; render(); }
-    else if (act === "tool-backup") {  // a snapshot taken, a backup you say you've made, or the last error dismissed
-      const how = el.dataset.how;
-      el.disabled = true;
-      if (how === "snapshot") el.textContent = T("Taking the snapshot…");
-      api("/api/tools/snapshot", { library: el.dataset.key, action: how === "snapshot" ? "take" : how === "dismiss" ? "dismiss" : "ack", how: how, tool: el.dataset.tool })
-        .then(function () { READY = {}; render(); }).catch(function (e) { READY = {}; toast(e.message, true); render(); });
-    }
-    else if (act === "job-revert") {  // a tool's run undone from its backup: the files it changed put back
-      el.disabled = true; el.textContent = T("Reverting…");
-      api("/api/job", { action: "revert", job: el.dataset.job }).then(function (r) { toast(T("Reverted: {ok} put back, {failed} not", { ok: r.reverted, failed: r.failed })); PROC = null; load(); })
-        .catch(function (e) { toast(e.message, true); PROC = null; load(); });
-    }
-    else if (act === "plex-revert") {  // Plex's records put back from a backup of them (plexbackup.py)
-      el.disabled = true; el.textContent = T("Reverting…");
-      api("/api/job", { action: "plex_revert", id: el.dataset.id }).then(function (r) { toast(T("Put back: {ok} records, {failed} not", { ok: r.restored, failed: r.failed })); PROC = null; load(); })
-        .catch(function (e) { toast(e.message, true); PROC = null; load(); });
-    }
-    else if (act === "job-rollback-ask") { ROLLBACK_CONFIRM = el.dataset.job; render(); }
-    else if (act === "job-rollback-no") { ROLLBACK_CONFIRM = null; render(); }
-    else if (act === "job-rollback") {  // the whole dataset rolled back to the run's snapshot
-      el.disabled = true; el.textContent = T("Rolling back…"); ROLLBACK_CONFIRM = null;
-      api("/api/job", { action: "rollback", job: el.dataset.job }).then(function (r) { toast(T("Rolled back to {names}", { names: (r.rolled_back || []).join(", ") })); PROC = null; load(); })
-        .catch(function (e) { toast(e.message, true); PROC = null; load(); });
-    }
-    else if (act === "tool-chip") {  // the one chip open on its card (and its pair on the other sides): another closes it
-      const ck = el.dataset.tool + ":" + el.dataset.card, cur = TOOL_OPEN[ck];
-      TOOL_OPEN[ck] = cur && cur.id === el.dataset.id ? null : { id: el.dataset.id, pair: el.dataset.pair || "", group: el.dataset.group };
-      if (MERGE_FIELD && MERGE_FIELD.row === el.dataset.card) MERGE_FIELD = null;
-      if (SYNC_FIELD && SYNC_FIELD.row === el.dataset.card) SYNC_FIELD = null;
-      renderStill();
-    }
-    else if (act === "tool-history") { const th = TOOL[el.dataset.tool], open = th.history !== undefined ? th.history : true; th.history = !open; renderStill(); }
-    else if (act === "tool-apply-no") { TOOL[el.dataset.tool].confirm = false; render(); }
-    else if (act === "tool-apply-yes") {
-      el.disabled = true;
-      const au = TOOL[el.dataset.tool], ids = Object.keys(au.sel).filter(function (k) { return au.sel[k]; }), choices = {};
-      ids.forEach(function (id) { if (au.keep && au.keep[id]) choices[id] = { keep_key: au.keep[id] }; });
-      au.sel = {}; au.confirm = false; au.history = true; au.openLatest = true;
-      api("/api/tools/" + el.dataset.tool, { action: "apply", ids: ids, choices: choices }).then(function () { PROC = null; load(); }).catch(function (e) { toast(e.message, true); load(); });
-    }
-    else if (act === "trash") {
-      // a file a tool set aside: deleted now, put back, or kept set aside (trash.py)
-      el.disabled = true;
-      api("/api/trash", { path: el.dataset.path, action: el.dataset.trash }).then(function () { load(); }).catch(function (e) { toast(e.message, true); load(); });
-    }
-    else if (act === "conv") {
-      // a converted file's original: delete now, keep both, or ask Plex again (converting.py)
-      el.disabled = true;
-      api("/api/conversions", { original: el.dataset.orig, action: el.dataset.conv }).then(function () { load(); })
-        .catch(function (e) { toast(e.message, true); load(); });
-    }
-    else if (act === "optimize-covers") {
-      api("/api/optimize/library", { library: el.dataset.key, mode: "covers" }).then(function (r) {
-        toast(r.started ? T("Syncing cover art…") : r.queued ? T("Added to the queue") : T("Already queued, or the optimizer isn’t set up")); load();
-      });
-    }
-    else if (act === "mig") {
-      // the folder-to-dataset steps (migrating.py)
-      const m = el.dataset.mig;
-      if (m === "ask_delete") { MIG_CONFIRM_DELETE = true; render(); return; }
-      MIG_CONFIRM_DELETE = false;
-      el.disabled = true;
-      if (m === "check") { MIG_CHECKING = true; render(); }
-      else if (m !== "plan" && m !== "dismiss") { MIG_BUSY = m; render(); }  // (its button turning, pressed no more, till the answer is in)
-      const checked = function () { if (m === "check") MIG_CHECKING = false; if (MIG_BUSY === m) MIG_BUSY = ""; render(); };
-      api("/api/migration", { action: m, library: el.dataset.lib, folder: el.dataset.folder, scope: el.dataset.scope })
-        .then(function (r) { if (m === "cancel" && r && r.cancelled) toast(T("Conversion cancelled: the folder is as it was")); return load(); }).catch(function (e) { toast(e.message, true); return load(); }).then(checked, checked);
-    }
-    else if (act === "queue-remove") {
-      el.disabled = true;
-      api("/api/job", { action: "remove", id: el.dataset.id }).then(function () { toast(T("Removed from the queue")); load(); procFetch(true); });
-    }
-    else if (act === "mig-nodelete") { MIG_CONFIRM_DELETE = false; render(); }
-    else if (act === "mig-apple") { MIG_APPLE = el.dataset.folder || ""; render(); }  // (its folder to open; none to close)
-    else if (act === "proc-open") {
-      const pj = el.dataset.job;
-      procOpen = procOpen === pj ? null : pj;
-      if (procOpen) procFilesFetch(pj, 0);
-      renderStill();
-      if (!procOpen) { const pr = document.getElementById("proc-" + pj); if (pr && pr.getBoundingClientRect().top < 0) pr.scrollIntoView({ block: "start" }); }
-    }
-    else if (act === "proc-failed") {
-      // from a job's failures (Optimizer, Health, Processes): its files on the Processes page, failed first
-      const fj = el.dataset.job;
-      procOpen = fj; procSort[fj] = "result"; procFiles[fj] = null;
-      procFilesFetch(fj, 0); procFetch(true);
-      go("processes", true);
-      setTimeout(function () { const x = document.getElementById("proc-" + fj); if (x) x.scrollIntoView({ block: "start" }); }, 600);
-    }
-    else if (act === "proc-retry") {
-      el.disabled = true;
-      api("/api/job", { action: "retry", job: el.dataset.job, file: el.dataset.file }).then(function (r) {
-        toast(r.ok ? T("It’s tried again after the file in hand") : T("Already waiting to be tried again")); load(); procFetch(true);
-      }).catch(function (e) { toast(e.message); el.disabled = false; });
-    }
-    else if (act === "proc-chart") { procChart[el.dataset.key] = !procChart[el.dataset.key]; renderStill(); }
-    else if (act === "trust-steps") { trustSteps = !trustSteps; renderStill(); }   // (System → Access: How to trust it)
-    else if (act === "file-toggle") { SHOWFILE[el.dataset.file] = !SHOWFILE[el.dataset.file]; renderStill(); }
-    else if (act === "lib-view") { LIB.view = el.dataset.view; LIB_DRIVE.at = 0; if (LIB.view === "caching") libFetch(true); render(); }
-    else if (act === "lh-open") { const lk = el.dataset.key + ":" + el.dataset.id; LH_OPEN[lk] = !LH_OPEN[lk]; renderStill(); }
-    else if (act === "lh-ignore" || act === "lh-restore") {
-      el.disabled = true;
-      api("/api/library/health/ignore", { library: el.dataset.key, item: el.dataset.item, action: act === "lh-ignore" ? "ignore" : "restore", ids: (el.dataset.ids || "").split(",").filter(Boolean) })
-        .then(function () { LIB.health = {}; render(); load(); }).catch(function (e) { toast(e.message); });  // (a tool's rows freed or stopped at once: the state again)
-    }
-    else if (act === "sync-discover") {
-      el.disabled = true;
-      api("/api/sync/discover", {}).then(function () { load(); }).catch(function (e) { toast(e.message, true); load(); });
-    }
-    else if (act === "mirror-set") {
-      // a library's mirror (the dataset page's buttons): a library of a server, or none — plex2.choose, as the Mirror page's list
-      el.disabled = true;
-      mirrorChoose(el.dataset.key, el.dataset.state, el.dataset.server || "", el.dataset.their || "");
-    }
-    else if (act === "lib-tab") {
-      // the library opened is worked out first — its counts, and the inspector reads its files first (focusQuery: load)
-      LIB.key = el.dataset.key; LIB.offset = 0; LIB.healthOffset = 0; LIB.open = null; LIB.data = null; LIB.hold.inspect[LIB.key] = false;
-      libFetch(true); render(); load();
-    }
-    else if (act === "lib-page") { LIB.offset = Number(el.dataset.offset) || 0; LIB.open = null; libFetch(true); }
-    else if (act === "lh-page") { LIB.healthOffset = Number(el.dataset.offset) || 0; render(); window.scrollTo(0, 0); }
-    else if (act === "lib-block") {
-      const bn = el.dataset.n === "video" ? "video" : Number(el.dataset.n);
-      LIB.block[el.dataset.file] = LIB.block[el.dataset.file] === bn ? null : bn;
-      render();
-    }
-    else if (act === "lib-open") {
-      const lf = el.dataset.file, before = el.getBoundingClientRect().top;
-      LIB.open = LIB.open === lf ? null : lf;
-      if (LIB.open) libDetailFetch(lf);
-      render();
-      const row = Array.prototype.find.call(main.querySelectorAll("tr.lrow"), function (r) { return r.dataset.file === lf; });
-      if (row) window.scrollBy(0, row.getBoundingClientRect().top - before);  // (one above closing doesn't move it)
-    }
-    else if (act === "lib-survey") {
-      el.disabled = true;
-      const ask = el.dataset.how;
-      LIB.hold.inspect[LIB.key] = ask === "pause";  // (paused by hand: not started again by itself until Resume)
-      api("/api/library/survey", ask === "pause" ? { library: LIB.key, pause: true } : { library: LIB.key, force: ask === "again" }).then(function () { load(); });
-    }
-    else if (act === "proc-sort") { const sj = el.dataset.job, sk = el.dataset.key; procSort[sj] = procSort[sj] === sk ? null : sk; procFilesFetch(sj, 0); }
-    else if (act === "proc-page") { procFilesFetch(el.dataset.job, Number(el.dataset.offset) || 0); }
-    else if (act === "job") {
-      // the file job running now: pause, resume or cancel (jobs.py)
-      const ja = el.dataset.job;
-      api("/api/job", { action: ja }).then(function () {
-        if (ja !== "dismiss") toast({ pause: T("Pausing"), resume: T("Resuming"), cancel: T("Cancelling") }[ja]); load();
-      });
-    }
-    else if (act === "benchmark") { api("/api/benchmark", {}).then(function () { toast(T("Measuring disk speed…")); ST.benchmark.running = true; render(); }); }
-    else if (act === "warmup-run") { api("/api/warmup/run", {}).then(function (r) { toast(r.started ? T("Warm-up started") : T("Already running")); load(); }); }
-    else if (act === "lasts-reset") { api("/api/cachelog/reset", {}).then(function () { toast(T("Started again")); load(); }); }
-    else if (act === "warmup-stop") { api("/api/warmup/stop", {}).then(function () { toast(T("Stopping…")); }); }
-    else if (act === "mqtt-retry") {
-      flush().then(function () { return api("/api/mqtt/reconnect", {}); }).then(function () {
-        ST.mqtt = Object.assign({}, ST.mqtt, { state: "connecting", next_retry: null }); render(); setTimeout(load, 1500);
-      });
-    }
-    else if (act === "https-add") {
-      // System → Access's Ways in: Add — a way in this authority already signs for, put in the certificate (nothing to
-      // trust again, so this page stays)
-      el.disabled = true;
-      api("/api/https/remake", { name: el.dataset.name || "" }).then(function (r) {
-        if (!r.ok) toast(T("The certificate couldn’t be made for {name}.", { name: el.dataset.name || "" }), true);
-        load();
-      }).catch(function (e) { toast(e.message, true); load(); });
-    }
-    else if (act === "https-remake") {
-      // System → Access: Use {name} — a new authority for the NAS's name on the network's domain; this browser doesn't
-      // trust it yet, so it's sent to the trust page at that name (plain HTTP), which helps it trust it and sends it on
-      el.disabled = true;
-      api("/api/https/remake", { name: el.dataset.name || "" }).then(function (r) {
-        const name = el.dataset.name || "";
-        if (r.ok && name) location.href = "http://" + name + (location.port ? ":" + location.port : "") + "/system#access";
-        else { toast(T("A new certificate authority couldn’t be made for {name}.", { name: name }), true); load(); }
-      }).catch(function (e) { toast(e.message, true); load(); });
-    }
-    else if (act === "acct-step") {
-      // System → Access: a step opened (STEP), another one shut, and its first field ready to type in (or be filled)
-      STEP = el.dataset.step || ""; STEP_ID = el.dataset.id || ""; PROVED = false;
-      ACCT = Object.assign(ACCT, { new_password: "", proof_current: "", proof_code: "", proof_key: "" });
-      render();
-      const first = ["acct-new", PROOF_IDS.password, PROOF_IDS.code, PROOF_IDS.recovery].map(function (f) { return document.getElementById(f); }).find(Boolean);
-      if (first) first.focus();
-    }
-    else if (act === "acct-cancel") {
+  }
+  function actMergeField(el) {
+    MERGE_FIELD = MERGE_FIELD && MERGE_FIELD.row === el.dataset.id && MERGE_FIELD.id === el.dataset.f ? null : { row: el.dataset.id, id: el.dataset.f }; delete TOOL_OPEN["merge:" + el.dataset.id]; renderStill();
+  }
+  function actSyncField(el) {
+    SYNC_FIELD = SYNC_FIELD && SYNC_FIELD.row === el.dataset.id && SYNC_FIELD.id === el.dataset.f ? null : { row: el.dataset.id, id: el.dataset.f }; delete TOOL_OPEN["sync:" + el.dataset.id]; renderStill();
+  }
+  function actToolSwitch(el, act) {
+    // a tool's option for this library: saved under tools.<tool>.<library>, and the page redrawn at once from the rows it has
+    const sname = el.dataset.tool, skey = el.dataset.key, sopt = el.dataset.opt, st2 = toolState(sname);
+    const decl = (st2.options || []).filter(function (o) { return o.id === sopt; })[0] || {};
+    const sval = act === "tool-switch-revert" ? decl.default : el.tagName === "SELECT" ? el.value : el.checked;
+    const all = JSON.parse(JSON.stringify((S.tools || {})[sname] || {}));
+    all[skey] = Object.assign({}, all[skey] || {});
+    if (act === "tool-switch-revert") delete all[skey][sopt]; else all[skey][sopt] = sval;
+    if (!Object.keys(all[skey]).length) delete all[skey];
+    queueSave("tools", sname, all, true);
+    st2.enabled = st2.enabled || {}; st2.enabled[skey] = Object.assign({}, st2.enabled[skey] || {}); st2.enabled[skey][sopt] = sval;
+    TOOL[sname].sel = {}; TOOL[sname].confirm = false;
+    renderStill();
+  }
+  function actToolSel(el) {
+    TOOL[el.dataset.tool].sel[el.dataset.id] = el.checked; TOOL[el.dataset.tool].confirm = false; render();
+  }
+  function actLhRetry() {
+    delete LIB.health[LIB.key]; render();
+  }
+  function actLhScan(el) {  // Scan Again on a check page whose findings are worked out in the background (Mirror Checks)
+    el.disabled = true;
+    api("/api/library/health/scan", { library: el.dataset.key, category: el.dataset.cat }).then(function (r) { if (!r.started) toast(T("Already running")); load(); })
+      .catch(function (e) { toast(e.message, true); load(); });
+  }
+  function actLhAction(el) {  // a finding's action, under its chip (Mirror Checks' Scan Folder)
+    el.disabled = true;
+    api("/api/library/health/action", { library: el.dataset.key, item: el.dataset.item, check: el.dataset.check }).then(function (r) { toast(msg(r.said)); load(); })
+      .catch(function (e) { toast(e.message, true); render(); });
+  }
+  function actLhShow(el) {  // a tool's chips on the Library page shown or hidden: the view only, kept as the tools' switches are
+    const shown = JSON.parse(JSON.stringify((S.library_health || {}).checks || {}));
+    shown[el.dataset.id] = el.dataset.on === "1";
+    queueSave("library_health", "checks", shown, true);
+    render();
+  }
+  function actToolPage(el) {
+    TOOL[el.dataset.tool].offset = Number(el.dataset.offset) || 0; render();
+  }
+  function actToolPagesel(el) {  // the rows on the page open that can be ticked
+    const pu = TOOL[el.dataset.tool];
+    (pu.pageCan || []).forEach(function (id) { if (el.checked) pu.sel[id] = true; else delete pu.sel[id]; });
+    pu.confirm = false; render();
+  }
+  function actToolAll(el) {
+    const tu = TOOL[el.dataset.tool];  // (the rows that can be ticked, as last drawn: toolCards)
+    tu.sel = {}; if (el.checked) (tu.can || []).forEach(function (id) { tu.sel[id] = true; });
+    tu.confirm = false; render();
+  }
+  function actToolScan(el) {
+    el.disabled = true;
+    const su = TOOL[el.dataset.tool];
+    su.sel = {}; su.confirm = false; (su.tried = su.tried || {})[su.key] = true; su.scanAt = Date.now() / 1000;
+    render();
+    api("/api/tools/" + el.dataset.tool, { action: "scan", library: su.key, refresh: true }).then(function () { load(); }).catch(function (e) { su.scanAt = 0; toast(e.message, true); load(); });
+  }
+  function actToolApply(el) {
+    TOOL[el.dataset.tool].confirm = true; render();
+  }
+  function actToolBackup(el) {  // a snapshot taken, a backup you say you've made, or the last error dismissed
+    const how = el.dataset.how;
+    el.disabled = true;
+    if (how === "snapshot") el.textContent = T("Taking the snapshot…");
+    api("/api/tools/snapshot", { library: el.dataset.key, action: how === "snapshot" ? "take" : how === "dismiss" ? "dismiss" : "ack", how: how, tool: el.dataset.tool })
+      .then(function () { READY = {}; render(); }).catch(function (e) { READY = {}; toast(e.message, true); render(); });
+  }
+  function actJobRevert(el) {  // a tool's run undone from its backup: the files it changed put back
+    el.disabled = true; el.textContent = T("Reverting…");
+    api("/api/job", { action: "revert", job: el.dataset.job }).then(function (r) { toast(T("Reverted: {ok} put back, {failed} not", { ok: r.reverted, failed: r.failed })); PROC = null; load(); })
+      .catch(function (e) { toast(e.message, true); PROC = null; load(); });
+  }
+  function actPlexRevert(el) {  // Plex's records put back from a backup of them (plexbackup.py)
+    el.disabled = true; el.textContent = T("Reverting…");
+    api("/api/job", { action: "plex_revert", id: el.dataset.id }).then(function (r) { toast(T("Put back: {ok} records, {failed} not", { ok: r.restored, failed: r.failed })); PROC = null; load(); })
+      .catch(function (e) { toast(e.message, true); PROC = null; load(); });
+  }
+  function actJobRollbackAsk(el) {
+    ROLLBACK_CONFIRM = el.dataset.job; render();
+  }
+  function actJobRollbackNo() {
+    ROLLBACK_CONFIRM = null; render();
+  }
+  function actJobRollback(el) {  // the whole dataset rolled back to the run's snapshot
+    el.disabled = true; el.textContent = T("Rolling back…"); ROLLBACK_CONFIRM = null;
+    api("/api/job", { action: "rollback", job: el.dataset.job }).then(function (r) { toast(T("Rolled back to {names}", { names: (r.rolled_back || []).join(", ") })); PROC = null; load(); })
+      .catch(function (e) { toast(e.message, true); PROC = null; load(); });
+  }
+  function actToolChip(el) {  // the one chip open on its card (and its pair on the other sides): another closes it
+    const ck = el.dataset.tool + ":" + el.dataset.card, cur = TOOL_OPEN[ck];
+    TOOL_OPEN[ck] = cur && cur.id === el.dataset.id ? null : { id: el.dataset.id, pair: el.dataset.pair || "", group: el.dataset.group };
+    if (MERGE_FIELD && MERGE_FIELD.row === el.dataset.card) MERGE_FIELD = null;
+    if (SYNC_FIELD && SYNC_FIELD.row === el.dataset.card) SYNC_FIELD = null;
+    renderStill();
+  }
+  function actToolHistory(el) {
+    const th = TOOL[el.dataset.tool], open = th.history !== undefined ? th.history : true; th.history = !open; renderStill();
+  }
+  function actToolApplyNo(el) {
+    TOOL[el.dataset.tool].confirm = false; render();
+  }
+  function actToolApplyYes(el) {
+    el.disabled = true;
+    const au = TOOL[el.dataset.tool], ids = Object.keys(au.sel).filter(function (k) { return au.sel[k]; }), choices = {};
+    ids.forEach(function (id) { if (au.keep && au.keep[id]) choices[id] = { keep_key: au.keep[id] }; });
+    au.sel = {}; au.confirm = false; au.history = true; au.openLatest = true;
+    api("/api/tools/" + el.dataset.tool, { action: "apply", ids: ids, choices: choices }).then(function () { PROC = null; load(); }).catch(function (e) { toast(e.message, true); load(); });
+  }
+  function actTrash(el) {
+    // a file a tool set aside: deleted now, put back, or kept set aside (trash.py)
+    el.disabled = true;
+    api("/api/trash", { path: el.dataset.path, action: el.dataset.trash }).then(function () { load(); }).catch(function (e) { toast(e.message, true); load(); });
+  }
+  function actConv(el) {
+    // a converted file's original: delete now, keep both, or ask Plex again (converting.py)
+    el.disabled = true;
+    api("/api/conversions", { original: el.dataset.orig, action: el.dataset.conv }).then(function () { load(); })
+      .catch(function (e) { toast(e.message, true); load(); });
+  }
+  function actOptimizeCovers(el) {
+    api("/api/optimize/library", { library: el.dataset.key, mode: "covers" }).then(function (r) {
+      toast(r.started ? T("Syncing cover art…") : r.queued ? T("Added to the queue") : T("Already queued, or the optimizer isn’t set up")); load();
+    });
+  }
+  function actMig(el) {
+    // the folder-to-dataset steps (migrating.py)
+    const m = el.dataset.mig;
+    if (m === "ask_delete") { MIG_CONFIRM_DELETE = true; render(); return; }
+    MIG_CONFIRM_DELETE = false;
+    el.disabled = true;
+    if (m === "check") { MIG_CHECKING = true; render(); }
+    else if (m !== "plan" && m !== "dismiss") { MIG_BUSY = m; render(); }  // (its button turning, pressed no more, till the answer is in)
+    const checked = function () { if (m === "check") MIG_CHECKING = false; if (MIG_BUSY === m) MIG_BUSY = ""; render(); };
+    api("/api/migration", { action: m, library: el.dataset.lib, folder: el.dataset.folder, scope: el.dataset.scope })
+      .then(function (r) { if (m === "cancel" && r && r.cancelled) toast(T("Conversion cancelled: the folder is as it was")); return load(); }).catch(function (e) { toast(e.message, true); return load(); }).then(checked, checked);
+  }
+  function actQueueRemove(el) {
+    el.disabled = true;
+    api("/api/job", { action: "remove", id: el.dataset.id }).then(function () { toast(T("Removed from the queue")); load(); procFetch(true); });
+  }
+  function actMigNodelete() {
+    MIG_CONFIRM_DELETE = false; render();
+  }
+  function actMigApple(el) {  // (its folder to open; none to close)
+    MIG_APPLE = el.dataset.folder || ""; render();
+  }
+  function actProcOpen(el) {
+    const pj = el.dataset.job;
+    procOpen = procOpen === pj ? null : pj;
+    if (procOpen) procFilesFetch(pj, 0);
+    renderStill();
+    if (!procOpen) { const pr = document.getElementById("proc-" + pj); if (pr && pr.getBoundingClientRect().top < 0) pr.scrollIntoView({ block: "start" }); }
+  }
+  function actProcFailed(el) {
+    // from a job's failures (Optimizer, Health, Processes): its files on the Processes page, failed first
+    const fj = el.dataset.job;
+    procOpen = fj; procSort[fj] = "result"; procFiles[fj] = null;
+    procFilesFetch(fj, 0); procFetch(true);
+    go("processes", true);
+    setTimeout(function () { const x = document.getElementById("proc-" + fj); if (x) x.scrollIntoView({ block: "start" }); }, 600);
+  }
+  function actProcRetry(el) {
+    el.disabled = true;
+    api("/api/job", { action: "retry", job: el.dataset.job, file: el.dataset.file }).then(function (r) {
+      toast(r.ok ? T("It’s tried again after the file in hand") : T("Already waiting to be tried again")); load(); procFetch(true);
+    }).catch(function (e) { toast(e.message); el.disabled = false; });
+  }
+  function actProcChart(el) {
+    procChart[el.dataset.key] = !procChart[el.dataset.key]; renderStill();
+  }
+  function actTrustSteps() {  // (System → Access: How to trust it)
+    trustSteps = !trustSteps; renderStill();
+  }
+  function actFileToggle(el) {
+    SHOWFILE[el.dataset.file] = !SHOWFILE[el.dataset.file]; renderStill();
+  }
+  function actLibView(el) {
+    LIB.view = el.dataset.view; LIB_DRIVE.at = 0; if (LIB.view === "caching") libFetch(true); render();
+  }
+  function actLhOpen(el) {
+    const lk = el.dataset.key + ":" + el.dataset.id; LH_OPEN[lk] = !LH_OPEN[lk]; renderStill();
+  }
+  function actLhIgnore(el, act) {
+    el.disabled = true;
+    api("/api/library/health/ignore", { library: el.dataset.key, item: el.dataset.item, action: act === "lh-ignore" ? "ignore" : "restore", ids: (el.dataset.ids || "").split(",").filter(Boolean) })
+      .then(function () { LIB.health = {}; render(); load(); }).catch(function (e) { toast(e.message); });  // (a tool's rows freed or stopped at once: the state again)
+  }
+  function actSyncDiscover(el) {
+    el.disabled = true;
+    api("/api/sync/discover", {}).then(function () { load(); }).catch(function (e) { toast(e.message, true); load(); });
+  }
+  function actMirrorSet(el) {
+    // a library's mirror (the dataset page's buttons): a library of a server, or none — plex2.choose, as the Mirror page's list
+    el.disabled = true;
+    mirrorChoose(el.dataset.key, el.dataset.state, el.dataset.server || "", el.dataset.their || "");
+  }
+  function actLibTab(el) {
+    // the library opened is worked out first — its counts, and the inspector reads its files first (focusQuery: load)
+    LIB.key = el.dataset.key; LIB.offset = 0; LIB.healthOffset = 0; LIB.open = null; LIB.data = null; LIB.hold.inspect[LIB.key] = false;
+    libFetch(true); render(); load();
+  }
+  function actLibPage(el) {
+    LIB.offset = Number(el.dataset.offset) || 0; LIB.open = null; libFetch(true);
+  }
+  function actLhPage(el) {
+    LIB.healthOffset = Number(el.dataset.offset) || 0; render(); window.scrollTo(0, 0);
+  }
+  function actLibBlock(el) {
+    const bn = el.dataset.n === "video" ? "video" : Number(el.dataset.n);
+    LIB.block[el.dataset.file] = LIB.block[el.dataset.file] === bn ? null : bn;
+    render();
+  }
+  function actLibOpen(el) {
+    const lf = el.dataset.file, before = el.getBoundingClientRect().top;
+    LIB.open = LIB.open === lf ? null : lf;
+    if (LIB.open) libDetailFetch(lf);
+    render();
+    const row = Array.prototype.find.call(main.querySelectorAll("tr.lrow"), function (r) { return r.dataset.file === lf; });
+    if (row) window.scrollBy(0, row.getBoundingClientRect().top - before);  // (one above closing doesn't move it)
+  }
+  function actLibSurvey(el) {
+    el.disabled = true;
+    const ask = el.dataset.how;
+    LIB.hold.inspect[LIB.key] = ask === "pause";  // (paused by hand: not started again by itself until Resume)
+    api("/api/library/survey", ask === "pause" ? { library: LIB.key, pause: true } : { library: LIB.key, force: ask === "again" }).then(function () { load(); });
+  }
+  function actProcSort(el) {
+    const sj = el.dataset.job, sk = el.dataset.key; procSort[sj] = procSort[sj] === sk ? null : sk; procFilesFetch(sj, 0);
+  }
+  function actProcPage(el) {
+    procFilesFetch(el.dataset.job, Number(el.dataset.offset) || 0);
+  }
+  function actJob(el) {
+    // the file job running now: pause, resume or cancel (jobs.py)
+    const ja = el.dataset.job;
+    api("/api/job", { action: ja }).then(function () {
+      if (ja !== "dismiss") toast({ pause: T("Pausing"), resume: T("Resuming"), cancel: T("Cancelling") }[ja]); load();
+    });
+  }
+  function actBenchmark() {
+    api("/api/benchmark", {}).then(function () { toast(T("Measuring disk speed…")); ST.benchmark.running = true; render(); });
+  }
+  function actWarmupRun() {
+    api("/api/warmup/run", {}).then(function (r) { toast(r.started ? T("Warm-up started") : T("Already running")); load(); });
+  }
+  function actLastsReset() {
+    api("/api/cachelog/reset", {}).then(function () { toast(T("Started again")); load(); });
+  }
+  function actWarmupStop() {
+    api("/api/warmup/stop", {}).then(function () { toast(T("Stopping…")); });
+  }
+  function actMqttRetry() {
+    flush().then(function () { return api("/api/mqtt/reconnect", {}); }).then(function () {
+      ST.mqtt = Object.assign({}, ST.mqtt, { state: "connecting", next_retry: null }); render(); setTimeout(load, 1500);
+    });
+  }
+  function actHttpsAdd(el) {
+    // System → Access's Ways in: Add — a way in this authority already signs for, put in the certificate (nothing to
+    // trust again, so this page stays)
+    el.disabled = true;
+    api("/api/https/remake", { name: el.dataset.name || "" }).then(function (r) {
+      if (!r.ok) toast(T("The certificate couldn’t be made for {name}.", { name: el.dataset.name || "" }), true);
+      load();
+    }).catch(function (e) { toast(e.message, true); load(); });
+  }
+  function actHttpsRemake(el) {
+    // System → Access: Use {name} — a new authority for the NAS's name on the network's domain; this browser doesn't
+    // trust it yet, so it's sent to the trust page at that name (plain HTTP), which helps it trust it and sends it on
+    el.disabled = true;
+    api("/api/https/remake", { name: el.dataset.name || "" }).then(function (r) {
+      const name = el.dataset.name || "";
+      if (r.ok && name) location.href = "http://" + name + (location.port ? ":" + location.port : "") + "/system#access";
+      else { toast(T("A new certificate authority couldn’t be made for {name}.", { name: name }), true); load(); }
+    }).catch(function (e) { toast(e.message, true); load(); });
+  }
+  function actAcctStep(el) {
+    // System → Access: a step opened (STEP), another one shut, and its first field ready to type in (or be filled)
+    STEP = el.dataset.step || ""; STEP_ID = el.dataset.id || ""; PROVED = false;
+    ACCT = Object.assign(ACCT, { new_password: "", proof_current: "", proof_code: "", proof_key: "" });
+    render();
+    const first = ["acct-new", PROOF_IDS.password, PROOF_IDS.code, PROOF_IDS.recovery].map(function (f) { return document.getElementById(f); }).find(Boolean);
+    if (first) first.focus();
+  }
+  function actAcctCancel() {
+    STEP = ""; STEP_ID = ""; PROVED = false;
+    ACCT = Object.assign(ACCT, { new_password: "", proof_current: "", proof_code: "", proof_key: "" });
+    render();
+  }
+  function actProvePasskey(el) {
+    // (Use a Passkey in a step: the browser's box straight from the press, its challenge fetched ahead; its answer the proof)
+    const o = proofAsk && Date.now() - proofAt < 240000 ? proofAsk : null;
+    proofAsk = null; proofAt = 0;
+    if (!o) { toast(T("Can’t reach Dionysus."), true); proofReady(); return; }
+    el.disabled = true;
+    const step = STEP, id = STEP_ID;
+    // (adding a passkey opens a box of its own: the proof given first, held by the server for its press)
+    const done = function (said) {
+      if (step !== "passkey-add") return stepDo(step, id, said);
+      return api("/api/account/passkey/prove", { passkey: said }).then(function () { PROVED = true; render(); });
+    };
+    PCPROVE.passkey(o).then(done).catch(function (e) {
+      if (!e || (e.name !== "NotAllowedError" && e.name !== "AbortError")) toast(String(e && e.message || e), true);
+      el.disabled = false;
+      proofReady();
+    });
+  }
+  function actPasswordSet(el, act) {
+    if (!proofGiven(ST.auth || {}, ST.https || {}, act)) { toast(proofAsked(), true); return; }
+    el.disabled = true;
+    stepDo(act, el.dataset.id || "").catch(function () { el.disabled = false; });
+  }
+  function actTotpSetup(el, act) {
+    // the authenticator's setup (or set up again): any one proof, then its code alone turns it on
+    const au = ST.auth || {};
+    if (!proofGiven(au, ST.https || {}, act)) { toast(proofAsked(), true); return; }
+    el.disabled = true;
+    api("/api/account/totp/setup", proofSent(au, ST.https || {}, act)).then(function (got) {
+      ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" });
+      STEP = "";
+      TOTP = { secret: got.secret, uri: got.uri };
+      return load().then(function () { render(); });
+    }).catch(function (e) { toast(e.message, true); el.disabled = false; });
+  }
+  function actTotpFinish(el) {
+    if (!(TOTP)) return;
+    // its code, which turns it on
+    const code = PCPROVE.digits(ACCT.proof_code);
+    if (code.length !== PCPROVE.LEN) { toast(T("Type the 6-digit code your authenticator app shows."), true); return; }
+    el.disabled = true;
+    api("/api/account/totp/finish", { code: code }).then(function () {
+      TOTP = null;
+      ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" });
+      toast(T("Authenticator on: sign in with a code from it."));
+      return load().then(function () { render(); });
+    }).catch(function (e) { toast(e.message, true); el.disabled = false; });
+  }
+  function actPasskeyAdd(el, act) {
+    // System → Access: Add a Passkey — the proof asked for first, so the box isn't opened for nothing; then the
+    // browser's box (the challenge fetched ahead, so it opens straight from the press), and what it made sent with it
+    const au = ST.auth || {}, tls = ST.https || {};
+    if (!proofGiven(au, tls, act)) { toast(proofAsked(), true); return; }
+    el.disabled = true;
+    const fresh = passkeyAsk && Date.now() - passkeyAt < 240000 ? passkeyAsk : null;
+    passkeyAsk = null;
+    passkeyAt = 0;
+    const make = function (o) {
+      if (!o) throw new Error(T("Can’t reach Dionysus."));
+      return PCPROVE.create(o);
+    };
+    (fresh ? Promise.resolve(make(fresh)) : passkeyReady().then(make)).then(function (made) {
+      return api("/api/account/passkey/add", Object.assign(proofSent(au, tls, act), made));
+    }).then(function () {
+      ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" });
       STEP = ""; STEP_ID = ""; PROVED = false;
-      ACCT = Object.assign(ACCT, { new_password: "", proof_current: "", proof_code: "", proof_key: "" });
+      toast(T("Passkey added: sign in with your fingerprint or Face ID."));
+      return load().then(function () { render(); });
+    }).catch(function (e) {
+      // (the box closed without a fingerprint or face, NotAllowedError, says nothing; InvalidStateError: this device's is added already)
+      if (e && e.name === "InvalidStateError") toast(T("This device’s passkey is added already."), true);
+      else if (!e || (e.name !== "NotAllowedError" && e.name !== "AbortError")) toast(String(e && e.message || e), true);
+      el.disabled = false;
       render();
-    }
-    else if (act === "prove-passkey") {
-      // (Use a Passkey in a step: the browser's box straight from the press, its challenge fetched ahead; its answer the proof)
-      const o = proofAsk && Date.now() - proofAt < 240000 ? proofAsk : null;
-      proofAsk = null; proofAt = 0;
-      if (!o) { toast(T("Can’t reach Dionysus."), true); proofReady(); return; }
-      el.disabled = true;
-      const step = STEP, id = STEP_ID;
-      // (adding a passkey opens a box of its own: the proof given first, held by the server for its press)
-      const done = function (said) {
-        if (step !== "passkey-add") return stepDo(step, id, said);
-        return api("/api/account/passkey/prove", { passkey: said }).then(function () { PROVED = true; render(); });
-      };
-      PCPROVE.passkey(o).then(done).catch(function (e) {
-        if (!e || (e.name !== "NotAllowedError" && e.name !== "AbortError")) toast(String(e && e.message || e), true);
-        el.disabled = false;
-        proofReady();
-      });
-    }
-    else if (act === "password-set" || act === "account-remove" || act === "recovery-new" || act === "recovery-remove" || act === "totp-off" || act === "passkey-remove" || act === "passkeys-remove") {
-      if (!proofGiven(ST.auth || {}, ST.https || {}, act)) { toast(proofAsked(), true); return; }
-      el.disabled = true;
-      stepDo(act, el.dataset.id || "").catch(function () { el.disabled = false; });
-    }
-    else if (act === "totp-setup") {
-      // the authenticator's setup (or set up again): any one proof, then its code alone turns it on
-      const au = ST.auth || {};
-      if (!proofGiven(au, ST.https || {}, act)) { toast(proofAsked(), true); return; }
-      el.disabled = true;
-      api("/api/account/totp/setup", proofSent(au, ST.https || {}, act)).then(function (got) {
-        ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" });
-        STEP = "";
-        TOTP = { secret: got.secret, uri: got.uri };
-        return load().then(function () { render(); });
-      }).catch(function (e) { toast(e.message, true); el.disabled = false; });
-    }
-    else if (act === "totp-finish" && TOTP) {
-      // its code, which turns it on
-      const code = PCPROVE.digits(ACCT.proof_code);
-      if (code.length !== PCPROVE.LEN) { toast(T("Type the 6-digit code your authenticator app shows."), true); return; }
-      el.disabled = true;
-      api("/api/account/totp/finish", { code: code }).then(function () {
-        TOTP = null;
-        ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" });
-        toast(T("Authenticator on: sign in with a code from it."));
-        return load().then(function () { render(); });
-      }).catch(function (e) { toast(e.message, true); el.disabled = false; });
-    }
-    else if (act === "passkey-add") {
-      // System → Access: Add a Passkey — the proof asked for first, so the box isn't opened for nothing; then the
-      // browser's box (the challenge fetched ahead, so it opens straight from the press), and what it made sent with it
-      const au = ST.auth || {}, tls = ST.https || {};
-      if (!proofGiven(au, tls, act)) { toast(proofAsked(), true); return; }
-      el.disabled = true;
-      const fresh = passkeyAsk && Date.now() - passkeyAt < 240000 ? passkeyAsk : null;
-      passkeyAsk = null;
-      passkeyAt = 0;
-      const make = function (o) {
-        if (!o) throw new Error(T("Can’t reach Dionysus."));
-        return PCPROVE.create(o);
-      };
-      (fresh ? Promise.resolve(make(fresh)) : passkeyReady().then(make)).then(function (made) {
-        return api("/api/account/passkey/add", Object.assign(proofSent(au, tls, act), made));
-      }).then(function () {
-        ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" });
-        STEP = ""; STEP_ID = ""; PROVED = false;
-        toast(T("Passkey added: sign in with your fingerprint or Face ID."));
-        return load().then(function () { render(); });
-      }).catch(function (e) {
-        // (the box closed without a fingerprint or face, NotAllowedError, says nothing; InvalidStateError: this device's is added already)
-        if (e && e.name === "InvalidStateError") toast(T("This device’s passkey is added already."), true);
-        else if (!e || (e.name !== "NotAllowedError" && e.name !== "AbortError")) toast(String(e && e.message || e), true);
-        el.disabled = false;
-        render();
-      });
-    }
-    else if (act === "totp-cancel") {
-      // (the setup forgotten, here and on the server: nothing was turned on)
-      if (TOTP) api("/api/account/totp/cancel", {}).catch(function () { return null; });
-      TOTP = null; STEP = ""; ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" }); render();
-    }
-    else if (act === "recovery-next" && RKEY) {
-      // the new key's own page: its first four characters asked for, the key not shown
-      RKEY.back = true; render();
-      const f = document.getElementById("acct-key");
-      if (f) f.focus();
-    }
-    else if (act === "recovery-back" && RKEY) { RKEY.back = false; render(); }
-    else if (act === "recovery-cancel") { RKEY = null; ACCT.key_typed = ""; render(); }   // (the old key, if any, still works)
-    else if (act === "recovery-keep" && RKEY) {
-      // its first four characters typed back: kept in the old one's place (too many wrong: shown again, to look)
-      el.disabled = true;
-      api("/api/account/recovery/confirm", { key: ACCT.key_typed }).then(function () {
-        RKEY = null; ACCT.key_typed = "";
-        toast(T("Recovery key kept."));
-        return load().then(function () { render(); });
-      }).catch(function (e) {
-        toast(e.message, true);
-        if (e.again && RKEY) { RKEY.back = false; ACCT.key_typed = ""; render(); } else el.disabled = false;
-      });
-    }
-    else if (act === "recovery-download" && RKEY) {
-      PCI18N.save(new Blob([T("Dionysus recovery key: if you forget your password or lose your phone, type it on the sign-in page to sign in, once.") + "\n\n" + RKEY.key + "\n"], { type: "text/plain" }), "dionysus-recovery-key.txt");
-    }
-    else if (act === "retest") { flush().then(function () { return api("/api/test", {}); }).then(function () { ST.testing = true; render(); load(); }); }
-    else if (act === "plex-signin") { signIn(el.dataset.server ? "server:" + el.dataset.server : undefined); }   // (the first Plex's, or an added Plex's own)
-    else if (act === "plex-lan") {  // System → Plex: Add Subnets to Plex LAN — the networks Plex answers on into its LAN Networks
-      el.disabled = true;
-      api("/api/plex/lan", {}).then(function () { ST.testing = true; render(); setTimeout(load, 1500); }).catch(function (e) { toast(e.message, true); load(); });
-    }
-    else if (act === "plex-iface") {  // System → Plex: Answer on All Networks — Plex's Preferred network interface set to any
-      el.disabled = true;
-      api("/api/plex/interface", {}).then(function () { ST.testing = true; render(); setTimeout(load, 1500); }).catch(function (e) { toast(e.message, true); load(); });
-    }
-    else if (act === "plex-urls") {  // System → Plex: Add URLs to Plex — this NAS's tailnet address among the custom access URLs
-      el.disabled = true;
-      api("/api/plex/urls", {}).then(function () { ST.testing = true; render(); setTimeout(load, 1500); }).catch(function (e) { toast(e.message, true); load(); });
-    }
-    else if (act === "syncthing-address") {  // System → Syncthing: Add Its Address — the mirror's host on its device
-      el.disabled = true;
-      api("/api/syncthing/address", { device: el.dataset.device }).then(function () { if (ST.syncthing) ST.syncthing.busy = true; render(); setTimeout(load, 2500); }).catch(function (e) { toast(e.message, true); load(); });
-    }
-    else if (act === "plex2-signin") { signIn("plex2"); }
-    else if (act === "plex2-address") {  // an address for a mirror this NAS can reach, by hand
-      const inp = document.querySelector('[data-p2addr="' + el.dataset.server + '"]');
-      el.disabled = true;
-      api("/api/plex2/address", { server: el.dataset.server, url: inp ? inp.value.trim() : "" }).then(function () { load(); }).catch(function (e) { toast(e.message, true); load(); });
-    }
-    else if (act === "fold-all") {  // System → Connections: every card opened or folded
-      const on = el.dataset.open === "1";
-      document.querySelectorAll(".card.fold>details").forEach(function (d) { openDetails[d.dataset.key] = on; });
-      render();
-    }
-    else if (act === "server-add-open") { addOpen = !addOpen; render(); }   // System → Media Servers: the kinds to add, shown or put away
-    else if (act === "server-add") {   // a server of that kind added: its card, to be filled in (the first Plex: the Plex card itself)
-      addOpen = false;
-      if (el.dataset.kind === "plex" && !(ST.servers || []).some(function (x) { return x.id === "plex"; })) { addPlex = true; render(); return; }
-      el.disabled = true;
-      api("/api/servers/add", { kind: el.dataset.kind || "" }).then(function (r) {
-        S = r.settings; if (ST) ST.settings = S;
-        return Promise.all([load(), loadCatalog()]);
-      }).catch(function (e) { toast(e.message, true); load(); });
-    }
-    else if (act === "server-remove") {   // its card's Remove: the server, its key and its pin out of the settings (the first Plex too)
-      el.disabled = true;
-      if (el.dataset.server === "plex") addPlex = false;
-      api("/api/servers/remove", { id: el.dataset.server || "" }).then(function (r) {
-        S = r.settings; if (ST) ST.settings = S;
-        toast(T("Removed"));
-        return Promise.all([load(), loadCatalog()]);
-      }).catch(function (e) { toast(e.message, true); load(); });
-    }
-    else if (act === "tls-trust") {  // a service's new certificate pinned in the old one's place (tlspin.py)
-      el.disabled = true;
-      api("/api/tls/trust", { service: el.dataset.service, fingerprint: el.dataset.fp || "" }).then(function (got) {
-        if (got.error) { toast(msg(got.error), true); load(); return; }
-        toast(T("New certificate trusted"));
-        ST.testing = true; render(); setTimeout(load, 1500);
-      }).catch(function (e) { toast(e.message, true); load(); });
-    }
-    else if (act === "syncthing-test") {  // System → Syncthing: asked again now
-      el.disabled = true;
-      flush().then(function () { return api("/api/syncthing/test", {}); }).then(function () { (ST.syncthing || {}).busy = true; render(); setTimeout(load, 2500); })
-        .catch(function (e) { toast(e.message, true); load(); });
-    }
-    else if (act === "peer-pair" || act === "peer-unpair" || act === "peer-test") {  // System → Mirror Dionysus, per mirror's server
-      el.disabled = true;
-      const codeInp = act === "peer-pair" ? document.querySelector('[data-paircode="' + (el.dataset.server || "") + '"]') : null;  // (the code read off the other side's page, if typed)
-      flush().then(function () { return api("/api/peer/" + act.slice(5), { server: el.dataset.server || "", code: codeInp ? codeInp.value.trim() : "" }); }).then(function (got) { ST.peer = got; render(); setTimeout(load, 2000); })
-        .catch(function (e) { toast(e.message, true); load(); });
-    }
+    });
+  }
+  function actTotpCancel() {
+    // (the setup forgotten, here and on the server: nothing was turned on)
+    if (TOTP) api("/api/account/totp/cancel", {}).catch(function () { return null; });
+    TOTP = null; STEP = ""; ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" }); render();
+  }
+  function actRecoveryNext() {
+    if (!(RKEY)) return;
+    // the new key's own page: its first four characters asked for, the key not shown
+    RKEY.back = true; render();
+    const f = document.getElementById("acct-key");
+    if (f) f.focus();
+  }
+  function actRecoveryBack() {
+    if (!(RKEY)) return;
+    RKEY.back = false; render();
+  }
+  function actRecoveryCancel() {  // (the old key, if any, still works)
+    RKEY = null; ACCT.key_typed = ""; render();
+  }
+  function actRecoveryKeep(el) {
+    if (!(RKEY)) return;
+    // its first four characters typed back: kept in the old one's place (too many wrong: shown again, to look)
+    el.disabled = true;
+    api("/api/account/recovery/confirm", { key: ACCT.key_typed }).then(function () {
+      RKEY = null; ACCT.key_typed = "";
+      toast(T("Recovery key kept."));
+      return load().then(function () { render(); });
+    }).catch(function (e) {
+      toast(e.message, true);
+      if (e.again && RKEY) { RKEY.back = false; ACCT.key_typed = ""; render(); } else el.disabled = false;
+    });
+  }
+  function actRecoveryDownload() {
+    if (!(RKEY)) return;
+    PCI18N.save(new Blob([T("Dionysus recovery key: if you forget your password or lose your phone, type it on the sign-in page to sign in, once.") + "\n\n" + RKEY.key + "\n"], { type: "text/plain" }), "dionysus-recovery-key.txt");
+  }
+  function actRetest() {
+    flush().then(function () { return api("/api/test", {}); }).then(function () { ST.testing = true; render(); load(); });
+  }
+  function actPlexSignin(el) {  // (the first Plex's, or an added Plex's own)
+    signIn(el.dataset.server ? "server:" + el.dataset.server : undefined);
+  }
+  function actPlexLan(el) {  // System → Plex: Add Subnets to Plex LAN — the networks Plex answers on into its LAN Networks
+    el.disabled = true;
+    api("/api/plex/lan", {}).then(function () { ST.testing = true; render(); setTimeout(load, 1500); }).catch(function (e) { toast(e.message, true); load(); });
+  }
+  function actPlexIface(el) {  // System → Plex: Answer on All Networks — Plex's Preferred network interface set to any
+    el.disabled = true;
+    api("/api/plex/interface", {}).then(function () { ST.testing = true; render(); setTimeout(load, 1500); }).catch(function (e) { toast(e.message, true); load(); });
+  }
+  function actPlexUrls(el) {  // System → Plex: Add URLs to Plex — this NAS's tailnet address among the custom access URLs
+    el.disabled = true;
+    api("/api/plex/urls", {}).then(function () { ST.testing = true; render(); setTimeout(load, 1500); }).catch(function (e) { toast(e.message, true); load(); });
+  }
+  function actSyncthingAddress(el) {  // System → Syncthing: Add Its Address — the mirror's host on its device
+    el.disabled = true;
+    api("/api/syncthing/address", { device: el.dataset.device }).then(function () { if (ST.syncthing) ST.syncthing.busy = true; render(); setTimeout(load, 2500); }).catch(function (e) { toast(e.message, true); load(); });
+  }
+  function actPlex2Signin() {
+    signIn("plex2");
+  }
+  function actPlex2Address(el) {  // an address for a mirror this NAS can reach, by hand
+    const inp = document.querySelector('[data-p2addr="' + el.dataset.server + '"]');
+    el.disabled = true;
+    api("/api/plex2/address", { server: el.dataset.server, url: inp ? inp.value.trim() : "" }).then(function () { load(); }).catch(function (e) { toast(e.message, true); load(); });
+  }
+  function actFoldAll(el) {  // System → Connections: every card opened or folded
+    const on = el.dataset.open === "1";
+    document.querySelectorAll(".card.fold>details").forEach(function (d) { openDetails[d.dataset.key] = on; });
+    render();
+  }
+  function actServerAddOpen() {  // System → Media Servers: the kinds to add, shown or put away
+    addOpen = !addOpen; render();
+  }
+  function actServerAdd(el) {  // a server of that kind added: its card, to be filled in (the first Plex: the Plex card itself)
+    addOpen = false;
+    if (el.dataset.kind === "plex" && !(ST.servers || []).some(function (x) { return x.id === "plex"; })) { addPlex = true; render(); return; }
+    el.disabled = true;
+    api("/api/servers/add", { kind: el.dataset.kind || "" }).then(function (r) {
+      S = r.settings; if (ST) ST.settings = S;
+      return Promise.all([load(), loadCatalog()]);
+    }).catch(function (e) { toast(e.message, true); load(); });
+  }
+  function actServerRemove(el) {  // its card's Remove: the server, its key and its pin out of the settings (the first Plex too)
+    el.disabled = true;
+    if (el.dataset.server === "plex") addPlex = false;
+    api("/api/servers/remove", { id: el.dataset.server || "" }).then(function (r) {
+      S = r.settings; if (ST) ST.settings = S;
+      toast(T("Removed"));
+      return Promise.all([load(), loadCatalog()]);
+    }).catch(function (e) { toast(e.message, true); load(); });
+  }
+  function actTlsTrust(el) {  // a service's new certificate pinned in the old one's place (tlspin.py)
+    el.disabled = true;
+    api("/api/tls/trust", { service: el.dataset.service, fingerprint: el.dataset.fp || "" }).then(function (got) {
+      if (got.error) { toast(msg(got.error), true); load(); return; }
+      toast(T("New certificate trusted"));
+      ST.testing = true; render(); setTimeout(load, 1500);
+    }).catch(function (e) { toast(e.message, true); load(); });
+  }
+  function actSyncthingTest(el) {  // System → Syncthing: asked again now
+    el.disabled = true;
+    flush().then(function () { return api("/api/syncthing/test", {}); }).then(function () { (ST.syncthing || {}).busy = true; render(); setTimeout(load, 2500); })
+      .catch(function (e) { toast(e.message, true); load(); });
+  }
+  function actPeerPair(el, act) {  // System → Mirror Dionysus, per mirror's server
+    el.disabled = true;
+    const codeInp = act === "peer-pair" ? document.querySelector('[data-paircode="' + (el.dataset.server || "") + '"]') : null;  // (the code read off the other side's page, if typed)
+    flush().then(function () { return api("/api/peer/" + act.slice(5), { server: el.dataset.server || "", code: codeInp ? codeInp.value.trim() : "" }); }).then(function (got) { ST.peer = got; render(); setTimeout(load, 2000); })
+      .catch(function (e) { toast(e.message, true); load(); });
   }
 
   // navigator.clipboard only works on https:// or localhost; this app is usually

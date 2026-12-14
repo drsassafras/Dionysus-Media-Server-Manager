@@ -1262,17 +1262,19 @@ class FakeMQTTBroker:
                 elif pending:
                     self._route(*pending[1])  # a new session ends the old one, and its will goes now
                 code = 0 if ok else 0x87  # (Not authorized: as the 3.1.1 answer, 5)
-                sock.sendall(self._packet(0x20, bytes([present if ok else 0, code]) + bytes([len(self.connack_props)]) + self.connack_props))
+                connack = self._packet(0x20, bytes([present if ok else 0, code]) + bytes([len(self.connack_props)]) + self.connack_props)
             else:
-                sock.sendall(self._packet(0x20, bytes([0, 0 if ok else 5])))
+                connack = self._packet(0x20, bytes([0, 0 if ok else 5]))
             if not ok:
+                sock.sendall(connack)
                 return
             conn[2] = will
             entry = conn
-            with self.lock:
+            with self.lock:  # (the connection is the broker's before CONNACK goes: a client that has its CONNACK can be dropped at once)
                 self.clients.append(entry)
                 if version == 5:
                     self.sessions[conn.cid] = float("inf")
+            sock.sendall(connack)
             while True:
                 kind, data = self._read(sock)
                 self.packets.append((number, version, kind, data))

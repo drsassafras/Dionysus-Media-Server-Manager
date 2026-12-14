@@ -204,38 +204,12 @@
     show("help-temp", !(cfg.recovery && cfg["private"]));
     show("hint-none", none && !wan);
     show("hint-passkeys", !inStep && !choosing && !coding && !!cfg.passkeys && !ways.passkey && !(cfg.passkey && trusted === null));
-    show("fld-recover", inStep);
-    show("fld-rn", inStep && checked("rec-pw"));
     const onWays = inStep && recoverPage === "ways", keeping = inStep && recoverPage === "key", typing = inStep && recoverPage === "type";
-    show("rec-choose", onWays);
-    show("rec-totp-setup", onWays && checked("rec-totp") && recoverSecret);
-    show("rec-totp-again", recoverTotp);
-    show("rec-totp-new", !recoverTotp);
-    show("rec-keep", keeping);
-    show("fld-rk", typing);
-    show("rec-typing", typing);
-    show("rec-back-row", typing);
-    show("rec-pk-row", inStep && !!cfgRecoverPasskey && trusted === true && !!window.PublicKeyCredential && !!navigator.credentials);
-    show("rec-pk-step", inStep && checked("rec-pk"));
-    document.getElementById("rec-key").innerHTML = PCI18N.html(PCPROVE.keyHtml(recoverKey));
-    document.getElementById("rk").required = typing;
-    document.getElementById("rn").required = onWays && checked("rec-pw");
-    const rc = document.getElementById("rc");
-    if (rc) rc.required = onWays && checked("rec-totp");
+    drawRecovery();
     show("fld-new", choosing);
     show("fld-totp-off", choosing && totp);
     document.querySelector("#login button[type=submit]").textContent = typing ? T("Finish and Sign In") : keeping ? T("I’ve Saved It") : inStep ? T("Next") : T("Sign In");
-    show("hint-setup", !choosing && !cfg.password && !!cfg["private"] && ways.password);
-    show("hint-choose", choosing);
-    show("hint-code", coding);
-    show("hint-codes-paused", !choosing && cfg.codes === "paused");
-    show("hint-codes-stopped", !choosing && cfg.codes === "stopped");
-    show("hint-plain", !cfg["private"] && !wan && !cfg.code);
-    show("hint-plain-code", !cfg["private"] && !wan && !!cfg.code);
-    show("hint-wan", wan);
-    show("hint-away", !inStep && !choosing && !coding && !!cfg.away);
-    // (the secure address, where this page can't take the password, or a passkey kept can't be used here)
-    show("hint-https", !inStep && !choosing && !coding && !wan && httpsAt !== "" && (!cfg["private"] || (!!cfg.passkeys && !ways.passkey)));
+    drawHints();
     // (a field required only where it's the one way to type: with several, any one of them is enough)
     const one = [p, c, k].filter(Boolean).length === 1;
     [p, c, k].forEach(function (f) { if (f) /** @type {HTMLInputElement} */ (f).required = one; });
@@ -250,6 +224,38 @@
     pk.textContent = T("Sign In with a Passkey (Fingerprint or Face ID)");
     pk.hidden = !ways.passkey;
     slot.hidden = pk.hidden;   // (a .btn's display outranks [hidden]: the slot, a plain div, hides it)
+    function drawRecovery() {   // the recovery step's pages: the ways set anew, the key kept, the key typed
+      show("fld-recover", inStep);
+      show("fld-rn", inStep && checked("rec-pw"));
+      show("rec-choose", onWays);
+      show("rec-totp-setup", onWays && checked("rec-totp") && recoverSecret);
+      show("rec-totp-again", recoverTotp);
+      show("rec-totp-new", !recoverTotp);
+      show("rec-keep", keeping);
+      show("fld-rk", typing);
+      show("rec-typing", typing);
+      show("rec-back-row", typing);
+      show("rec-pk-row", inStep && !!cfgRecoverPasskey && trusted === true && !!window.PublicKeyCredential && !!navigator.credentials);
+      show("rec-pk-step", inStep && checked("rec-pk"));
+      document.getElementById("rec-key").innerHTML = PCI18N.html(PCPROVE.keyHtml(recoverKey));
+      document.getElementById("rk").required = typing;
+      document.getElementById("rn").required = onWays && checked("rec-pw");
+      const rc = document.getElementById("rc");
+      if (rc) rc.required = onWays && checked("rec-totp");
+    }
+    function drawHints() {   // the hints under the form: what's set up, and what can't be done from here
+      show("hint-setup", !choosing && !cfg.password && !!cfg["private"] && ways.password);
+      show("hint-choose", choosing);
+      show("hint-code", coding);
+      show("hint-codes-paused", !choosing && cfg.codes === "paused");
+      show("hint-codes-stopped", !choosing && cfg.codes === "stopped");
+      show("hint-plain", !cfg["private"] && !wan && !cfg.code);
+      show("hint-plain-code", !cfg["private"] && !wan && !!cfg.code);
+      show("hint-wan", wan);
+      show("hint-away", !inStep && !choosing && !coding && !!cfg.away);
+      // (the secure address, where this page can't take the password, or a passkey kept can't be used here)
+      show("hint-https", !inStep && !choosing && !coding && !wan && httpsAt !== "" && (!cfg["private"] || (!!cfg.passkeys && !ways.passkey)));
+    }
   }
   // A passkey (fingerprint or Face ID, through the browser's own box): offered where the server says one may sign in here
   // (there's one, and this is HTTPS at Dionysus's name), the browser has WebAuthn, and it trusts this page. Its challenge
@@ -395,12 +401,7 @@
       return;
     }
     const coded = recovering && checked("rec-totp") && !!recoverCoded && recoverCoded === code;
-    const body = recovering ? { password: recovering, recover: "done", key: document.getElementById("rk").value,
-      new_password: checked("rec-pw") ? document.getElementById("rn").value : "", code: checked("rec-totp") && rc && !coded ? rc.value : "", coded: coded,
-      others_out: checked("rec-pk") && !!recoverAdded && checked("rec-pk-others") }
-      : temporary ? { password: temporary, new_password: document.getElementById("n").value, totp_off: totp && document.getElementById("totp-off").checked }
-      : pending ? { password: pending, code: document.getElementById("c").value }
-        : typed && typed.way === "code" ? { code: typed.value } : { password: typed ? typed.value : "" };
+    const body = signInBody();
     fetch("/login", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify(body) })
       .then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (data) {
@@ -483,5 +484,14 @@
         });
       })
       .catch(function () { err.textContent = T("Can’t reach Dionysus."); err.hidden = false; btn.disabled = false; });
+    function signInBody() {   // what the sign-in sends: the recovery step, a new password, a code, or the way typed
+      const sent = recovering ? { password: recovering, recover: "done", key: document.getElementById("rk").value,
+        new_password: checked("rec-pw") ? document.getElementById("rn").value : "", code: checked("rec-totp") && rc && !coded ? rc.value : "", coded: coded,
+        others_out: checked("rec-pk") && !!recoverAdded && checked("rec-pk-others") }
+        : temporary ? { password: temporary, new_password: document.getElementById("n").value, totp_off: totp && document.getElementById("totp-off").checked }
+        : pending ? { password: pending, code: document.getElementById("c").value }
+          : typed && typed.way === "code" ? { code: typed.value } : { password: typed ? typed.value : "" };
+      return sent;
+    }
   });
 })();

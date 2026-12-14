@@ -51,6 +51,7 @@ _unittests.claim(_TMP_BASE)
 os.mkdir(os.path.join(_TMP_BASE, "real"))
 os.symlink(os.path.join(_TMP_BASE, "real"), os.path.join(_TMP_BASE, "link"))
 TMP = os.path.join(_TMP_BASE, "link")
+_TMP_WAS = (tempfile.tempdir, os.environ.get("TMPDIR"))   # (put back once the module's done: tests run after it in the same run make theirs where they did)
 tempfile.tempdir = TMP
 os.environ["TMPDIR"] = TMP
 # The tests run as they would by hand, wherever they're run from: the board's way of talking to a block (its records,
@@ -203,6 +204,11 @@ def tearDownModule():
     PLEX.close()
     TRUENAS.close()
     shutil.rmtree(_TMP_BASE, ignore_errors=True)
+    tempfile.tempdir = _TMP_WAS[0]
+    if _TMP_WAS[1] is None:
+        os.environ.pop("TMPDIR", None)
+    else:
+        os.environ["TMPDIR"] = _TMP_WAS[1]
     if THREAD_ERRORS:
         raise AssertionError(f"{len(THREAD_ERRORS)} error(s) in background threads:\n\n" + "\n".join(THREAD_ERRORS))
 
@@ -9328,7 +9334,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
                                [False, True, False, False],
                                [False, False, False, False]])    # no pair: nothing opens with it
         js = _read(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dionysus", "web", "app.js"), encoding="utf-8")
-        handler = js[js.index('act === "tool-chip"'):js.index('act === "tool-history"')]
+        handler = js[js.index('function actToolChip('):js.index('function actToolHistory(')]
         self.assertIn('TOOL_OPEN[ck] = cur && cur.id === el.dataset.id ? null : { id: el.dataset.id', handler)  # (one per card: replaced, never added to)
         shown = self._js_fn("pathsShown")
         got = self._node(shown + "\nconsole.log(JSON.stringify([pathsShown(['/data/Movies/A (2004)/A (2004).mkv', '/data/Movies/A (2004).mkv']), pathsShown(['/data/Movies/A.mkv']),"
@@ -9400,7 +9406,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         self.assertIn("Entries per Library page", system)
         self.assertIn('data-act="tool-pagesel" data-tool="convert"', html)
         js = _read(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dionysus", "web", "app.js"), encoding="utf-8")
-        handler = js[js.index('act === "tool-all"'):js.index('act === "tool-scan"')]
+        handler = js[js.index('function actToolAll('):js.index('function actToolScan(')]
         self.assertIn("tu.can", handler)                                                                 # (every row that can be ticked: every page's)
         # the optimizer's files, a page at a time, from the last survey
         op = app.optimizing
@@ -21995,6 +22001,8 @@ class LiveSyncthingTests(unittest.TestCase):
         self.assertIn("Movies", c.browse(fid))
         self.assertIn("state", c.folder_status(fid))
         self.assertEqual(c.need(fid), [])
+        self.assertIn(fid, c.folder_stats())  # (its last scan, as a dataset move waits for one)
+        self.assertEqual(c.file(fid, "Movies")["local"]["name"], "Movies")  # (a file's record, as a dataset move reads it)
         self.assertIsInstance(c.connections().get("connections"), dict)
         c.patch_device(my, {})
         # the sync port's certificate names the same device the API does
@@ -22002,7 +22010,7 @@ class LiveSyncthingTests(unittest.TestCase):
         port = self.sync_port
         if port:
             self.assertEqual(cert_device_id(str(host), port), my)
-        self.assertEqual(len(CALLS), 12)
+        self.assertEqual(len(CALLS), 14)
 
 class TranslationTests(unittest.TestCase):
     """The catalogs match the texts in the code; untranslated texts fall back to English."""
