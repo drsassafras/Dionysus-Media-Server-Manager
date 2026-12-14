@@ -4997,6 +4997,8 @@ PCI18N.ready.then(function () {
       const lk = peerLinks[k];
       if (!lk.paired || !lk.version_there) return;
       if (lk.version_there === ST.version) said.push(H("{name} runs the same build.", { name: lk.name }));
+      else if (lk.newer_there) said.push(H("{name} runs {version}, newer than this one: this one is the side to update.", { name: lk.name, version: lk.version_there }));
+      else if (u.error || !u.checked) said.push(H("{name} runs {version}: it’s asked to update once this one’s update check works.", { name: lk.name, version: lk.version_there }));
       else if (u.available) said.push(H("{name} runs {version}: it’s asked to update once this one has updated.", { name: lk.name, version: lk.version_there }));
       else said.push(H("{name} runs {version}: it’s asked to update, since this one is up to date (how that went: the Version light under Mirror Dionysus).", { name: lk.name, version: lk.version_there }));
     });
@@ -5025,8 +5027,8 @@ PCI18N.ready.then(function () {
     if (stage === "checking") line = H("Checking GitHub…");
     else if (u.available) line = (u.latest && u.latest !== ST.version.replace(/-dev$/, "") ? H("v{version} is available.", { version: u.latest }) : H("A newer dev build is available (dev is at {head}).", { head: u.latest_commit })) +
       (stage === "needkey" ? " " + H("To install it from here, add a TrueNAS API key in <a href=\"/system#truenas\" data-nav>System → TrueNAS</a>; TrueNAS will pull the image and restart the app.") : "");
+    else if (u.error) line = u.checked ? H("Couldn’t check: {why} (the last check that worked was {when}).", { why: u.error, when: ago(u.checked) }) : H("Couldn’t check: {why}", { why: u.error });
     else if (u.checked) line = H("Up to date (checked {when}).", { when: ago(u.checked) });
-    else if (u.error) line = H("Couldn’t check: {why}", { why: u.error });
     return build + '<span class="muted s-fs13">' + line + "</span>" + btn;
   }
   function mqttLights() {

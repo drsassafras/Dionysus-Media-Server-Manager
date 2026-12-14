@@ -16625,7 +16625,7 @@ class AccountTests(unittest.TestCase):
         app, ask = self.served(lambda _d: a.Auth(d, temporary="one-time-only"))
         auth, lan = app.auth, {"Host": "nas.local:8642"}
         # a proxy it doesn't trust: refused over plain HTTP, the proxy's address said
-        status, page, _ = ask("GET", "/", **lan, **{"Forwarded": "for=192.168.1.20"})
+        status, page, _ = ask("GET", "/", **lan, Forwarded="for=192.168.1.20")
         self.assertEqual(status, 403)
         self.assertIn(b"DIONYSUS_TRUSTED_PROXY", page)
         self.assertIn(b"127.0.0.1", page)
@@ -16633,6 +16633,8 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertIn("DIONYSUS_TRUSTED_PROXY", en(answer["error"]))
         self.assertEqual(auth.temporary_state(), "waiting")
+        status, _, _ = ask("GET", "/", **lan, **{"X-Forwarded-For": "192.168.1.20"})   # (the header most proxies send)
+        self.assertEqual(status, 403)
         with mock.patch.dict(os.environ, {"DIONYSUS_TRUSTED_PROXY": "127.0.0.1", "DIONYSUS_URL": "https://dionysus.example.com"}):
             outside = {"Host": "dionysus.example.com", "X-Forwarded-For": "8.8.8.8"}
             # its word that the browser came over plain HTTP, from outside, by another name than DIONYSUS_URL's: refused
@@ -17955,6 +17957,9 @@ class LockoutKeyTests(unittest.TestCase):
             # a browser can't send it cross-site without a preflight the app never answers, and a script sends no Origin
             # at all (which _same_origin lets through anyway): naming a host here gets a sender nothing it hadn't
             ("dionysus/server.py", "X-Forwarded-Host"),
+            # (_Handler._unknown_proxy: only whether it's there, from a proxy not trusted, to count the request as from outside the
+            # local network; it never names a client or claims HTTPS, so a sender who adds it only makes itself an outsider)
+            ("dionysus/server.py", "X-Forwarded-For"),
         }
         seen = set()
         for dirpath, _dirs, files in os.walk(os.path.join(ROOT, "dionysus")):
@@ -18912,7 +18917,7 @@ class UpdateCheckTests(unittest.TestCase):
         # the channel: a dev build reads the dev branch's version and its newest commit; the label says -dev
         from dionysus import updates, version_label
         self.assertTrue(updates.source_for("dev").endswith("/dev/dionysus/__init__.py"))
-        self.assertIn("/actions/runs?branch=dev&status=success", updates.runs_source_for("dev"))
+        self.assertIn("/actions/workflows/build.yml/runs?branch=dev&status=success", updates.runs_source_for("dev"))  # (the image build's runs only: Gates passes on pushes whose image failed)
         self.assertIn("branch=main", updates.runs_source_for("stable"))
         self.assertTrue(updates.source_for("dev", "abc123").endswith("/abc123/dionysus/__init__.py"))
         self.assertEqual((version_label("stable"), version_label("dev")), (updates.__version__, updates.__version__ + "-dev"))
@@ -28264,6 +28269,10 @@ class PeerLinkEdgeTests(unittest.TestCase):
             self.assertEqual((asked, link.update_said), ([], None))
             fresh.side_effect, link.update_asked = None, None
             a.updates.latest = __version__
+            fresh.return_value = False
+            link._offer_update(st)                                                                   # (the fresh check failed: not known current here, not asked)
+            self.assertEqual((asked, link.update_said), ([], None))
+            fresh.return_value, link.update_asked = True, None
             link._offer_update(dict(st, commands={}))                                                # (no update command there: not asked)
             self.assertEqual(asked, [])
             fresh.reset_mock()
@@ -28280,6 +28289,10 @@ class PeerLinkEdgeTests(unittest.TestCase):
             self.assertEqual(asked, ["/peer/v1/update"])
             link._offer_update(dict(st, version=a.version))                                          # (the same build: not asked)
             self.assertEqual(asked, ["/peer/v1/update"])
+        with mock.patch.object(link, "status", dict(link.status or {}, version="999.0.0")), mock.patch.object(link, "talking", return_value=True):
+            self.assertTrue(link.snapshot()["newer_there"])                                          # (the page says this side is the one to update)
+        with mock.patch.object(link, "status", dict(link.status or {}, version="0.0.1")), mock.patch.object(link, "talking", return_value=True):
+            self.assertFalse(link.snapshot()["newer_there"])
 
     def test_the_status_says_whether_each_library_is_mirrored_by_the_asker(self):
         """Each library in the status says whether it's mirrored here by the asking side's server — "you", "other", "none" or

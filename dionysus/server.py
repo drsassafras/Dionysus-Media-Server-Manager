@@ -334,9 +334,10 @@ def local_address(address: str, own6=None) -> bool:
 
 # What a reverse proxy adds to say who it's passing a request on for. From a proxy DIONYSUS_TRUSTED_PROXY doesn't name,
 # the request comes from someone the app can't see: counted as outside the local network (_Handler._lan). A device
-# that adds one itself only makes itself an outsider. (The X-Forwarded-* headers are read only behind trusted_proxy:
-# F-1-2026-051's rule, LockoutKeyTests.)
-FORWARDED = ("Forwarded", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP")
+# that adds one itself only makes itself an outsider. (X-Forwarded-For is read here from anyone, only for whether it's
+# there: it lowers trust, never names a client. Everywhere else the X-Forwarded-* headers are read only behind
+# trusted_proxy: F-1-2026-051's rule, LockoutKeyTests.)
+FORWARDED = ("X-Forwarded-For", "Forwarded", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP")
 
 
 def host_allowed(host_header: str | None) -> bool:

@@ -950,7 +950,7 @@ class App:
                 net = ipaddress.ip_network(f"{addr.split('%')[0]}/{prefix}", strict=False)
             except ValueError:
                 continue
-            if net.version == 6 and net.prefixlen >= 48 and not net.is_link_local and not net.subnet_of(ipaddress.ip_network("fc00::/7")) \
+            if net.version == 6 and net.prefixlen >= 48 and not net.is_link_local and net.network_address not in ipaddress.ip_network("fc00::/7") \
                     and net not in out:
                 out.append(net)
         self._lan6_networks = (time.time(), out)

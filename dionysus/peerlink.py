@@ -1593,8 +1593,8 @@ class PeerLink:
         if self.update_asked and self.update_asked[0] == theirs and time.time() - self.update_asked[1] < UPDATE_RETRY:
             return
         self.update_asked = (theirs, time.time())
-        up.check()  # (fresh: what's on GitHub now, not what an earlier check saw)
-        if up.available():
+        # (fresh: what's on GitHub now, not what an earlier check saw; a check that fails says nothing of being current)
+        if not up.check() or up.available():
             with self.lock:
                 self.update_said = None
             return
@@ -1925,6 +1925,7 @@ class PeerLink:
                 "fingerprint": fingerprint(theirs), "identity": self.other_identity() or ({"id": fingerprint(theirs), "short": fingerprint(theirs), "source": "own", "name": self.name()} if theirs else None),
                 "window": max(0, int(self.window - time.time())), "code": self.code if self.window > time.time() else "",
                 "version_there": str(st.get("version") or "") if st else "",
+                "newer_there": bool(st) and newer(str(st.get("version") or ""), str(self.app.version)),
                 "url": self.url_setting(), "detected": (self.found or {}).get("url") or ""}
 
 

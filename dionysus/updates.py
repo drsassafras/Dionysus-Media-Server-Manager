@@ -55,9 +55,14 @@ def source_for(channel: str, sha: str | None = None) -> str:
     return f"{RAW}/{sha or BRANCH.get(channel, 'main')}/dionysus/__init__.py"
 
 
+# The workflow that tests the code and publishes the image (.github/workflows/build.yml): only its runs say a build exists.
+# The repository's other workflows (Gates) pass on pushes whose image build failed, so they aren't asked.
+BUILD_WORKFLOW = "build.yml"
+
+
 def runs_source_for(channel: str) -> str:
-    """Where the branch's newest finished build is read from: its last successful workflow run."""
-    return f"{API}/actions/runs?branch={BRANCH.get(channel, 'main')}&status=success&event=push&per_page=1"
+    """Where the branch's newest finished build is read from: the image workflow's last successful run."""
+    return f"{API}/actions/workflows/{BUILD_WORKFLOW}/runs?branch={BRANCH.get(channel, 'main')}&status=success&event=push&per_page=1"
 
 
 def parse_version(text: str) -> str | None:
