@@ -154,6 +154,7 @@ folders = ["dionysus/web"]
 package = "dev"
 plan = "python3 tests/webplan.py"
 axe = true
+inline_scripts = true
 
 [dhtml.dev]
 errors = "fail"

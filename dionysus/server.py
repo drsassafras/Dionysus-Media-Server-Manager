@@ -1258,18 +1258,26 @@ class _Handler(BaseHTTPRequestHandler):
         return None if ok else (M("That isn’t your password."), 403)
 
     def _post_account(self, path: str, body: dict):
-        """do_POST's account: a new password chosen, or the sign-in turned off — each by someone signed in who proves
-        it again (_proof: the password; turning sign-in off, with the authenticator on, its code in place of it), and
-        only where a password can't be read on the way."""
+        """do_POST's account: a new password chosen, the password deleted (the sign-in turned off), or another way in
+        deleted (forget) — each by someone signed in who proves it again (_proof: the password; a deletion, with the
+        authenticator on, its code in place of it), and only where a password can't be read on the way. With no
+        password, only forget: a way in kept that does nothing, deleted with no proof."""
         address = self.auth.client(self.headers, self.client_address[0])
         if path.startswith("/api/account/passkey/"):
             return self._post_passkey(path, body, address)
-        if path not in ("/api/account/password", "/api/account/remove", "/api/account/recovery", "/api/account/recovery/confirm") \
-                and not path.startswith("/api/account/totp/"):
+        if path not in ("/api/account/password", "/api/account/remove", "/api/account/recovery", "/api/account/recovery/confirm",
+                        "/api/account/forget") and not path.startswith("/api/account/totp/"):
             return _UNMATCHED
         current, new, code = body.get("current", ""), body.get("new_password", ""), body.get("code", "")
         if not all(isinstance(v, str) and len(v) <= 1024 for v in (current, new, code)):
             raise SettingsError(M("a password must be text"))
+        what = body.get("what", "")
+        if path == "/api/account/forget" and (not isinstance(what, str) or what not in self.auth.FORGET):
+            raise SettingsError(M("Nothing to delete by that name."))
+        if path == "/api/account/forget" and not self.auth.has_password:
+            # (a way in kept with no password, where it does nothing: deleted with no proof — with no sign-in, whoever
+            # opens the page may change anything already)
+            return self._forget(what)
         if not self.auth.has_password:
             raise SettingsError(M("There’s no password to change: no sign-in is set."))
         if not self._private():
@@ -1297,7 +1305,7 @@ class _Handler(BaseHTTPRequestHandler):
                 raise SettingsError(password_problem("unsaved"))
             return self._json({"ok": True})
         # (a new password, the authenticator's setup and its first code: the password itself; the rest, either)
-        either = path in ("/api/account/remove", "/api/account/recovery", "/api/account/totp/off")
+        either = path in ("/api/account/remove", "/api/account/recovery", "/api/account/totp/off", "/api/account/forget")
         refused = self._proof(current, code, address, either, body.get("passkey"))
         if refused is not None:
             return self._error(*refused)
@@ -1308,8 +1316,10 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps({"ok": True, "key": key}).encode(), "application/json", {"Cache-Control": "no-store"})
         if path.startswith("/api/account/totp/"):
             return self._post_totp(path, body, address)
+        if path == "/api/account/forget":
+            return self._forget(what)
         if path == "/api/account/remove":
-            if not self.auth.remove_password():   # (the authenticator, with the authenticator on, goes with it)
+            if not self.auth.remove_password():   # (the password only: the other ways in stay kept, doing nothing)
                 raise SettingsError(password_problem("unsaved"))
             self.app.activity.event("settings", M("the sign-in was turned off: the web UI is open to the network"), "warn")
             return self._send(200, b'{"ok": true}', "application/json", {"Set-Cookie": self.auth.cookie("", 0, secure=self._https())})
@@ -1319,6 +1329,16 @@ class _Handler(BaseHTTPRequestHandler):
         self.app.activity.event("settings", M("the password was changed; every other browser is signed out"))
         return self._send(200, b'{"ok": true}', "application/json",
                           {"Set-Cookie": self.auth.cookie(self.auth.new_session(address), self.auth.session_seconds(), secure=self._https())})
+
+    def _forget(self, what: str):
+        """_post_account's Disable and Delete for one way in besides the password (Auth.forget), proved already where
+        there's a password: deleted, and said in the activity log."""
+        if not self.auth.forget(what):
+            raise SettingsError(password_problem("unsaved"))
+        said = {"totp": M("the authenticator was deleted"), "recovery": M("the recovery key was deleted"),
+                "passkeys": M("every passkey was deleted")}[what]
+        self.app.activity.event("settings", said, "warn")
+        return self._json({"ok": True})
 
     def _post_totp(self, path: str, body: dict, address: str):
         """_post_account's authenticator, proved already (_proof): set up with the password (a secret, waiting), then

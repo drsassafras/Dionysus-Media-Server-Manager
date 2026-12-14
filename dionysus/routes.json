@@ -319,7 +319,16 @@
     "code": "text 1024",
     "passkey": "object"
    },
-   "changes": "turns the sign-in off where any one proof is given (the password or recovery key, a code of the authenticator, or a passkey's answer): the password, the authenticator, the passkeys and the recovery key forgotten, every session ended"
+   "changes": "turns the sign-in off where any one proof is given (the password or recovery key, a code of the authenticator, or a passkey's answer): the password deleted, every session ended; the authenticator, the passkeys and the recovery key stay kept, doing nothing until a password is chosen again"
+  },
+  "POST /api/account/forget": {
+   "body": {
+    "what!": "text 1024",
+    "current": "text 1024",
+    "code": "text 1024",
+    "passkey": "object"
+   },
+   "changes": "deletes one way in besides the password (what: totp, the authenticator; recovery, the recovery key; passkeys, every passkey) where any one proof is given (the password or recovery key, a code of the authenticator, or a passkey's answer); with no password, where it does nothing, with no proof"
   },
   "POST /api/account/recovery": {
    "body": {

@@ -225,6 +225,15 @@
    "storage": {
     "pc-theme": "{\"theme\": \"classic\", \"mode\": \"light\"}"
    }
+  },
+  {
+   "server": "showcase",
+   "path": "/system#updates",
+   "label": "/system#updates",
+   "scheme": "light",
+   "storage": {
+    "pc-theme": "{\"theme\": \"classic\", \"mode\": \"light\"}"
+   }
   }
  ],
  "readable_secrets": {

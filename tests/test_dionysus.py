@@ -8043,7 +8043,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         """System → Access. Set Up Authenticator: one page (prove.js's setup) — Launch the app, a large OR, Enter it
         manually, then the code it shows, with no recovery key anywhere in it; Turn Authenticator On takes the code (a
         wrong one said, and stays) and turns it on; Cancel forgets the setup on the server too. The Recovery Key box,
-        after Change Password, with a password alone: No recovery key, Make a Recovery Key with a proof, the key shown
+        after Password, with a password alone: No recovery key, Make a Recovery Key with a proof, the key shown
         (Copy, Download), I've Saved It asks for its first four characters with the key not shown — Back shows it again, a wrong
         one is said, too many send it back to the key, the right one keeps it. Run in node on the shared stand-in page
         (tests/dom.js), with the app's own script."""
@@ -8144,6 +8144,7 @@ const key = "WXYZ-2345-6789-ABCD-EFGH-JKLM-NPQR-STUV";
   p.click(rbox().querySelector('[data-act="recovery-next"]'));
   type(p.document.getElementById("acct-key"), "wxyz");
   state.auth.recovery = "ok";
+  state.auth.stored = Object.assign({}, state.auth.stored, { recovery: true });
   p.click(rbox().querySelector('button.pri[data-act="recovery-keep"]'));
   await settle(); await settle();
   out.kept = { toast: toast(), text: p.text(rbox()), acts: acts(rbox()) };
@@ -8164,8 +8165,8 @@ const key = "WXYZ-2345-6789-ABCD-EFGH-JKLM-NPQR-STUV";
         self.assertEqual(r.returncode, 0, r.stderr)
         got = json.loads(r.stdout)
         self.assertEqual(got["errors"], [])
-        self.assertEqual([x for x in got["legends"] if x in ("Change Password", "Recovery Key", "Authenticator", "Passkeys")],
-                         ["Change Password", "Recovery Key", "Authenticator", "Passkeys"])
+        self.assertEqual([x for x in got["legends"] if x in ("Password", "Recovery Key", "Authenticator", "Passkeys")],
+                         ["Password", "Recovery Key", "Authenticator", "Passkeys"])
         first = got["first"]
         self.assertTrue(all(i >= 0 for i in first["order"]) and first["order"] == sorted(first["order"]), first["order"])
         self.assertEqual((first["or"], first["between"], first["recovery"]), ("or", True, False))   # (the OR between the two ways; no recovery key)
@@ -8186,7 +8187,7 @@ const key = "WXYZ-2345-6789-ABCD-EFGH-JKLM-NPQR-STUV";
         self.assertEqual(got["again"]["fields"], [])
         self.assertEqual(got["kept"]["toast"], "Recovery key kept.")
         self.assertIn("Recovery key kept", got["kept"]["text"])
-        self.assertEqual(got["kept"]["acts"], ["Make a New Recovery Key"])
+        self.assertEqual(got["kept"]["acts"], ["Make a New Recovery Key", "Disable and Delete"])   # (kept: its Disable and Delete)
         pw = "the-password"
         self.assertEqual(got["sent"], [["totp/setup", {"current": pw}], ["totp/finish", {"current": pw, "code": "123456"}],
                                        ["totp/finish", {"current": pw, "code": "123456"}],
@@ -8196,8 +8197,8 @@ const key = "WXYZ-2345-6789-ABCD-EFGH-JKLM-NPQR-STUV";
                                        ["recovery/confirm", {"key": "wxyz"}]])
 
     def test_access_asks_for_a_proof_only_once_a_step_is_pressed_and_holds_it_still(self):
-        """System → Access's steps (Turn Sign-in Off, the authenticator's, the passkeys'): at rest, the lights and the
-        buttons only (no field a password manager fills but Change Password's, nothing drawn anew under it); a button
+        """System → Access's steps (each way in's Disable and Delete, the authenticator's, the passkeys'): at rest, the lights and the
+        buttons only (no field a password manager fills but Password's, nothing drawn anew under it); a button
         pressed opens its step — the shared fields (prove.js): any one way to prove it's you, the code's six places first
         (a paste cleaned to its figures), the password or a passkey instead; with codes paused, not the code — the same
         button again to do it, and Cancel. A step open holds the card still over the page's
@@ -8214,7 +8215,8 @@ const key = "WXYZ-2345-6789-ABCD-EFGH-JKLM-NPQR-STUV";
         st["https"] = {"asked": True, "on": True, "problem": "", "names": ["localhost", "truenas.starlit"], "domains": ["starlit"],
                        "unsignable": [], "fingerprint": "AB:CD", "looked": {}, "servers": []}
         st["auth"] = dict(st["auth"], enabled=True, password=True, totp=True, recovery="ok", codes="ok",
-                          passkeys=[{"id": "abc_-1", "name": "Mac (Safari)", "added": 1796900000, "used": 0}])
+                          passkeys=[{"id": "abc_-1", "name": "Mac (Safari)", "added": 1796900000, "used": 0}],
+                          stored={"totp": True, "recovery": True, "passkeys": 1})
         script = r"""
 const fs = require("fs"), path = require("path"), [dom, web, file] = process.argv.slice(2), { page } = require(dom);
 const state = JSON.parse(fs.readFileSync(file, "utf-8"));
@@ -8250,9 +8252,9 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
   const out = {};
   await p.wait(() => card() && p.text(card()).includes("Passkey (fingerprint or Face ID)") && card().querySelector('[data-step="passkey-add"]'), "System → Access, passkeys ready");
   out.rest = { fields: fields(), acts: acts() };
-  // Turn Authenticator Off: the code's field first (six places, focused for the phone's code or a password manager's),
+  // the authenticator's Disable and Delete: the code's field first (six places, focused for the phone's code or a password manager's),
   // and the other ways under it
-  p.click(p.button("Turn Authenticator Off", card()));
+  p.click(card().querySelector('[data-step="totp-off"]'));
   await settle();
   const code = p.document.getElementById("acct-proof-code");
   out.off = { fields: fields(), acts: acts(), ways: ways(), focus: p.document.activeElement.id, labelled: labelled(), otp: code.classList.contains("otp") };
@@ -8285,7 +8287,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
   type(p.document.getElementById("acct-proof-code"), "654321");
   p.click(card().querySelector('button[data-act="passkey-add"]'));
   out.created = created;
-  // Remove on a passkey kept, and Turn Sign-in Off: their steps
+  // Remove on a passkey kept, and the password's Disable and Delete: their steps
   p.click(p.button("Cancel", card()));
   p.click(card().querySelector('[data-step="passkey-remove"]'));
   out.remove = { acts: acts(), ways: ways() };
@@ -8298,7 +8300,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
   p.document.body.focus();
   await p.wait(() => { poll(); return p.text(card()).includes("Codes paused for an hour"); }, "the paused light");
   out.lights = p.text(card());
-  p.click(p.button("Turn Authenticator Off", card()));
+  p.click(card().querySelector('[data-step="totp-off"]'));
   out.paused = { fields: fields(), ways: ways() };
   out.errors = p.errors.map(String);
   p.close();
@@ -8318,16 +8320,18 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         self.assertEqual(got["errors"], [])
         user = ["acct-user", "text", "username", "username", ""]
         at_rest = [user, ["acct-current", "password", "current-password", "password", ""], ["acct-new", "password", "new-password", "new-password", ""]]
-        self.assertEqual(got["rest"]["fields"], at_rest)                         # (Change Password's own: the password itself)
+        self.assertEqual(got["rest"]["fields"], at_rest)                         # (Password's own: the password itself)
         steps = [a for a in got["rest"]["acts"] if a[0] == "acct-step"]
-        self.assertEqual(steps, [["acct-step", "account-remove", "Turn Sign-in Off"], ["acct-step", "recovery-new", "Make a New Recovery Key"],
-                                 ["acct-step", "totp-off", "Turn Authenticator Off"], ["acct-step", "passkey-remove", "Remove"],
-                                 ["acct-step", "passkey-add", "Add a Passkey"]])
-        self.assertFalse([a for a in got["rest"]["acts"] if a[0] in ("account-remove", "recovery-new", "totp-off", "passkey-add", "passkey-remove")])
+        self.assertEqual(steps, [["acct-step", "account-remove", "Disable and Delete"], ["acct-step", "recovery-new", "Make a New Recovery Key"],
+                                 ["acct-step", "recovery-remove", "Disable and Delete"],
+                                 ["acct-step", "totp-off", "Disable and Delete"], ["acct-step", "passkey-remove", "Remove"],
+                                 ["acct-step", "passkey-add", "Add a Passkey"], ["acct-step", "passkeys-remove", "Disable and Delete"]])
+        self.assertFalse([a for a in got["rest"]["acts"] if a[0] in ("account-remove", "recovery-new", "recovery-remove", "totp-off", "passkey-add",
+                                                                      "passkey-remove", "passkeys-remove")])
         code = ["acct-proof-code", "text", "one-time-code", "one-time-code", "numeric"]
         self.assertEqual(got["off"]["fields"], at_rest + [code])
         self.assertTrue(got["off"]["otp"])
-        self.assertIn(["totp-off", "", "Turn Authenticator Off"], got["off"]["acts"])
+        self.assertIn(["totp-off", "", "Disable and Delete"], got["off"]["acts"])
         self.assertIn(["acct-cancel", "", "Cancel"], got["off"]["acts"])
         self.assertIn(["acct-step", "recovery-new", "Make a New Recovery Key"], got["off"]["acts"])   # (another box: its button stays)
         self.assertEqual(got["off"]["ways"], ["Use your password instead", "Use a Passkey (Fingerprint or Face ID)"])
@@ -8348,11 +8352,102 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         self.assertEqual(got["created"], 1)
         self.assertIn(["passkey-remove", "", "Remove"], got["remove"]["acts"])
         self.assertIn("Use a Passkey (Fingerprint or Face ID)", got["remove"]["ways"])
-        self.assertEqual(got["signoff"]["fields"], [user, code])               # (in Change Password's place, while it's open)
-        self.assertIn(["account-remove", "", "Turn Sign-in Off"], got["signoff"]["acts"])
+        self.assertEqual(got["signoff"]["fields"], [user, code])               # (in Password's place, while it's open)
+        self.assertIn(["account-remove", "", "Disable and Delete"], got["signoff"]["acts"])
         self.assertIn("Codes paused for an hour", got["lights"])
         self.assertEqual(got["paused"]["fields"], at_rest + [["acct-proof-pw", "password", "current-password", "password", ""]])
         self.assertEqual(got["paused"]["ways"], ["Use a Passkey (Fingerprint or Face ID)"])
+
+    def test_access_offers_disable_and_delete_for_what_is_kept_with_no_password(self):
+        """System → Access with no password (the sign-in off): each way in still kept — the recovery key, the authenticator,
+        the passkeys — drawn in its own box, said to do nothing, with its Disable and Delete; pressed, what it deletes and
+        Disable and Delete again with Cancel, and no proof asked (there's nothing to prove it with); sent as
+        /api/account/forget with only what's deleted. A way in not kept has no box. Run in node on the shared stand-in page
+        (tests/dom.js), with the app's own script."""
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node isn't installed")
+        st = jsonable(_new_app().state())
+        st["https"] = {"asked": True, "on": True, "problem": "", "names": ["localhost", "truenas.starlit"], "domains": ["starlit"],
+                       "unsignable": [], "fingerprint": "AB:CD", "looked": {}, "servers": []}
+        st["auth"] = dict(st["auth"], enabled=False, password=False, totp=False, recovery="", codes="", passkeys=[],
+                          stored={"totp": True, "recovery": False, "passkeys": 2})
+        script = r"""
+const fs = require("fs"), path = require("path"), [dom, web, file] = process.argv.slice(2), { page } = require(dom);
+const state = JSON.parse(fs.readFileSync(file, "utf-8"));
+const reply = (status, got) => Promise.resolve({ ok: status === 200, status: status, json: () => Promise.resolve(JSON.parse(JSON.stringify(got))) });
+const sent = [];
+const at = { protocol: "https:", host: "truenas.starlit:8643", hostname: "truenas.starlit", port: "8643", pathname: "/system", hash: "", search: "",
+  origin: "https://truenas.starlit:8643", href: "https://truenas.starlit:8643/system", reload() {} };
+const p = page(/<body[^>]*>([\s\S]*?)<script\b/i.exec(fs.readFileSync(path.join(web, "index.html"), "utf-8"))[1], {
+  base: "https://truenas.starlit:8643/system",
+  fetch: (u, init) => { const w = new URL(u).pathname;
+    if (w.startsWith("/api/state")) return reply(200, state);
+    if (w.startsWith("/api/account/")) { sent.push([w.slice(13), JSON.parse(init.body)]); return reply(200, { ok: true }); }
+    return new Promise(() => {}); },
+  globals: { location: at, atob, btoa, setInterval: () => 0,
+    navigator: { language: "en-CA", languages: ["en-CA"], clipboard: { writeText: () => Promise.resolve() },
+      serviceWorker: { register: () => Promise.resolve({ unregister: () => Promise.resolve(true) }) } } } });
+for (const f of ["i18n.js", "bubble.js", "prove.js", "app.js"]) p.run(fs.readFileSync(path.join(web, f), "utf-8"));
+const card = () => p.document.getElementById("access");
+const legends = () => card().querySelectorAll("fieldset legend").map((l) => p.text(l));
+const box = (name) => card().querySelectorAll("fieldset").find((f) => p.text(f).startsWith(name));
+const acts = (b) => b.querySelectorAll("button[data-act]").map((x) => [x.getAttribute("data-act"), x.getAttribute("data-step") || "", p.text(x)]);
+const toast = () => { const t = p.document.getElementById("toast"); return t ? p.text(t) : ""; };
+const settle = () => new Promise((ok) => setTimeout(ok, 30));
+(async () => {
+  const out = {};
+  await p.wait(() => card() && box("Authenticator"), "System → Access, what's kept");
+  out.legends = legends();
+  out.totp = { text: p.text(box("Authenticator")), acts: acts(box("Authenticator")) };
+  out.passkeys = { text: p.text(box("Passkeys")), acts: acts(box("Passkeys")) };
+  out.fields = card().querySelectorAll("input").map((i) => i.id);
+  p.click(box("Authenticator").querySelector('[data-step="totp-off"]'));
+  await settle();
+  out.open = { text: p.text(box("Authenticator")), acts: acts(box("Authenticator")), fields: box("Authenticator").querySelectorAll("input").map((i) => i.id) };
+  state.auth.stored = { totp: false, recovery: false, passkeys: 2 };
+  p.click(box("Authenticator").querySelector('button.pri[data-act="totp-off"]'));
+  await settle(); await settle();
+  out.deleted = { toast: toast(), legends: legends() };
+  p.click(box("Passkeys").querySelector('[data-step="passkeys-remove"]'));
+  await settle();
+  state.auth.stored = { totp: false, recovery: false, passkeys: 0 };
+  p.click(box("Passkeys").querySelector('button.pri[data-act="passkeys-remove"]'));
+  await settle(); await settle();
+  out.gone = { toast: toast(), legends: legends() };
+  out.sent = sent;
+  out.errors = p.errors.map(String);
+  p.close();
+  console.log(JSON.stringify(out));
+  process.exit(0);
+})().catch((e) => { console.error((e && e.stack || e) + "\nThe page: " + p.text(p.document.getElementById("main")).slice(0, 600)); process.exit(1); });
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "state.json"), "w", encoding="utf-8") as fh:
+                json.dump(st, fh)
+            with open(os.path.join(tmp, "run.js"), "w", encoding="utf-8") as fh:
+                fh.write(script)
+            r = subprocess.run([node, os.path.join(tmp, "run.js"), os.path.join(ROOT, "tests", "dom.js"), os.path.join(ROOT, "dionysus", "web"),
+                                os.path.join(tmp, "state.json")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        self.assertEqual(got["errors"], [])
+        boxes = ("Password", "Recovery Key", "Authenticator", "Passkeys")
+        self.assertEqual([x for x in got["legends"] if x in boxes], ["Authenticator", "Passkeys"])   # (no password, no recovery key kept: no box)
+        self.assertIn("does nothing while no password is set", got["totp"]["text"])
+        self.assertEqual(got["totp"]["acts"], [["acct-step", "totp-off", "Disable and Delete"]])
+        self.assertIn("Passkeys kept: 2", got["passkeys"]["text"])
+        self.assertEqual(got["passkeys"]["acts"], [["acct-step", "passkeys-remove", "Disable and Delete"]])
+        self.assertEqual(got["fields"], [])                                     # (nothing a password manager fills)
+        self.assertIn("Deletes the authenticator", got["open"]["text"])
+        self.assertEqual(got["open"]["acts"], [["totp-off", "", "Disable and Delete"], ["acct-cancel", "", "Cancel"]])
+        self.assertEqual(got["open"]["fields"], [])                             # (no proof asked: no sign-in to prove it with)
+        self.assertEqual(got["deleted"]["toast"], "Authenticator deleted.")
+        self.assertEqual([x for x in got["deleted"]["legends"] if x in boxes], ["Passkeys"])
+        self.assertEqual(got["gone"]["toast"], "Passkeys deleted.")
+        self.assertEqual([x for x in got["gone"]["legends"] if x in boxes], [])
+        self.assertEqual(got["sent"], [["forget", {"what": "totp"}], ["forget", {"what": "passkeys"}]])
 
     def test_passkey_buttons_show_only_where_a_passkey_works(self):
         """The sign-in page's Sign In with a Passkey and System → Access's Add a Passkey: shown only over HTTPS this
@@ -16255,7 +16350,8 @@ class AccountTests(unittest.TestCase):
         auth._fails.clear()
         status, _, gone = ask("POST", "/api/account/remove", {"current": "the-second-password"}, Cookie=fresh)
         self.assertEqual((status, gone), (200, "pc_session="))
-        self.assertEqual(auth.state(), {"enabled": False, "password": False, "temporary": "", "legacy": True, "totp": False, "recovery": "", "codes": "", "passkeys": []})
+        self.assertEqual(auth.state(), {"enabled": False, "password": False, "temporary": "", "legacy": True, "totp": False, "recovery": "", "codes": "",
+                                        "stored": {"totp": False, "recovery": False, "passkeys": 0}, "passkeys": []})
         self.assertEqual(ask("GET", "/api/state")[0], 200)                                       # (open, as with no lines before)
         self.assertEqual(ask("POST", "/api/account/password", change)[0], 400)                   # (no password to change)
         self.assertFalse(a.Auth(app.config_dir, legacy_password="the-first-password").enabled)   # …and stays off: the old lines aren't read again
@@ -16908,22 +17004,25 @@ class AuthenticatorTests(unittest.TestCase):
 
     def test_a_new_recovery_key_turning_it_off_and_the_sign_in_off(self):
         """Each with any one proof: the password alone, a code alone or the recovery key alone (with neither, 400; a
-        wrong one refused and counted); a new recovery key; the authenticator off (the recovery key left); and the
-        sign-in off, which takes the authenticator and the recovery key with it. Change Password still asks for the
-        password itself, never a code."""
+        wrong one refused and counted); a new recovery key; the authenticator off (the recovery key left); the recovery
+        key's own Disable and Delete (the authenticator left); and the sign-in off, which deletes the password only — the
+        authenticator and the recovery key stay kept, doing nothing, each deleted on its own after with no proof (there's
+        no sign-in to prove). Change Password still asks for the password itself, never a code."""
         a = self.authmod
         app, ask = self.served(lambda d: a.Auth(d, legacy_password="the-first-password"))
         auth = app.auth
         old = self.turned_on(auth)
         _, _, cookie = ask("POST", "/login", {"password": "the-first-password"})
         wrong = "000000" if self.code(auth, 1) != "000000" else "111111"
-        for path in ("/api/account/recovery", "/api/account/totp/off", "/api/account/remove"):
-            self.assertEqual(ask("POST", path, {}, Cookie=cookie)[0], 400, path)                         # (nothing given)
+        for path in ("/api/account/recovery", "/api/account/totp/off", "/api/account/remove", "/api/account/forget"):
+            what = {"what": "recovery"} if path.endswith("forget") else {}
+            self.assertEqual(ask("POST", path, what, Cookie=cookie)[0], 400, path)                       # (nothing given)
             auth._fails.clear()
-            self.assertEqual(ask("POST", path, {"code": wrong}, Cookie=cookie)[0], 403, path)
-            self.assertEqual(ask("POST", path, {"current": "not-it"}, Cookie=cookie)[0], 403, path)
+            self.assertEqual(ask("POST", path, dict(what, code=wrong), Cookie=cookie)[0], 403, path)
+            self.assertEqual(ask("POST", path, dict(what, current="not-it"), Cookie=cookie)[0], 403, path)
             self.assertEqual(auth._fails["127.0.0.1"][0], 2, path)                                      # (both counted)
-        self.assertEqual(auth._account["totp"]["plain_fails"], 3)                                       # (the codes: with the sign-in's)
+        self.assertEqual(auth._account["totp"]["plain_fails"], 4)                                       # (the codes: with the sign-in's)
+        self.assertEqual(ask("POST", "/api/account/forget", {"what": "password", "current": "the-first-password"}, Cookie=cookie)[0], 400)   # (not one of them)
         auth._fails.clear()
         auth.codes_reset()
         # Change Password: the password itself, a code isn't taken in its place
@@ -16944,14 +17043,33 @@ class AuthenticatorTests(unittest.TestCase):
         self.assertFalse(auth.totp_on)
         self.assertEqual(auth.recovery_state, "ok")                              # (the authenticator off: the key left)
         self.assertEqual(ask("POST", "/api/account/totp/off", {"current": "the-first-password"}, Cookie=cookie)[0], 400)   # (off already)
-        # on again, then the sign-in turned off with a code alone: the authenticator and the recovery key go too
+        # the recovery key's own Disable and Delete, with the password: the key gone, nothing else
+        self.turned_on(auth)
+        _, _, cookie = ask("POST", "/login", {"password": "the-first-password"})
+        self.assertEqual(ask("POST", "/api/account/forget", {"what": "recovery", "current": "the-first-password"}, Cookie=cookie)[0], 200)
+        self.assertEqual((auth.recovery_state, auth.totp_on), ("none", True))
+        self.assertIn("the recovery key was deleted", " ".join(en(e["message"]) for e in app.activity.snapshot()["events"]))
+        # on again, then the sign-in turned off with a code alone: the password only — the authenticator and the recovery
+        # key stay kept, doing nothing (no sign-in, no code taken)
         self.turned_on(auth)
         _, _, cookie = ask("POST", "/login", {"password": "the-first-password"})
         status, _, _ = ask("POST", "/api/account/remove", {"code": self.code(auth, 1)}, Cookie=cookie)
         self.assertEqual(status, 200)
-        self.assertEqual(auth.state(), {"enabled": False, "password": False, "temporary": "", "legacy": True, "totp": False, "recovery": "", "codes": "", "passkeys": []})
-        self.assertNotIn("totp", a.Auth(app.config_dir)._account)
-        self.assertNotIn("recovery", a.Auth(app.config_dir)._account)
+        self.assertEqual(auth.state(), {"enabled": False, "password": False, "temporary": "", "legacy": True, "totp": False, "recovery": "", "codes": "",
+                                        "stored": {"totp": True, "recovery": True, "passkeys": 0}, "passkeys": []})
+        kept = a.Auth(app.config_dir)._account
+        self.assertIn("totp", kept)
+        self.assertIn("recovery", kept)
+        # each deleted on its own, with nothing to prove; an unknown one refused
+        self.assertEqual(ask("POST", "/api/account/forget", {"what": "nothing"})[0], 400)
+        self.assertEqual(ask("POST", "/api/account/forget", {"what": "totp"})[0], 200)
+        self.assertEqual(auth.stored(), {"totp": False, "recovery": True, "passkeys": 0})
+        self.assertEqual(ask("POST", "/api/account/forget", {"what": "recovery"})[0], 200)
+        self.assertEqual(auth.stored(), {"totp": False, "recovery": False, "passkeys": 0})
+        kept = a.Auth(app.config_dir)._account
+        self.assertNotIn("totp", kept)
+        self.assertNotIn("recovery", kept)
+        self.assertIn("the authenticator was deleted", " ".join(en(e["message"]) for e in app.activity.snapshot()["events"]))
 
 
 def _cbor(v) -> bytes:
@@ -17227,9 +17345,17 @@ class PasskeyTests(unittest.TestCase):
         self.assertEqual(app.auth.passkeys, [])
         self.assertEqual(self.sign_in(ask, key)[0], 401)
         self.assertIn("a passkey was removed: Mac (Safari)", " ".join(en(e["message"]) for e in app.activity.snapshot()["events"]))
-        # the sign-in turned off: they go with it
+        # their Disable and Delete, with a proof: every one gone
+        self.assertEqual(self.add(ask, cookie, key)[0], 200)
+        self.assertEqual(ask("POST", "/api/account/forget", {"what": "passkeys"}, Cookie=cookie, **self.HTTPS)[0], 400)   # (nothing given)
+        self.assertEqual(ask("POST", "/api/account/forget", {"what": "passkeys", "current": "the-first-password"}, Cookie=cookie, **self.HTTPS)[0], 200)
+        self.assertNotIn("passkeys", app.auth._account)
+        self.assertIn("every passkey was deleted", " ".join(en(e["message"]) for e in app.activity.snapshot()["events"]))
+        # the sign-in turned off: they stay kept, doing nothing, till their own Disable and Delete (no proof: no sign-in)
         self.assertEqual(self.add(ask, cookie, key)[0], 200)
         self.assertEqual(ask("POST", "/api/account/remove", {"current": "the-first-password"}, Cookie=cookie, **self.HTTPS)[0], 200)
+        self.assertEqual((app.auth.passkeys, app.auth.stored()["passkeys"]), ([], 1))
+        self.assertEqual(ask("POST", "/api/account/forget", {"what": "passkeys"}, **self.HTTPS)[0], 200)
         self.assertNotIn("passkeys", app.auth._account)
 
     def test_the_temporary_password_box_removes_them(self):

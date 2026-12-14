@@ -42,8 +42,8 @@ key (RECOVERY_LENGTH letters of RECOVERY_ALPHABET, about 158 bits), made on Syst
 once and kept only once its first group (RECOVERY_GROUP letters) is typed back — a check that it was saved, nothing more:
 RECOVERY_TRIES wrong ones and the key is shown again; only its SHA-256 is kept. Typed in the password's field over HTTPS
 it opens a step of its own (at least one way in set anew, and a new key kept), then signs in, once (used up); it proves
-it's you in a step as the password does. Turning the authenticator off or setting it up again leaves it; turning the
-sign-in off forgets it. Over plain HTTP from the local network a code alone signs in for the visit, as the temporary
+it's you in a step as the password does. Turning the authenticator off or setting it up again leaves it, and so does
+deleting the password. Over plain HTTP from the local network a code alone signs in for the visit, as the temporary
 password does; the recovery key isn't taken there. Six figures are
 few to guess, so every address shares one count of wrong codes, wherever they're typed (and kept over a restart):
 CODE_FAILS of them pause codes everywhere for CODE_PAUSE_SECONDS; CODE_FAILS more after that stop them for good — until
@@ -645,10 +645,10 @@ class Auth:
         """For the page: whether a sign-in is asked for, whether a password is chosen, how the YAML's temporary password
         stands, whether the old lines are still there to take out, the recovery key (``recovery``: recovery_state), the
         authenticator: on, and
-        whether codes sign in (``codes``: "ok", "paused" for an hour, or "stopped": codes_state), and the
-        passkeys (each its id, name, when added and last used)."""
+        whether codes sign in (``codes``: "ok", "paused" for an hour, or "stopped": codes_state), what's kept of each way in
+        with or without a password (``stored``: stored), and the passkeys (each its id, name, when added and last used)."""
         return {"enabled": self.enabled, "password": self.has_password, "temporary": self.temporary_state(), "legacy": self.legacy_lines,
-                "totp": self.totp_on, "recovery": self.recovery_state, "codes": self.codes_state,
+                "totp": self.totp_on, "recovery": self.recovery_state, "codes": self.codes_state, "stored": self.stored(),
                 "passkeys": [{"id": k["id"], "name": k["name"], "added": k["added"], "used": k["used"]} for k in self.passkeys]}
 
     def password_problem(self, password) -> str:
@@ -690,20 +690,52 @@ class Auth:
         return ""
 
     def remove_password(self) -> bool:
-        """Turn the sign-in off: the password forgotten and every session ended (False: the file couldn't be written)."""
+        """Turn the sign-in off: the password deleted and every session ended (False: the file couldn't be written).
+        Only the password: the authenticator, the passkeys and the recovery key stay kept (``stored``), and do nothing
+        until a password is chosen again; each has its own Disable and Delete (forget). An authenticator set up and not
+        finished goes, as it needs the password to finish."""
         with self._state:
             before = json.loads(json.dumps(self._account))
             self._account.update(password=None, epoch=secrets.token_hex(16), legacy_done=True)
-            self._account.pop("totp", None)   # (no sign-in: no authenticator either, nor passkeys, nor recovery key)
             self._account.pop("totp_pending", None)
-            self._account.pop("passkeys", None)
-            self._account.pop("recovery", None)
             if not self._save():
                 self._account = before
                 return False
             self._quick, self._new_key = None, None
             self._recovering = {}
         return True
+
+    # (each of the Access card's ways in, by its name for forget and stored, and what of account.json is its own)
+    FORGET = {"totp": ("totp", "totp_pending"), "recovery": ("recovery",), "passkeys": ("passkeys",)}
+
+    def forget(self, what: str) -> bool:
+        """One way in deleted, and nothing else (System → Access, its Disable and Delete): "totp" the authenticator,
+        "recovery" the recovery key, "passkeys" every passkey — kept with a password or without one, where it does
+        nothing (False: unknown, or the file couldn't be written)."""
+        keys = self.FORGET.get(what)
+        if keys is None:
+            return False
+        with self._state:
+            if not any(k in self._account for k in keys) and not (what == "recovery" and self._new_key is not None):
+                return True
+            before = json.loads(json.dumps(self._account))
+            for k in keys:
+                self._account.pop(k, None)
+            if not self._save():
+                self._account = before
+                return False
+            if what == "recovery":
+                self._new_key = None   # (one shown and not typed back yet goes too)
+        return True
+
+    def stored(self) -> dict:
+        """What's kept of each way in besides the password, whether or not a password lets it sign in: the authenticator
+        (turned on: one set up and not finished has its Cancel), the recovery key, and how many passkeys — for each Disable and Delete, which is offered
+        wherever something is kept."""
+        keys = self._account.get("passkeys")
+        return {"totp": isinstance(self._account.get("totp"), dict),
+                "recovery": isinstance(self._account.get("recovery"), dict),
+                "passkeys": len(keys) if isinstance(keys, list) else 0}
 
     # ------------------------------------------------------------ the authenticator
     @property

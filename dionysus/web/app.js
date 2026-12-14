@@ -4578,9 +4578,10 @@ PCI18N.ready.then(function () {
     if (au.temporary === "used" || au.temporary === "expired") out += light("off", T("Temporary password"), (au.temporary === "used" ? T("It’s been used, and won’t work again.") : T("It ran out, and won’t work again.")) + " " + howto("truenas.temporary_remove"));
     return out ? '<div class="lights s-mt10">' + out + "</div>" : "";
   }
-  // System → Access: Change Password (the password itself, and the new one), and every other step that changes who may
-  // sign in — Turn Sign-in Off, the recovery key's, the authenticator's, the passkeys' — opened only by its button (STEP:
-  // "account-remove", "recovery-new", "totp-setup", "totp-off", "passkey-add" or "passkey-remove", with the passkey's id in STEP_ID). Then
+  // System → Access: Password (the password itself, and the new one), and every other step that changes who may
+  // sign in — each way in's Disable and Delete, the recovery key's, the authenticator's, the passkeys' — opened only by its button (STEP:
+  // "account-remove", "recovery-new", "recovery-remove", "totp-setup", "totp-off", "passkey-add", "passkey-remove", with the passkey's
+  // id in STEP_ID, or "passkeys-remove"). Then
   // it asks you to prove it's you, as the sign-in page does (prove.js, the same fields): any one way that can be used
   // there (proofWays), the step's own button again to do it, and Cancel. What's typed is kept (ACCT) while the page is
   // drawn again under it, and forgotten once it's sent; nothing at rest asks for a password a password manager fills.
@@ -4625,18 +4626,22 @@ PCI18N.ready.then(function () {
       .catch(function () { proofAsk = null; proofAt = Date.now(); return null; })
       .then(function (o) { proofAsking = false; return o; });
   }
-  // A step done with its proof (or a passkey's answer, said): Turn Sign-in Off, a new recovery key, the authenticator
-  // turned off, a passkey removed
+  // A step done with its proof (or a passkey's answer, said): a way in's Disable and Delete (the password's turns the
+  // sign-in off), a new recovery key, a passkey removed. With no password, only a Disable and Delete, with nothing to prove.
+  const FORGOTTEN = { "recovery-remove": "recovery", "passkeys-remove": "passkeys" };
   function stepDo(step, id, said) {
-    const sent = proofSent(ST.auth || {}, ST.https || {}, step, said);
-    const path = { "account-remove": "/api/account/remove", "recovery-new": "/api/account/recovery", "totp-off": "/api/account/totp/off",
+    const au = ST.auth || {};
+    const sent = au.password ? proofSent(au, ST.https || {}, step, said) : {};
+    const what = FORGOTTEN[step] || (step === "totp-off" && !au.totp ? "totp" : "");
+    const path = what ? "/api/account/forget" : { "account-remove": "/api/account/remove", "recovery-new": "/api/account/recovery", "totp-off": "/api/account/totp/off",
       "passkey-remove": "/api/account/passkey/remove" }[step];
-    return api(path, step === "passkey-remove" ? Object.assign(sent, { id: id }) : sent).then(function (got) {
+    return api(path, step === "passkey-remove" ? Object.assign(sent, { id: id }) : what ? Object.assign(sent, { what: what }) : sent).then(function (got) {
       ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "" });
       STEP = ""; STEP_ID = ""; PROVE = "";
       if (step === "account-remove") { location.reload(); return; }
       if (step === "recovery-new") { RKEY = got.key ? { key: got.key, back: false } : null; ACCT.key_typed = ""; }
-      if (step !== "recovery-new") toast(step === "totp-off" ? T("Authenticator off: your password alone signs in.") : T("Passkey removed."));
+      if (step !== "recovery-new") toast({ "totp-off": T("Authenticator deleted."), "recovery-remove": T("Recovery key deleted."),
+        "passkeys-remove": T("Passkeys deleted.") }[step] || T("Passkey removed."));
       return load().then(function () { render(); });
     }, function (e) { toast(e.message, true); throw e; });
   }
@@ -4652,15 +4657,43 @@ PCI18N.ready.then(function () {
   // its fields stay the very ones typed or filled in, and aren't drawn anew under the person (or their password manager)
   // every few seconds
   function accessHeld() { return page === "system" && !!(STEP || TOTP || RKEY); }
+  // A way in's Disable and Delete: its button, offered wherever something of it is kept, whether or not it can sign in
+  // (with no password, nothing does); pressed, what it deletes (says) and the proof asked where there's a password — with
+  // none, nothing to prove: whoever opens the page may change anything already.
+  function deleteBtn(step) { return stepBtn(step, H("Disable and Delete")); }
+  function deleteOpen(au, tls, step, says) {
+    return '<p class="hint">' + says + "</p>" + (au.password ? challenge(au, tls, step, H("Disable and Delete"))
+      : '<div class="acts"><button class="btn pri" type="button" data-act="' + step + '">' + H("Disable and Delete") + "</button>" +
+        '<button class="btn" type="button" data-act="acct-cancel">' + H("Cancel") + "</button></div>");
+  }
+  // (what each Disable and Delete says it deletes)
+  function deleteSays(step, au) {
+    if (step === "recovery-remove") return H("Deletes your recovery key: it no longer signs you in. You can make a new one after.");
+    if (step === "passkeys-remove") return H("Deletes every passkey kept here: none of them signs in any more.");
+    return au.password ? H("Deletes the authenticator: your password alone signs in, and codes from the app stop working.")
+      : H("Deletes the authenticator kept here. Set it up again to use it.");
+  }
+  // With no password: each way in still kept, where it does nothing, with its Disable and Delete (the password set again,
+  // they sign in as before)
+  function keptForms(au, tls) {
+    const kept = au.stored || {}, idle = T("It’s kept, but does nothing while no password is set. Choose a password again and it works as before.");
+    function form(legend, title, step) {
+      return '<fieldset class="sub"><legend>' + legend + '</legend><div class="lights">' + light("off", title, idle) + "</div>" +
+        (STEP === step ? deleteOpen(au, tls, step, deleteSays(step, au)) : '<div class="acts">' + deleteBtn(step) + "</div>") + "</fieldset>";
+    }
+    return (kept.recovery ? form(H("Recovery Key"), T("Recovery key kept"), "recovery-remove") : "") +
+      (kept.totp ? form(H("Authenticator"), T("Authenticator kept"), "totp-off") : "") +
+      (kept.passkeys ? form(H("Passkeys"), T("Passkeys kept: {n}", { n: kept.passkeys }), "passkeys-remove") : "");
+  }
   function accountForm(au, tls) {
-    let out = '<fieldset class="sub"><legend>' + H("Change Password") + "</legend>";
+    let out = '<fieldset class="sub"><legend>' + H("Password") + "</legend>";
     if (STEP === "account-remove") {
-      out += '<p class="hint">' + H("Asks for your password. The web UI then opens without one, for anyone on your network.") + "</p>" + challenge(au, tls, "account-remove", H("Turn Sign-in Off"));
+      out += deleteOpen(au, tls, "account-remove", H("Deletes your password, so no sign-in is asked for: anyone on your network can open Dionysus. Your recovery key, authenticator and passkeys are kept, but do nothing until a password is set again."));
     } else {
       out += '<div class="grid"><div class="fld"><label for="acct-current">' + H("Your password") + '</label><input id="acct-current" name="password" type="password" autocomplete="current-password" value="' + esc(ACCT.current) + '"></div>' +
         '<div class="fld"><label for="acct-new">' + H("New password") + '</label><input id="acct-new" name="new-password" type="password" autocomplete="new-password" value="' + esc(ACCT.new_password) + '">' +
         '<div class="help">' + H("At least 8 characters. A new password signs every other browser out.") + "</div></div></div>" +
-        '<div class="acts"><button class="btn" type="button" data-act="account-password">' + H("Change Password") + "</button>" + stepBtn("account-remove", H("Turn Sign-in Off")) + "</div>";
+        '<div class="acts"><button class="btn" type="button" data-act="account-password">' + H("Change Password") + "</button>" + deleteBtn("account-remove") + "</div>";
     }
     return out + (location.protocol === "https:" ? "" : '<div class="det muted">' + H("A password is taken over HTTPS only: open Dionysus by its https:// address to change it.") + "</div>") + "</fieldset>";
   }
@@ -4691,7 +4724,9 @@ PCI18N.ready.then(function () {
         : au.recovery === "unconfirmed" ? light("warn", T("Recovery key not confirmed"), T("It wasn’t typed back after it was shown, so it may not have been kept. Make a new one."))
         : light("warn", T("No recovery key"), T("Make one: if you forget your password or lose your phone, it signs you in, once."))) + "</div>";
       const label = au.recovery === "none" ? H("Make a Recovery Key") : H("Make a New Recovery Key");
-      out += STEP === "recovery-new" ? challenge(au, tls, "recovery-new", label) : '<div class="acts">' + stepBtn("recovery-new", label) + "</div>";
+      out += STEP === "recovery-new" ? challenge(au, tls, "recovery-new", label)
+        : STEP === "recovery-remove" ? deleteOpen(au, tls, "recovery-remove", deleteSays("recovery-remove", au))
+        : '<div class="acts">' + stepBtn("recovery-new", label) + ((au.stored || {}).recovery ? deleteBtn("recovery-remove") : "") + "</div>";
     }
     return out + (location.protocol === "https:" ? "" : '<div class="det muted">' + H("A recovery key is made over HTTPS only: open Dionysus by its https:// address.") + "</div>") + "</fieldset>";
   }
@@ -4713,11 +4748,13 @@ PCI18N.ready.then(function () {
         (au.codes === "paused" ? light("warn", T("Codes paused for an hour"), T("Too many wrong codes were typed, so codes don’t sign in for an hour. Five more wrong ones after that stop them until you sign in another way."))
           : au.codes === "stopped" ? light("bad", T("Codes stopped: sign in another way to turn them back on"), T("Too many wrong codes were typed. Sign in with your password or a passkey over HTTPS, or with a temporary password, and codes sign in again."))
           : "") + "</div>";
-      out += STEP === "totp-off" ? challenge(au, tls, "totp-off", H("Turn Authenticator Off"))
-        : '<div class="acts">' + stepBtn("totp-off", H("Turn Authenticator Off")) + "</div>";
+      out += STEP === "totp-off" ? deleteOpen(au, tls, "totp-off", deleteSays("totp-off", au))
+        : '<div class="acts">' + deleteBtn("totp-off") + "</div>";
     } else {
       out += '<div class="lights">' + light("off", T("Authenticator off"), T("Sign in with a 6-digit code from an authenticator app (Apple’s Passwords, or any other) in place of your password.")) + "</div>" +
-        (STEP === "totp-setup" ? challenge(au, tls, "totp-setup", H("Set Up Authenticator")) : '<div class="acts">' + stepBtn("totp-setup", H("Set Up Authenticator")) + "</div>");
+        (STEP === "totp-setup" ? challenge(au, tls, "totp-setup", H("Set Up Authenticator"))
+          : STEP === "totp-off" ? deleteOpen(au, tls, "totp-off", deleteSays("totp-off", au))   // (one kept that can't be read: deleted, all the same)
+          : '<div class="acts">' + stepBtn("totp-setup", H("Set Up Authenticator")) + ((au.stored || {}).totp ? deleteBtn("totp-off") : "") + "</div>");
     }
     return out + (location.protocol === "https:" ? "" : '<div class="det muted">' + H("The authenticator is set up over HTTPS only: open Dionysus by its https:// address.") + "</div>") + "</fieldset>";
   }
@@ -4750,9 +4787,11 @@ PCI18N.ready.then(function () {
     });
     out += "</div>";
     const adding = STEP === "passkey-add" && can, removing = STEP === "passkey-remove" && keys.some(function (k) { return k.id === STEP_ID; });
+    const kept = (au.stored || {}).passkeys > 0;
     if (adding) out += challenge(au, tls, "passkey-add", H("Add a Passkey"));
     else if (removing) out += challenge(au, tls, "passkey-remove", H("Remove"), STEP_ID);
-    else if (can) out += '<div class="acts">' + stepBtn("passkey-add", H("Add a Passkey")) + "</div>";
+    else if (STEP === "passkeys-remove" && kept) out += deleteOpen(au, tls, "passkeys-remove", deleteSays("passkeys-remove", au));
+    else if (can || kept) out += '<div class="acts">' + (can ? stepBtn("passkey-add", H("Add a Passkey")) : "") + (kept ? deleteBtn("passkeys-remove") : "") + "</div>";
     if (!can) out += '<div class="det muted">' + H("A passkey is added where Dionysus is opened by its name over HTTPS this browser trusts: see HTTPS on a domain, below.") + "</div>";
     return out + "</fieldset>";
   }
@@ -4812,7 +4851,7 @@ PCI18N.ready.then(function () {
         : badge(S.general.lan_only ? "info" : "warn", T("No sign-in")) + " " +
           (S.general.lan_only ? H("Any device on your local network can change settings and run the optimizer.") : H("Any device that can reach it can change settings and run the optimizer.")) + " " +
           howtoH("truenas.signin_yaml")) + "</div>" +
-      accountLights(au) + (au.password ? ACCT_USER + accountForm(au, tls) + recoveryForm(au, tls) + totpForm(au, tls) + passkeyForm(au, tls) : "") +
+      accountLights(au) + (au.password ? ACCT_USER + accountForm(au, tls) + recoveryForm(au, tls) + totpForm(au, tls) + passkeyForm(au, tls) : keptForms(au, tls)) +
       // (how this browser reaches Dionysus: plain HTTP, HTTPS, and HTTPS on a domain — the aim: passkeys and notifications need it)
       '<div class="lights s-mt10">' + reachLights(tls) + "</div>" + waysList(tls) +
       '<div class="s-mt10">' + setRow("general_lan_only") + "</div></section>";
@@ -6404,7 +6443,7 @@ PCI18N.ready.then(function () {
     // the stages: updating (asked of TrueNAS, until this page comes back on the new build), checking (just started, GitHub not
     // asked yet), an update to have (a button when TrueNAS can do it, else a link), or nothing to say
     const stage = updateStage(up);
-    setHtml(ver, '<a class="verlink" href="' + esc(up.url || up.repo || "#") + '" target="_blank" rel="noopener" title="' + H("This build on GitHub") + '">v' + esc(ST.version) + "</a>" +
+    setHtml(ver, '<a class="verlink" href="/system#updates" data-nav title="' + H("Updates") + '">v' + esc(ST.version) + "</a>" +  // (to System's Updates card)
       (stage === "updating" ? '<span class="update quiet">' + H("Updating…") + "</span>"
         : stage === "checking" ? '<span class="update quiet">' + H("checking…") + "</span>"
         : stage === "button" ? '<button type="button" class="update" data-act="updates-apply">' + H("Update now") + "</button>"
@@ -7043,8 +7082,9 @@ PCI18N.ready.then(function () {
         proofReady();
       });
     }
-    else if (act === "account-remove" || act === "recovery-new" || act === "totp-off" || act === "passkey-remove") {
-      if (!proofGiven(ST.auth || {}, ST.https || {}, act)) { toast(proofAsked(act), true); return; }
+    else if (act === "account-remove" || act === "recovery-new" || act === "recovery-remove" || act === "totp-off" || act === "passkey-remove" || act === "passkeys-remove") {
+      // (with no password, only a Disable and Delete is offered, with nothing to prove)
+      if ((ST.auth || {}).password && !proofGiven(ST.auth || {}, ST.https || {}, act)) { toast(proofAsked(act), true); return; }
       el.disabled = true;
       stepDo(act, el.dataset.id || "").catch(function () { el.disabled = false; });
     }
