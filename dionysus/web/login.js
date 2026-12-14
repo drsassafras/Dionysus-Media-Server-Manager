@@ -231,7 +231,7 @@
     (fresh ? Promise.resolve(ask(fresh)) : passkeyReady().then(ask)).then(function (said) {
       return fetch("/login/passkey", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify(said) })
         .then(function (r) {
-          if (r.ok) { if (location.pathname === "/login") location.replace("/"); else location.reload(); return; }
+          if (r.ok) { if (location.pathname === "/login") location.replace("/"); else location.reload(); return null; }
           return r.json().catch(function () { return {}; }).then(function (data) {
             throw new Error(data.error ? PCI18N.msg(data.error) : T("Couldn’t sign in ({status}).", { status: r.status }));
           });
@@ -359,12 +359,15 @@
               recoverTotp = !!data.totp;
               recoverPage = "ways";
               document.getElementById("p").value = "";
-              return recover({ recover: "key" }).then(function (got) {
+              recover({ recover: "key" }).then(function (got) {
                 recoverKey = got.key || "";
                 btn.disabled = false;
                 draw();
                 document.getElementById("rec-pw").focus();
+              }, function (why) {   // (the server's own reason, where it gave one: not "can't reach" for a key it refused)
+                err.textContent = why instanceof TypeError ? T("Can’t reach Dionysus.") : why.message; err.hidden = false; btn.disabled = false;
               });
+              return;
             }
           }
           if (r.ok && data.choose) {

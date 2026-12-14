@@ -341,7 +341,7 @@ STRICT_HTML = r'''function strictHTML(s) {
       if (name === "srcdoc" || name === "style") no("a " + name + " attribute in it");
       if (name === "attributename" && /href/i.test(given)) no("an animation of a link's address in it");
       if (/^(href|xlink:href|src|action|formaction|data|poster|background|ping|to|values|from|by)$/.test(name)) {
-        const start = given.replace(/[^!-￿]+/g, "").split(/[/?#]/)[0].toLowerCase();
+        const start = given.replace(/[\0-\x20]+/g, "").split(/[/?#]/)[0].toLowerCase();
         if (start.indexOf("&") !== -1 || /^(javascript|vbscript|data):/.test(start)) no("a " + name + " that could run a script");
       }
     }

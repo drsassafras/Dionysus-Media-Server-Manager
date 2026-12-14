@@ -76,6 +76,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from typing import ClassVar
 
 from . import envvar, secureheaders
 
@@ -706,7 +707,7 @@ class Auth:
         return True
 
     # (each of the Access card's ways in, by its name for forget and stored, and what of account.json is its own)
-    FORGET = {"totp": ("totp", "totp_pending"), "recovery": ("recovery",), "passkeys": ("passkeys",)}
+    FORGET: ClassVar[dict[str, tuple[str, ...]]] = {"totp": ("totp", "totp_pending"), "recovery": ("recovery",), "passkeys": ("passkeys",)}
 
     def forget(self, what: str) -> bool:
         """One way in deleted, and nothing else (System → Access, its Disable and Delete): "totp" the authenticator,

@@ -4,7 +4,7 @@
 #     [templates.pagechecks.checks]   <check> = "why that check doesn't apply here"
 
 title = "Page checks"
-version = 36
+version = 37
 about = "How each page behaves for the person using it, drawn in Chromium by Playwright."
 folder = "tests/callboard_pagechecks"           # (where the copy goes in a project)
 files = ["pagechecks.js", "test_pagechecks.py", "template.toml"]
@@ -103,6 +103,18 @@ no_open_redirect = "No route that reads sends the browser on to an address it's 
 no_command_on_read = "No route that reads hands what it's sent to a shell: each field that takes words is sent the words of a command, in every way that would end a command line and start another, and none runs."
 asks_as_declared = "A page asks only what its server's table of routes declares: nothing its own requests sent is refused at the door, or reported by a door that only reports."
 
+no_script_urls = "No link, form, frame, embed or button on any page points at a javascript: or vbscript: address, nor at a data: one but a picture's."
+no_clobbering = "No element's name or id on a page stands in for a property of the page's document (a form named \"cookie\"), and no field of a form's for one of its form's (\"action\", \"submit\"): DOM clobbering."
+storage_holds_no_secrets = "What a page keeps in the browser (localStorage, sessionStorage, IndexedDB) holds no password of a sign-in's, no cookie's value, no signed token, and no long value under a name that says it's a secret."
+source_not_served = "No server hands out what it's made from: a version control folder's files, a .env, .DS_Store or .htpasswd, or one of the project's own code and settings files, asked by its path and by its name."
+no_listings = "No server lists a folder's files: each folder a page loaded a file from, asked for by itself, is answered with no listing."
+no_dev_endpoints = "No server answers the addresses of docs, debug and monitoring that frameworks leave open (/docs, /swagger, /openapi.json, /metrics, /debug/pprof/, /actuator, /server-status and the like), but one its routes declare or its plan says is meant (\"exposed\")."
+no_jsonp = "No JSON a page asks for is sent as script when it's asked with ?callback= (JSONP)."
+scripts_same_signed_out = "Each script a signed-in page loads is the same, byte for byte, asked with the session and without: no data behind the sign-in is in a script another site could load (XSSI)."
+session_unguessable = "Each cookie a sign-in sets anew holds 128 bits at least, by its length and its characters, and a session with a character of it changed is refused."
+no_default_accounts = "Signing in as an account a product ships with (admin/admin, admin/password, root/root and the like) is refused."
+repeats_refused = "A field sent twice (twice in a reading route's address, or in a changing route's address and its body) is refused at the door: HTTP parameter pollution."
+
 # What a check needs before it has anything to check: with every check it names left out, it's left out too (said so,
 # as its reason). The checks about the Content-Security-Policy read the one policy csp_one finds; an unused allowance
 # is one that's declared. (A check of another template: "<template>.<check>".)
@@ -133,3 +145,4 @@ no_fetch_on_read = ["routes.routes_declared"]
 no_command_on_read = ["routes.routes_declared"]
 no_open_redirect = ["routes.routes_declared"]
 asks_as_declared = ["routes.routes_declared"]
+repeats_refused = ["routes.routes_declared"]

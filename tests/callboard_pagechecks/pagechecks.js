@@ -297,6 +297,39 @@ async function startServer(name, spec, root, guard = {}) {
 //                       the server's own address; and asked as another site's page would ask (its Origin), the page,
 //                       each GET it made and a preflight (OPTIONS) for each request of its that changes something are
 //                       answered with no Access-Control-Allow-Origin naming that site, * or null
+//   no_script_urls      no link, form, frame, embed or button on a page points at a javascript: or vbscript: address,
+//                       nor one at a data: address but a picture's: as it's drawn and after it's updated itself
+//   no_clobbering       no element's name or id on a page stands in for a property of the page's document (a form or
+//                       picture named "cookie", "domain", "forms"), and no field of a form's for one of its form's
+//                       ("action", "submit", "method"): a script that reads it then reads the element (DOM clobbering)
+//   storage_holds_no_secrets  what a page keeps in the browser (localStorage, sessionStorage, IndexedDB), as it's drawn
+//                       and after it's updated itself, holds no password of a server's sign-in, no cookie's value, no
+//                       signed token (JWT), and no long value under a name that says it's a secret
+//   source_not_served   no server hands out what it's made from: a version control folder's files (.git, .svn, .hg),
+//                       a .env, .DS_Store or .htpasswd, or one of the project's own code and settings files (its .py,
+//                       .go, .toml, .yaml, .sh and the like, kept by git), asked by its path from the project's folder
+//                       and by its name alone — found where what's answered is the file itself
+//   no_listings         no server lists a folder's files: each folder a page loaded a file from, asked for by itself,
+//                       is answered with no listing of it (an "Index of", "Directory listing for", Go's <pre> of links)
+//   no_dev_endpoints    no server answers the addresses of docs, debug and monitoring that frameworks leave open
+//                       (/docs, /swagger…, /openapi.json, /metrics, /debug/pprof/, /actuator, /server-status and the
+//                       like) with anything but what it answers to an address that's no route; one in the server's
+//                       table or its routes is declared, and one the plan says is meant ("exposed": {address: why})
+//                       is let be
+//   no_jsonp            no JSON a page asked for is sent as script when it's asked with ?callback= (JSONP: any site
+//                       could load it as a script and read it)
+//   scripts_same_signed_out  of a server that says how it's signed in to: each script its page loads is the same, byte
+//                       for byte, asked with the session and without (a script that holds what's behind the sign-in
+//                       can be loaded by another site's page with the person's cookies: XSSI)
+//   session_unguessable and its session can't be guessed or made up: each cookie the sign-in sets anew holds 128 bits
+//                       at least, by its length and the characters it's made of, and the session with one character
+//                       of each changed is refused what's behind the sign-in
+//   no_default_accounts and no account a product ships with lets anyone in: signing in as admin/admin, admin/password,
+//                       root/root and the like (each password alone, where the sign-in asks no name) is refused; the
+//                       plan's own sign-in aside
+//   repeats_refused     of a server with a table of routes: a field sent twice (twice in a reading route's address,
+//                       and in a changing route's address as well as its body) is refused at the door, so no handler
+//                       picks one of the two (HTTP parameter pollution)
 const PROBE_SAYS = {
   steady_clicks: "moved on the screen when clicked", stays_open: "closed by itself while the page updated",
   survives_reload: "was lost on a reload", keeps_typing: "lost what was typed", search_holds: "was cut off while typing",
@@ -367,6 +400,17 @@ const PROBE_SAYS = {
   no_open_redirect: "sent the browser on to another site's address it was handed, where a request that only reads never redirects to an address it's given",
   no_command_on_read: "where no request that only reads hands what it's sent to a shell",
   asks_as_declared: "was asked by the page, where a page asks only what its server's table of routes declares",
+  no_script_urls: "points at it, where no link, form, frame or button points at a javascript: or vbscript: address, nor at a data: one but a picture's",
+  no_clobbering: "stands in for it, where no element's name or id stands in for a property of the page's document, or of its form",
+  storage_holds_no_secrets: "is kept in the browser, where what a page keeps in the browser holds no password, cookie, signed token or secret",
+  source_not_served: "was handed out, where no server hands out what it's made from (version control, settings, its code)",
+  no_listings: "was answered with a list of its files, where no server lists a folder's files",
+  no_dev_endpoints: "was answered, where no server answers the addresses of docs, debug and monitoring that frameworks leave open, but where the plan says it's meant (\"exposed\")",
+  no_jsonp: "was sent as script, where JSON is never sent as script when asked with ?callback= (JSONP)",
+  scripts_same_signed_out: "where each script a page loads is the same with the session and without (no data behind the sign-in in a script)",
+  session_unguessable: "where a session's cookie holds 128 bits at least and one changed is refused",
+  no_default_accounts: "where no account a product ships with (admin/admin and the like) lets anyone in",
+  repeats_refused: "wasn't refused, where a field sent twice is refused at the door",
 };
 // The marker of text_stays_text: text with tags in it that do nothing (no address to fetch, no script), each with an
 // attribute of its own, so one that's in the page as an element was drawn as HTML. ``from``: where it was put.
@@ -378,10 +422,11 @@ const REFUSED_HTML = [["a <script> tag", "<script>cb()</script>"], ["an on… at
 const DECLARED_CHECKS = ["sources_declared", "policies_declared", "features_declared", "nothing_spare"];
 const REQUEST_CHECKS = ["cookies_httponly", "cookies_samesite", "cookies_secure", "foreign_refused", "type_said", "json_not_page", "data_not_stored", "foreign_routes_refused", "neighbour_refused", "wrong_host_refused", "cors_closed"];
 const READ_CHECKS = ["get_never_writes", "nothing_changed_on_read"];   // (what a read changes: the server's own data looked at, not the page)
-const DOOR_CHECKS = ["undeclared_refused", "limits_held", "malformed_no_fault", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "no_open_redirect", "asks_as_declared"];   // (the server's table of routes, held at its door)
+const DOOR_CHECKS = ["undeclared_refused", "limits_held", "malformed_no_fault", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "no_open_redirect", "asks_as_declared", "repeats_refused"];   // (the server's table of routes, held at its door)
 const QUIET_CHECKS = ["software_unnamed", "errors_stay_plain"];   // (what a server's answers give away of what serves it)
 const LIMIT_CHECKS = ["slow_senders_dropped", "connections_capped"];   // (how long a sender is waited for, how many connections are held)
-const SIGNIN_CHECKS = ["signin_said", "signin_needed", "session_renewed", "session_ends", "signed_out_ends", "signout_clears", "wrong_passwords_held", "secrets_unsaid"];   // (a server's sign-in, tried)
+const SIGNIN_CHECKS = ["signin_said", "signin_needed", "session_renewed", "session_ends", "signed_out_ends", "signout_clears", "wrong_passwords_held", "secrets_unsaid", "scripts_same_signed_out", "session_unguessable", "no_default_accounts"];   // (a server's sign-in, tried)
+const EXPOSED_CHECKS = ["source_not_served", "no_listings", "no_dev_endpoints", "no_jsonp"];   // (what a server answers that it never should, asked of it)
 const TOGETHER = "the pages together";   // (what's found of every page at once is said of this)
 // (what the server sends, heard on every copy of the page the other checks draw: no check of their own to run)
 const SENT_CHECKS = ["frame_refused", "no_sniffing", "no_referrer", "same_origin_only", "no_plugin_policies", "no_shared_cache", "opener_isolated", "embedder_isolated",
@@ -1162,6 +1207,71 @@ async function run(plan, opts = {}) {
       await drawn(p);
       await look(", on a reload", names);
     },
+    async no_script_urls(p, label) {
+      const look = () => p.evaluate(() => {
+        const out = [], ATTRS = [["a", "href"], ["area", "href"], ["form", "action"], ["iframe", "src"], ["frame", "src"], ["embed", "src"], ["object", "data"], ["button", "formaction"], ["input", "formaction"], ["base", "href"]];
+        for (const [tag, attr] of ATTRS) for (const el of document.querySelectorAll(`${tag}[${attr}]`)) {
+          const v = String(el.getAttribute(attr) || "").replace(/[\u0000-\u0020]/g, "").toLowerCase();
+          if (/^(?:javascript|vbscript):/.test(v) || v.startsWith("data:")) out.push(`a <${tag}> whose ${attr} is ${el.getAttribute(attr).trim().slice(0, 40)}`);
+        }
+        return out;
+      }).catch(() => []);
+      const seen = new Set(await look());
+      await p.waitForTimeout(live);
+      for (const what of await look()) seen.add(what);
+      for (const what of [...seen].sort()) say("no_script_urls", what, label);
+    },
+    async no_clobbering(p, label) {
+      const look = () => p.evaluate(() => {
+        const out = [], blank = document.implementation.createHTMLDocument(""), form = blank.createElement("form");
+        // (what a document is given by name: an embed, form, iframe, img or object by its name; an object by its id, and
+        // an img by its id where it has a name too)
+        for (const el of document.querySelectorAll("embed[name], form[name], iframe[name], img[name], object[name], object[id], img[id][name]")) {
+          for (const key of new Set([el.getAttribute("name"), el.tagName === "OBJECT" || el.tagName === "IMG" ? el.id : ""])) {
+            if (key && key in blank) out.push(`a <${el.tagName.toLowerCase()}> named "${key}" (document.${key})`);
+          }
+        }
+        for (const f of document.forms) for (const el of f.elements) {
+          for (const key of new Set([el.getAttribute("name"), el.id])) if (key && key in form) out.push(`a form's field named "${key}" (the form's ${key})`);
+        }
+        return out;
+      }).catch(() => []);
+      const seen = new Set(await look());
+      await p.waitForTimeout(live);
+      for (const what of await look()) seen.add(what);
+      for (const what of [...seen].sort()) say("no_clobbering", what, label);
+    },
+    async storage_holds_no_secrets(p, label) {
+      await p.waitForTimeout(live);
+      // (the secrets it's held to: each password a sign-in of the plan's sends, and each cookie the browser holds for it)
+      const words = Object.values(plan.servers || {}).flatMap((spec) => (spec && typeof spec.sign_in === "object" ? [spec.sign_in.body || {}] : []))
+        .flatMap((b) => Object.entries(b).filter(([k, v]) => /pass|secret|token|key|code|pin/i.test(k) && typeof v === "string" && v.length >= 6).map(([, v]) => v));
+      const cookies = (await p.context().cookies().catch(() => [])).map((c) => c.value).filter((v) => v.length >= 12);
+      const kept = await p.evaluate(async () => {
+        const out = [];
+        for (const [name, store] of [["localStorage", localStorage], ["sessionStorage", sessionStorage]]) {
+          try { for (let i = 0; i < store.length; i++) { const k = store.key(i); out.push([`${name} "${k}"`, k, String(store.getItem(k) || "")]); } } catch { /* none */ }
+        }
+        try {
+          for (const db of (await indexedDB.databases()).slice(0, 10)) {
+            const open = await new Promise((ok) => { const r = indexedDB.open(db.name); r.onsuccess = () => ok(r.result); r.onerror = () => ok(null); r.onupgradeneeded = () => { r.transaction.abort(); ok(null); }; });
+            if (!open) continue;
+            for (const store of [...open.objectStoreNames].slice(0, 20)) {
+              const all = await new Promise((ok) => { try { const r = open.transaction(store).objectStore(store).getAll(null, 200); r.onsuccess = () => ok(r.result); r.onerror = () => ok([]); } catch { ok([]); } });
+              out.push([`IndexedDB "${db.name}" "${store}"`, store, JSON.stringify(all).slice(0, 2e5)]);
+            }
+            open.close();
+          }
+        } catch { /* none */ }
+        return out;
+      }).catch(() => []);
+      const JWT = /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/;
+      for (const [where, key, value] of kept) {
+        const what = words.some((w) => value.includes(w)) ? "a password of the sign-in's" : cookies.some((c) => value.includes(c)) ? "a cookie's value"
+          : JWT.test(value) ? "a signed token (JWT)" : /passw|secret|token|session|auth|jwt|api.?key|credential/i.test(key) && value.length >= 16 && !/^(?:true|false|null|\d+)$/.test(value) ? "a long value under a name that says it's a secret" : "";
+        if (what) say("storage_holds_no_secrets", `${what}, in ${where},`, label);
+      }
+    },
     async search_holds(p, label) {
       for (const f of (await p.evaluate(() => window.__cb.list("type").filter((x) => window.__cb.isSearch(window.__cb.find("type", x))))).slice(0, 2)) {
         const el = await p.evaluateHandle(([x]) => window.__cb.find("type", x), [f]);
@@ -1596,6 +1706,36 @@ async function run(plan, opts = {}) {
       if (!/"cookies"|"\*"/.test(bye.clear)) say1("signout_clears", `signing out (POST ${how.out}) said ${bye.clear ? `Clear-Site-Data: ${bye.clear}` : "no Clear-Site-Data"},`);
       if (how.behind && !refused(await send("GET", how.behind, undefined, cookie))) say1("signed_out_ends", `GET ${how.behind} was still answered to the session after it was signed out of,`);
     }
+    if (want.has("scripts_same_signed_out")) {   // (each script of its page, asked with the session and without)
+      const scripts = new Set();
+      for (const at of new Set(["/", (plan.servers[s.name] || {}).ready || "/"])) {
+        for (const page of [await send("GET", at, undefined, cookie), await send("GET", at)]) {
+          for (const m of String(page.body).matchAll(/<script\b[^>]*\bsrc\s*=\s*["']?([^"'\s>]+)/gi)) {
+            try { const u = new URL(m[1], s.url); if (u.origin === to.origin) scripts.add(u.pathname + u.search); } catch { /* not an address */ }
+          }
+        }
+      }
+      for (const src of [...scripts].sort().slice(0, 40)) {
+        const inn = await send("GET", src, undefined, cookie), out = await send("GET", src);
+        if (inn.status === 200 && inn.body !== out.body) say1("scripts_same_signed_out", `GET ${src} was ${out.status === 200 ? "another script" : `answered ${out.status}`} without the session,`);
+      }
+    }
+    if (want.has("session_unguessable")) {
+      // (the cookies the sign-in sets anew: each one's value at the second sign-in isn't its value at the first)
+      const fresh = mine.filter((c) => { const n = c.split("=")[0]; return !theirs.includes(c) && theirs.some((t) => t.split("=")[0] === n); });
+      for (const c of fresh) {
+        const name = c.split("=")[0], value = c.slice(name.length + 1);
+        const kinds = (/[0-9]/.test(value) ? 10 : 0) + (/[a-z]/.test(value) ? 26 : 0) + (/[A-Z]/.test(value) ? 26 : 0) + (/[^0-9A-Za-z]/.test(value) ? 2 : 0);
+        const each = /^[0-9a-f]+$/i.test(value) ? 16 : Math.max(2, kinds), bits = Math.floor(value.length * Math.log2(each));
+        if (bits < 128) say1("session_unguessable", `the cookie ${name} holds ${bits} bits at most (${value.length} characters of ${each} kinds),`);
+      }
+      if (how.behind && fresh.length) {
+        const turn = (c) => { const n = c.split("=")[0], v = c.slice(n.length + 1), last = v.slice(-1); return `${n}=${v.slice(0, -1)}${last === "a" ? "b" : "a"}`; };
+        const changed = [...mine.filter((c) => !fresh.includes(c)), ...fresh.map(turn)].join("; ");
+        const got = await send("GET", how.behind, undefined, changed);
+        if (!refused(got)) say1("session_unguessable", `GET ${how.behind} was answered ${got.status} to a session with a character of it changed,`);
+      }
+    }
     if (want.has("wrong_passwords_held")) {
       let held = false;
       const began = Date.now();
@@ -1605,6 +1745,19 @@ async function run(plan, opts = {}) {
         else if (r.status === 429 || r.status === 423 || (n >= 3 && (Date.now() - began) / n >= 900)) held = true;
       }
       if (!held) say("wrong_passwords_held", "20 wrong sign-ins one after another were each answered at once,", label);
+    }
+    if (want.has("no_default_accounts")) {
+      // (the sign-in's fields: the one that names who, the one that's the password; tried after the rest, so wrong
+      // sign-ins being held back answers these as refused too)
+      const keys = Object.keys(right), who = keys.find((k) => /user|name|login|email|account/i.test(k) && !/pass/i.test(k)), word = keys.find((k) => /pass|secret|pin|code/i.test(k));
+      const PAIRS = [["admin", "admin"], ["admin", "password"], ["admin", "1234"], ["admin", "12345678"], ["admin", "changeme"], ["admin", ""], ["root", "root"], ["root", "toor"], ["administrator", "administrator"], ["user", "user"], ["guest", "guest"], ["test", "test"]];
+      const tries = word ? (who ? PAIRS : [...new Set(PAIRS.map(([, w]) => w))].map((w) => [null, w])) : [];
+      for (const [name, pass] of tries) {
+        const body = { ...right, [word]: pass, ...(who ? { [who]: name } : {}) };
+        if (JSON.stringify(body) === JSON.stringify(right)) continue;   // (the plan's own: its test account)
+        const r = await send("POST", how.path, body);
+        if (r.status < 300 && pairs(r.set).length) say1("no_default_accounts", `signing in as ${who ? `${name}/` : "the password "}${pass || "(none)"} was let in,`);
+      }
     }
     // (what was sent as a secret — each field of the sign-in's whose name says so, right and wrong — and the sessions
     // made: looked for in each answer, in what the server printed, and in the logs it kept of its requests)
@@ -1704,6 +1857,83 @@ async function run(plan, opts = {}) {
       for (const n of [...named].sort()) say("software_unnamed", `the server ${s.name}, whose answers say ${n},`, label);
       for (const n of [...plain].sort()) say("errors_stay_plain", `${s.name} asked for ${n}`, label);
     }
+  };
+  // What a server answers that it never should (once for each server of the plan, with the first page that has it): what
+  // it's made from, a folder's list of files, the addresses of docs, debug and monitoring that frameworks leave open,
+  // and JSON as script. Asked as the page's own browser would, where the page is; an address the plan says is meant
+  // ("exposed": {address: why}) is let be.
+  const exposedOf = new Set();
+  const PLACES = [["/.git/HEAD", /^(?:ref: |[0-9a-f]{40}\s*$)/], ["/.git/config", /\[core\]/], ["/.svn/entries", /^(?:\d+|dir)\s*$/m], ["/.svn/wc.db", /^SQLite format/],
+    ["/.hg/requires", /\b(?:revlogv1|store|fncache)\b/], ["/.env", /^\s*[A-Z_][A-Z0-9_]*\s*=/m], ["/.DS_Store", /^\u0000\u0000\u0000\u0001Bud1/], ["/.htpasswd", /^[^:\s]+:\$/m]];
+  const KEPT = /\.(?:py|go|rb|php|sh|toml|ya?ml|cfg|ini|conf|env|lock|mod|sum|sql|pem|key|properties)$|(?:^|\/)(?:Dockerfile|Makefile|requirements[^/]*\.txt|package(?:-lock)?\.json|composer\.json)$/;
+  const DEV = ["/docs", "/redoc", "/swagger", "/swagger-ui", "/swagger-ui.html", "/swagger.json", "/openapi.json", "/api-docs", "/graphiql", "/metrics", "/debug", "/debug/pprof/", "/debug/vars",
+    "/_debug", "/__debug__/", "/actuator", "/actuator/env", "/server-status", "/server-info", "/phpinfo.php", "/console", "/_profiler", "/trace.axd", "/elmah.axd"];
+  const LISTING = [/<title>\s*Index of /i, /<h1>\s*Index of /i, /Directory listing for /i, /^<pre>\s*<a href=/m, /<ul id="files">/i];
+  const askExposed = async (job, servers, label) => {
+    const s = servers[job.server];
+    if (!s || exposedOf.has(s.name)) return;
+    exposedOf.add(s.name);
+    const meant = new Set(Object.keys(s.spec.exposed && typeof s.spec.exposed === "object" ? s.spec.exposed : {}));
+    const own = new Set([...routesOf(s.spec, root), ...jobs.filter((j) => j.server === s.name).map((j) => new URL(j.path || "/", "http://x").pathname)]);
+    const { ctx, p } = await fresh(job, servers);
+    const at = /^https?:$/.test(new URL(p.url()).protocol) ? new URL(p.url()).origin : s.url;
+    const get = (target) => ctx.request.get(at + target, { maxRedirects: 0, failOnStatusCode: false, timeout: 15000 })
+      .then(async (res) => ({ status: res.status(), type: String(res.headers()["content-type"] || ""), body: (await res.body().catch(() => Buffer.alloc(0))).toString("latin1") }), () => ({ status: 0, type: "", body: "" }));
+    const plain = (text) => text.replace(/\b(?:nonce|integrity)="[^"]*"/g, "");
+    try {
+      await p.waitForTimeout(Math.min(live, 3000));
+      const loaded = await p.evaluate(() => performance.getEntriesByType("resource").map((e) => [e.name, e.initiatorType])).catch(() => []);
+      const mine = loaded.filter(([u]) => { try { return new URL(u).origin === at; } catch { return false; } }).map(([u, kind]) => [new URL(u), kind]);
+      if (want.has("source_not_served")) {
+        for (const [where, shape] of PLACES) {
+          if (meant.has(where)) continue;
+          const got = await get(where);
+          if (got.status === 200 && shape.test(got.body) && !/^\s*<(?:!doctype|html)/i.test(got.body)) say("source_not_served", `GET ${where}`, label);
+        }
+        let files = [];
+        try { files = require("child_process").execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8", timeout: 30000 }).split("\n"); } catch { /* not a checkout */ }
+        const picked = files.filter((f) => KEPT.test(f)).sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b)).slice(0, 40);
+        const asked = new Set();
+        for (const file of picked) {
+          let head = "";
+          try { head = fs.readFileSync(path.join(root, file), "latin1").replace(/\s+/g, " ").trim().slice(0, 64); } catch { continue; }
+          if (head.length < 20) continue;
+          for (const where of ["/" + file, "/" + path.basename(file)]) {
+            if (asked.has(where) || meant.has(where) || own.has(where)) continue;
+            asked.add(where);
+            const got = await get(where);
+            if (got.status === 200 && got.body.replace(/\s+/g, " ").includes(head)) say("source_not_served", `GET ${where} (the project's ${file})`, label);
+          }
+        }
+      }
+      if (want.has("no_listings")) {
+        const folders = new Set();
+        for (const [u] of mine) { const parts = u.pathname.split("/").slice(1, -1); for (let n = 1; n <= parts.length; n++) folders.add("/" + parts.slice(0, n).join("/") + "/"); }
+        for (const folder of [...folders].sort().slice(0, 20)) {
+          if (meant.has(folder)) continue;
+          for (const where of [folder, folder.slice(0, -1)]) {
+            const got = await get(where);
+            if (got.status === 200 && LISTING.some((re) => re.test(got.body))) { say("no_listings", `GET ${where}`, label); break; }
+          }
+        }
+      }
+      if (want.has("no_dev_endpoints")) {
+        const none = await get("/cb-no-such-" + require("crypto").randomBytes(6).toString("hex"));
+        for (const where of DEV) {
+          if (meant.has(where) || own.has(where)) continue;
+          const got = await get(where);
+          if (got.status === 200 && !(none.status === 200 && plain(none.body) === plain(got.body))) say("no_dev_endpoints", `GET ${where}${got.type ? ` (${got.type.split(";")[0]})` : ""}`, label);
+        }
+      }
+      if (want.has("no_jsonp")) {
+        for (const [u] of mine.filter(([, kind]) => kind === "fetch" || kind === "xmlhttprequest").slice(0, 30)) {
+          const where = u.pathname + u.search, first = await get(where);
+          if (first.status !== 200 || !/json/i.test(first.type)) continue;
+          const join = u.search ? "&" : "?", got = await get(`${where}${join}callback=cbjsonp&jsonp=cbjsonp`);
+          if (got.status === 200 && (/javascript|ecmascript/i.test(got.type) || /^\s*(?:\/\*\*\/\s*)?cbjsonp\s*\(/.test(got.body))) say("no_jsonp", `GET ${where}${join}callback=cbjsonp`, label);
+        }
+      }
+    } finally { await ctx.close(); }
   };
   // Whether a server takes its pages' reports (once for each server, with its first page's): a copy of the page is
   // made to break a rule its policy stops (a picture asked of another address), and its browser's own report of it
@@ -1918,7 +2148,7 @@ async function run(plan, opts = {}) {
   const tried = new Set();
   const askTable = async (job, servers, label) => {
     const s = servers[job.server];
-    if (!s || tried.has(s.name) || !["undeclared_refused", "limits_held", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "no_open_redirect", "text_stays_text"].some((c) => want.has(c))) return;
+    if (!s || tried.has(s.name) || !["undeclared_refused", "limits_held", "repeats_refused", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "no_open_redirect", "text_stays_text"].some((c) => want.has(c))) return;
     tried.add(s.name);
     if (!s.table) return;   // (a server with no table: nothing declared to hold it to — the routes' own checks say where a table's door goes untried)
     const { ctx, p } = await fresh(job, servers);
@@ -1945,6 +2175,14 @@ async function run(plan, opts = {}) {
       await ask("undeclared_refused", "GET /cb-not-a-route", "GET", "/cb-not-a-route");
       for (const route of s.table) {
         if (route.under) continue;   // (everything under an address: what's a file of it is the server's to say)
+        if (want.has("repeats_refused")) {   // (a field sent twice, each time a value that fits: refused, so no handler picks one)
+          const f = SAFE.includes(route.method) ? route.query[0] : Array.isArray(route.body) ? route.body[0] : null;
+          if (f && !/^list of /.test(f.kind)) {
+            const v = fitting(f.kind), q = asking(route, { [f.name]: v });
+            if (SAFE.includes(route.method)) await ask("repeats_refused", `${route.key} with ${f.name} twice`, route.method, `${q}&${encodeURIComponent(f.name)}=${encodeURIComponent(String(v))}`);
+            else await ask("repeats_refused", `${route.key} with ${f.name} in its address and its body`, route.method, q, JSON.stringify({ [f.name]: v }));
+          }
+        }
         if (SAFE.includes(route.method)) {
           await ask("undeclared_refused", `${route.key} with a field it doesn't declare`, route.method, asking(route, { cbundeclared: 1 }));
           for (const f of route.query) {
@@ -2062,6 +2300,7 @@ async function run(plan, opts = {}) {
                 if (doors && job.server) await task.run([i + 1, run.length], async () => { sayDoor(servers, label); await askTable(job, servers, label); await askMalformed(job, servers, label); });
                 if (signs && job.server) await task.run([i + 1, run.length], () => askSignIn(servers, label));
                 if (quiets && job.server) await task.run([i + 1, run.length], () => askQuiet(servers, label));
+                if (EXPOSED_CHECKS.some((k) => want.has(k)) && job.server) await task.run([i + 1, run.length], () => askExposed(job, servers, label));
                 if (want.has("tls_modern") && job.server) await task.run([i + 1, run.length], () => askTls(servers, label));
                 if (LIMIT_CHECKS.some((k) => want.has(k)) && job.server) await task.run([i + 1, run.length], () => askLimits(job, servers, label));
                 if (want.has("reports_arrive") && job.server) await task.run([i + 1, run.length], () => askReports(job, servers, label));

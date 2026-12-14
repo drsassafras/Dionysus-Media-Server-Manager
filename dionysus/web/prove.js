@@ -18,12 +18,13 @@
     if (v !== el.value) el.value = v;
   }, true);   // (first: the page's own listeners read the cleaned code)
   function esc(v) { return PCI18N.esc(v == null ? "" : String(v)); }
-  // The fields, as HTML. o: {ids: {password, passwordFld, code, codeFld} (the fields' ids, and their boxes'), ways:
-  // {password, code} (what may be used here), mode: "password" or "code" (the field shown), values: {password, code},
+  // The fields, as HTML. o: {ids: {password, passwordFld, code, codeFld, recovery, recoveryFld} (the fields' ids, and
+  // their boxes'), ways: {password, code, recovery} (what may be used here: recovery, the recovery key in a field of its
+  // own, where the page offers it so), mode: "password", "code" or "recovery" (the field shown), values: {password, code, recovery},
   // labels: {password, code (the code's own, where it isn't "Authenticator code")}, aside: HTML beside the password's label (the sign-in page's Forgot
   // password?), others: true where the other ways are offered under it too (any one of them is enough: a step's proof,
   // and the sign-in, but for its second step's code where the server asks for one after the password)}. Each switch is a link with data-prove="<mode>": the page draws the
-  // fields again in that mode.
+  // fields again in that mode. Every other way that may be used is offered, each by a link of its own, so all of them show.
   function fields(o) {
     const ids = o.ids, ways = o.ways || {}, vals = o.values || {}, mode = o.mode;
     let out = "";
@@ -36,9 +37,14 @@
       out += '<div class="fld" id="' + ids.codeFld + '"><label for="' + ids.code + '">' + ((o.labels || {}).code || H("Authenticator code")) + "</label>" +
         '<input id="' + ids.code + '" class="otp" name="one-time-code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" value="' + esc(digits(vals.code)) + '"></div>';
     }
+    if (mode === "recovery" && ways.recovery) {
+      out += '<div class="fld" id="' + ids.recoveryFld + '"><label for="' + ids.recovery + '">' + H("Recovery key") + "</label>" +
+        '<input id="' + ids.recovery + '" name="recovery-key" type="text" autocomplete="off" spellcheck="false" autocapitalize="characters" value="' + esc(vals.recovery) + '"></div>';
+    }
     if (o.others) {
-      const other = mode === "password" ? (ways.code ? '<button type="button" class="link" data-prove="code">' + H("Use an authenticator code") + "</button>" : "")
-        : ways.password ? '<button type="button" class="link" data-prove="password">' + H("Use your password instead") + "</button>" : "";
+      const said = { password: H("Use your password instead"), code: H("Use an authenticator code"), recovery: H("Use your recovery key") };
+      const other = ["password", "code", "recovery"].filter(function (w) { return w !== mode && ways[w]; })
+        .map(function (w) { return '<button type="button" class="link" data-prove="' + w + '">' + said[w] + "</button>"; }).join("");
       if (other) out += '<div class="fopts">' + other + "</div>";
     }
     return out;

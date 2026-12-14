@@ -155,6 +155,8 @@ package = "dev"
 plan = "python3 tests/webplan.py"
 axe = true
 inline_scripts = true
+js_conventions = true
+js_likely_bugs = true
 
 [dhtml.dev]
 errors = "fail"

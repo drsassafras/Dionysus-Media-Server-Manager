@@ -270,8 +270,11 @@ PCI18N.ready.then(function () {
   // A card folded to its heading (System's connections): a card drawn whole — <section class="card…" id="…">, its
   // identity mark, its <h2>, the rest — put in a <details> kept by its id (details), its heading the summary with one
   // light for the card: the worst of its own (red, then orange, then one being checked, then green; none lit: off) and
-  // that light's word. A card that isn't green opens by itself until it's folded.
+  // that light's word. A card that isn't green opens by itself until it's folded. While its light is being checked it
+  // stays as its last result had it (FOLD_DEF, by its id, kept over a reload: KEPT), so a check — or a reload while one
+  // runs — doesn't fold it and open it again a moment later, moving what's below it.
   const FOLD_RANK = ["fail", "warn", "testing", "ok", "off"];
+  const FOLD_DEF = {};
   function foldWord(st) {
     return st === "fail" ? T("Not working") : st === "warn" ? T("Needs a look") : st === "testing" ? T("Checking…") : st === "ok" ? T("All good") : T("Off");
   }
@@ -281,7 +284,8 @@ PCI18N.ready.then(function () {
     const seen = (m[5].match(/class="light l-[a-z]+"(?! data-each)/g) || []).map(function (x) { return x.slice(15, -1); });
     const st = FOLD_RANK.filter(function (r) { return seen.indexOf(r) >= 0; })[0] || "off";
     const head = '<span class="chev" aria-hidden="true"></span><h2>' + m[4] + '</h2><span class="foldstat"><span class="light l-' + st + '" aria-hidden="true"></span>' + esc(foldWord(st)) + "</span>";
-    return '<section class="card fold' + m[1] + '" id="' + m[2] + '">' + details("card-" + m[2], head, '<div class="foldbody">' + m[3] + m[5] + "</div>", st === "fail" || st === "warn") + "</section>";
+    if (st !== "testing") FOLD_DEF[m[2]] = st === "fail" || st === "warn";
+    return '<section class="card fold' + m[1] + '" id="' + m[2] + '">' + details("card-" + m[2], head, '<div class="foldbody">' + m[3] + m[5] + "</div>", !!FOLD_DEF[m[2]]) + "</section>";
   }
   // a link to a folded card (/system#syncthing), or to something in one, opens it first
   function unfold(el) {
@@ -2261,9 +2265,9 @@ PCI18N.ready.then(function () {
     d.files.forEach(function (f, i) {
       const first = !byTitle || i === 0 || key(d.files[i - 1]) !== key(f);
       let span = 1;
-      while (byTitle && first && i + span < d.files.length && key(d.files[i + span]) === key(f)) span++;
+      if (byTitle && first) while (i + span < d.files.length && key(d.files[i + span]) === key(f)) span++;
       let rows = span;  // the poster's cell spans the title's files, and the charts shown under them
-      for (let c = i; first && c < i + span; c++) if (d.files[c].views && procChart[id + "|" + d.files[c].file]) rows++;
+      if (first) for (let c = i; c < i + span; c++) if (d.files[c].views && procChart[id + "|" + d.files[c].file]) rows++;
       // the file being optimized now: Optimizing, and how far through it is
       const now = job && job.current_file === f.file;
       let retry = f.result !== "failed" || f.kind !== "optimize" ? "" : (nowFiles[f.file] || queuedFiles[f.file] ? '<button class="btn sm" type="button" disabled>' + H("Retrying") + "</button>"
@@ -3211,7 +3215,7 @@ PCI18N.ready.then(function () {
     let openHere = null;
     d.files.forEach(function (f, i) {
       const first = i === 0 || key(d.files[i - 1]) !== key(f); let span = 1;
-      while (first && i + span < d.files.length && key(d.files[i + span]) === key(f)) span++;
+      if (first) while (i + span < d.files.length && key(d.files[i + span]) === key(f)) span++;
       const more = i + 1 < d.files.length && key(d.files[i + 1]) === key(f);
       const name = (first ? '<div class="what">' + esc(f.label) + "</div>" : "") + (span > 1 || !first ? '<div class="det mono">' + esc(f.file.split("/").pop()) + "</div>" : "");
       out += '<tr class="lrow' + (more ? " ingrp" : "") + (LIB.open === f.file ? " open" : "") + '" data-act="lib-open" data-file="' + esc(f.file) + '">' +
@@ -4585,37 +4589,42 @@ PCI18N.ready.then(function () {
   // it asks you to prove it's you, as the sign-in page does (prove.js, the same fields): any one way that can be used
   // there (proofWays), the step's own button again to do it, and Cancel. What's typed is kept (ACCT) while the page is
   // drawn again under it, and forgotten once it's sent; nothing at rest asks for a password a password manager fills.
-  let ACCT = { current: "", new_password: "", proof_current: "", proof_code: "", totp_current: "", key_typed: "" };
-  let STEP = "", STEP_ID = "", PROVE = "";   // (PROVE: the way shown, "password" or "code": the code where it can be used, till the password's picked)
+  let ACCT = { current: "", new_password: "", proof_current: "", proof_code: "", proof_key: "", totp_current: "", key_typed: "" };
+  let STEP = "", STEP_ID = "", PROVE = "";   // (PROVE: the way shown, "password", "code" or "recovery": the code where it can be used, till another's picked)
   // (the sign-in's name, as the sign-in page's form saves it with the password: a password manager matches the saved login,
   // and the authenticator code kept with it, by it; out of sight, as on the sign-in page — once, ahead of the card's fields)
   const ACCT_USER = '<input id="acct-user" class="sr-only" name="username" type="text" autocomplete="username" value="Dionysus" tabindex="-1" aria-hidden="true">';
-  const PROOF_IDS = { password: "acct-proof-pw", passwordFld: "acct-proof-pw-fld", code: "acct-proof-code", codeFld: "acct-proof-code-fld" };
+  const PROOF_IDS = { password: "acct-proof-pw", passwordFld: "acct-proof-pw-fld", code: "acct-proof-code", codeFld: "acct-proof-code-fld",
+    recovery: "acct-proof-key", recoveryFld: "acct-proof-key-fld" };
   // What proves it's you for a step (the server's rule, server.py _proof): the authenticator's setup takes the password
-  // itself; the rest any one of the password (or the recovery key in its field), the authenticator's code with it on and codes taken, and a passkey
-  // kept that can be used here — but not for adding a passkey, whose own box opens on the step's press.
+  // itself; the rest any one of the password, the recovery key kept (in a field of its own), the authenticator's code with it on and codes
+  // taken, and a passkey kept that can be used here — but not for adding a passkey, whose own box opens on the step's press.
+  // Every one of them is offered when a step opens (a passkey kept that can't be used here, said so).
   function proofWays(au, tls, step) {
     const code = !!au.totp && au.codes === "ok" && step !== "totp-setup";   // (not while wrong ones have paused or stopped codes)
-    return { password: true, code: code,
+    return { password: true, code: code, recovery: step !== "totp-setup" && (au.recovery === "ok" || au.recovery === "unconfirmed"),
       passkey: step !== "totp-setup" && step !== "passkey-add" && (au.passkeys || []).length > 0 && passkeyCan(tls) };
   }
-  function proofMode(ways) { return ways.code && PROVE !== "password" ? "code" : "password"; }
+  function proofMode(ways) { return PROVE && ways[PROVE] ? PROVE : ways.code ? "code" : "password"; }
   // A step open: its fields, its own button, a passkey's where one can be used, and Cancel
   function challenge(au, tls, act, label, id) {
     const ways = proofWays(au, tls, act);
     if (ways.passkey && !proofAsking && Date.now() - proofAt > 240000) proofReady();
     // (as narrow as the sign-in page's card, its switches under the field they switch, the same wherever it's asked)
-    return '<div class="s-maxw420">' + PCPROVE.fields({ ids: PROOF_IDS, ways: ways, mode: proofMode(ways), values: { password: ACCT.proof_current, code: ACCT.proof_code },
+    const unusable = !ways.passkey && act !== "totp-setup" && act !== "passkey-add" && (au.passkeys || []).length > 0;
+    return '<div class="s-maxw420">' + PCPROVE.fields({ ids: PROOF_IDS, ways: ways, mode: proofMode(ways), values: { password: ACCT.proof_current, code: ACCT.proof_code, recovery: ACCT.proof_key },
       labels: { password: H("Your password") }, others: true }) + "</div>" +
+      (unusable ? '<div class="det muted">' + H("Your passkeys can be used here once Dionysus is opened by its name over HTTPS this browser trusts.") + "</div>" : "") +
       '<div class="acts"><button class="btn pri" type="button" data-act="' + act + '"' + (id ? ' data-id="' + esc(id) + '"' : "") + ">" + label + "</button>" +
       (ways.passkey ? PCPROVE.passkeyButton({ id: "acct-proof-passkey", label: H("Use a Passkey (Fingerprint or Face ID)"), shown: true }) : "") +
       '<button class="btn" type="button" data-act="acct-cancel">' + H("Cancel") + "</button></div>";
   }
-  // What's sent as the proof: the way shown's (the password, or the code), or a passkey's answer
+  // What's sent as the proof: the way shown's (the password, the recovery key in the password's place as the server takes
+  // it, or the code), or a passkey's answer
   function proofSent(au, tls, step, said) {
     if (said) return { current: "", code: "", passkey: said };
     const mode = proofMode(proofWays(au, tls, step));
-    return mode === "password" ? { current: ACCT.proof_current, code: "" } : { current: "", code: ACCT.proof_code };
+    return mode === "password" ? { current: ACCT.proof_current, code: "" } : mode === "recovery" ? { current: ACCT.proof_key, code: "" } : { current: "", code: ACCT.proof_code };
   }
   function proofGiven(au, tls, step) { const p = proofSent(au, tls, step); return !!(p.current || p.code); }
   // (a passkey's challenge for a step, fetched ahead so Use a Passkey opens the browser's box straight from its press)
@@ -4636,9 +4645,9 @@ PCI18N.ready.then(function () {
     const path = what ? "/api/account/forget" : { "account-remove": "/api/account/remove", "recovery-new": "/api/account/recovery", "totp-off": "/api/account/totp/off",
       "passkey-remove": "/api/account/passkey/remove" }[step];
     return api(path, step === "passkey-remove" ? Object.assign(sent, { id: id }) : what ? Object.assign(sent, { what: what }) : sent).then(function (got) {
-      ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "" });
+      ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" });
       STEP = ""; STEP_ID = ""; PROVE = "";
-      if (step === "account-remove") { location.reload(); return; }
+      if (step === "account-remove") { location.reload(); return null; }
       if (step === "recovery-new") { RKEY = got.key ? { key: got.key, back: false } : null; ACCT.key_typed = ""; }
       if (step !== "recovery-new") toast({ "totp-off": T("Authenticator deleted."), "recovery-remove": T("Recovery key deleted."),
         "passkeys-remove": T("Passkeys deleted.") }[step] || T("Passkey removed."));
@@ -6393,16 +6402,23 @@ PCI18N.ready.then(function () {
       while (sameAs(was, nth) && sameAs(was, nth) !== was) nth++;
       if (sameAs(was, nth) === was && r.bottom > 0 && r.top < window.innerHeight) return { at: r.top, clicked: true, again: function () { return sameAs(was, nth); } };
     }
+    return middleMark();
+  }
+  // what's in the middle of the window (middle): {at, tag, words, nth: the smallest thing there that says something, found
+  // again by its tag and words and which of those it is — saidAgain}, or null. Kept over a reload too (scrollBack).
+  const saidOf = function (/** @type {Element} */ x) { return (x.textContent || "").replace(/\s+/g, " ").trim().slice(0, 200); };
+  function saidAgain(/** @type {{tag: string, words: string, nth: number}} */ m) {
+    return Array.prototype.filter.call(main.getElementsByTagName(m.tag), function (/** @type {Element} */ x) { return saidOf(x) === m.words; })[m.nth] || null;
+  }
+  function middleMark() {
     if (!window.scrollY || !document.elementFromPoint) return null;
-    // (the smallest thing there that says something: found again by its tag and words, and which of those it is)
     let el = /** @type {HTMLElement | null} */ (document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2));
-    const said = function (/** @type {Element} */ x) { return (x.textContent || "").replace(/\s+/g, " ").trim().slice(0, 200); };
-    while (el && el !== main && !said(el)) el = el.parentElement;
+    while (el && el !== main && !saidOf(el)) el = el.parentElement;
     if (!el || el === main || !main.contains(el)) return null;
-    const tag = el.tagName, words = said(el);
-    const alike = function () { return Array.prototype.filter.call(main.getElementsByTagName(tag), function (/** @type {Element} */ x) { return said(x) === words; }); };
-    const nth = alike().indexOf(el);
-    return { at: el.getBoundingClientRect().top, again: function () { return alike()[nth] || null; } };
+    const tag = el.tagName, words = saidOf(el);
+    const nth = Array.prototype.filter.call(main.getElementsByTagName(tag), function (/** @type {Element} */ x) { return saidOf(x) === words; }).indexOf(el);
+    const m = { at: el.getBoundingClientRect().top, tag: tag, words: words, nth: nth, again: function () { return saidAgain(m); } };
+    return m;
   }
   function renderStill() {
     const y = window.scrollY, el = CLICKED && main.contains(CLICKED) ? CLICKED : null, was = el ? el.getBoundingClientRect().top : 0;
@@ -6520,7 +6536,7 @@ PCI18N.ready.then(function () {
   }
   function scrollToSoon(id, tries) {
     const target = document.getElementById(id);
-    if (target) { if (REVEAL && REVEAL.id === id) setTimeout(function () { REVEAL = null; }, 2500); unfold(target); return target.scrollIntoView({ block: "start" }); }
+    if (target) { if (REVEAL && REVEAL.id === id) setTimeout(function () { REVEAL = null; }, 2500); unfold(target); target.scrollIntoView({ block: "start" }); return; }
     if ((tries || 0) < 30) setTimeout(function () { scrollToSoon(id, (tries || 0) + 1); }, 100);
   }
   // A click under way (the button pressed, not yet released — and a moment after, while its click lands): redrawing
@@ -7052,21 +7068,21 @@ PCI18N.ready.then(function () {
     else if (act === "acct-step") {
       // System → Access: a step opened (STEP), another one shut, and its first field ready to type in (or be filled)
       STEP = el.dataset.step || ""; STEP_ID = el.dataset.id || ""; PROVE = "";
-      ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "" });
+      ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" });
       render();
       const first = document.getElementById(PROOF_IDS.code) || document.getElementById(PROOF_IDS.password);
       if (first) first.focus();
     }
     else if (act === "acct-cancel") {
       STEP = ""; STEP_ID = ""; PROVE = "";
-      ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "" });
+      ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" });
       render();
     }
     else if (act === "prove-mode") {
       // (a step's other way to prove it's you, picked: its field in place of the one shown)
       PROVE = el.dataset.prove || "";
       render();
-      const f = document.getElementById(PROVE === "password" ? PROOF_IDS.password : PROOF_IDS.code);
+      const f = document.getElementById(PROOF_IDS[PROVE] || PROOF_IDS.code);
       if (f) f.focus();
     }
     else if (act === "prove-passkey") {
@@ -7093,7 +7109,7 @@ PCI18N.ready.then(function () {
       el.disabled = true;
       ACCT.totp_current = ACCT.proof_current;
       api("/api/account/totp/setup", { current: ACCT.totp_current }).then(function (got) {
-        ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "" });
+        ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" });
         STEP = ""; PROVE = "";
         TOTP = { secret: got.secret, uri: got.uri };
         return load().then(function () { render(); });
@@ -7106,7 +7122,7 @@ PCI18N.ready.then(function () {
       el.disabled = true;
       api("/api/account/totp/finish", { current: ACCT.totp_current, code: code }).then(function () {
         TOTP = null;
-        ACCT = Object.assign(ACCT, { totp_current: "", proof_current: "", proof_code: "" });
+        ACCT = Object.assign(ACCT, { totp_current: "", proof_current: "", proof_code: "", proof_key: "" });
         toast(T("Authenticator on: sign in with a code from it."));
         return load().then(function () { render(); });
       }).catch(function (e) { toast(e.message, true); el.disabled = false; });
@@ -7127,7 +7143,7 @@ PCI18N.ready.then(function () {
       (fresh ? Promise.resolve(make(fresh)) : passkeyReady().then(make)).then(function (made) {
         return api("/api/account/passkey/add", Object.assign(proofSent(au, tls, act), made));
       }).then(function () {
-        ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "" });
+        ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" });
         STEP = ""; STEP_ID = ""; PROVE = "";
         toast(T("Passkey added: sign in with your fingerprint or Face ID."));
         return load().then(function () { render(); });
@@ -7142,7 +7158,7 @@ PCI18N.ready.then(function () {
     else if (act === "totp-cancel") {
       // (the setup forgotten, here and on the server: nothing was turned on)
       if (TOTP) api("/api/account/totp/cancel", {}).catch(function () { return null; });
-      TOTP = null; STEP = ""; PROVE = ""; ACCT = Object.assign(ACCT, { totp_current: "", proof_current: "", proof_code: "" }); render();
+      TOTP = null; STEP = ""; PROVE = ""; ACCT = Object.assign(ACCT, { totp_current: "", proof_current: "", proof_code: "", proof_key: "" }); render();
     }
     else if (act === "recovery-next" && RKEY) {
       // the new key's own page: its first four characters asked for, the key not shown
@@ -7326,7 +7342,7 @@ PCI18N.ready.then(function () {
 
   main.addEventListener("input", /** @param {On<Event>} e */ function (e) {
     const el = e.target;
-    const acct = { "acct-current": "current", "acct-new": "new_password", "acct-proof-pw": "proof_current", "acct-proof-code": "proof_code", "acct-key": "key_typed" }[el.id];
+    const acct = { "acct-current": "current", "acct-new": "new_password", "acct-proof-pw": "proof_current", "acct-proof-code": "proof_code", "acct-proof-key": "proof_key", "acct-key": "key_typed" }[el.id];
     if (acct) { ACCT[acct] = el.value; return; }   // (System → Access's password form: kept while the page is drawn again)
     if (el.dataset.lastsStale !== undefined) { lastsFreshUpdate(Number(el.value)); return; }
     if (el.dataset.covRange !== undefined) {
@@ -7336,7 +7352,6 @@ PCI18N.ready.then(function () {
       if (cc) setHtml(cc, coverageCard(), "outer");
       const sl2 = main.querySelector("#cov-range");
       if (sl2) sl2.focus();
-      return;
     }
   });
 
@@ -7526,14 +7541,15 @@ PCI18N.ready.then(function () {
   // ---- A reload brings the page back as it was: what's opened on it, the library picked and the place scrolled to are
   // kept for this tab (sessionStorage, as the page goes), and a setting typed but not saved yet (its field still in use:
   // it saves as you leave it) is sent then too, so nothing typed is lost.
-  const KEPT = { guides: guides, openDetails: openDetails, SHOWFILE: SHOWFILE, procChart: procChart, LH_OPEN: LH_OPEN, TOOL_OPEN: TOOL_OPEN };
-  let keptScroll = {};
+  const KEPT = { guides: guides, openDetails: openDetails, SHOWFILE: SHOWFILE, procChart: procChart, LH_OPEN: LH_OPEN, TOOL_OPEN: TOOL_OPEN, FOLD_DEF: FOLD_DEF };
+  let keptScroll = {}, keptMark = {};
   try {
     const k = JSON.parse(sessionStorage.getItem("pc-kept") || "{}");
     Object.keys(KEPT).forEach(function (n) { if (k.open && k.open[n]) Object.assign(KEPT[n], k.open[n]); });
     if (k.lib && k.lib.key) { LIB.key = k.lib.key; LIB.view = k.lib.view || LIB.view; }
     Object.keys(k.tools || {}).forEach(function (n) { if (TOOL[n] && k.tools[n]) TOOL[n].key = k.tools[n]; });  // each tool's library
     keptScroll = k.scroll || {};
+    keptMark = k.mark || {};
   } catch { /* storage unavailable, or what it held isn't ours */ }
   if ("scrollRestoration" in history) history.scrollRestoration = "manual";  // (the page puts it back itself, once it's drawn)
   window.addEventListener("pagehide", function () {
@@ -7549,20 +7565,25 @@ PCI18N.ready.then(function () {
     }
     try {
       keptScroll[page] = window.scrollY;
+      const mark = middleMark();
+      keptMark[page] = mark ? { at: mark.at, tag: mark.tag, words: mark.words, nth: mark.nth } : null;
       const tools = {};
       Object.keys(TOOL).forEach(function (n) { if (TOOL[n] && TOOL[n].key) tools[n] = TOOL[n].key; });
-      sessionStorage.setItem("pc-kept", JSON.stringify({ open: KEPT, lib: { key: LIB.key, view: LIB.view }, tools: tools, scroll: keptScroll }));
+      sessionStorage.setItem("pc-kept", JSON.stringify({ open: KEPT, lib: { key: LIB.key, view: LIB.view }, tools: tools, scroll: keptScroll, mark: keptMark }));
     } catch { /* storage unavailable */ }
   });
   // the place scrolled to, once the page is long enough to have it (a list still coming in draws it a little later);
-  // a scroll, key or touch of your own first, and it's left where you put it
-  function scrollBack(y) {
+  // a scroll, key or touch of your own first, and it's left where you put it. What was in the middle of the window (mark:
+  // middleMark) is put back where it was, where it's drawn: what's above it still being worked out (a light being
+  // checked, shorter for now) doesn't move it, and once that's in, the redraw holds it still (middle) — the place again.
+  function scrollBack(y, mark) {
     let left = 50;
     const stop = function () { left = 0; };
     ["wheel", "touchstart", "keydown", "pointerdown"].forEach(function (ev) { window.addEventListener(ev, stop, { once: true, passive: true }); });
     (function tryIt() {
       if (left-- <= 0) return;
-      if (document.scrollingElement.scrollHeight - window.innerHeight >= y) { window.scrollTo(0, y); return; }
+      const el = mark && saidAgain(mark), to = el ? Math.round(window.scrollY + el.getBoundingClientRect().top - mark.at) : y;
+      if (document.scrollingElement.scrollHeight - window.innerHeight >= to) { window.scrollTo(0, to); return; }
       setTimeout(tryIt, 100);
     })();
   }
@@ -7574,10 +7595,13 @@ PCI18N.ready.then(function () {
   const catalogIn = loadCatalog().catch(function () {});
   Promise.all([load(), Promise.race([catalogIn, new Promise(function (ok) { setTimeout(ok, 3000); })])]).then(function () {
     go(page, false);
-    if (!location.hash && keptScroll[page] > 0) scrollBack(keptScroll[page]);
+    // (a reload goes back to the place scrolled to, #card or not; only a visit goes to the card)
+    const nav = /** @type {PerformanceNavigationTiming | undefined} */ (window.performance ? performance.getEntriesByType("navigation")[0] : undefined);
+    const back = keptScroll[page] > 0 && (!location.hash || (!!nav && nav.type === "reload"));
+    if (back) scrollBack(keptScroll[page], keptMark[page]);
     // A link straight to a card (/ssd#l2arc-settings)
-    if (reveal(location.hash.slice(1))) { render(); scrollToSoon(location.hash.slice(1), -70); }  // (a record: once its list is in)
-    const target = location.hash && document.getElementById(location.hash.slice(1));
+    else if (reveal(location.hash.slice(1))) { render(); scrollToSoon(location.hash.slice(1), -70); }  // (a record: once its list is in)
+    const target = !back && location.hash && document.getElementById(location.hash.slice(1));
     if (target) { unfold(target); target.scrollIntoView({ block: "start" }); }
   });
   setInterval(function () { if (!document.hidden && (!loadAsked || Date.now() - loadAsked > LOAD_WAIT)) load(); }, 4000);

@@ -388,6 +388,29 @@ def no_secrets_committed(root: str, plan: dict) -> list[str]:
     return out
 
 
+def _declared_finds(root: str, plan: dict, key: str, find, reason: str, found: tuple[str, str, str], gone: str) -> list[str]:
+    """What a check of the app's code finds that its file doesn't declare, with why (``key`` in ../secureheaders.json:
+    {"<path>": "<why>"}): each line ``find`` names (find(path, lines, i): what's there, or ""), said as ``found``
+    (what it is, what to do instead, what a declaration says); a declaration with no reason (``reason``: what it
+    should say); and one of a file where nothing is found any more (``gone``). Comments are passed over."""
+    where = os.path.relpath(SETTINGS, ROOT)
+    got = plan.get(key)
+    said: dict = got if isinstance(got, dict) else {}
+    out = [f"{where}: \"{key}\" {path}: declared with no reason: say {reason}" for path, why in said.items() if not (isinstance(why, str) and why.strip())]
+    seen = set()
+    for path, text in _code(root, plan).items():
+        lines = text.splitlines()
+        for i, line in enumerate(lines):
+            how = "" if _COMMENT.match(line) else find(path, lines, i)
+            if not how:
+                continue
+            seen.add(path)
+            if path not in said:
+                out.append(f"{path}:{i + 1}: {found[0]} here ({how}): {found[1]}, or declare the file with {found[2]} (\"{key}\" in {where})")
+    out += [f"{where}: \"{key}\" {path}: {gone}: take it out" for path in said if path not in seen]
+    return out
+
+
 # Where a command line is handed to a shell to read: the shell splits it, so whatever is in its text runs as written.
 # Python's shell=True, os.system and os.popen, subprocess.getoutput; a shell named with -c in any language (sh, bash,
 # zsh, dash, ksh, cmd /c, powershell -Command); Node's exec and execSync, and shell: true.
@@ -405,23 +428,10 @@ def shells_declared(root: str, plan: dict) -> list[str]:
     text comes from ("shells": {"<path>": "<what the text is made of, and why no request can put words in it>"}):
     a shell runs whatever its text says, so a value from a request that reached it would be a command of the
     sender's. One declared that runs no shell any more is said too."""
-    got = plan.get("shells")
-    said: dict = got if isinstance(got, dict) else {}
-    out = [f"{os.path.relpath(SETTINGS, ROOT)}: \"shells\" {path}: declared with no reason: say what the command line is made of" for path, why in said.items() if not (isinstance(why, str) and why.strip())]
-    seen = set()
-    for path, text in _code(root, plan).items():
-        for n, line in enumerate(text.splitlines(), 1):
-            if _COMMENT.match(line):
-                continue
-            how = next((name for name, shape in _SHELLS if shape.search(line)), "")
-            if not how:
-                continue
-            seen.add(path)
-            if path not in said:
-                out.append(f"{path}:{n}: a command line is handed to a shell here ({how}): run the program itself with its arguments as a list, "
-                           f"or declare the file with what the line's text is made of (\"shells\" in {os.path.relpath(SETTINGS, ROOT)})")
-    out += [f"{os.path.relpath(SETTINGS, ROOT)}: \"shells\" {path}: no command line is handed to a shell there any more: take it out" for path in said if path not in seen]
-    return out
+    return _declared_finds(root, plan, "shells", lambda path, lines, i: next((name for name, shape in _SHELLS if shape.search(lines[i])), ""),
+                           "what the command line is made of",
+                           ("a command line is handed to a shell", "run the program itself with its arguments as a list", "what the line's text is made of"),
+                           "no command line is handed to a shell there any more")
 
 
 # Where code is made, or an object rebuilt, from data: whatever the data says then runs, so data a sender wrote must
@@ -439,30 +449,357 @@ _YAML = re.compile(r"\byaml\.(?:load|load_all|full_load|full_load_all|unsafe_loa
 _YAML_SAFE = re.compile(r"\b(?:C?Safe|Base)Loader\b")
 
 
+def _made_from_data(path: str, lines: list[str], i: int) -> str:
+    line = lines[i]
+    how = next((name for name, kinds, shape in _EVALS if path.endswith(kinds) and shape.search(line)), "")
+    if not how and path.endswith(_PY) and _YAML.search(line) and not _YAML_SAFE.search(line):
+        how = "yaml.load without the safe loader"
+    return how
+
+
 def no_code_from_data(root: str, plan: dict) -> list[str]:
     """Each file of the app's code that makes code, or rebuilds an object, from data (eval, exec, compile, pickle,
     marshal, shelve, yaml.load without the safe loader, new Function), and isn't declared with what that data is and
     why no sender can write it ("evals": {"<path>": "<why>"}): whatever is in the data runs. One declared that does
     none of it any more is said too."""
-    got = plan.get("evals")
-    said: dict = got if isinstance(got, dict) else {}
-    out = [f"{os.path.relpath(SETTINGS, ROOT)}: \"evals\" {path}: declared with no reason: say what the data is and who writes it" for path, why in said.items() if not (isinstance(why, str) and why.strip())]
-    seen = set()
-    for path, text in _code(root, plan).items():
-        for n, line in enumerate(text.splitlines(), 1):
-            if _COMMENT.match(line):
+    return _declared_finds(root, plan, "evals", _made_from_data, "what the data is and who writes it",
+                           ("code or an object is made from data", "read the data as data (json, yaml.safe_load, ast.literal_eval)",
+                            "what the data is and why no sender writes it"),
+                           "nothing is made from data there any more")
+
+
+# Text joined or formatted into something another reader parses as code (json_by_encoder, queries_parameterized,
+# templates_fixed): a value with a quote in it ends the string it's put in, and what follows is the sender's. Joining:
+# an f-string, % or .format after a string, + beside one, a template literal's ${…}, Go's Sprintf.
+_JOINED = re.compile(r"""["'`]\s*(?:%\s*[(\w]|\.format\(|\+)|\+\s*[rRbBuU]?["'`]|\$\{|\bSprintf\(""")
+
+
+def _joined(line: str, at: int) -> bool:
+    """Whether the string literal that starts at ``at`` in ``line`` is joined or formatted with something: an f-string
+    (Python), or a join from it on."""
+    head = line[max(0, at - 2):at + 1]
+    return bool(re.search(r"(?i)(?<![\w])(?:f|rf|fr)[\"']$", head) or line[:at].rstrip().endswith("Sprintf(") or _JOINED.search(line, max(0, at - 3)))
+
+
+# JSON made by hand: a string literal that starts as a JSON object does, with its first key ({"name": or [{"name":,
+# an f-string's {{"name":), joined. json.dumps, json.Marshal and JSON.stringify quote each value; joining quotes none.
+_JSON_START = re.compile(r"""(?:\b(?:[fF][rR]?|[rR][fF]))?(["'`])\s*(?:\[\s*)?\{\{?\s*\\?"[\w$ -]*\\?"\s*:""")
+
+
+def _json_by_hand(path: str, lines: list[str], i: int) -> str:
+    line = lines[i]
+    return next(("JSON made by joining strings" for m in _JSON_START.finditer(line) if _joined(line, m.start(1))), "")
+
+
+def json_by_encoder(root: str, plan: dict) -> list[str]:
+    """Each line of the app's code that makes JSON by joining or formatting strings (a literal that starts as JSON's
+    object does, {"name":, joined with an f-string, %, .format, +, ${…} or Sprintf), not by the language's
+    encoder (json.dumps, json.Marshal, JSON.stringify), which quotes each value; but a file declared with what's put
+    in and why it can't end a string ("hand_built": {"<path>": "<why>"}). One declared that builds none any more is
+    said too."""
+    return _declared_finds(root, plan, "hand_built", _json_by_hand, "what's put in and why it can't end a string",
+                           ("JSON is made by joining strings", "make it with the encoder (json.dumps, json.Marshal, JSON.stringify), which quotes each value",
+                            "what's put in and why no value of it can end a string"),
+                           "no JSON is made by joining strings there any more")
+
+
+# A database query in a string literal (SELECT … FROM, INSERT INTO, UPDATE … SET, DELETE FROM and the like), joined:
+# the value is read as SQL. Placeholders (?, %s, $1, :name) with the values handed beside the query are read as values.
+_SQL = re.compile(r"""(?i)(["'`])[^"'`\n]{0,80}?\b(?:select\b[^"'`\n]{0,200}?\bfrom|insert\s+(?:or\s+\w+\s+)?into|update\s+[\w."\[\]]+\s+set|delete\s+from|replace\s+into|(?:create|drop|alter)\s+table)\b""")
+
+
+def _query_joined(path: str, lines: list[str], i: int) -> str:
+    line = lines[i]
+    return next(("a query made by joining strings" for m in _SQL.finditer(line) if _joined(line, m.start(1))), "")
+
+
+def queries_parameterized(root: str, plan: dict) -> list[str]:
+    """Each line of the app's code that makes a database query by joining or formatting strings (a literal with
+    SELECT … FROM, INSERT INTO, UPDATE … SET, DELETE FROM, CREATE, DROP or ALTER TABLE in it, joined), not with
+    placeholders and the values handed beside it; but a file declared with what's put in and why no request can
+    reach it ("queries": {"<path>": "<why>"}). One declared that joins none any more is said too."""
+    return _declared_finds(root, plan, "queries", _query_joined, "what's put in the query and why no request can reach it",
+                           ("a database query is made by joining strings", "use placeholders (?, %s, $1) and hand the values beside the query",
+                            "what's put in the query and why no request can reach it"),
+                           "no query is made by joining strings there any more")
+
+
+# Where a template is made from text (templates_fixed): Jinja's and Mako's Template and from_string, Flask's
+# render_template_string; Go's text/template and html/template Parse; lodash's template, Handlebars' and pug's compile,
+# ejs's, Mustache's and nunjucks' render from text. Python's string.Template runs nothing, so it's looked for only in a
+# file that uses Jinja or Mako; Go's Parse only in a file that imports a template package.
+_TEMPLATE_MADE = [(_PY, re.compile(r"\b(?:jinja2\.|mako\.template\.)?Template\s*\("), re.compile(r"\b(?:jinja2|mako)\b")),
+                  (_PY, re.compile(r"\.from_string\s*\(|\brender_template_string\s*\("), None),
+                  ((".go",), re.compile(r"\.Parse\s*\("), re.compile(r'"(?:text|html)/template"')),
+                  (_SCRIPT, re.compile(r"\b(?:_|lodash)\.template\s*\(|\bHandlebars\.compile\s*\(|\bpug\.(?:compile|render)\s*\(|\b(?:ejs|Mustache)\.render\s*\(|\bnunjucks\.renderString\s*\("), None)]
+_BUILT = re.compile(r"""^\s*(?:(?i:f|rf|fr)["']|fmt\.Sprintf\(|`[^`]*\$\{)""")
+
+
+def _template_built(path: str, lines: list[str], i: int) -> str:
+    line = lines[i]
+    for kinds, made, uses in _TEMPLATE_MADE:
+        if not path.endswith(kinds) or not made.search(line):
+            continue
+        if uses is not None and not any(uses.search(other) for other in lines):
+            continue
+        for m in made.finditer(line):
+            rest = line[m.end():]
+            if _BUILT.search(rest) or _JOINED.search(rest.split(")")[0] + ")"):
+                return "a template made from joined text"
+    return ""
+
+
+def templates_fixed(root: str, plan: dict) -> list[str]:
+    """Each line of the app's code that makes a template from text joined or formatted on the spot (Jinja's Template
+    or from_string, render_template_string, Go's Parse, lodash's template, Handlebars' compile and the like, handed an
+    f-string, a join, Sprintf or ${…}): whatever reached that text runs as the template's code. The template's text is
+    the app's own, and values go in as its data; but a file declared with what's joined and why no request can reach
+    it ("templates": {"<path>": "<why>"}). One declared that builds none any more is said too."""
+    return _declared_finds(root, plan, "templates", _template_built, "what's joined into the template and why no request can reach it",
+                           ("a template is made from text joined here", "keep the template's text the app's own and hand values in as its data",
+                            "what's joined into the template and why no request can reach it"),
+                           "no template is made from joined text there any more")
+
+
+# An XML parser told to reach outside the document (xml_safe): to resolve external entities, load a DTD over the
+# network, or read parameter entities. Go's encoding/xml, a browser's DOMParser and Python's own xml (expat 2.4.1 on)
+# never fetch one, so it's only these switches.
+_XML_OPEN = [("lxml's resolve_entities=True", re.compile(r"\bresolve_entities\s*=\s*True\b")),
+             ("lxml's no_network=False", re.compile(r"\bno_network\s*=\s*False\b")),
+             ("external entities turned on", re.compile(r"\bfeature_external_[gp]es\s*,\s*(?:True|1)\b")),
+             ("expat's parameter entities", re.compile(r"\bSetParamEntityParsing\s*\(")),
+             ("libxml's noent", re.compile(r"\bnoent\s*:\s*true\b|\bXML_PARSE_NOENT\b")),
+             ("lxml's huge_tree=True", re.compile(r"\bhuge_tree\s*=\s*True\b"))]
+
+
+def xml_safe(root: str, plan: dict) -> list[str]:
+    """Each line of the app's code that tells an XML parser to reach outside the document (lxml's resolve_entities=True
+    or no_network=False, external entities turned on, expat's parameter entities, libxml's noent) or to take a tree
+    with no bound (huge_tree): one document can then read the server's files, call an address, or fill its memory; but
+    a file declared with what it parses and why no sender writes it ("xml": {"<path>": "<why>"})."""
+    return _declared_finds(root, plan, "xml", lambda path, lines, i: next((name for name, shape in _XML_OPEN if shape.search(lines[i])), ""),
+                           "what's parsed and who writes it",
+                           ("an XML parser is let reach outside the document", "leave the parser's defaults, which resolve no external entity",
+                            "what it parses and why no sender writes it"),
+                           "no XML parser is let out there any more")
+
+
+# Regular expressions a backtracking engine can take exponentially long over (regex_linear): Python's re and
+# JavaScript's. Go's regexp (RE2) runs in linear time, so none of Go's is read.
+_PY_REGEX = re.compile(r"""\bre\.(?:compile|match|search|fullmatch|findall|finditer|sub|subn|split)\s*\(\s*([rRbBuU]{0,2})(["'])((?:\\.|(?!\2).)*)\2""")
+_JS_REGEX_NEW = re.compile(r"""\bnew\s+RegExp\s*\(\s*(["'`])((?:\\.|(?!\1).)*)\1""")
+_JS_REGEX = re.compile(r"""(?:^|[=(,:\[!&|?{};]|\breturn)\s*/((?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+)/[dgimsuyv]*""")
+_QUANT = re.compile(r"\{(\d*)(?:(,)(\d*))?\}")
+_ANY = frozenset(range(256))   # (the characters a set is held as: a byte's worth, and 255 for every character past it)
+_DIGITS = frozenset(range(48, 58))
+_WORD = _DIGITS | frozenset(range(65, 91)) | frozenset(range(97, 123)) | {95}
+_SPACE = frozenset((9, 10, 11, 12, 13, 32, 255))
+_CLASSES = {"d": _DIGITS, "w": _WORD, "s": _SPACE, "D": _ANY - _DIGITS, "W": _ANY - _WORD, "S": _ANY - _SPACE}
+_ESCAPED = {"n": 10, "t": 9, "r": 13, "f": 12, "v": 11, "0": 0}
+
+
+def _char(c: str) -> int:
+    return min(ord(c), 255)
+
+
+def _escape(p: str, i: int) -> tuple[frozenset, int]:
+    """The characters the escape at ``p[i]`` (a backslash) matches, and where it ends: \\d, \\w, \\s and their
+    opposites, a hex or unicode code (every character past a byte), a control character, or the character itself."""
+    c = p[i + 1:i + 2]
+    if c in _CLASSES:
+        return _CLASSES[c], i + 2
+    if c in ("x", "u"):
+        m = re.match(r"[xu](?:\{[0-9a-fA-F]+\}|[0-9a-fA-F]{2,4})", p[i + 1:])
+        return (frozenset((min(int(m.group(0)[1:].strip("{}"), 16), 255),)), i + 1 + m.end()) if m else (frozenset((_char(c),)), i + 2)
+    return frozenset((_ESCAPED.get(c, _char(c) if c else 92),)), i + 2
+
+
+def _class(p: str, i: int) -> tuple[frozenset, int]:
+    """The characters the class at ``p[i]`` ([…]) matches, and where it ends."""
+    j, out, negated = i + 1, set(), p[i + 1:i + 2] == "^"
+    j += negated
+    first = True
+    while j < len(p) and (p[j] != "]" or first):
+        first = False
+        if p[j] == "\\":
+            got, j = _escape(p, j)
+        else:
+            got, j = frozenset((_char(p[j]),)), j + 1
+        if len(got) == 1 and p[j:j + 1] == "-" and j + 1 < len(p) and p[j + 1] != "]":
+            end, j = _escape(p, j + 1) if p[j + 1] == "\\" else (frozenset((_char(p[j + 1]),)), j + 2)
+            low, high = next(iter(got)), next(iter(end)) if len(end) == 1 else 255
+            got = frozenset(range(low, max(low, high) + 1))
+        out |= got
+    return (_ANY - out if negated else frozenset(out)), j + 1
+
+
+def _ends(items: list) -> tuple[set, set, set, set]:
+    """What a pass of one branch can start and end with (its items: characters, those of its unbounded repeats, and
+    whether it must be matched): the characters up to its first item it must match, the repeats among them; and the
+    same back from its last."""
+    def edge(seq) -> tuple[set, set]:
+        chars, repeats = set(), set()
+        for got, rep, must in seq:
+            chars |= got
+            repeats |= rep
+            if must:
+                break
+        return chars, repeats
+    first, first_rep = edge(items)
+    last, last_rep = edge(reversed(items))
+    return first, first_rep, last, last_rep
+
+
+def _splits(branches: list) -> bool:
+    """Whether text a group repeated without end matches can be split into its passes in more than one way: one
+    branch's pass can end with a repeat that can take the character another's starts with, or end with a character
+    another's starts by repeating. Only where the group repeats something without end."""
+    if not any(rep for items in branches for _, rep, _ in items):
+        return False
+    ends = [_ends(items) for items in branches]
+    return any((a[3] & b[0]) or (a[2] & b[1]) for a in ends for b in ends)
+
+
+def _repeat_in_repeat(p: str) -> str:
+    """The part of regular expression ``p`` that repeats without end a group whose passes can split the same text in
+    more than one way ((a+)+, (\\w+\\s?)*, (a|a+)+, (.*a)+, (\\S*\\s+)*): text that nearly matches can be tried in
+    exponentially many ways. A group whose every pass starts or ends with a character no repeat at the other end can
+    take is let be ((\\d+\\.)+, ([-.][0-9a-f]+)*, (\\s*,\\s*\\w+)*, (--\\S+[ \\t]+)*): each pass then has one place to
+    begin. "" where there's none."""
+    # each open group: its start, whether it's atomic or a look-around, its branches (each a list of items: characters,
+    # those of its unbounded repeats, whether it must be matched; the last branch being read)
+    stack: list = [(0, False, [[]])]
+    last = None   # (the last atom: its start, its characters, those of its unbounded repeats, whether it must be matched, its branches where it's a group)
+    i, n = 0, len(p)
+
+    def take(atom, unbounded: bool, optional: bool) -> None:
+        _, chars, repeats, must, _ = atom
+        stack[-1][2][-1].append((set(chars), set(chars) if unbounded else set(repeats), must and not optional))
+
+    while i < n:
+        c = p[i]
+        q = _QUANT.match(p, i) if c == "{" else None
+        if c in "*+?" or (q and (q.group(1) or q.group(3))):
+            if q:
+                unbounded, optional, j = bool(q.group(2)) and not q.group(3), not q.group(1) or q.group(1) == "0", q.end()
+            else:
+                unbounded, optional, j = c in "*+", c in "*?", i + 1
+            possessive = j < n and p[j] == "+"
+            j += 1 if j < n and p[j] in "?+" else 0
+            if last is not None:
+                if unbounded and not possessive and last[4] is not None and _splits(last[4]):
+                    return p[last[0]:j]
+                take(last, unbounded and not possessive, optional)
+            last, i = None, j
+            continue
+        if last is not None:
+            take(last, False, False)
+            last = None
+        if c == "\\":
+            if p[i + 1:i + 2] in ("b", "B", "A", "Z", "z", "G"):   # (where, not what: no character)
+                i += 2
                 continue
-            how = next((name for name, kinds, shape in _EVALS if path.endswith(kinds) and shape.search(line)), "")
-            if not how and path.endswith(_PY) and _YAML.search(line) and not _YAML_SAFE.search(line):
-                how = "yaml.load without the safe loader"
-            if not how:
+            chars, j = _escape(p, i)
+            last, i = (i, chars, frozenset(), True, None), j
+        elif c == "[":
+            chars, j = _class(p, i)
+            last, i = (i, chars, frozenset(), True, None), j
+        elif c == "(":
+            if re.match(r"\?[aiLmsux-]+\)", p[i + 1:]):   # (inline flags: no group)
+                i = p.index(")", i) + 1
                 continue
-            seen.add(path)
-            if path not in said:
-                out.append(f"{path}:{n}: code or an object is made from data here ({how}): read the data as data (json, yaml.safe_load, "
-                           f"ast.literal_eval), or declare the file with what the data is and why no sender writes it (\"evals\" in {os.path.relpath(SETTINGS, ROOT)})")
-    out += [f"{os.path.relpath(SETTINGS, ROOT)}: \"evals\" {path}: nothing is made from data there any more: take it out" for path in said if path not in seen]
-    return out
+            m = re.match(r"\?(?:[:>|=!]|<[=!]|P?<[A-Za-z_]\w*>|'[A-Za-z_]\w*')", p[i + 1:])
+            mark = m.group(0) if m else ""
+            stack.append((i, mark == "?>" or mark[:2] in ("?=", "?!") or mark[:3] in ("?<=", "?<!"), [[]]))
+            i += 1 + len(mark)
+        elif c == ")" and len(stack) > 1:
+            start, apart, branches = stack.pop()
+            if apart:
+                last = (start, frozenset(), frozenset(), False, None)
+            else:
+                chars = set().union(*(got for items in branches for got, _, _ in items))
+                repeats = set().union(*(rep for items in branches for _, rep, _ in items))
+                last = (start, chars, repeats, all(any(must for _, _, must in items) for items in branches), branches)
+            i += 1
+        elif c == "|":
+            stack[-1][2].append([])
+            i += 1
+        elif c in "^$":
+            i += 1
+        else:
+            chars = _ANY if c == "." else frozenset((_char(c),))
+            last, i = (i, chars, frozenset(), True, None), i + 1
+    return ""
+
+
+def _regexes(path: str, line: str) -> list[str]:
+    """The regular expressions written on ``line``: Python's re calls, JavaScript's literals and new RegExp."""
+    if path.endswith(_PY):
+        return [m.group(3) if "r" in m.group(1).lower() else m.group(3).replace("\\\\", "\\") for m in _PY_REGEX.finditer(line)]
+    if path.endswith(_SCRIPT):
+        return [m.group(2).replace("\\\\", "\\") for m in _JS_REGEX_NEW.finditer(line)] + [m.group(1) for m in _JS_REGEX.finditer(line)]
+    return []
+
+
+def _backtracks(path: str, lines: list[str], i: int) -> str:
+    return next((f"{part} repeats a repeat" for p in _regexes(path, lines[i]) if (part := _repeat_in_repeat(p))), "")
+
+
+def regex_linear(root: str, plan: dict) -> list[str]:
+    """Each regular expression in the app's Python and JavaScript that repeats without end a group whose passes can
+    split the same text in more than one way ((a+)+, (\\w+\\s?)*, (\\S*\\s+)*): text that nearly matches takes it
+    exponentially long (ReDoS). Go's regexp runs in linear time and isn't read. But a file declared with what the
+    expressions are run on and why that's short or the app's own ("regexes": {"<path>": "<why>"})."""
+    return _declared_finds(root, plan, "regexes", _backtracks, "what they're run on and why it can't take long",
+                           ("a regular expression can backtrack without end", "repeat the inner part once ((a+)+ is a+), or start or end each pass with a character the repeats can't take",
+                            "what the expressions are run on and why it can't take long"),
+                           "no regular expression there repeats a repeat any more")
+
+
+# A debug mode left on (debug_off): it shows a sender the code, its values, and sometimes a console that runs what's
+# typed. Python's debug=True (Flask's run, an app's debug, asyncio's), a settings file's DEBUG = True, Werkzeug's
+# debugger; Go's net/http/pprof (it answers on the default mux) and gin's debug mode.
+_DEBUG = [("debug=True", _PY, re.compile(r"\bdebug\s*=\s*True\b")), ("DEBUG = True", _PY, re.compile(r"^\s*DEBUG\s*=\s*True\b")),
+          ("Werkzeug's debugger", _PY, re.compile(r"\bDebuggedApplication\b|\buse_debugger\s*=\s*True\b")),
+          ("net/http/pprof", (".go",), re.compile(r'"net/http/pprof"')), ("gin's debug mode", (".go",), re.compile(r"\bgin\.SetMode\(\s*gin\.DebugMode\b"))]
+
+
+def debug_off(root: str, plan: dict) -> list[str]:
+    """Each line of the app's code that turns a debug mode on (debug=True, DEBUG = True, Werkzeug's debugger, Go's
+    net/http/pprof, gin's debug mode): it shows a sender the code and its values, and some run what's typed; but a
+    file declared with why it's never on where anyone else can reach it ("debug": {"<path>": "<why>"})."""
+    return _declared_finds(root, plan, "debug", lambda path, lines, i: next((name for name, kinds, shape in _DEBUG if path.endswith(kinds) and shape.search(lines[i])), ""),
+                           "why it's never on where anyone else can reach it",
+                           ("a debug mode is turned on", "leave it off, or on only by a setting the person turns on themselves",
+                            "why it's never on where anyone else can reach it"),
+                           "no debug mode is turned on there any more")
+
+
+# A page's listener for messages from other windows (messages_checked): window's own, or one set with no object (a
+# page's global is its window); a worker's is from its own page, so a worker's file is passed over.
+_LISTENS = re.compile(r"""(?:\bwindow\.|(?<![\w$.]))(?:addEventListener\s*\(\s*["'`]message["'`]|onmessage\s*=)""")
+_WORKER = re.compile(r"\bimportScripts\s*\(|\bWorkerGlobalScope\b")
+_ORIGIN = re.compile(r"\borigin\b")
+_HANDLER = 30   # (the lines after a listener read as its handler)
+
+
+def _origin_unread(path: str, lines: list[str], i: int) -> str:
+    if not path.endswith(_SCRIPT) or not _LISTENS.search(lines[i]) or "worker" in os.path.basename(path).lower():
+        return ""
+    if _WORKER.search("\n".join(lines)) or any(_ORIGIN.search(line) for line in lines[i:i + _HANDLER]):
+        return ""
+    return "a message listener that never reads the sender's origin"
+
+
+def messages_checked(root: str, plan: dict) -> list[str]:
+    """Each listener in the app's pages and scripts for messages from other windows (window's addEventListener
+    "message", onmessage) that never reads the sender's origin in its handler (the lines after it): any site that
+    holds the window, or one it opened, can send it anything; but a file declared with why what's sent can't do harm
+    ("messages": {"<path>": "<why>"}). A worker's own listener is passed over: its messages are its page's."""
+    return _declared_finds(root, plan, "messages", _origin_unread, "why a message from any site can do no harm",
+                           ("a message from any window is taken", "check event.origin against the app's own origin first, and drop one that isn't",
+                            "why a message from any site can do no harm"),
+                           "no message listener there takes any window's any more")
 
 
 # Browser features better not used (better_not_used), each (name, the kinds of file it's looked for in, its shape, why,
@@ -787,7 +1124,9 @@ def workflows_hardened(root: str, plan: dict) -> list[str]:
 
 FOUND_BY = {"runtime_copy": runtime_copy, "only_source": only_source, "every_server": every_server, "allowances_explained": allowances_explained,
             "policies_listed": policies_listed, "policies_strict": policies_strict, "no_secrets_committed": no_secrets_committed, "shells_declared": shells_declared, "no_code_from_data": no_code_from_data, "better_not_used": better_not_used, "servers_bounded": servers_bounded,
-            "containers_hardened": containers_hardened, "workflows_hardened": workflows_hardened}
+            "containers_hardened": containers_hardened, "workflows_hardened": workflows_hardened,
+            "json_by_encoder": json_by_encoder, "queries_parameterized": queries_parameterized, "templates_fixed": templates_fixed, "xml_safe": xml_safe,
+            "regex_linear": regex_linear, "debug_off": debug_off, "messages_checked": messages_checked}
 
 
 def _check(name: str):
@@ -1495,6 +1834,119 @@ class LibraryTests(unittest.TestCase):
             got = no_code_from_data(root, said)
             self.assertEqual(sorted(line.split(": code or")[0].split(": declared")[0].split(": nothing is made")[0] for line in got),
                              sorted([os.path.relpath(SETTINGS, ROOT) + ': "evals" app/page.js', os.path.relpath(SETTINGS, ROOT) + ': "evals" app/gone.py']))
+
+    def _project(self, root: str, files: dict) -> None:
+        """The files of a project made here, {path: text}."""
+        for name, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+            with open(os.path.join(root, name), "w", encoding="utf-8") as fh:
+                fh.write(text)
+
+    def _found_declared(self, check, key: str, files: dict, found: list[str], declare: str) -> None:
+        """``check`` on a project of ``files`` finds the lines ``found`` (path:line), and nothing else; with ``declare``'s
+        file declared under ``key`` with why, that file's lines are passed over, one declared with no reason is said, and
+        one declared where nothing is found any more is said too."""
+        where = os.path.relpath(SETTINGS, ROOT)
+        with tempfile.TemporaryDirectory() as root:
+            self._project(root, files)
+            plan = {"code": ["app/*"]}
+            self.assertEqual(sorted(line.split(": ")[0] for line in check(root, plan)), sorted(found))
+            blank = next((p for p in sorted(files) if p != declare and any(f.startswith(p + ":") for f in found)), None)
+            said = dict(plan, **{key: {declare: "the app's own, never a request's", "app/gone.py": "was here once", **({blank: " "} if blank else {})}})
+            got = check(root, said)
+            want = [f for f in found if not f.startswith(declare + ":") and not (blank and f.startswith(blank + ":"))]
+            self.assertEqual(sorted(line.split(": ")[0] for line in got if not line.startswith(where)), sorted(want))
+            told = [line for line in got if line.startswith(where)]
+            self.assertTrue(any(f'"{key}" app/gone.py' in line and "take it out" in line for line in told), told)
+            if blank:
+                self.assertTrue(any(f'"{key}" {blank}: declared with no reason' in line for line in told), told)
+
+    def test_json_made_by_joining_strings_is_found(self):
+        """json_by_encoder on a project made here: JSON whose text starts as an object with a key, made with +, %,
+        .format, an f-string, a template literal or Sprintf, is found on its line; json.dumps, JSON.stringify, a literal
+        that isn't joined, and an f-string that only formats (a field's width) aren't."""
+        q = '"'
+        self._found_declared(json_by_encoder, "hand_built", {
+            "app/api.py": f"import json\nbody = json.dumps({{'a': v}})\nbody = '{{{q}a{q}: ' + v + '}}'\nbody = '{{{q}a{q}: %s}}' % v\n"
+                          f"body = f'{{{{{q}a{q}: {{v}}}}}}'\nprint(f\"{{'file':38}}\")\nok = '{{{q}a{q}: 1}}'\n",
+            "app/page.js": "const a = JSON.stringify({a: v});\nconst b = `{\"a\": \"${v}\"}`;\n",
+            "app/api.go": 'package app\n\nfunc f(n int) string { return fmt.Sprintf("{\\"id\\": %d}", n) }\n',
+        }, ["app/api.py:3", "app/api.py:4", "app/api.py:5", "app/page.js:2", "app/api.go:3"], "app/api.go")
+
+    def test_a_query_made_by_joining_strings_is_found(self):
+        """queries_parameterized on a project made here: a query (SELECT … FROM, INSERT INTO, UPDATE … SET, DELETE FROM)
+        made with an f-string, +, % after the string, .format, ${…} or Sprintf is found; one with placeholders (?, %s
+        inside the string) and its values beside it isn't."""
+        self._found_declared(queries_parameterized, "queries", {
+            "app/db.py": "cur.execute('SELECT name FROM films WHERE id = ?', (n,))\ncur.execute(f'SELECT name FROM films WHERE id = {n}')\n"
+                         "cur.execute('DELETE FROM films WHERE id = ' + n)\ncur.execute('UPDATE films SET name = %s' % name)\n"
+                         "cur.execute('INSERT INTO films VALUES ({})'.format(v))\ncur.execute('UPDATE films SET name = %s WHERE id = %s', (a, b))\n"
+                         "say = f'select a film from {where}'\n",
+            "app/db.js": "db.all(`SELECT * FROM films WHERE id = ${id}`);\ndb.all('SELECT * FROM films WHERE id = ?', [id]);\n",
+            "app/db.go": 'package app\n\nfunc q(id string) { db.Query(fmt.Sprintf("SELECT * FROM films WHERE id = %s", id)) }\n',
+        }, ["app/db.py:2", "app/db.py:3", "app/db.py:4", "app/db.py:5", "app/db.py:7", "app/db.js:1", "app/db.go:3"], "app/db.go")
+
+    def test_a_template_made_from_joined_text_is_found(self):
+        """templates_fixed on a project made here: a template made from text joined on the spot (Jinja's Template and
+        from_string, render_template_string, Go's Parse, lodash's template) is found; one made from the app's own text
+        (a literal, a constant, a file) isn't, nor Python's string.Template in a file that uses neither Jinja nor Mako,
+        nor Go's Parse in a file that imports no template package."""
+        self._found_declared(templates_fixed, "templates", {
+            "app/page.py": "import jinja2\nt = jinja2.Template(PAGE)\nt = jinja2.Template('<p>' + title + '</p>')\nt = env.from_string(f'<p>{title}</p>')\n"
+                           "t = render_template_string('<p>%s</p>' % title)\nt = render_template_string('<p>{{ title }}</p>', title=title)\n",
+            "app/plain.py": "from string import Template\nt = Template('$who ' + rest)\n",
+            "app/page.go": 'package app\n\nimport "html/template"\n\nvar a = template.Must(template.New("p").Parse(page))\n'
+                           'var b = template.Must(template.New("p").Parse(fmt.Sprintf("<p>%s</p>", title)))\n',
+            "app/url.go": 'package app\n\nfunc f(s string) { u, _ := url.Parse("http://" + s) }\n',
+            "app/page.js": "const t = _.template('<p>' + title + '</p>');\nconst u = _.template(PAGE);\n",
+        }, ["app/page.py:3", "app/page.py:4", "app/page.py:5", "app/page.go:6", "app/page.js:1"], "app/page.js")
+
+    def test_an_xml_parser_let_outside_the_document_is_found(self):
+        """xml_safe on a project made here: each switch that lets an XML parser reach outside the document (lxml's
+        resolve_entities=True and no_network=False, external entities turned on, libxml's noent) or take a tree with
+        no bound (huge_tree) is found; a parser left at its defaults, or one told resolve_entities=False, isn't."""
+        self._found_declared(xml_safe, "xml", {
+            "app/feed.py": "from lxml import etree\np = etree.XMLParser(resolve_entities=False)\np = etree.XMLParser(resolve_entities=True)\n"
+                           "p = etree.XMLParser(no_network=False, huge_tree=True)\nr.setFeature(feature_external_ges, True)\nt = ElementTree.fromstring(s)\n",
+            "app/feed.js": "const d = libxml.parseXml(s, { noent: true });\nconst e = new DOMParser().parseFromString(s, 'text/xml');\n",
+        }, ["app/feed.py:3", "app/feed.py:4", "app/feed.py:5", "app/feed.js:1"], "app/feed.js")
+
+    def test_a_regular_expression_that_can_backtrack_without_end_is_found(self):
+        """regex_linear on a project made here: a regular expression whose repeated group can split text more than one
+        way ((a+)+, (\\w+\\s?)*, (\\S*\\s+)*, (.*a)+) is found, in Python's re and in JavaScript's literals and new
+        RegExp; one whose every pass starts or ends with a character its repeats can't take ((\\d+\\.)+,
+        (\\s*,\\s*\\w+)*, (--\\S+[ \\t]+)*), an atomic group or possessive repeat, and Go's (linear) aren't."""
+        cases = {r"(a+)+": True, r"(\w+\s?)*": True, r"(a|a+)+": True, r"(.*a)+": True, r"(\S*\s+)*": True, r"((ab)*)+": True,
+                 r"(\d+\.)+": False, r"([-.][0-9a-f]+)*$": False, r"(\s|<br\s*\/?>)+": False, r"(\s*,\s*\w+)*": False,
+                 r"(?:[A-Za-z_]\w*=\S*\s+)*": False, r"(?:--\S+[ \t]+)*": False, r"(?:\\.|[^\\])*": False, r"(?>a+)+": False,
+                 r"(a++)+": False, r"(a|b)+": False, r"[a-z]{2,}": False}
+        self.assertEqual({p: bool(_repeat_in_repeat(p)) for p in cases}, cases)
+        self._found_declared(regex_linear, "regexes", {
+            "app/parse.py": "import re\nA = re.compile(r'(\\w+\\s?)*$')\nB = re.compile(r'(\\d+\\.)+')\nC = re.match('(a+)+b', s)\n",
+            "app/parse.js": "const a = /^(\\S*\\s+)*$/;\nconst b = /^(\\d+\\.)+$/;\nconst c = new RegExp('(.*a)+');\nconst d = x / 2 / y;\n",
+            "app/parse.go": 'package app\n\nvar a = regexp.MustCompile(`(a+)+`)\n',
+        }, ["app/parse.py:2", "app/parse.py:4", "app/parse.js:1", "app/parse.js:3"], "app/parse.js")
+
+    def test_a_debug_mode_left_on_is_found(self):
+        """debug_off on a project made here: debug=True, DEBUG = True, Werkzeug's debugger, Go's net/http/pprof and
+        gin's debug mode are found; debug=False, and a debug setting read from the person's settings, aren't."""
+        self._found_declared(debug_off, "debug", {
+            "app/run.py": "app.run(debug=True)\napp.run(debug=False)\napp.debug = settings.debug\n",
+            "app/settings.py": "DEBUG = True\n",
+            "app/wsgi.py": "from werkzeug.debug import DebuggedApplication\napp = DebuggedApplication(app)\n",
+            "app/main.go": 'package app\n\nimport _ "net/http/pprof"\n\nfunc init() { gin.SetMode(gin.DebugMode) }\n',
+        }, ["app/run.py:1", "app/settings.py:1", "app/wsgi.py:1", "app/wsgi.py:2", "app/main.go:3", "app/main.go:5"], "app/main.go")
+
+    def test_a_message_listener_that_never_reads_the_origin_is_found(self):
+        """messages_checked on a project made here: a window's message listener (addEventListener "message",
+        onmessage) whose handler never reads the sender's origin is found; one that checks event.origin isn't, nor a
+        worker's own listener, nor another object's (a worker's port, a channel)."""
+        self._found_declared(messages_checked, "messages", {
+            "app/page.js": "window.addEventListener('message', (e) => {\n  apply(e.data);\n});\n",
+            "app/frame.js": "addEventListener(\"message\", (e) => {\n  if (e.origin !== location.origin) return;\n  apply(e.data);\n});\n",
+            "app/other.js": "window.onmessage = (e) => apply(e.data);\nworker.onmessage = (e) => show(e.data);\nchannel.addEventListener('message', show);\n",
+            "app/sum-worker.js": "onmessage = (e) => postMessage(sum(e.data));\n",
+        }, ["app/page.js:1", "app/other.js:1"], "app/other.js")
 
     def test_features_better_not_used_are_found(self):
         """better_not_used on a project made here: each feature BETTER_NOT names is found on its line in a page's script

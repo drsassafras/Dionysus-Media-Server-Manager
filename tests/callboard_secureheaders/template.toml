@@ -4,7 +4,7 @@
 #     [templates.secureheaders.checks]   <check> = "why that check doesn't apply here"
 
 title = "Secure headers"
-version = 19
+version = 20
 about = "What every response of every server sends, built by one library and held to one standard: the strictest Content-Security-Policy a browser takes (nothing inline, Trusted Types), other sites kept apart, every browser feature off."
 folder = "tests/callboard_secureheaders"         # (where the copy goes in a project; the app's own copy is checked against it: runtime_copy)
 files = ["secureheaders.py", "secureheaders.go", "test_secureheaders.py", "secureheaders_test.go", "cases.json", "template.toml"]
@@ -31,6 +31,14 @@ better_not_used = "No page or script of the app's uses a browser feature better 
 servers_bounded = "Every server the app starts is the library's bounded one (bounded(…); Go: Bound and Capped): a sender that sends nothing, or a byte at a time, is dropped, and no more connections than its most are held at once."
 containers_hardened = "Every container of the project's is closed down: a Dockerfile builds on images named by digest and its image doesn't run as root; a compose service names a user that isn't root, is read-only, drops every capability, may gain no privileges, and isn't privileged, on the host's network or holding the Docker socket. One that's meant is declared with why (\"containers\")."
 workflows_hardened = "Every workflow the code host runs is closed down: each action is named by its commit, never a tag or a branch alone; the workflow says what its token may do, and that isn't everything; none runs on pull_request_target; and no text anyone can write (a title, a branch's name) is put into a command line. One that's meant is declared with why (\"workflows\")."
+
+json_by_encoder = "No file of the app's makes JSON by joining or formatting strings (a literal that starts as a JSON object does, joined with an f-string, %, .format, +, ${…} or Sprintf), but by its encoder (json.dumps, json.Marshal, JSON.stringify), which quotes each value; but one declared with what's put in and why it can't end a string (\"hand_built\")."
+queries_parameterized = "No file of the app's makes a database query by joining or formatting strings (SELECT … FROM, INSERT INTO, UPDATE … SET, DELETE FROM and the like, joined), but with placeholders and the values handed beside it; but one declared with what's put in and why no request can reach it (\"queries\")."
+templates_fixed = "No file of the app's makes a template from text joined on the spot (Jinja's Template or from_string, render_template_string, Go's Parse, lodash's template and the like): a template's text is the app's own and values go in as its data; but one declared with what's joined and why no request can reach it (\"templates\")."
+xml_safe = "No file of the app's tells an XML parser to reach outside the document (lxml's resolve_entities=True or no_network=False, external entities turned on, expat's parameter entities, libxml's noent) or to take a tree with no bound (huge_tree); but one declared with what it parses and why no sender writes it (\"xml\")."
+regex_linear = "No regular expression in the app's Python or JavaScript repeats without end a group whose passes can split the same text more than one way ((a+)+, (\\w+\\s?)*, (\\S*\\s+)*): text that nearly matches would take it exponentially long (ReDoS). Go's regexp is linear and isn't read. One declared with what it's run on and why that can't take long is let be (\"regexes\")."
+debug_off = "No file of the app's turns a debug mode on (debug=True, DEBUG = True, Werkzeug's debugger, Go's net/http/pprof, gin's debug mode); but one declared with why it's never on where anyone else can reach it (\"debug\")."
+messages_checked = "Every listener in the app's pages and scripts for messages from other windows (window's addEventListener \"message\", onmessage) reads the sender's origin before it acts; but one declared with why a message from any site can do no harm (\"messages\"). A worker's own listener is passed over."
 
 # What a check needs before it has anything to check (see the page checks' template.toml): an allowance's reason is
 # one that's declared.
