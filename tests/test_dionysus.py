@@ -13716,35 +13716,41 @@ class MigrateTests(unittest.TestCase):
                 mig.delete_old()
             count["n"] = 12
             self.assertEqual(failing(), [])
-            # changed since the switch: a file new and one changed are said, and stop nothing; one gone stops the old copy's
-            # deletion (the only copy left of it) until you say it went on purpose — said again if another goes
-            with open(os.path.join(folder, "New.m4b"), "wb") as fh:
-                fh.write(b"n")
-            os.utime(os.path.join(folder, "Book Two.m4b"), (1_700_000_000, 1_700_000_000))
-            self.assertEqual(failing(), [])
-            files = lambda: next(x for x in mig.refresh()["checks"] if x["id"] == "files")
-            self.assertIn("Changed since the switch: Book Two.m4b. .Books.plexcache-old has them as they were. New since the switch: New.m4b.", en(files()["detail"]))
-            gone = os.path.join(d, "kept.jpg")
-            os.rename(os.path.join(folder, "Book One", "cover.jpg"), gone)
-            self.assertEqual(failing(), ["files"])
-            self.assertEqual(files()["action"], "files_checked")
-            self.assertIn("Not in the dataset, from the old copy: Book One/cover.jpg. Deleted or moved since the switch?", en(files()["detail"]))
-            with self.assertRaises(ValueError):
-                mig.delete_old()
-            mig.confirm("files_checked")
-            self.assertEqual(failing(), [])
-            self.assertIn("Removed since the switch, as you said: Book One/cover.jpg.", en(files()["detail"]))
-            os.rename(os.path.join(folder, "New.m4b"), os.path.join(d, "New.m4b"))
-            os.remove(os.path.join(folder, "Book Two.m4b"))
-            self.assertEqual(failing(), ["files"])                                         # (another gone: asked again)
-            os.rename(gone, os.path.join(folder, "Book One", "cover.jpg"))
-            shutil.copy2(os.path.join(d, ".Books.plexcache-old", "Book Two.m4b"), os.path.join(folder, "Book Two.m4b"))
-            self.assertEqual(failing(), [])
-            self.assertEqual(mig.delete_old()["state"]["step"], "done")
-            self.assertFalse(os.path.exists(os.path.join(d, ".Books.plexcache-old")))
-            self.assertTrue(migrate.compare(folder, folder)["same"] and os.path.exists(os.path.join(folder, "Late.m4b")))
-            # kept across restarts
-            self.assertEqual(migrating.Migration(app).snapshot()["state"]["step"], "done")
+            self._steps_since_the_switch(app, mig, d, folder, failing)
+
+    def _steps_since_the_switch(self, app, mig, d: str, folder: str, failing):
+        """test_steps, past the switch: what changed in the folder since, and the old copy deleted."""
+        from dionysus import migrating
+        from dionysus.optimize import migrate
+        # changed since the switch: a file new and one changed are said, and stop nothing; one gone stops the old copy's
+        # deletion (the only copy left of it) until you say it went on purpose — said again if another goes
+        with open(os.path.join(folder, "New.m4b"), "wb") as fh:
+            fh.write(b"n")
+        os.utime(os.path.join(folder, "Book Two.m4b"), (1_700_000_000, 1_700_000_000))
+        self.assertEqual(failing(), [])
+        files = lambda: next(x for x in mig.refresh()["checks"] if x["id"] == "files")
+        self.assertIn("Changed since the switch: Book Two.m4b. .Books.plexcache-old has them as they were. New since the switch: New.m4b.", en(files()["detail"]))
+        gone = os.path.join(d, "kept.jpg")
+        os.rename(os.path.join(folder, "Book One", "cover.jpg"), gone)
+        self.assertEqual(failing(), ["files"])
+        self.assertEqual(files()["action"], "files_checked")
+        self.assertIn("Not in the dataset, from the old copy: Book One/cover.jpg. Deleted or moved since the switch?", en(files()["detail"]))
+        with self.assertRaises(ValueError):
+            mig.delete_old()
+        mig.confirm("files_checked")
+        self.assertEqual(failing(), [])
+        self.assertIn("Removed since the switch, as you said: Book One/cover.jpg.", en(files()["detail"]))
+        os.rename(os.path.join(folder, "New.m4b"), os.path.join(d, "New.m4b"))
+        os.remove(os.path.join(folder, "Book Two.m4b"))
+        self.assertEqual(failing(), ["files"])                                         # (another gone: asked again)
+        os.rename(gone, os.path.join(folder, "Book One", "cover.jpg"))
+        shutil.copy2(os.path.join(d, ".Books.plexcache-old", "Book Two.m4b"), os.path.join(folder, "Book Two.m4b"))
+        self.assertEqual(failing(), [])
+        self.assertEqual(mig.delete_old()["state"]["step"], "done")
+        self.assertFalse(os.path.exists(os.path.join(d, ".Books.plexcache-old")))
+        self.assertTrue(migrate.compare(folder, folder)["same"] and os.path.exists(os.path.join(folder, "Late.m4b")))
+        # kept across restarts
+        self.assertEqual(migrating.Migration(app).snapshot()["state"]["step"], "done")
 
     def test_a_pass_that_ends_at_once_still_moves(self):
         """The last pass before the move ended before pass_then_move went on (a quick copy): the old folder is moved all the same."""
@@ -21105,6 +21111,13 @@ class IntegrationStandardTests(unittest.TestCase):
             PLEX.prefs["customConnections"] = ""
         self.assertIn("Add Subnets to Plex LAN sets Settings → Network → LAN Networks to 100.64.0.0/10", en(app._lan_light("", "abc")["detail"]))
         self.assertIn("wasn’t checked", en(app._lan_light("", "abc")["detail"]))  # (plex.tv not reached: the tailnet not told, so offered)
+        self._plex_lan_reach(app)
+        app.test_connections()
+        self.assertLess(card.index("Plex server found"), card.index("Signed in to Plex"))
+        self.assertLess(card.index("Signed in to Plex"), card.index("API compatibility"))
+
+    def _plex_lan_reach(self, app):
+        """test_plex_api_light, the LAN networks' light: Plex reached on the subnets, from here, from another site, or from neither."""
         # Plex reached on the subnets: what plex.tv says Plex publishes, each address tried as this Plex (its /identity)
         import ipaddress
         mine: dict = {"id": "abc", "connections": [{"uri": "http://100.101.102.103:32400", "relay": False}, {"uri": "https://relay.plex.direct:8443", "relay": True}]}
@@ -21168,9 +21181,6 @@ class IntegrationStandardTests(unittest.TestCase):
             self.assertIn("Plex has no address on 100.64.0.0/10", en(r["detail"]))
             app.test_connections()
             self.assertNotIn('data-act="plex-lan"', PageStructureTests()._render(dict(jsonable(app.state()), testing=False), "system")["html"])
-        app.test_connections()
-        self.assertLess(card.index("Plex server found"), card.index("Signed in to Plex"))
-        self.assertLess(card.index("Signed in to Plex"), card.index("API compatibility"))
 
     def test_syncthing_source_check(self):
         """dev/syncthing_api.py: every REST path the app calls found among the literals of Syncthing's API package, "{id}" as

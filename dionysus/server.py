@@ -13,6 +13,7 @@ import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 
 from . import envvar, filehistory, howto, ownhttps, plexbackup, routes, safewrites, secureheaders, themes
 from .auth import (
@@ -193,7 +194,7 @@ _ASSET = re.compile(r'(/static/[A-Za-z0-9_.-]+\.(?:js|css))"')
 
 
 # Reachable without signing in: the sign-in page's own files and the container health check.
-_UNMATCHED = object()   # (a part of do_POST that doesn't know the path: the next one is asked)
+_UNMATCHED = object()   # (a part of do_GET or do_POST that doesn't know the path: the next one is asked)
 OPEN_PATHS = {"/healthz", "/login", "/theme.css", "/theme.js", "/favicon.ico"}  # (the sign-in page wears the theme too;
 # a browser asks for /favicon.ico before anyone signs in)
 # What plain HTTP is given where the app answers HTTPS of its own (ownhttps): the trust page in place of every page (it
@@ -360,1332 +361,1374 @@ def _plex2_call(app, path: str, body: dict) -> dict:
     return mirrors.snapshot()
 
 
-def make_handler(app):
-    """The HTTP handler for ``app``, its login checked."""
-    auth = getattr(app, "auth", None) or Auth()
-    refused, refused_lock = {}, threading.Lock()  # address -> when a refusal from it was last logged
-    probes = TrustProbes()
+@secureheaders.quiet("Dionysus")  # no answer says what serves it: no Python, no version, no stock error page
+class _Handler(BaseHTTPRequestHandler):
+    """The handler for one app: its attributes (app, auth, refused, refused_lock, probes) set on the subclass make_handler makes."""
 
-    @secureheaders.quiet("Dionysus")  # no answer says what serves it: no Python, no version, no stock error page
-    class Handler(BaseHTTPRequestHandler):
-        timeout = 30  # drop connections that go quiet, so idle sockets can't pile up
+    app: Any
+    auth: Auth
+    refused: dict[str, float]  # address -> when a refusal from it was last logged
+    refused_lock: threading.Lock
+    probes: TrustProbes
+    timeout = 30  # drop connections that go quiet, so idle sockets can't pile up
 
-        def log_message(self, format, *args):  # noqa: A002 — quiet access log unless debugging
-            log.debug("%s - %s", self.address_string(), format % args)
+    def log_message(self, format, *args):  # noqa: A002 — quiet access log unless debugging
+        log.debug("%s - %s", self.address_string(), format % args)
 
-        # ------------------------------------------------------------ utils
-        def _https(self) -> bool:
-            """Whether this request came over HTTPS (over_https): what its cookie is called and its headers say."""
-            return over_https(self.connection, self.headers, self.client_address[0])
+    # ------------------------------------------------------------ utils
+    def _https(self) -> bool:
+        """Whether this request came over HTTPS (over_https): what its cookie is called and its headers say."""
+        return over_https(self.connection, self.headers, self.client_address[0])
 
-        def _private(self) -> bool:
-            """Whether what this request carries can't be read on the way: it came over HTTPS, or from this computer to
-            itself. A password is taken, and chosen, only there."""
-            return self._https() or loopback(self.client_address[0], self.headers.get("Host"))
+    def _private(self) -> bool:
+        """Whether what this request carries can't be read on the way: it came over HTTPS, or from this computer to
+        itself. A password is taken, and chosen, only there."""
+        return self._https() or loopback(self.client_address[0], self.headers.get("Host"))
 
-        def _login_page(self):
-            """The sign-in page, told how the sign-in stands (its ``signin`` block, read by login.js): whether a password
-            is chosen yet, whether the YAML's temporary one is waiting, whether a password may be typed here, and whether
-            this device is on the local network (where plain HTTP may use the temporary one)."""
-            private = self._private()
-            lan = private or local_address(auth.client(self.headers, self.client_address[0]))
-            return self._file(os.path.join(WEB_DIR, "login.html"), head=signin_block(auth, private, lan, self._passkey_site() is not None))
+    def _login_page(self):
+        """The sign-in page, told how the sign-in stands (its ``signin`` block, read by login.js): whether a password
+        is chosen yet, whether the YAML's temporary one is waiting, whether a password may be typed here, and whether
+        this device is on the local network (where plain HTTP may use the temporary one)."""
+        private = self._private()
+        lan = private or local_address(self.auth.client(self.headers, self.client_address[0]))
+        return self._file(os.path.join(WEB_DIR, "login.html"), head=signin_block(self.auth, private, lan, self._passkey_site() is not None))
 
-        def _passkey_site(self) -> tuple[str, str] | None:
-            """Where this request may make or use a passkey (auth.passkey_site): over HTTPS, at a name the app's
-            certificate is for or the YAML gives (DIONYSUS_HTTPS_NAMES, DIONYSUS_URL's host) — (RP ID, origin) — else None."""
-            if not self._https():
-                return None
-            own = getattr(app, "https", None)
-            return passkey_site(self.headers.get("Host"), [*(own.names if own else []), *ownhttps.said_names()])
+    def _passkey_site(self) -> tuple[str, str] | None:
+        """Where this request may make or use a passkey (auth.passkey_site): over HTTPS, at a name the app's
+        certificate is for or the YAML gives (DIONYSUS_HTTPS_NAMES, DIONYSUS_URL's host) — (RP ID, origin) — else None."""
+        if not self._https():
+            return None
+        own = getattr(self.app, "https", None)
+        return passkey_site(self.headers.get("Host"), [*(own.names if own else []), *ownhttps.said_names()])
 
-        def _plain(self) -> bool:
-            """Whether this is plain HTTP to an app that answers HTTPS of its own (PLAIN_FILES): not from a reverse proxy
-            it trusts, and not this computer asking itself."""
-            return (bool(app.https and app.https.current()) and not self._https() and not trusted_proxy(self.client_address[0])
-                    and not loopback(self.client_address[0], self.headers.get("Host")))
+    def _plain(self) -> bool:
+        """Whether this is plain HTTP to an app that answers HTTPS of its own (PLAIN_FILES): not from a reverse proxy
+        it trusts, and not this computer asking itself."""
+        return (bool(self.app.https and self.app.https.current()) and not self._https() and not trusted_proxy(self.client_address[0])
+                and not loopback(self.client_address[0], self.headers.get("Host")))
 
-        def _send_on(self):
-            """Plain HTTP sent on to https:// at the same host and path; one that names no host a browser could be sent
-            to is told why."""
-            host, path = self.headers.get("Host") or "", self.path
-            if _PLAIN_HOST.fullmatch(host) and path.startswith("/") and not path.startswith("//") and re.fullmatch(r"[!-~]+", path):
-                return self._send(308, b"This server answers over HTTPS.\n", "text/plain; charset=utf-8", {"Location": f"https://{host}{path}"})
-            return self._send(400, b"This server answers over HTTPS only.\n", "text/plain; charset=utf-8")
+    def _send_on(self):
+        """Plain HTTP sent on to https:// at the same host and path; one that names no host a browser could be sent
+        to is told why."""
+        host, path = self.headers.get("Host") or "", self.path
+        if _PLAIN_HOST.fullmatch(host) and path.startswith("/") and not path.startswith("//") and re.fullmatch(r"[!-~]+", path):
+            return self._send(308, b"This server answers over HTTPS.\n", "text/plain; charset=utf-8", {"Location": f"https://{host}{path}"})
+        return self._send(400, b"This server answers over HTTPS only.\n", "text/plain; charset=utf-8")
 
-        def _send(self, status: int, body: bytes, ctype: str, extra: dict | None = None, nonce: str = ""):
-            self.send_response(status)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            # Only this app's own files may run or load; nothing may frame the page (clickjacking), no other site's
-            # window keeps a hold on it; never kept by a shared cache (no-store, unless the response says its own).
-            # A page's script and styles run by its own nonce; what isn't a page is sandboxed.
-            extra = dict(extra or {})
-            page = ctype.split(";")[0].strip().lower() == "text/html"
-            for k, v in sent(extra.pop("Cache-Control", "no-store"), self._https(), page, nonce):
-                self.send_header(k, v)
-            for k, v in extra.items():
-                self.send_header(k, v)
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(body)
+    def _send(self, status: int, body: bytes, ctype: str, extra: dict | None = None, nonce: str = ""):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        # Only this app's own files may run or load; nothing may frame the page (clickjacking), no other site's
+        # window keeps a hold on it; never kept by a shared cache (no-store, unless the response says its own).
+        # A page's script and styles run by its own nonce; what isn't a page is sandboxed.
+        extra = dict(extra or {})
+        page = ctype.split(";")[0].strip().lower() == "text/html"
+        for k, v in sent(extra.pop("Cache-Control", "no-store"), self._https(), page, nonce):
+            self.send_header(k, v)
+        for k, v in extra.items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
-        def _json(self, data, status: int = 200):
-            # Messages (M) go out as {"_t": template, "_p": values}, for each browser to translate.
-            self._send(status, json.dumps(jsonable(data), default=str).encode(), "application/json", {"Cache-Control": "no-store"})
+    def _json(self, data, status: int = 200):
+        # Messages (M) go out as {"_t": template, "_p": values}, for each browser to translate.
+        self._send(status, json.dumps(jsonable(data), default=str).encode(), "application/json", {"Cache-Control": "no-store"})
 
-        def _error(self, message, status: int = 400):
-            self._json({"error": message}, status)
+    def _error(self, message, status: int = 400):
+        self._json({"error": message}, status)
 
-        def _file(self, path: str, signed_in: bool = False, head: str = ""):
-            """A file of the web UI's. A page is served with its nonce and the instructions in other software (howto.py),
-            with the versions read from that software only for someone ``signed_in``; ``head``: a data block more for it."""
-            try:
-                with open(path, "rb") as fh:
-                    body = fh.read()
-            except OSError:
-                return self._error("not found", 404)
-            ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
-            if ctype == "text/html":
-                # (a page: its tags given this response's nonce and their files' hashes, so it's never kept: a copy
-                # kept would carry a nonce no later response says)
-                nonce = secrets.token_urlsafe(18)
-                page = _ASSET.sub(lambda m: f'{m.group(1)}?v={BUILD}"', body.decode("utf-8")).replace("</head>", howto.page_block(signed_in) + head + "</head>", 1)
-                body = tagged(page, nonce, self._integrity).encode("utf-8")
-                return self._send(200, body, "text/html; charset=utf-8", {"Cache-Control": "no-store"}, nonce)
-            if ctype.startswith("text/") or ctype == "application/javascript":
-                ctype += "; charset=utf-8"
-            # Always checked with the server; unchanged files are answered with a short 304.
-            etag = '"' + hashlib.sha1(body, usedforsecurity=False).hexdigest()[:16] + '"'
-            if etag in (self.headers.get("If-None-Match") or ""):
-                return self._send(304, b"", ctype, {"Cache-Control": "no-cache", "ETag": etag})
-            self._send(200, body, ctype, {"Cache-Control": "no-cache", "ETag": etag})
+    def _file(self, path: str, signed_in: bool = False, head: str = ""):
+        """A file of the web UI's. A page is served with its nonce and the instructions in other software (howto.py),
+        with the versions read from that software only for someone ``signed_in``; ``head``: a data block more for it."""
+        try:
+            with open(path, "rb") as fh:
+                body = fh.read()
+        except OSError:
+            return self._error("not found", 404)
+        ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        if ctype == "text/html":
+            # (a page: its tags given this response's nonce and their files' hashes, so it's never kept: a copy
+            # kept would carry a nonce no later response says)
+            nonce = secrets.token_urlsafe(18)
+            page = _ASSET.sub(lambda m: f'{m.group(1)}?v={BUILD}"', body.decode("utf-8")).replace("</head>", howto.page_block(signed_in) + head + "</head>", 1)
+            body = tagged(page, nonce, self._integrity).encode("utf-8")
+            return self._send(200, body, "text/html; charset=utf-8", {"Cache-Control": "no-store"}, nonce)
+        if ctype.startswith("text/") or ctype == "application/javascript":
+            ctype += "; charset=utf-8"
+        # Always checked with the server; unchanged files are answered with a short 304.
+        etag = '"' + hashlib.sha1(body, usedforsecurity=False).hexdigest()[:16] + '"'
+        if etag in (self.headers.get("If-None-Match") or ""):
+            return self._send(304, b"", ctype, {"Cache-Control": "no-cache", "ETag": etag})
+        self._send(200, body, ctype, {"Cache-Control": "no-cache", "ETag": etag})
+        return None
+
+    def _theme_js(self) -> str:
+        """The theme's script as it's served now: the settings' look, the build, and the hash of each file it loads."""
+        # (each __SRI_<name>__ put in here, not by themes.py: the style sample's Before runs this server with the
+        # approved themes.py, whose script() is all it may ask of it)
+        text = themes.script(self.app.settings.section("themes")).replace("?v=__BUILD__", "?v=" + BUILD)
+        for name in themes.ASSETS:
+            text = text.replace(f"__SRI_{name}__", secureheaders.integrity(os.path.join(WEB_DIR, name)))
+        return text
+
+    def _integrity(self, path: str) -> str | None:
+        """The integrity hash of the script served at ``path``: a file of the app's own, or the theme's script."""
+        if path == "/theme.js":
+            return secureheaders.integrity_of(self._theme_js().encode("utf-8"))
+        name = path[len("/static/"):] if path.startswith("/static/") else ""
+        if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.js", name):
+            return None
+        try:
+            return secureheaders.integrity(os.path.join(SETTINGSLIB_DIR if name == "settings.js" else WEB_DIR, name))
+        except OSError:
             return None
 
-        def _theme_js(self) -> str:
-            """The theme's script as it's served now: the settings' look, the build, and the hash of each file it loads."""
-            # (each __SRI_<name>__ put in here, not by themes.py: the style sample's Before runs this server with the
-            # approved themes.py, whose script() is all it may ask of it)
-            text = themes.script(app.settings.section("themes")).replace("?v=__BUILD__", "?v=" + BUILD)
-            for name in themes.ASSETS:
-                text = text.replace(f"__SRI_{name}__", secureheaders.integrity(os.path.join(WEB_DIR, name)))
-            return text
+    def _back(self) -> str:
+        """Where the plex.tv sign-in window comes back to, to close itself (app.js): this app, at the address the
+        browser asking has it at (its Origin, taken only where it's the Host it asked), "" where it doesn't say."""
+        origin = urllib.parse.urlsplit(self.headers.get("Origin") or "")
+        if origin.scheme not in ("http", "https") or not origin.netloc or origin.netloc.lower() != (self.headers.get("Host") or "").strip().lower():
+            return ""
+        return f"{origin.scheme}://{origin.netloc}/?plexauth=done"
 
-        def _integrity(self, path: str) -> str | None:
-            """The integrity hash of the script served at ``path``: a file of the app's own, or the theme's script."""
-            if path == "/theme.js":
-                return secureheaders.integrity_of(self._theme_js().encode("utf-8"))
-            name = path[len("/static/"):] if path.startswith("/static/") else ""
-            if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\.js", name):
-                return None
-            try:
-                return secureheaders.integrity(os.path.join(SETTINGSLIB_DIR if name == "settings.js" else WEB_DIR, name))
-            except OSError:
-                return None
+    def _body(self) -> dict:
+        # Only JSON is accepted, which also stops cross-site form posts.
+        if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+            raise SettingsError("expected application/json")
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise SettingsError("bad Content-Length") from None
+        if n < 0 or n > MAX_BODY:
+            raise SettingsError("request too large" if n > 0 else "bad Content-Length")
+        raw = self.rfile.read(n) if n else b"{}"
+        try:
+            data = json.loads(raw or b"{}", parse_constant=_no_constants)  # NaN / Infinity aren't JSON
+        except ValueError:
+            raise SettingsError("invalid JSON") from None
+        if not isinstance(data, dict):
+            raise SettingsError("expected a JSON object")
+        return data
 
-        def _back(self) -> str:
-            """Where the plex.tv sign-in window comes back to, to close itself (app.js): this app, at the address the
-            browser asking has it at (its Origin, taken only where it's the Host it asked), "" where it doesn't say."""
-            origin = urllib.parse.urlsplit(self.headers.get("Origin") or "")
-            if origin.scheme not in ("http", "https") or not origin.netloc or origin.netloc.lower() != (self.headers.get("Host") or "").strip().lower():
-                return ""
-            return f"{origin.scheme}://{origin.netloc}/?plexauth=done"
+    # ----------------------------------------------------------- routes
+    def routes_refused(self, status: int, message: str):
+        """The door's refusal (routes), answered this server's way: its headers, and never to who it doesn't answer at all."""
+        if self._allowed(self.path.split("?", 1)[0]):
+            self._error(message, status)
 
-        def _body(self) -> dict:
-            # Only JSON is accepted, which also stops cross-site form posts.
-            if not (self.headers.get("Content-Type") or "").startswith("application/json"):
-                raise SettingsError("expected application/json")
+    def do_HEAD(self):
+        self.do_GET()
+
+    def _allowed(self, path: str) -> bool:
+        """Refuse what this app shouldn't answer at all: devices outside the local network (when
+        System → Local network only is on), and, without a sign-in, names that aren't local."""
+        if path == "/healthz":
+            return True
+        if self.app.settings.section("general").get("lan_only") and not local_address(self.client_address[0]):
+            self._refuse(path, M("outside the local network"),
+                         M("Dionysus only answers devices on your local network. To use it from elsewhere, turn off "
+                           "“Local network only” in System, from a device on your network."))
+            return False
+        if not self.auth.enabled and not host_allowed(self.headers.get("Host")):
+            self._refuse(path, M("not a local name"),
+                         M("Without a sign-in, Dionysus only answers to its IP address or a local name. Open it by "
+                           "its IP address, set DIONYSUS_URL to the address you use, or set "
+                           "DIONYSUS_TEMPORARY_PASSWORD in the app’s YAML and choose a password."))
+            return False
+        return True
+
+    def _refuse(self, path: str, reason, why):
+        # noted in the activity log once an hour per address (so scanners from the internet can't flood it)
+        now, address = time.time(), self.client_address[0]
+        with self.refused_lock:
+            logged = now - self.refused.get(address, 0) < 3600
+            self.refused[address] = self.refused.get(address, 0) if logged else now
+        if not logged:
+            self.app.activity.event("settings", M("refused a request from {address}: {why}", address=address, why=reason), "warn")
+        if path in PAGES or path == "/login":
+            page = "<!doctype html><meta charset=utf-8><title>Dionysus</title><style>" + REFUSED_CSS + "</style><p>"
+            return self._send(403, (page + _html(str(why)) + "</p>").encode(), "text/html; charset=utf-8")
+        return self._error(why, 403)
+
+    def _signed_in(self, path: str) -> bool:
+        """Let the request through, or answer it with the sign-in page / a 401."""
+        # (and, where the app answers HTTPS of its own, its authority's certificate: a device needs it before it can sign in untroubled)
+        if not self.auth.enabled or path in OPEN_PATHS or (path in TRUST_OPEN and self.app.https) or path.startswith("/static/") or self.auth.request_ok(self.headers, self.auth.client(self.headers, self.client_address[0]), self._https(), self._private()):
+            return True
+        if path in PAGES:
+            self._login_page()
+        else:
+            self._error("sign in first", 401)
+        return False
+
+    def _peer(self, method: str):
+        """The other Dionysus's requests (peerlink.py): open for its hello and its pairing, signed with the pairing's
+        key for the rest — never the web UI's sign-in."""
+        raw = b""
+        if method == "POST":
+            if not self._same_origin():  # (the other Dionysus is no browser: a page of another site never asks for it)
+                return self._error("requests from other sites aren't accepted", 403)
             try:
                 n = int(self.headers.get("Content-Length") or 0)
             except ValueError:
-                raise SettingsError("bad Content-Length") from None
+                return self._error("bad Content-Length", 400)
             if n < 0 or n > MAX_BODY:
-                raise SettingsError("request too large" if n > 0 else "bad Content-Length")
-            raw = self.rfile.read(n) if n else b"{}"
-            try:
-                data = json.loads(raw or b"{}", parse_constant=_no_constants)  # NaN / Infinity aren't JSON
-            except ValueError:
-                raise SettingsError("invalid JSON") from None
-            if not isinstance(data, dict):
-                raise SettingsError("expected a JSON object")
-            return data
-
-        # ----------------------------------------------------------- routes
-        def routes_refused(self, status: int, message: str):
-            """The door's refusal (routes), answered this server's way: its headers, and never to who it doesn't answer at all."""
-            if self._allowed(self.path.split("?", 1)[0]):
-                self._error(message, status)
-
-        def do_HEAD(self):
-            self.do_GET()
-
-        def _allowed(self, path: str) -> bool:
-            """Refuse what this app shouldn't answer at all: devices outside the local network (when
-            System → Local network only is on), and, without a sign-in, names that aren't local."""
-            if path == "/healthz":
-                return True
-            if app.settings.section("general").get("lan_only") and not local_address(self.client_address[0]):
-                self._refuse(path, M("outside the local network"),
-                             M("Dionysus only answers devices on your local network. To use it from elsewhere, turn off "
-                               "“Local network only” in System, from a device on your network."))
-                return False
-            if not auth.enabled and not host_allowed(self.headers.get("Host")):
-                self._refuse(path, M("not a local name"),
-                             M("Without a sign-in, Dionysus only answers to its IP address or a local name. Open it by "
-                               "its IP address, set DIONYSUS_URL to the address you use, or set "
-                               "DIONYSUS_TEMPORARY_PASSWORD in the app’s YAML and choose a password."))
-                return False
-            return True
-
-        def _refuse(self, path: str, reason, why):
-            # noted in the activity log once an hour per address (so scanners from the internet can't flood it)
-            now, address = time.time(), self.client_address[0]
-            with refused_lock:
-                logged = now - refused.get(address, 0) < 3600
-                refused[address] = refused.get(address, 0) if logged else now
-            if not logged:
-                app.activity.event("settings", M("refused a request from {address}: {why}", address=address, why=reason), "warn")
-            if path in PAGES or path == "/login":
-                page = "<!doctype html><meta charset=utf-8><title>Dionysus</title><style>" + REFUSED_CSS + "</style><p>"
-                return self._send(403, (page + _html(str(why)) + "</p>").encode(), "text/html; charset=utf-8")
-            return self._error(why, 403)
-
-        def _signed_in(self, path: str) -> bool:
-            """Let the request through, or answer it with the sign-in page / a 401."""
-            # (and, where the app answers HTTPS of its own, its authority's certificate: a device needs it before it can sign in untroubled)
-            if not auth.enabled or path in OPEN_PATHS or (path in TRUST_OPEN and app.https) or path.startswith("/static/") or auth.request_ok(self.headers, auth.client(self.headers, self.client_address[0]), self._https(), self._private()):
-                return True
-            if path in PAGES:
-                self._login_page()
-            else:
-                self._error("sign in first", 401)
-            return False
-
-        def _peer(self, method: str):
-            """The other Dionysus's requests (peerlink.py): open for its hello and its pairing, signed with the pairing's
-            key for the rest — never the web UI's sign-in."""
-            raw = b""
-            if method == "POST":
-                if not self._same_origin():  # (the other Dionysus is no browser: a page of another site never asks for it)
-                    return self._error("requests from other sites aren't accepted", 403)
-                try:
-                    n = int(self.headers.get("Content-Length") or 0)
-                except ValueError:
-                    return self._error("bad Content-Length", 400)
-                if n < 0 or n > MAX_BODY:
-                    return self._error("request too large", 400)
-                raw = self.rfile.read(n) if n else b""
-            links = getattr(app, "peerlinks", None)
-            if links is None:
-                return self._error("not found", 404)
-            status, answer, key = links.answer(method, self.path, self.headers, raw, self.client_address[0])
-            body = json.dumps(jsonable(answer), default=str).encode()
-            extra = {"Cache-Control": "no-store"}
-            if key is not None:   # (a signed request's answer, signed in turn with the pairing's key: nothing on the way can stand in for it)
-                extra[ANSWER] = answer_signature(key, self.headers.get("X-Plexcache-Nonce") or "", status, body)
-            return self._send(status, body, "application/json", extra)
-
-        def do_GET(self):
-            path = self.path.split("?", 1)[0]
-            if path.startswith("/peer/"):
-                return self._peer("GET") if self._allowed(path) else None
-            if self._plain() and not path.startswith("/static/") and path not in PLAIN_FILES:
-                if not self._allowed(path):
-                    return None
-                # (a page: the trust page in its place, which sends a device that trusts the app on to it over HTTPS)
-                return self._file(os.path.join(WEB_DIR, "trust.html")) if path in PAGES or path == "/login" else self._send_on()
-            if not self._allowed(path) or not self._signed_in(path):
-                return None
-            # (how the browser reached us is noted from a sign-in or a change it sends, never from a read: noting it keeps
-            # web.json and can fill in Plex's and TrueNAS's addresses, and a read changes nothing — safewrites)
-            if path in PAGES:
-                return self._file(os.path.join(WEB_DIR, "index.html"), signed_in=True)
-            if path == "/login":
-                return self._login_page() if auth.enabled else self._file(os.path.join(WEB_DIR, "index.html"), signed_in=True)
-            if path == "/favicon.ico":  # where a browser without SVG favicons looks (dev/icons.js makes it)
-                return self._file(os.path.join(WEB_DIR, "favicon.ico"))
-            if path.startswith("/static/"):
-                name = path[len("/static/"):]
-                if not re.fullmatch(r"(i18n/|fonts/)?[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", name):
-                    return self._error("not found", 404)
-                if name == "settings.js":   # (the settings' drawer: the app's copy of the shared library, beside its reader)
-                    return self._file(os.path.join(SETTINGSLIB_DIR, name))
-                return self._file(os.path.join(WEB_DIR, name))
-            if path == "/healthz":
-                return self._json({"ok": True, "version": app.version})
-            if path == "/authority.crt":
-                # the app's own HTTPS (ownhttps): the authority's certificate, for a browser's computer to trust — what
-                # every HTTPS answer shows anyone already, never a key; open then, so it can be had before signing in
-                body = app.https.authority() if app.https else None
-                if body is None or app.https is None:
-                    return self._error("not found", 404)
-                app.https.give()   # (handed out: from now on a new one is made only when asked, System → Access)
-                return self._send(200, body, "application/x-x509-ca-cert", {"Content-Disposition": 'attachment; filename="dionysus-authority.crt"'})
-            if path == "/authority.mobileconfig":
-                # the same authority as an Apple configuration profile (an iPhone or iPad installs it from Settings)
-                body = app.https.profile() if app.https else None
-                if body is None or app.https is None:
-                    return self._error("not found", 404)
-                app.https.give()
-                return self._send(200, body, "application/x-apple-aspen-config", {"Content-Disposition": 'attachment; filename="dionysus-authority.mobileconfig"'})
-            if path == "/trust/sw.js":
-                # what a page over HTTPS registers as a service worker, and takes away again, to tell whether this browser
-                # trusts the certificate it was given (trustcheck.js): a browser registers none on a page it warned about,
-                # even one gone on past the warning. It does nothing, and its scope (/trust/) holds no page.
-                if not app.https:
-                    return self._error("not found", 404)
-                return self._send(200, TRUST_WORKER, "text/javascript; charset=utf-8")
-            if path in ("/trust/probe", "/trust/seen"):
-                # the trust page's probe (TrustProbes): asked for over HTTPS, arriving only from a browser that trusts the
-                # certificate; then asked after over plain HTTP, with what a careful person compares before trusting it
-                word = (urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("n") or [""])[0]
-                if not app.https:
-                    return self._error("not found", 404)
-                if path == "/trust/probe":
-                    if self._https():
-                        probes.arrived(word)
-                        app.https.give()   # (a device that trusts it: it isn't made again unasked)
-                    return self._send(204, b"", "text/plain; charset=utf-8")
-                return self._json({"seen": probes.seen(word), "fingerprint": app.https.fingerprint()})
-            if path in ("/theme.css", "/theme.js"):
-                # the themes' colours, and which one shows (themes.py): asked for again on every page load, never kept
-                ts = app.settings.section("themes")
-                body, ctype = (themes.css(ts), "text/css") if path == "/theme.css" else (self._theme_js(), "application/javascript")
-                return self._send(200, body.encode("utf-8"), ctype + "; charset=utf-8", {"Cache-Control": "no-store"})
-            if path == "/api/themes/download":
-                # a theme as a file (System → Themes): a built-in one as a copy to rename and change
-                tid = (urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("id") or [""])[0]
-                theme = next((t for t in themes.everything((app.settings.section("themes")).get("custom")) if t["id"] == tid), None)
-                if theme is None:
-                    return self._error("no such theme", 404)
-                name = theme["id"] + ("-copy" if theme.get("builtin") else "")
-                return self._send(200, themes.download(theme).encode("utf-8"), "application/json",
-                                  {"Content-Disposition": f'attachment; filename="dionysus-theme-{name}.json"', "Cache-Control": "no-store"})
-            if path == "/api/settings/catalog":
-                # every setting settings.toml says, for the drawer: each one's definition and info, and each as it stands
-                return self._json(app.settings.page())
-            if path == "/api/state":
-                # the page open and its library ("focus=<page>:<library>"): evaluated first, its data read first (evaluate.py)
-                focus = (urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("focus") or [""])[0]
-                if ":" in focus:
-                    app.evaluator.focus(*focus.split(":", 1))
-                return self._json(dict(app.state(), build=BUILD))  # (build: see app.js load())
-            if path == "/api/tools/readiness":  # before files change: room for it, and a recent snapshot (safety.py)
-                from .safety import readiness
-                rq = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-                key, need = (rq.get("key") or [""])[0], (rq.get("needed") or ["0"])[0]
-                if not app.library_info(key):
-                    return self._error("not found", 404)
-                if need != "largest":
-                    try:
-                        need = min(max(0, int(need)), MOST_BYTES)
-                    except ValueError:
-                        need = 0
-                try:
-                    retained = min(max(0, int((rq.get("retained") or ["0"])[0])), MOST_BYTES)
-                except ValueError:
-                    retained = 0
-                tool = (rq.get("tool") or [""])[0]
-                if tool == "optimizer":  # (what a snapshot keeps of a library's rewrite: the files still to do)
-                    retained = retained or int(((app.optimizing.summary or {}).get(key) or {}).get("todo_bytes") or 0)
-                return self._json(jsonable(readiness(app, key, need, keeps=(rq.get("keeps") or [""])[0] == "1", retained=retained, tool=tool)))
-            if path == "/api/optimizer/files":  # the Optimizer page: a page of one library's files to optimize, each a card
-                q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
-                arg = lambda k, d="": (q.get(k) or [d])[0]  # noqa: E731
-                if not app.library_info(arg("key")):
-                    return self._error("not found", 404)
-                try:
-                    off, lim = int(arg("offset") or 0), max(1, min(200, int(arg("limit") or 25)))
-                except ValueError:
-                    return self._error("bad offset", 400)
-                return self._json(jsonable(app.optimizing.files_todo(arg("key"), off, lim)))
-            if path.startswith("/api/library"):
-                # The Library Health page: a library's files with their layouts, or one file in full
-                q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
-                arg = lambda k, d="": (q.get(k) or [d])[0]  # noqa: E731
-                if path == "/api/library":
-                    try:
-                        off, lim = max(0, int(arg("offset", "0"))), min(1000, max(1, int(arg("limit", "100"))))
-                    except ValueError:
-                        return self._error("bad request", 400)
-                    if not app.library_info(arg("key")):
-                        return self._error("not found", 404)
-                    return self._json(jsonable(app.library_view(arg("key"), off, lim, arg("q"))))
-                if path == "/api/library/blocks":
-                    try:
-                        numbers = [int(x) for x in arg("n").split(",") if x]
-                        got = app.block_estimates(arg("path"), numbers)
-                    except (ValueError, OSError) as e:
-                        return self._error(str(e), 400)
-                    return self._json({"blocks": got}) if got is not None else self._error("not found", 404)
-                if path == "/api/library/health":  # Library Health: one library's items through the content checks
-                    key = arg("key")
-                    if not app.library_info(key):
-                        return self._error("not found", 404)
-                    ev = app.evaluator
-                    if ev.started and not app.health_current(key):
-                        # worked out by the evaluator, never here: the answer kept meanwhile (the page's counts say they're
-                        # still to come, and it asks again once they're in), or the first one waited for
-                        kept = app.health_kept(key)
-                        if kept is not None:
-                            return self._json(jsonable(kept))
-                        try:
-                            ev.bring("health", key, timeout=HEALTH_WAIT)
-                        except ValueError as e:
-                            return self._error(e.args[0] if e.args else str(e), 503)
-                    return self._json(jsonable(app.library_health(key)))
-                if path == "/api/library/file":
-                    try:
-                        got = app.file_view(arg("path"))
-                    except OSError as e:
-                        return self._error(str(e), 404)
-                    return self._json(jsonable(got)) if got else self._error("not found", 404)
-                return self._error("not found", 404)
-            if path == "/api/match":
-                # a Plex match (plex://…), looked up on Plex's metadata service: what it is, and its poster
-                qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
-                try:
-                    got = app.match_info((qs.get("guid") or [""])[0], image=bool((qs.get("image") or [""])[0]))
-                except Exception:  # noqa: BLE001 — plex.tv unreachable, or no such entry
-                    return self._error("not found", 404)
-                if got is None:
-                    return self._error("not found", 404)
-                if isinstance(got, bytes):
-                    return self._send(200, got, "image/jpeg", {"Cache-Control": "private, max-age=86400"})
-                return self._json(got)
-            if path == "/api/poster":
-                # a small poster beside a file or what plays (from Plex, through this app: the browser has no Plex token)
-                qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
-                p = (qs.get("path") or [""])[0]
-                if not app.poster_known(p, (qs.get("server") or [""])[0]):
-                    return self._error("not found", 404)
-                try:
-                    data = app.poster_thumb(p, (qs.get("server") or [""])[0])
-                except Exception:  # noqa: BLE001 — Plex unreachable, or no such poster: no thumbnail
-                    return self._error("not found", 404)
-                return self._send(200, data, "image/jpeg", {"Cache-Control": "private, max-age=86400"})
-            if path.startswith("/api/processes"):
-                # The Processes page: the job running now, every job in the log, a job's files, and the export
-                q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
-                arg = lambda k, d="": (q.get(k) or [d])[0]  # noqa: E731
-                if path == "/api/processes":
-                    return self._json({"job": app.jobs.snapshot(), "queue": app.jobs.queued(), "jobs": app.jobs.log.jobs(),
-                                       "plex_backups": plexbackup.listing(app)})  # (the backups of Plex's records: each with its Revert)
-                if path == "/api/processes/files":
-                    try:
-                        off, lim = max(0, int(arg("offset", "0"))), min(1000, max(1, int(arg("limit", "200"))))
-                    except ValueError:
-                        return self._error("bad request", 400)
-                    d = app.jobs.log.files(arg("job"), off, lim, sort=arg("sort") or "file", fill=lambda rows: app.optimizing.describe(rows, arg("job")))
-                    for f in d["files"]:  # each written file's chart: what caching keeps of it, just before and after
-                        f["views"] = filehistory.file_views(f.pop("mix_before", None), f.pop("mix_after", None))
-                    tool = app.tools.get(str(d.get("tool") or "")) if d.get("kind") == "tool" else None
-                    d["columns"] = [{"id": cid, "name": name} for cid, name in tool.history] if tool else []  # (a tool's run: its own columns)
-                    return self._json(jsonable(d))
-                if path == "/api/processes/export":
-                    fmt = "json" if arg("format") == "json" else "csv"
-                    body, ctype = app.jobs.log.export(fmt)
-                    return self._send(200, body, ctype, {"Content-Disposition": f'attachment; filename="dionysus-jobs.{fmt}"',
-                                                         "Cache-Control": "no-store"})
-                return self._error("not found", 404)
-            if path == "/api/coverage":
-                # How much of each library was cached, hour by hour (asked for when the card is shown)
-                return self._json(app.coverage.series({lib["key"]: lib.get("title") for lib in app.libraries}))
-            if path == "/api/cachelog/export":
-                # The whole cache log (what was cached when, and every count), to look into problems
-                body = json.dumps(jsonable(app.diagnostics()), indent=1, default=str).encode()
-                return self._send(200, body, "application/json",
-                                  {"Content-Disposition": 'attachment; filename="dionysus-cachelog.json"', "Cache-Control": "no-store"})
-            if path == "/api/export":
-                body = json.dumps(app.settings.export(), indent=2).encode()
-                return self._send(200, body, "application/json",
-                                  {"Content-Disposition": 'attachment; filename="dionysus-settings.json"'})
+                return self._error("request too large", 400)
+            raw = self.rfile.read(n) if n else b""
+        links = getattr(self.app, "peerlinks", None)
+        if links is None:
             return self._error("not found", 404)
+        status, answer, key = links.answer(method, self.path, self.headers, raw, self.client_address[0])
+        body = json.dumps(jsonable(answer), default=str).encode()
+        extra = {"Cache-Control": "no-store"}
+        if key is not None:   # (a signed request's answer, signed in turn with the pairing's key: nothing on the way can stand in for it)
+            extra[ANSWER] = answer_signature(key, self.headers.get("X-Plexcache-Nonce") or "", status, body)
+        return self._send(status, body, "application/json", extra)
 
-        def _themes(self, path: str, body: dict):
-            """System → Themes (themes.py): a theme file added, or an added one taken away."""
-            try:
-                tid = themes.upload(app.settings, body.get("theme")) if path.endswith("upload") else themes.remove(app.settings, body.get("id"))
-            except themes.ThemeError as e:
-                raise SettingsError(e.args[0]) from None
-            return self._json(dict({"settings": app.settings.public()}, **({"id": tid} if tid else {})))
-
-        def _same_origin(self) -> bool:
-            """A browser says which page a request came from (Origin). Changes are only
-            taken from this app's own pages; scripts and tools send no Origin at all."""
-            # (and says when another site's page sent it, whatever else it carries: Sec-Fetch-Site)
-            if (self.headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
-                return False
-            origin = self.headers.get("Origin")
-            if not origin:
-                return True
-            # Behind a reverse proxy the browser's address is the proxy's: accept that too.
-            ours = {(self.headers.get("Host") or "").lower(), (self.headers.get("X-Forwarded-Host") or "").lower(),
-                    urllib.parse.urlsplit(envvar("URL", "")).netloc.lower()}
-            return urllib.parse.urlsplit(origin).netloc.lower() in ours - {""}
-
-        def do_POST(self):
-            path = self.path.split("?", 1)[0]
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path.startswith("/peer/"):
+            return self._peer("GET") if self._allowed(path) else None
+        if self._plain() and not path.startswith("/static/") and path not in PLAIN_FILES:
             if not self._allowed(path):
                 return None
-            if path.startswith("/peer/"):
-                return self._peer("POST")
-            if not self._same_origin():
-                return self._error("requests from other sites aren't accepted", 403)
-            if self._plain():
-                # (over plain HTTP the one change taken: the trust page showing the name or address it opened the app by,
-                # so the certificate is for it — where the authority already signs for it, ownhttps.see)
-                if path == "/trust/name":
-                    try:
-                        self._body()
-                    except SettingsError as e:
-                        return self._error(e.args[0] if e.args else "bad request", 400)
-                    host = urllib.parse.urlsplit("//" + (self.headers.get("Host") or "")).hostname or ""
-                    # (ok: the certificate is for it now; signable: the authority may sign for it — a name it can't is
-                    # one the trust page says needs System → Access's Use {name}, as every browser warns there)
-                    return self._json({"ok": bool(app.https and app.https.see(host)), "signable": bool(app.https and app.https.signs(host))})
-                return self._error(M("Dionysus takes this over HTTPS only."), 403)
-            if path == "/csp-report":  # (secureheaders.REPORTS)
-                return self._report(path)
-            try:
-                body = self._body()
-            except SettingsError as e:
-                return self._error(msg(e), 415 if "json" in str(e) else 400)
-            if path in ("/login", "/login/passkey", "/login/passkey/options"):
-                return self._login(body, path)
-            if path == "/logout":
-                auth.revoke(auth.cookie_value(self.headers, self._https()), auth.client(self.headers, self.client_address[0]))
-                # (and the browser told to drop what it kept of the app's pages and its cookies — not its own storage: the
-                # theme picked is the browser's, not the session's. A browser heeds it over HTTPS and on this computer)
-                return self._send(200, b'{"ok": true}', "application/json", {"Set-Cookie": auth.cookie("", 0, secure=self._https()), "Clear-Site-Data": '"cache", "cookies"'})
-            if not self._signed_in(path):
-                return None
-            app.note_host(self.headers.get("Host"))
-            try:
-                for part in (self._post_account, self._post_settings, self._post_tools, self._post_migration, self._post_library, self._post_job,
-                             self._post_plex):   # (in turn: the first that knows the path answers it)
-                    if part(path, body) is not _UNMATCHED:
-                        return None
-            except SettingsError as e:
-                return self._error(msg(e), 400)
-            return self._error("not found", 404)
-
-        def _report(self, path: str):
-            """A browser's own report of something a page did that its security policy stopped (the policy's
-            report-uri): noted in the activity log, a line of what was stopped and where. It carries no token of the
-            page's (the browser sends it by itself), so it's taken from a signed-in browser, small, and a few a minute."""
-            if not self._signed_in(path):
-                return None
-            try:
-                n = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                n = -1
-            if n < 0 or n > secureheaders.REPORT_MAX:
-                return self._error("request too large", 413)
-            line = REPORTS.take(self.rfile.read(n) if n else b"")
-            if line:
-                app.activity.event("settings", M("A page’s security policy stopped something, and the browser reported it: {what}", what=line), "warn")
-            self._send(204, b"", "text/plain")
+            # (a page: the trust page in its place, which sends a device that trusts the app on to it over HTTPS)
+            return self._file(os.path.join(WEB_DIR, "trust.html")) if path in PAGES or path == "/login" else self._send_on()
+        if not self._allowed(path) or not self._signed_in(path):
             return None
+        # (how the browser reached us is noted from a sign-in or a change it sends, never from a read: noting it keeps
+        # web.json and can fill in Plex's and TrueNAS's addresses, and a read changes nothing — safewrites)
+        for part in (self._get_files, self._get_trust, self._get_looks, self._get_tools, self._get_library, self._get_media, self._get_processes, self._get_exports):
+            got = part(path)   # (in turn: the first that knows the path answers it)
+            if got is not _UNMATCHED:
+                return got
+        return self._error("not found", 404)
 
-        def _login(self, body: dict, path: str = "/login"):
-            """The sign-in page's POST: one password field. The saved password signs in; the YAML's temporary one, typed
-            in the same field, asks for a new password first (``{"ok": false, "choose": true}``, no cookie, nothing used
-            up) and, sent again with ``new_password``, chooses it and signs in. A password itself is taken only where it
-            can't be read on the way (_private). Over plain HTTP only the temporary password is checked, and only from a
-            device on the local network (local_address, the client a trusted reverse proxy names counted as the client):
-            it signs in for that visit alone, and chooses nothing."""
-            if not auth.enabled:
-                return self._json({"ok": True})
-            pw, new, code = body.get("password", ""), body.get("new_password", ""), body.get("code", "")
-            if not all(isinstance(v, str) and len(v) <= 1024 for v in (pw, new, code, body.get("username", ""))) or \
-                    not isinstance(body.get("totp_off", False), bool):
-                return self._error(M("a password must be text"), 400)
-            address, private = auth.client(self.headers, self.client_address[0]), self._private()
-            if path != "/login":   # (the passkey's: its challenge, or its answer)
-                return self._login_passkey(path, body, address)
-            if auth.locked_out(address):
-                return self._error(M("Too many wrong passwords from this device. Try again in 15 minutes."), 429)
-            if pw == DEFAULT_PASSWORD and (private or local_address(address)):
-                # (compose.yaml's example, typed: said under the form, whatever's set — it's public, so saying it gives
-                # nothing away — and counted as a wrong guess. 400, not 403: the page's help box isn't opened for it)
-                auth.note_attempt(address, False)
-                app.activity.event("settings", M("sign-in refused: the example password hasn’t been changed") if auth.default_password
-                                   else M("failed sign-in from {address}", address=self.address_string()), "warn")
-                return self._error(howto.say("truenas.default_password"), 400)
-            if not private:
-                if not local_address(address):
-                    # (plain HTTP from outside the local network: refused before anything is checked)
-                    return self._error(M("Over plain HTTP, Dionysus signs in only devices on your local network. Open it by its "
-                                         "https:// address."), 403)
-                # (plain HTTP on the local network: the temporary password is checked, or with the authenticator on, a code of
-                # it — never the saved password, nor the recovery key (nothing could be made in its place here, so it isn't
-                # spent on a visit); a code in its own field, or typed in the password's. Wrong codes count
-                # for every address together: _code_sign)
-                temporary = not code and auth.check_temporary(pw)
-                if code or (not temporary and auth.totp_on):
-                    refused = self._code_sign(code or pw, address)
-                    if refused is not None and refused[1] == 401 and not code:
-                        # (typed in the password's field: perhaps the saved password, which isn't taken here — said so)
-                        return self._error(M("Over plain HTTP, only a temporary password or a code from your authenticator app signs in. "
-                                             "Open Dionysus by its https:// address to sign in with your password."), 403)
-                    if refused is not None:
-                        return self._error(*refused)
-                    app.activity.event("settings", M("signed in to the web UI with an authenticator code, over plain HTTP"), "warn")
-                else:
-                    auth.note_attempt(address, temporary)
-                    if not temporary:
-                        app.activity.event("settings", M("failed sign-in from {address}", address=self.address_string()), "warn")
-                        return self._error(M("Over plain HTTP, only a temporary password signs in. Open Dionysus by its https:// "
-                                             "address to sign in with your password."), 403)
-                    auth.temporary_used_plain()
-                    auth.codes_reset()
-                    app.activity.event("settings", M("signed in to the web UI with the temporary password, over plain HTTP"), "warn")
-                app.note_host(self.headers.get("Host"))
-                return self._send(200, b'{"ok": true, "visit": true}', "application/json",
-                                  {"Set-Cookie": auth.cookie(auth.new_session(address, plain=True), auth.session_seconds(True), secure=False)})
-            if CODE_ALONE and code and not pw:
-                # (the authenticator's code alone, in place of the password: _code_sign)
-                refused = self._code_sign(code, address)
+    def _get_files(self, path: str):
+        """The app's pages and the files they load, and its health check."""
+        if path in PAGES:
+            return self._file(os.path.join(WEB_DIR, "index.html"), signed_in=True)
+        if path == "/login":
+            return self._login_page() if self.auth.enabled else self._file(os.path.join(WEB_DIR, "index.html"), signed_in=True)
+        if path == "/favicon.ico":  # where a browser without SVG favicons looks (dev/icons.js makes it)
+            return self._file(os.path.join(WEB_DIR, "favicon.ico"))
+        if path.startswith("/static/"):
+            name = path[len("/static/"):]
+            if not re.fullmatch(r"(i18n/|fonts/)?[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", name):
+                return self._error("not found", 404)
+            if name == "settings.js":   # (the settings' drawer: the app's copy of the shared library, beside its reader)
+                return self._file(os.path.join(SETTINGSLIB_DIR, name))
+            return self._file(os.path.join(WEB_DIR, name))
+        if path == "/healthz":
+            return self._json({"ok": True, "version": self.app.version})
+        return _UNMATCHED
+
+    def _get_trust(self, path: str):
+        """The app's own HTTPS: its authority to trust (ownhttps), and the trust page's probe."""
+        if path == "/authority.crt":
+            # the app's own HTTPS (ownhttps): the authority's certificate, for a browser's computer to trust — what
+            # every HTTPS answer shows anyone already, never a key; open then, so it can be had before signing in
+            body = self.app.https.authority() if self.app.https else None
+            if body is None or self.app.https is None:
+                return self._error("not found", 404)
+            self.app.https.give()   # (handed out: from now on a new one is made only when asked, System → Access)
+            return self._send(200, body, "application/x-x509-ca-cert", {"Content-Disposition": 'attachment; filename="dionysus-authority.crt"'})
+        if path == "/authority.mobileconfig":
+            # the same authority as an Apple configuration profile (an iPhone or iPad installs it from Settings)
+            body = self.app.https.profile() if self.app.https else None
+            if body is None or self.app.https is None:
+                return self._error("not found", 404)
+            self.app.https.give()
+            return self._send(200, body, "application/x-apple-aspen-config", {"Content-Disposition": 'attachment; filename="dionysus-authority.mobileconfig"'})
+        if path == "/trust/sw.js":
+            # what a page over HTTPS registers as a service worker, and takes away again, to tell whether this browser
+            # trusts the certificate it was given (trustcheck.js): a browser registers none on a page it warned about,
+            # even one gone on past the warning. It does nothing, and its scope (/trust/) holds no page.
+            if not self.app.https:
+                return self._error("not found", 404)
+            return self._send(200, TRUST_WORKER, "text/javascript; charset=utf-8")
+        if path in ("/trust/probe", "/trust/seen"):
+            # the trust page's probe (TrustProbes): asked for over HTTPS, arriving only from a browser that trusts the
+            # certificate; then asked after over plain HTTP, with what a careful person compares before trusting it
+            word = (urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("n") or [""])[0]
+            if not self.app.https:
+                return self._error("not found", 404)
+            if path == "/trust/probe":
+                if self._https():
+                    self.probes.arrived(word)
+                    self.app.https.give()   # (a device that trusts it: it isn't made again unasked)
+                return self._send(204, b"", "text/plain; charset=utf-8")
+            return self._json({"seen": self.probes.seen(word), "fingerprint": self.app.https.fingerprint()})
+        return _UNMATCHED
+
+    def _get_looks(self, path: str):
+        """The themes, the settings' catalog, and the app's state."""
+        if path in ("/theme.css", "/theme.js"):
+            # the themes' colours, and which one shows (themes.py): asked for again on every page load, never kept
+            ts = self.app.settings.section("themes")
+            body, ctype = (themes.css(ts), "text/css") if path == "/theme.css" else (self._theme_js(), "application/javascript")
+            return self._send(200, body.encode("utf-8"), ctype + "; charset=utf-8", {"Cache-Control": "no-store"})
+        if path == "/api/themes/download":
+            # a theme as a file (System → Themes): a built-in one as a copy to rename and change
+            tid = (urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("id") or [""])[0]
+            theme = next((t for t in themes.everything((self.app.settings.section("themes")).get("custom")) if t["id"] == tid), None)
+            if theme is None:
+                return self._error("no such theme", 404)
+            name = theme["id"] + ("-copy" if theme.get("builtin") else "")
+            return self._send(200, themes.download(theme).encode("utf-8"), "application/json",
+                              {"Content-Disposition": f'attachment; filename="dionysus-theme-{name}.json"', "Cache-Control": "no-store"})
+        if path == "/api/settings/catalog":
+            # every setting settings.toml says, for the drawer: each one's definition and info, and each as it stands
+            return self._json(self.app.settings.page())
+        if path == "/api/state":
+            # the page open and its library ("focus=<page>:<library>"): evaluated first, its data read first (evaluate.py)
+            focus = (urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("focus") or [""])[0]
+            if ":" in focus:
+                self.app.evaluator.focus(*focus.split(":", 1))
+            return self._json(dict(self.app.state(), build=BUILD))  # (build: see app.js load())
+        return _UNMATCHED
+
+    def _get_tools(self, path: str):
+        """Before a tool changes files, and the Optimizer page's files."""
+        if path == "/api/tools/readiness":  # before files change: room for it, and a recent snapshot (safety.py)
+            from .safety import readiness
+            rq = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            key, need = (rq.get("key") or [""])[0], (rq.get("needed") or ["0"])[0]
+            if not self.app.library_info(key):
+                return self._error("not found", 404)
+            if need != "largest":
+                try:
+                    need = min(max(0, int(need)), MOST_BYTES)
+                except ValueError:
+                    need = 0
+            try:
+                retained = min(max(0, int((rq.get("retained") or ["0"])[0])), MOST_BYTES)
+            except ValueError:
+                retained = 0
+            tool = (rq.get("tool") or [""])[0]
+            if tool == "optimizer":  # (what a snapshot keeps of a library's rewrite: the files still to do)
+                retained = retained or int(((self.app.optimizing.summary or {}).get(key) or {}).get("todo_bytes") or 0)
+            return self._json(jsonable(readiness(self.app, key, need, keeps=(rq.get("keeps") or [""])[0] == "1", retained=retained, tool=tool)))
+        if path == "/api/optimizer/files":  # the Optimizer page: a page of one library's files to optimize, each a card
+            q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+            arg = lambda k, d="": (q.get(k) or [d])[0]  # noqa: E731
+            if not self.app.library_info(arg("key")):
+                return self._error("not found", 404)
+            try:
+                off, lim = int(arg("offset") or 0), max(1, min(200, int(arg("limit") or 25)))
+            except ValueError:
+                return self._error("bad offset", 400)
+            return self._json(jsonable(self.app.optimizing.files_todo(arg("key"), off, lim)))
+        return _UNMATCHED
+
+    def _get_library(self, path: str):
+        """The Library Health page."""
+        if path.startswith("/api/library"):
+            # The Library Health page: a library's files with their layouts, or one file in full
+            q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+            arg = lambda k, d="": (q.get(k) or [d])[0]  # noqa: E731
+            if path == "/api/library":
+                try:
+                    off, lim = max(0, int(arg("offset", "0"))), min(1000, max(1, int(arg("limit", "100"))))
+                except ValueError:
+                    return self._error("bad request", 400)
+                if not self.app.library_info(arg("key")):
+                    return self._error("not found", 404)
+                return self._json(jsonable(self.app.library_view(arg("key"), off, lim, arg("q"))))
+            if path == "/api/library/blocks":
+                try:
+                    numbers = [int(x) for x in arg("n").split(",") if x]
+                    got = self.app.block_estimates(arg("path"), numbers)
+                except (ValueError, OSError) as e:
+                    return self._error(str(e), 400)
+                return self._json({"blocks": got}) if got is not None else self._error("not found", 404)
+            if path == "/api/library/health":  # Library Health: one library's items through the content checks
+                key = arg("key")
+                if not self.app.library_info(key):
+                    return self._error("not found", 404)
+                ev = self.app.evaluator
+                if ev.started and not self.app.health_current(key):
+                    # worked out by the evaluator, never here: the answer kept meanwhile (the page's counts say they're
+                    # still to come, and it asks again once they're in), or the first one waited for
+                    kept = self.app.health_kept(key)
+                    if kept is not None:
+                        return self._json(jsonable(kept))
+                    try:
+                        ev.bring("health", key, timeout=HEALTH_WAIT)
+                    except ValueError as e:
+                        return self._error(e.args[0] if e.args else str(e), 503)
+                return self._json(jsonable(self.app.library_health(key)))
+            if path == "/api/library/file":
+                try:
+                    got = self.app.file_view(arg("path"))
+                except OSError as e:
+                    return self._error(str(e), 404)
+                return self._json(jsonable(got)) if got else self._error("not found", 404)
+            return self._error("not found", 404)
+        return _UNMATCHED
+
+    def _get_media(self, path: str):
+        """A Plex match, and a poster."""
+        if path == "/api/match":
+            # a Plex match (plex://…), looked up on Plex's metadata service: what it is, and its poster
+            qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+            try:
+                got = self.app.match_info((qs.get("guid") or [""])[0], image=bool((qs.get("image") or [""])[0]))
+            except Exception:  # noqa: BLE001 — plex.tv unreachable, or no such entry
+                return self._error("not found", 404)
+            if got is None:
+                return self._error("not found", 404)
+            if isinstance(got, bytes):
+                return self._send(200, got, "image/jpeg", {"Cache-Control": "private, max-age=86400"})
+            return self._json(got)
+        if path == "/api/poster":
+            # a small poster beside a file or what plays (from Plex, through this app: the browser has no Plex token)
+            qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+            p = (qs.get("path") or [""])[0]
+            if not self.app.poster_known(p, (qs.get("server") or [""])[0]):
+                return self._error("not found", 404)
+            try:
+                data = self.app.poster_thumb(p, (qs.get("server") or [""])[0])
+            except Exception:  # noqa: BLE001 — Plex unreachable, or no such poster: no thumbnail
+                return self._error("not found", 404)
+            return self._send(200, data, "image/jpeg", {"Cache-Control": "private, max-age=86400"})
+        return _UNMATCHED
+
+    def _get_processes(self, path: str):
+        """The Processes page."""
+        if path.startswith("/api/processes"):
+            # The Processes page: the job running now, every job in the log, a job's files, and the export
+            q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+            arg = lambda k, d="": (q.get(k) or [d])[0]  # noqa: E731
+            if path == "/api/processes":
+                return self._json({"job": self.app.jobs.snapshot(), "queue": self.app.jobs.queued(), "jobs": self.app.jobs.log.jobs(),
+                                   "plex_backups": plexbackup.listing(self.app)})  # (the backups of Plex's records: each with its Revert)
+            if path == "/api/processes/files":
+                try:
+                    off, lim = max(0, int(arg("offset", "0"))), min(1000, max(1, int(arg("limit", "200"))))
+                except ValueError:
+                    return self._error("bad request", 400)
+                d = self.app.jobs.log.files(arg("job"), off, lim, sort=arg("sort") or "file", fill=lambda rows: self.app.optimizing.describe(rows, arg("job")))
+                for f in d["files"]:  # each written file's chart: what caching keeps of it, just before and after
+                    f["views"] = filehistory.file_views(f.pop("mix_before", None), f.pop("mix_after", None))
+                tool = self.app.tools.get(str(d.get("tool") or "")) if d.get("kind") == "tool" else None
+                d["columns"] = [{"id": cid, "name": name} for cid, name in tool.history] if tool else []  # (a tool's run: its own columns)
+                return self._json(jsonable(d))
+            if path == "/api/processes/export":
+                fmt = "json" if arg("format") == "json" else "csv"
+                body, ctype = self.app.jobs.log.export(fmt)
+                return self._send(200, body, ctype, {"Content-Disposition": f'attachment; filename="dionysus-jobs.{fmt}"',
+                                                     "Cache-Control": "no-store"})
+            return self._error("not found", 404)
+        return _UNMATCHED
+
+    def _get_exports(self, path: str):
+        """The coverage chart, and the cache log and settings as files."""
+        if path == "/api/coverage":
+            # How much of each library was cached, hour by hour (asked for when the card is shown)
+            return self._json(self.app.coverage.series({lib["key"]: lib.get("title") for lib in self.app.libraries}))
+        if path == "/api/cachelog/export":
+            # The whole cache log (what was cached when, and every count), to look into problems
+            body = json.dumps(jsonable(self.app.diagnostics()), indent=1, default=str).encode()
+            return self._send(200, body, "application/json",
+                              {"Content-Disposition": 'attachment; filename="dionysus-cachelog.json"', "Cache-Control": "no-store"})
+        if path == "/api/export":
+            body = json.dumps(self.app.settings.export(), indent=2).encode()
+            return self._send(200, body, "application/json",
+                              {"Content-Disposition": 'attachment; filename="dionysus-settings.json"'})
+        return _UNMATCHED
+
+    def _themes(self, path: str, body: dict):
+        """System → Themes (themes.py): a theme file added, or an added one taken away."""
+        try:
+            tid = themes.upload(self.app.settings, body.get("theme")) if path.endswith("upload") else themes.remove(self.app.settings, body.get("id"))
+        except themes.ThemeError as e:
+            raise SettingsError(e.args[0]) from None
+        return self._json(dict({"settings": self.app.settings.public()}, **({"id": tid} if tid else {})))
+
+    def _same_origin(self) -> bool:
+        """A browser says which page a request came from (Origin). Changes are only
+        taken from this app's own pages; scripts and tools send no Origin at all."""
+        # (and says when another site's page sent it, whatever else it carries: Sec-Fetch-Site)
+        if (self.headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site":
+            return False
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        # Behind a reverse proxy the browser's address is the proxy's: accept that too.
+        ours = {(self.headers.get("Host") or "").lower(), (self.headers.get("X-Forwarded-Host") or "").lower(),
+                urllib.parse.urlsplit(envvar("URL", "")).netloc.lower()}
+        return urllib.parse.urlsplit(origin).netloc.lower() in ours - {""}
+
+    def do_POST(self):
+        path = self.path.split("?", 1)[0]
+        if not self._allowed(path):
+            return None
+        if path.startswith("/peer/"):
+            return self._peer("POST")
+        if not self._same_origin():
+            return self._error("requests from other sites aren't accepted", 403)
+        if self._plain():
+            # (over plain HTTP the one change taken: the trust page showing the name or address it opened the app by,
+            # so the certificate is for it — where the authority already signs for it, ownhttps.see)
+            if path == "/trust/name":
+                try:
+                    self._body()
+                except SettingsError as e:
+                    return self._error(e.args[0] if e.args else "bad request", 400)
+                host = urllib.parse.urlsplit("//" + (self.headers.get("Host") or "")).hostname or ""
+                # (ok: the certificate is for it now; signable: the authority may sign for it — a name it can't is
+                # one the trust page says needs System → Access's Use {name}, as every browser warns there)
+                return self._json({"ok": bool(self.app.https and self.app.https.see(host)), "signable": bool(self.app.https and self.app.https.signs(host))})
+            return self._error(M("Dionysus takes this over HTTPS only."), 403)
+        if path == "/csp-report":  # (secureheaders.REPORTS)
+            return self._report(path)
+        try:
+            body = self._body()
+        except SettingsError as e:
+            return self._error(msg(e), 415 if "json" in str(e) else 400)
+        if path in ("/login", "/login/passkey", "/login/passkey/options"):
+            return self._login(body, path)
+        if path == "/logout":
+            self.auth.revoke(self.auth.cookie_value(self.headers, self._https()), self.auth.client(self.headers, self.client_address[0]))
+            # (and the browser told to drop what it kept of the app's pages and its cookies — not its own storage: the
+            # theme picked is the browser's, not the session's. A browser heeds it over HTTPS and on this computer)
+            return self._send(200, b'{"ok": true}', "application/json", {"Set-Cookie": self.auth.cookie("", 0, secure=self._https()), "Clear-Site-Data": '"cache", "cookies"'})
+        if not self._signed_in(path):
+            return None
+        self.app.note_host(self.headers.get("Host"))
+        try:
+            for part in (self._post_account, self._post_settings, self._post_tools, self._post_migration, self._post_library, self._post_job,
+                         self._post_plex):   # (in turn: the first that knows the path answers it)
+                if part(path, body) is not _UNMATCHED:
+                    return None
+        except SettingsError as e:
+            return self._error(msg(e), 400)
+        return self._error("not found", 404)
+
+    def _report(self, path: str):
+        """A browser's own report of something a page did that its security policy stopped (the policy's
+        report-uri): noted in the activity log, a line of what was stopped and where. It carries no token of the
+        page's (the browser sends it by itself), so it's taken from a signed-in browser, small, and a few a minute."""
+        if not self._signed_in(path):
+            return None
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if n < 0 or n > secureheaders.REPORT_MAX:
+            return self._error("request too large", 413)
+        line = REPORTS.take(self.rfile.read(n) if n else b"")
+        if line:
+            self.app.activity.event("settings", M("A page’s security policy stopped something, and the browser reported it: {what}", what=line), "warn")
+        self._send(204, b"", "text/plain")
+        return None
+
+    def _login(self, body: dict, path: str = "/login"):
+        """The sign-in page's POST: one password field. The saved password signs in; the YAML's temporary one, typed
+        in the same field, asks for a new password first (``{"ok": false, "choose": true}``, no cookie, nothing used
+        up) and, sent again with ``new_password``, chooses it and signs in. A password itself is taken only where it
+        can't be read on the way (_private). Over plain HTTP only the temporary password is checked, and only from a
+        device on the local network (local_address, the client a trusted reverse proxy names counted as the client):
+        it signs in for that visit alone, and chooses nothing."""
+        if not self.auth.enabled:
+            return self._json({"ok": True})
+        pw, new, code = body.get("password", ""), body.get("new_password", ""), body.get("code", "")
+        if not all(isinstance(v, str) and len(v) <= 1024 for v in (pw, new, code, body.get("username", ""))) or \
+                not isinstance(body.get("totp_off", False), bool):
+            return self._error(M("a password must be text"), 400)
+        address, private = self.auth.client(self.headers, self.client_address[0]), self._private()
+        if path != "/login":   # (the passkey's: its challenge, or its answer)
+            return self._login_passkey(path, body, address)
+        if self.auth.locked_out(address):
+            return self._error(M("Too many wrong passwords from this device. Try again in 15 minutes."), 429)
+        if pw == DEFAULT_PASSWORD and (private or local_address(address)):
+            # (compose.yaml's example, typed: said under the form, whatever's set — it's public, so saying it gives
+            # nothing away — and counted as a wrong guess. 400, not 403: the page's help box isn't opened for it)
+            self.auth.note_attempt(address, False)
+            self.app.activity.event("settings", M("sign-in refused: the example password hasn’t been changed") if self.auth.default_password
+                               else M("failed sign-in from {address}", address=self.address_string()), "warn")
+            return self._error(howto.say("truenas.default_password"), 400)
+        if not private:
+            if not local_address(address):
+                # (plain HTTP from outside the local network: refused before anything is checked)
+                return self._error(M("Over plain HTTP, Dionysus signs in only devices on your local network. Open it by its "
+                                     "https:// address."), 403)
+            # (plain HTTP on the local network: the temporary password is checked, or with the authenticator on, a code of
+            # it — never the saved password, nor the recovery key (nothing could be made in its place here, so it isn't
+            # spent on a visit); a code in its own field, or typed in the password's. Wrong codes count
+            # for every address together: _code_sign)
+            temporary = not code and self.auth.check_temporary(pw)
+            if code or (not temporary and self.auth.totp_on):
+                refused = self._code_sign(code or pw, address)
+                if refused is not None and refused[1] == 401 and not code:
+                    # (typed in the password's field: perhaps the saved password, which isn't taken here — said so)
+                    return self._error(M("Over plain HTTP, only a temporary password or a code from your authenticator app signs in. "
+                                         "Open Dionysus by its https:// address to sign in with your password."), 403)
                 if refused is not None:
                     return self._error(*refused)
-                app.activity.event("settings", M("signed in to the web UI with an authenticator code"))
-                app.note_host(self.headers.get("Host"))
-                return self._send(200, b'{"ok": true}', "application/json",
-                                  {"Set-Cookie": auth.cookie(auth.new_session(address), auth.session_seconds(), secure=self._https())})
-            saved = auth.check_password(pw, rehash=True, wait=False)
-            temporary = not saved and auth.check_temporary(pw)   # (a wrong one waits here, once)
-            # (the recovery key, typed in the password's field: a step of its own before anything signs in or is spent —
-            # at least one way in set anew, and a new key shown and its first group typed back: _login_recover)
-            if not saved and not temporary and recovery_digest(pw) and auth.recovery_ok(pw):
-                return self._login_recover(body, pw, new, address)
-            if saved and auth.totp_on and not CODE_ALONE:
-                # (the authenticator: the right password asks for its code, with no session and nothing counted — the
-                # address's wrong guesses aren't cleared by a right password alone; the code is sent with it again)
-                if not code:
-                    return self._json({"ok": False, "code": True})
-                if not self._code_ok(code, address):
-                    app.activity.event("settings", M("failed sign-in from {address}: a wrong authenticator code", address=self.address_string()), "warn")
-                    return self._json({"error": M("That code isn’t right."), "code": True}, 401)
-                auth.codes_reset()
+                self.app.activity.event("settings", M("signed in to the web UI with an authenticator code, over plain HTTP"), "warn")
             else:
-                auth.note_attempt(address, saved or temporary)
-            if saved:
-                auth.codes_reset()
-                app.activity.event("settings", M("signed in to the web UI"))
-                app.note_host(self.headers.get("Host"))   # (signed in now: how the browser reached us, noted)
-                return self._send(200, b'{"ok": true}', "application/json",
-                                  {"Set-Cookie": auth.cookie(auth.new_session(address), auth.session_seconds(), secure=self._https())})
-            if not temporary:
-                app.activity.event("settings", M("failed sign-in from {address}", address=self.address_string()), "warn")
-                return self._error(M("wrong password"), 401)
-            if not new:
-                # (the temporary password: a new one is chosen before anything signs in; nothing is used up yet)
-                return self._json({"ok": False, "choose": True, "totp": auth.totp_on, "passkeys": bool(auth.passkeys)})
-            problem = auth.set_password(new, spend_temporary=True)
-            if problem:
-                return self._error(password_problem(problem), 400)
-            app.activity.event("settings", M("the password was chosen with the temporary password; every other browser is signed out"))
-            auth.codes_reset()
-            if body.get("totp_off") is True and (auth.totp_on or auth.passkeys):
-                # (the phone or device lost: whoever can edit the YAML may turn the authenticator off and remove the
-                # passkeys with the new password)
-                had = (auth.totp_on, bool(auth.passkeys))
-                if not auth.lost_device():
-                    return self._error(password_problem("unsaved"), 400)
-                if had[0]:
-                    app.activity.event("settings", M("the authenticator was turned off with the temporary password"), "warn")
-                if had[1]:
-                    app.activity.event("settings", M("the passkeys were removed with the temporary password"), "warn")
-            app.note_host(self.headers.get("Host"))
-            return self._send(200, b'{"ok": true}', "application/json",
-                              {"Set-Cookie": auth.cookie(auth.new_session(address), auth.session_seconds(), secure=self._https())})
-
-        def _login_recover(self, body: dict, key: str, new: str, address: str):
-            """A sign-in with the recovery key (over HTTPS), in steps — the key sent again with each (a wrong one, a wrong
-            password) — none signing in or keeping anything until the last: the key alone answers ``{"recover": true}``
-            (no cookie, nothing spent, whether a passkey can be made here, and whether the authenticator is on); ``recover``: "key", a new recovery key to
-            follow it (shown once); "totp", the authenticator set up again (a new secret and its setup link); "totp-code", a
-            code of it taken ahead, so the new key is shown and typed back after it without the code asked again; "passkey-
-            options" and "passkey", a passkey made on this device; "done", with the new key's first group typed back
-            (``key``; "again" where it's been wrong too often: the key to be shown again) and at
-            least one way in set anew — a new password, the new authenticator's ``code`` (or, ``coded``, the one taken
-            ahead at "totp-code"), or the passkey made (with
-            ``others_out``, the other passkeys removed) — all kept at once and the old key spent (Auth.recover_finish),
-            then it signs in."""
-            step = body.get("recover")
-            site = self._passkey_site()
-            if step == "key":
-                fresh = auth.recover_begin(key)
-                return self._send(200, json.dumps({"ok": False, "recover": True, "key": fresh}).encode(), "application/json", {"Cache-Control": "no-store"})
-            if step == "totp":
-                secret = auth.recover_totp(key) or ""
-                return self._send(200, json.dumps({"ok": False, "recover": True, "secret": secret, "uri": totp_uri(secret)}).encode(),
-                                  "application/json", {"Cache-Control": "no-store"})
-            if step == "totp-code":
-                code = body.get("code", "")
-                got = auth.recover_code(key, code if isinstance(code, str) else "")
-                if got:
-                    return self._json({"error": M("That code isn’t right. Type the code your authenticator app shows now.") if got == "code"
-                                       else M("Sign in with the recovery key again: what was shown has run out."), "recover": got == "code"}, 400)
-                return self._json({"ok": False, "recover": True, "coded": True})
-            if step in ("passkey-options", "passkey"):
-                if site is None:
-                    return self._error(PASSKEY_HERE, 403)
-                if step == "passkey-options":
-                    return self._json({"ok": False, "recover": True, "challenge": auth.passkey_challenge("create", address, site[1]),
-                                       "rp": {"id": site[0], "name": PASSKEY_RP_NAME}, "user": {"id": auth.passkey_user(), "name": PASSKEY_USER, "displayName": PASSKEY_USER},
-                                       "algs": [ES256, RS256], "exclude": [], "timeout": PASSKEY_CHALLENGE_SECONDS * 1000})
-                texts = ("client", "attestation", "name")
-                if not all(isinstance(body.get(k, ""), str) and len(body.get(k, "")) <= 24000 for k in texts):
-                    return self._error(M("a password must be text"), 400)
-                try:
-                    made = auth.passkey_made(unb64url(body.get("client"), CLIENT_DATA_MOST), unb64url(body.get("attestation"), CBOR_MOST),
-                                             address, site, body.get("name", ""))
-                except PasskeyError:
-                    made = "data"
-                if isinstance(made, str) or not auth.recover_passkey(key, made):
-                    return self._error(passkey_problem(made if isinstance(made, str) else "data"), 400)
-                return self._json({"ok": False, "recover": True, "passkey": made["name"]})
-            if step != "done":
-                return self._json({"ok": False, "recover": True, "passkey": site is not None, "totp": auth.totp_on})
-            typed, code = body.get("key", ""), body.get("code", "")
-            had = {k["id"] for k in auth.passkeys}
-            got = auth.recover_finish(key, typed if isinstance(typed, str) else "", new, code, body.get("others_out") is True, body.get("coded") is True)
-            said = {"wrong": M("That isn’t how the new recovery key begins. Type its first four characters as you saved them."),
-                    "again": RECOVERY_AGAIN,
-                    "nothing": M("Set at least one way to sign in anew: a new password, the authenticator, or a passkey."),
-                    "code": M("That code isn’t right. Type the code your authenticator app shows now."),
-                    "none": M("Sign in with the recovery key again: what was shown has run out.")}
-            if got:
-                return self._json({"error": said.get(got) or (passkey_problem(got) if got in ("exists", "full") else password_problem(got)),
-                                   "recover": got != "none", "again": got == "again", "at": "key" if got in ("wrong", "again") else "ways"}, 400)
-            app.activity.event("settings", M("signed in to the web UI with the recovery key: a new one was made and kept"), "warn")
-            if new:
-                app.activity.event("settings", M("the password was chosen with the recovery key; every other browser is signed out"), "warn")
-            if code:
-                app.activity.event("settings", M("the authenticator was set up again with the recovery key"), "warn")
-            if any(k["id"] not in had for k in auth.passkeys):
-                app.activity.event("settings", M("a passkey was added with the recovery key") if body.get("others_out") is not True
-                                   else M("a passkey was added with the recovery key, and the others removed"), "warn")
-            auth.note_attempt(address, True)
-            auth.codes_reset()
-            app.note_host(self.headers.get("Host"))
-            return self._send(200, b'{"ok": true}', "application/json",
-                              {"Set-Cookie": auth.cookie(auth.new_session(address), auth.session_seconds(), secure=self._https())})
-
-        def _login_passkey(self, path: str, body: dict, address: str):
-            """The sign-in page's passkey: a challenge for it (``/login/passkey/options``), then the passkey's answer
-            (``/login/passkey``) checked (Auth.passkey_sign_in), which signs in in place of the password and the
-            authenticator's code. Only at a passkey_site; locked out as wrong passwords are, and counted with them; every
-            refusal the same answer."""
-            site = self._passkey_site()
-            if site is None or not auth.has_password:
-                return self._error(PASSKEY_HERE, 403)
-            if auth.locked_out(address):
-                return self._error(M("Too many wrong passwords from this device. Try again in 15 minutes."), 429)
-            if path == "/login/passkey/options":
-                return self._json({"challenge": auth.passkey_challenge("get", address, site[1]), "rpId": site[0],
-                                   "timeout": PASSKEY_CHALLENGE_SECONDS * 1000, "userVerification": "required"})
-            got = self._passkey_ok(body, address, site)
-            if got is None:
-                app.activity.event("settings", M("failed sign-in from {address}: a passkey that didn’t check out", address=self.address_string()), "warn")
-                return self._error(PASSKEY_NO, 401)
-            auth.codes_reset()
-            app.activity.event("settings", M("signed in to the web UI with a passkey ({name})", name=got["name"]))
-            app.note_host(self.headers.get("Host"))
-            return self._send(200, b'{"ok": true}', "application/json",
-                              {"Set-Cookie": auth.cookie(auth.new_session(address), auth.session_seconds(), secure=self._https())})
-
-        def _post_passkey(self, path: str, body: dict, address: str):
-            """System → Access's passkeys, for someone signed in, at a passkey_site only (removing one: over HTTPS, or this
-            computer, anywhere): options for one to be made (a challenge, nothing asked: the page has them ready for the
-            browser's box); one made, or one removed, each with the password — or, with the authenticator on, a code of it
-            or the recovery key in the password's place (_proof). Wrong passwords, codes and answers count against the lockout."""
-            texts = ("current", "code", "client", "attestation", "name", "id")
-            if not all(isinstance(body.get(k, ""), str) and len(body.get(k, "")) <= 24000 for k in texts):
-                raise SettingsError(M("a password must be text"))
-            if not auth.has_password:
-                raise SettingsError(M("There’s no password to change: no sign-in is set."))
-            site = self._passkey_site()
-            if path not in ("/api/account/passkey/options", "/api/account/passkey/add", "/api/account/passkey/remove", "/api/account/passkey/proof"):
-                return self._error("not found", 404)
-            if site is None and not (path == "/api/account/passkey/remove" and self._private()):
-                return self._error(PASSKEY_HERE, 403)
-            if auth.locked_out(address):
-                return self._error(M("Too many wrong passwords from this device. Try again in 15 minutes."), 429)
-            if path == "/api/account/passkey/proof":   # (a step's challenge, for a passkey kept to answer: proof enough, _proof)
-                if site is None or not auth.passkeys:
-                    return self._error(PASSKEY_HERE, 403)
-                return self._json({"challenge": auth.passkey_challenge("get", address, site[1]), "rpId": site[0],
-                                   "timeout": PASSKEY_CHALLENGE_SECONDS * 1000, "userVerification": "required"})
-            if path == "/api/account/passkey/options" and site is not None:
-                return self._json({"challenge": auth.passkey_challenge("create", address, site[1]), "rp": {"id": site[0], "name": PASSKEY_RP_NAME},
-                                   "user": {"id": auth.passkey_user(), "name": PASSKEY_USER, "displayName": PASSKEY_USER},
-                                   "algs": [ES256, RS256], "exclude": [k["id"] for k in auth.passkeys if k["rp"] == site[0]],
-                                   "timeout": PASSKEY_CHALLENGE_SECONDS * 1000})
-            # (a passkey's answer proves a removal; adding one, its box opened straight from the press, takes the password
-            # or a code: a second box for the proof would need a press of its own)
-            refused = self._proof(body.get("current", ""), body.get("code", ""), address, either=True,
-                                  passkey=body.get("passkey") if path == "/api/account/passkey/remove" else None)
+                self.auth.note_attempt(address, temporary)
+                if not temporary:
+                    self.app.activity.event("settings", M("failed sign-in from {address}", address=self.address_string()), "warn")
+                    return self._error(M("Over plain HTTP, only a temporary password signs in. Open Dionysus by its https:// "
+                                         "address to sign in with your password."), 403)
+                self.auth.temporary_used_plain()
+                self.auth.codes_reset()
+                self.app.activity.event("settings", M("signed in to the web UI with the temporary password, over plain HTTP"), "warn")
+            self.app.note_host(self.headers.get("Host"))
+            return self._send(200, b'{"ok": true, "visit": true}', "application/json",
+                              {"Set-Cookie": self.auth.cookie(self.auth.new_session(address, plain=True), self.auth.session_seconds(True), secure=False)})
+        if CODE_ALONE and code and not pw:
+            # (the authenticator's code alone, in place of the password: _code_sign)
+            refused = self._code_sign(code, address)
             if refused is not None:
                 return self._error(*refused)
-            if path == "/api/account/passkey/remove":
-                gone = auth.passkey_remove(body.get("id", ""))
-                if gone is None:
-                    raise SettingsError(M("That passkey isn’t there any more."))
-                app.activity.event("settings", M("a passkey was removed: {name}", name=gone["name"]))
-                return self._json({"ok": True})
-            if site is None:   # (not reached: refused above)
-                return self._error(PASSKEY_HERE, 403)
-            try:
-                got = auth.passkey_add(unb64url(body.get("client"), CLIENT_DATA_MOST), unb64url(body.get("attestation"), CBOR_MOST),
-                                       address, site, body.get("name", ""))
-            except PasskeyError:
-                got = "data"
-            auth.note_attempt(address, isinstance(got, dict))
-            if not isinstance(got, dict):
-                raise SettingsError(passkey_problem(got))
-            app.activity.event("settings", M("a passkey was added: {name}", name=got["name"]))
-            return self._json({"ok": True})
-
-        # Proving who you are, the one check of each way, for the sign-in (_login, _login_passkey) and every step of
-        # System → Access (_proof): each counted against the lockout, right or wrong.
-        def _code_ok(self, code, address: str) -> bool:
-            """The authenticator's code (taken once: check_code keeps its step)."""
-            via = auth.check_code(code)
-            auth.note_attempt(address, bool(via))
-            return bool(via)
-
-        def _code_sign(self, code, address: str):
-            """A code to sign in with, or to prove it's you on System → Access (None), or the refusal: (message, status). Codes are
-            few figures to guess, so wrong ones count for every address together (Auth.code_failed): CODE_FAILS pause
-            codes for an hour, as many more stop them until a sign-in another way (Auth.codes_reset), each said in Recent
-            Events; while paused or stopped, none is checked. Each counts against the address's lockout too."""
-            state = auth.codes_state
-            if state == "paused":
-                return M("Too many wrong codes: codes are paused for an hour. Use your password or a passkey."), 429
-            if state == "stopped":
-                return M("Too many wrong codes: codes no longer sign in. Sign in with your password or a passkey (or the "
-                         "temporary password) to turn them back on."), 429
-            if self._code_ok(code, address):
-                return None
-            got = auth.code_failed()
-            app.activity.event("settings", M("failed sign-in from {address}: a wrong authenticator code", address=self.address_string()), "warn")
-            if got == "paused":
-                app.activity.event("settings", M("authenticator codes were paused for an hour: {n} wrong codes in a row", n=CODE_FAILS), "warn")
-            elif got == "stopped":
-                app.activity.event("settings", M("authenticator codes were stopped: {n} more wrong codes after the pause. A sign-in with "
-                                                 "the password or a passkey turns them back on", n=CODE_FAILS), "warn")
-            return M("That code isn’t right. Type the code your authenticator app shows now."), 401
-
-        def _passkey_ok(self, said, address: str, site) -> dict | None:
-            """A passkey's answer ({id, client, auth, signature, user}: prove.js passkey) to a challenge given to ``address``
-            (Auth.passkey_sign_in): the passkey, or None — every refusal alike, after the same delay."""
-            said = said if isinstance(said, dict) else {}
-            try:
-                got = auth.passkey_sign_in(unb64url(said.get("id"), CREDENTIAL_ID_MOST), unb64url(said.get("client"), CLIENT_DATA_MOST),
-                                           unb64url(said.get("auth"), CBOR_MOST), unb64url(said.get("signature"), SIGNATURE_MOST),
-                                           unb64url(said.get("user") or "", 64), address, site)
-            except PasskeyError:
-                auth._wrong()
-                got = None
-            auth.note_attempt(address, got is not None)
-            return got
-
-        def _proof(self, current: str, code: str, address: str, either: bool, passkey=None):
-            """Whether someone signed in has proved it's them again (None), or the refusal, (message, status) for _error: the
-            password — or, where ``either``, any one way there is: a passkey's answer (where one is kept and may be used
-            here), the authenticator's code (with it on: _code_sign, its wrong ones counted with the
-            sign-in's). One of them only, the first given of passkey, password, code: a request is one guess."""
-            if auth.locked_out(address):
-                return M("Too many wrong passwords from this device. Try again in 15 minutes."), 429
-            if either and passkey is not None and auth.passkeys:
-                site = self._passkey_site()
-                if site is None:
-                    return PASSKEY_HERE, 403
-                return None if self._passkey_ok(passkey, address, site) is not None else (PASSKEY_NO, 403)
-            if either and auth.totp_on and not current:
-                if not code:
-                    return M("Type your password, or a code from your authenticator app."), 400
-                refused = self._code_sign(code, address)
-                return refused if refused is None or refused[1] == 429 else (refused[0], 403)
-            ok = auth.check_password(current)
-            if not ok and either and auth.use_recovery(current, wait=False):
-                # (the recovery key, in the password's field: proof enough, once — then a new one is made)
-                app.activity.event("settings", M("the recovery key was used to prove a change to the sign-in: it’s used up, and a new one is to be made"), "warn")
-                return None
-            if not ok:   # (a right one proves this step, and doesn't clear what else this address got wrong: what it does next counts)
-                auth.note_attempt(address, False)
-            return None if ok else (M("That isn’t your password."), 403)
-
-        def _post_account(self, path: str, body: dict):
-            """do_POST's account: a new password chosen, or the sign-in turned off — each by someone signed in who proves
-            it again (_proof: the password; turning sign-in off, with the authenticator on, its code in place of it), and
-            only where a password can't be read on the way."""
-            address = auth.client(self.headers, self.client_address[0])
-            if path.startswith("/api/account/passkey/"):
-                return self._post_passkey(path, body, address)
-            if path not in ("/api/account/password", "/api/account/remove", "/api/account/recovery", "/api/account/recovery/confirm") \
-                    and not path.startswith("/api/account/totp/"):
-                return _UNMATCHED
-            current, new, code = body.get("current", ""), body.get("new_password", ""), body.get("code", "")
-            if not all(isinstance(v, str) and len(v) <= 1024 for v in (current, new, code)):
-                raise SettingsError(M("a password must be text"))
-            if not auth.has_password:
-                raise SettingsError(M("There’s no password to change: no sign-in is set."))
-            if not self._private():
-                return self._error(M("Your password is taken over HTTPS only, so nobody on the network can read it. Open Dionysus "
-                                     "by its https:// address."), 403)
-            if auth.locked_out(address):
-                return self._error(M("Too many wrong passwords from this device. Try again in 15 minutes."), 429)
-            if path == "/api/account/recovery/confirm":
-                # (the new recovery key's first group typed back, showing it was saved: no proof asked — it was just shown
-                # here, to someone who proved it, and keeping it grants nothing more)
-                got = auth.recovery_confirm(body.get("key", "") if isinstance(body.get("key", ""), str) else "")
-                if got == "wrong":
-                    return self._error(M("That isn’t how the recovery key begins. Type its first four characters as you saved them."), 403)
-                if got == "again":
-                    return self._json({"error": RECOVERY_AGAIN, "again": True}, 403)
-                if got == "none":
-                    raise SettingsError(M("No recovery key is waiting to be typed back. Make a new one."))
-                if got:
-                    raise SettingsError(password_problem("unsaved"))
-                app.activity.event("settings", M("a new recovery key was made and kept; the old one no longer works"))
-                return self._json({"ok": True})
-            if path == "/api/account/totp/cancel":
-                # (the authenticator set up and not finished, forgotten: nothing to prove, nothing turned on)
-                if not auth.totp_cancel():
-                    raise SettingsError(password_problem("unsaved"))
-                return self._json({"ok": True})
-            # (a new password, the authenticator's setup and its first code: the password itself; the rest, either)
-            either = path in ("/api/account/remove", "/api/account/recovery", "/api/account/totp/off")
-            refused = self._proof(current, code, address, either, body.get("passkey"))
-            if refused is not None:
-                return self._error(*refused)
-            if path == "/api/account/recovery":
-                key = auth.recovery_new()
-                if key is None:
-                    raise SettingsError(M("There’s no password to change: no sign-in is set."))
-                return self._send(200, json.dumps({"ok": True, "key": key}).encode(), "application/json", {"Cache-Control": "no-store"})
-            if path.startswith("/api/account/totp/"):
-                return self._post_totp(path, body, address)
-            if path == "/api/account/remove":
-                if not auth.remove_password():   # (the authenticator, with the authenticator on, goes with it)
-                    raise SettingsError(password_problem("unsaved"))
-                app.activity.event("settings", M("the sign-in was turned off: the web UI is open to the network"), "warn")
-                return self._send(200, b'{"ok": true}', "application/json", {"Set-Cookie": auth.cookie("", 0, secure=self._https())})
-            problem = auth.set_password(new)
-            if problem:
-                raise SettingsError(password_problem(problem))
-            app.activity.event("settings", M("the password was changed; every other browser is signed out"))
+            self.app.activity.event("settings", M("signed in to the web UI with an authenticator code"))
+            self.app.note_host(self.headers.get("Host"))
             return self._send(200, b'{"ok": true}', "application/json",
-                              {"Set-Cookie": auth.cookie(auth.new_session(address), auth.session_seconds(), secure=self._https())})
+                              {"Set-Cookie": self.auth.cookie(self.auth.new_session(address), self.auth.session_seconds(), secure=self._https())})
+        saved = self.auth.check_password(pw, rehash=True, wait=False)
+        temporary = not saved and self.auth.check_temporary(pw)   # (a wrong one waits here, once)
+        # (the recovery key, typed in the password's field: a step of its own before anything signs in or is spent —
+        # at least one way in set anew, and a new key shown and its first group typed back: _login_recover)
+        if not saved and not temporary and recovery_digest(pw) and self.auth.recovery_ok(pw):
+            return self._login_recover(body, pw, new, address)
+        if saved and self.auth.totp_on and not CODE_ALONE:
+            # (the authenticator: the right password asks for its code, with no session and nothing counted — the
+            # address's wrong guesses aren't cleared by a right password alone; the code is sent with it again)
+            if not code:
+                return self._json({"ok": False, "code": True})
+            if not self._code_ok(code, address):
+                self.app.activity.event("settings", M("failed sign-in from {address}: a wrong authenticator code", address=self.address_string()), "warn")
+                return self._json({"error": M("That code isn’t right."), "code": True}, 401)
+            self.auth.codes_reset()
+        else:
+            self.auth.note_attempt(address, saved or temporary)
+        if saved:
+            self.auth.codes_reset()
+            self.app.activity.event("settings", M("signed in to the web UI"))
+            self.app.note_host(self.headers.get("Host"))   # (signed in now: how the browser reached us, noted)
+            return self._send(200, b'{"ok": true}', "application/json",
+                              {"Set-Cookie": self.auth.cookie(self.auth.new_session(address), self.auth.session_seconds(), secure=self._https())})
+        if not temporary:
+            self.app.activity.event("settings", M("failed sign-in from {address}", address=self.address_string()), "warn")
+            return self._error(M("wrong password"), 401)
+        if not new:
+            # (the temporary password: a new one is chosen before anything signs in; nothing is used up yet)
+            return self._json({"ok": False, "choose": True, "totp": self.auth.totp_on, "passkeys": bool(self.auth.passkeys)})
+        problem = self.auth.set_password(new, spend_temporary=True)
+        if problem:
+            return self._error(password_problem(problem), 400)
+        self.app.activity.event("settings", M("the password was chosen with the temporary password; every other browser is signed out"))
+        self.auth.codes_reset()
+        if body.get("totp_off") is True and (self.auth.totp_on or self.auth.passkeys):
+            # (the phone or device lost: whoever can edit the YAML may turn the authenticator off and remove the
+            # passkeys with the new password)
+            had = (self.auth.totp_on, bool(self.auth.passkeys))
+            if not self.auth.lost_device():
+                return self._error(password_problem("unsaved"), 400)
+            if had[0]:
+                self.app.activity.event("settings", M("the authenticator was turned off with the temporary password"), "warn")
+            if had[1]:
+                self.app.activity.event("settings", M("the passkeys were removed with the temporary password"), "warn")
+        self.app.note_host(self.headers.get("Host"))
+        return self._send(200, b'{"ok": true}', "application/json",
+                          {"Set-Cookie": self.auth.cookie(self.auth.new_session(address), self.auth.session_seconds(), secure=self._https())})
 
-        def _post_totp(self, path: str, body: dict, address: str):
-            """_post_account's authenticator, proved already (_proof): set up with the password (a secret, waiting), then
-            turned on by a code of it with the password; turned off with any one proof. The recovery key isn't the
-            authenticator's: neither touches it. Wrong codes count against the same lockout as wrong passwords."""
+    def _login_recover(self, body: dict, key: str, new: str, address: str):
+        """A sign-in with the recovery key (over HTTPS), in steps — the key sent again with each (a wrong one, a wrong
+        password) — none signing in or keeping anything until the last: the key alone answers ``{"recover": true}``
+        (no cookie, nothing spent, whether a passkey can be made here, and whether the authenticator is on); ``recover``: "key", a new recovery key to
+        follow it (shown once); "totp", the authenticator set up again (a new secret and its setup link); "totp-code", a
+        code of it taken ahead, so the new key is shown and typed back after it without the code asked again; "passkey-
+        options" and "passkey", a passkey made on this device; "done", with the new key's first group typed back
+        (``key``; "again" where it's been wrong too often: the key to be shown again) and at
+        least one way in set anew — a new password, the new authenticator's ``code`` (or, ``coded``, the one taken
+        ahead at "totp-code"), or the passkey made (with
+        ``others_out``, the other passkeys removed) — all kept at once and the old key spent (Auth.recover_finish),
+        then it signs in."""
+        step = body.get("recover")
+        site = self._passkey_site()
+        if step == "key":
+            fresh = self.auth.recover_begin(key)
+            return self._send(200, json.dumps({"ok": False, "recover": True, "key": fresh}).encode(), "application/json", {"Cache-Control": "no-store"})
+        if step == "totp":
+            secret = self.auth.recover_totp(key) or ""
+            return self._send(200, json.dumps({"ok": False, "recover": True, "secret": secret, "uri": totp_uri(secret)}).encode(),
+                              "application/json", {"Cache-Control": "no-store"})
+        if step == "totp-code":
             code = body.get("code", "")
-            if path == "/api/account/totp/setup":
-                if auth.totp_on:
-                    raise SettingsError(M("The authenticator is on already."))
-                secret = auth.totp_begin()
-                if not secret:
-                    raise SettingsError(password_problem("unsaved"))
-                return self._send(200, json.dumps({"ok": True, "secret": secret, "uri": totp_uri(secret)}).encode(), "application/json",
-                                  {"Cache-Control": "no-store"})
-            if path == "/api/account/totp/finish":
-                got = auth.totp_finish(code)
-                if got == "none":
-                    raise SettingsError(M("Set up the authenticator again: what was set up has run out."))
-                auth.note_attempt(address, got != "wrong")
-                if got == "wrong":
-                    return self._error(M("That code isn’t right. Type the code your authenticator app shows now."), 403)
-                if got:
-                    raise SettingsError(password_problem("unsaved"))
-                app.activity.event("settings", M("the authenticator was turned on: a code from it now signs in in place of the password; every other browser is signed out"))
-                return self._send(200, b'{"ok": true}', "application/json",
-                                  {"Set-Cookie": auth.cookie(auth.new_session(address), auth.session_seconds(), secure=self._https())})
-            if path != "/api/account/totp/off":
-                return self._error("not found", 404)
-            if not auth.totp_on:
-                raise SettingsError(M("The authenticator is off."))
-            if not auth.totp_off():
-                raise SettingsError(password_problem("unsaved"))
-            app.activity.event("settings", M("the authenticator was turned off: the password alone signs in"), "warn")
+            got = self.auth.recover_code(key, code if isinstance(code, str) else "")
+            if got:
+                return self._json({"error": M("That code isn’t right. Type the code your authenticator app shows now.") if got == "code"
+                                   else M("Sign in with the recovery key again: what was shown has run out."), "recover": got == "code"}, 400)
+            return self._json({"ok": False, "recover": True, "coded": True})
+        if step in ("passkey-options", "passkey"):
+            if site is None:
+                return self._error(PASSKEY_HERE, 403)
+            if step == "passkey-options":
+                return self._json({"ok": False, "recover": True, "challenge": self.auth.passkey_challenge("create", address, site[1]),
+                                   "rp": {"id": site[0], "name": PASSKEY_RP_NAME}, "user": {"id": self.auth.passkey_user(), "name": PASSKEY_USER, "displayName": PASSKEY_USER},
+                                   "algs": [ES256, RS256], "exclude": [], "timeout": PASSKEY_CHALLENGE_SECONDS * 1000})
+            texts = ("client", "attestation", "name")
+            if not all(isinstance(body.get(k, ""), str) and len(body.get(k, "")) <= 24000 for k in texts):
+                return self._error(M("a password must be text"), 400)
+            try:
+                made = self.auth.passkey_made(unb64url(body.get("client"), CLIENT_DATA_MOST), unb64url(body.get("attestation"), CBOR_MOST),
+                                         address, site, body.get("name", ""))
+            except PasskeyError:
+                made = "data"
+            if isinstance(made, str) or not self.auth.recover_passkey(key, made):
+                return self._error(passkey_problem(made if isinstance(made, str) else "data"), 400)
+            return self._json({"ok": False, "recover": True, "passkey": made["name"]})
+        if step != "done":
+            return self._json({"ok": False, "recover": True, "passkey": site is not None, "totp": self.auth.totp_on})
+        typed, code = body.get("key", ""), body.get("code", "")
+        had = {k["id"] for k in self.auth.passkeys}
+        got = self.auth.recover_finish(key, typed if isinstance(typed, str) else "", new, code, body.get("others_out") is True, body.get("coded") is True)
+        said = {"wrong": M("That isn’t how the new recovery key begins. Type its first four characters as you saved them."),
+                "again": RECOVERY_AGAIN,
+                "nothing": M("Set at least one way to sign in anew: a new password, the authenticator, or a passkey."),
+                "code": M("That code isn’t right. Type the code your authenticator app shows now."),
+                "none": M("Sign in with the recovery key again: what was shown has run out.")}
+        if got:
+            return self._json({"error": said.get(got) or (passkey_problem(got) if got in ("exists", "full") else password_problem(got)),
+                               "recover": got != "none", "again": got == "again", "at": "key" if got in ("wrong", "again") else "ways"}, 400)
+        self.app.activity.event("settings", M("signed in to the web UI with the recovery key: a new one was made and kept"), "warn")
+        if new:
+            self.app.activity.event("settings", M("the password was chosen with the recovery key; every other browser is signed out"), "warn")
+        if code:
+            self.app.activity.event("settings", M("the authenticator was set up again with the recovery key"), "warn")
+        if any(k["id"] not in had for k in self.auth.passkeys):
+            self.app.activity.event("settings", M("a passkey was added with the recovery key") if body.get("others_out") is not True
+                               else M("a passkey was added with the recovery key, and the others removed"), "warn")
+        self.auth.note_attempt(address, True)
+        self.auth.codes_reset()
+        self.app.note_host(self.headers.get("Host"))
+        return self._send(200, b'{"ok": true}', "application/json",
+                          {"Set-Cookie": self.auth.cookie(self.auth.new_session(address), self.auth.session_seconds(), secure=self._https())})
+
+    def _login_passkey(self, path: str, body: dict, address: str):
+        """The sign-in page's passkey: a challenge for it (``/login/passkey/options``), then the passkey's answer
+        (``/login/passkey``) checked (Auth.passkey_sign_in), which signs in in place of the password and the
+        authenticator's code. Only at a passkey_site; locked out as wrong passwords are, and counted with them; every
+        refusal the same answer."""
+        site = self._passkey_site()
+        if site is None or not self.auth.has_password:
+            return self._error(PASSKEY_HERE, 403)
+        if self.auth.locked_out(address):
+            return self._error(M("Too many wrong passwords from this device. Try again in 15 minutes."), 429)
+        if path == "/login/passkey/options":
+            return self._json({"challenge": self.auth.passkey_challenge("get", address, site[1]), "rpId": site[0],
+                               "timeout": PASSKEY_CHALLENGE_SECONDS * 1000, "userVerification": "required"})
+        got = self._passkey_ok(body, address, site)
+        if got is None:
+            self.app.activity.event("settings", M("failed sign-in from {address}: a passkey that didn’t check out", address=self.address_string()), "warn")
+            return self._error(PASSKEY_NO, 401)
+        self.auth.codes_reset()
+        self.app.activity.event("settings", M("signed in to the web UI with a passkey ({name})", name=got["name"]))
+        self.app.note_host(self.headers.get("Host"))
+        return self._send(200, b'{"ok": true}', "application/json",
+                          {"Set-Cookie": self.auth.cookie(self.auth.new_session(address), self.auth.session_seconds(), secure=self._https())})
+
+    def _post_passkey(self, path: str, body: dict, address: str):
+        """System → Access's passkeys, for someone signed in, at a passkey_site only (removing one: over HTTPS, or this
+        computer, anywhere): options for one to be made (a challenge, nothing asked: the page has them ready for the
+        browser's box); one made, or one removed, each with the password — or, with the authenticator on, a code of it
+        or the recovery key in the password's place (_proof). Wrong passwords, codes and answers count against the lockout."""
+        texts = ("current", "code", "client", "attestation", "name", "id")
+        if not all(isinstance(body.get(k, ""), str) and len(body.get(k, "")) <= 24000 for k in texts):
+            raise SettingsError(M("a password must be text"))
+        if not self.auth.has_password:
+            raise SettingsError(M("There’s no password to change: no sign-in is set."))
+        site = self._passkey_site()
+        if path not in ("/api/account/passkey/options", "/api/account/passkey/add", "/api/account/passkey/remove", "/api/account/passkey/proof"):
+            return self._error("not found", 404)
+        if site is None and not (path == "/api/account/passkey/remove" and self._private()):
+            return self._error(PASSKEY_HERE, 403)
+        if self.auth.locked_out(address):
+            return self._error(M("Too many wrong passwords from this device. Try again in 15 minutes."), 429)
+        if path == "/api/account/passkey/proof":   # (a step's challenge, for a passkey kept to answer: proof enough, _proof)
+            if site is None or not self.auth.passkeys:
+                return self._error(PASSKEY_HERE, 403)
+            return self._json({"challenge": self.auth.passkey_challenge("get", address, site[1]), "rpId": site[0],
+                               "timeout": PASSKEY_CHALLENGE_SECONDS * 1000, "userVerification": "required"})
+        if path == "/api/account/passkey/options" and site is not None:
+            return self._json({"challenge": self.auth.passkey_challenge("create", address, site[1]), "rp": {"id": site[0], "name": PASSKEY_RP_NAME},
+                               "user": {"id": self.auth.passkey_user(), "name": PASSKEY_USER, "displayName": PASSKEY_USER},
+                               "algs": [ES256, RS256], "exclude": [k["id"] for k in self.auth.passkeys if k["rp"] == site[0]],
+                               "timeout": PASSKEY_CHALLENGE_SECONDS * 1000})
+        # (a passkey's answer proves a removal; adding one, its box opened straight from the press, takes the password
+        # or a code: a second box for the proof would need a press of its own)
+        refused = self._proof(body.get("current", ""), body.get("code", ""), address, either=True,
+                              passkey=body.get("passkey") if path == "/api/account/passkey/remove" else None)
+        if refused is not None:
+            return self._error(*refused)
+        if path == "/api/account/passkey/remove":
+            gone = self.auth.passkey_remove(body.get("id", ""))
+            if gone is None:
+                raise SettingsError(M("That passkey isn’t there any more."))
+            self.app.activity.event("settings", M("a passkey was removed: {name}", name=gone["name"]))
             return self._json({"ok": True})
+        if site is None:   # (not reached: refused above)
+            return self._error(PASSKEY_HERE, 403)
+        try:
+            got = self.auth.passkey_add(unb64url(body.get("client"), CLIENT_DATA_MOST), unb64url(body.get("attestation"), CBOR_MOST),
+                                   address, site, body.get("name", ""))
+        except PasskeyError:
+            got = "data"
+        self.auth.note_attempt(address, isinstance(got, dict))
+        if not isinstance(got, dict):
+            raise SettingsError(passkey_problem(got))
+        self.app.activity.event("settings", M("a passkey was added: {name}", name=got["name"]))
+        return self._json({"ok": True})
 
-        def _post_settings(self, path: str, body: dict):
-            """do_POST's settings and the runs it starts: Settings, Test, Run Checks, MQTT, the benchmark, warm-up, the cache log, an optimizer run."""
-            if path == "/api/settings":
-                libs = (body.get("nextepisode") or {}).get("libraries") if isinstance(body.get("nextepisode"), dict) else None
-                if libs is not None:
-                    app.check_prefetch_libraries(libs)
-                for feature in ("warmup", "nowplaying"):
-                    sec = body.get(feature)
-                    if isinstance(sec, dict) and sec.get("enabled") is True:
-                        ok, why = app.feature_available(feature)
-                        if not ok:
-                            raise SettingsError(why)
-                app.settings.update(body, api=True)
-                moved = list(app.settings.moved)
-                if moved:  # (a service moved to another host: its secret and pin went with the old one, F-1-2026-035)
-                    app.activity.event("settings", M("{services} moved to another address: sign in or enter the key again, for the new one",
-                                                     services=", ".join(moved)), "warn")
-                if getattr(app, "ha", None):
-                    app.ha.wake.set()  # Home Assistant shows the change straight away
-                if (body.get("general") or {}).get("update_check") is True and getattr(app, "updates", None):
-                    app.updates.wake.set()  # check now, rather than in a few hours
-                # Re-run the checks this setting affects, so the page shows whether it worked.
-                if any(k in body for k in ("plex", "servers", "truenas")):
-                    app.test_connections_async(then_checks=True, rescan="plex" in body or "servers" in body)
-                elif "syncthing" in body:  # (its card's lights: asked again now, nothing else re-run)
-                    app.syncthing.tick_async(force=True)
-                    if any(k.startswith(("throttle", "giveway")) for k in body["syncthing"]):
-                        app.syncthing.throttle_tick()  # (what's held follows the settings at once)
-                elif set(body) != {"themes"}:  # (a theme changes nothing a check looks at)
-                    app.run_checks_async(rescan="excluded_libraries" in body.get("general", {}))
-                return self._json({"settings": app.settings.public(), "moved": moved})
-            if path in ("/api/themes/upload", "/api/themes/remove"):
-                return self._themes(path, body)
-            if path == "/api/test":
-                app.test_connections_async(then_checks=True, rescan=True)
-                return self._json({"started": True})
-            if path == "/api/servers/add":  # the System page's Add a Media Server: a card of its kind, to be filled in
-                sid = app.settings.add_server(str(body.get("kind") or ""))
-                app.activity.event("settings", M("{server} added as a media server", server=app.server_offers(sid).product))
-                app.test_connections_async(then_checks=True)
-                return self._json({"id": sid, "settings": app.settings.public()})
-            if path == "/api/servers/remove":  # its card's Remove: the server, its key and its pin gone, its libraries with the next scan
-                sid = str(body.get("id") or "")
-                name = "Plex" if sid == "plex" else app.server_offers(sid).product
-                app.settings.remove_server(sid)
-                app.tls_changed.pop("plex" if sid == "plex" else f"server:{sid}", None)
-                app.activity.event("settings", M("{server} removed from the media servers", server=name))
-                app.test_connections_async(then_checks=True, rescan=True)
-                return self._json({"settings": app.settings.public()})
-            if path == "/api/https/remake":  # System → Access's Use {name}: a new authority that signs for the NAS's name on the network's domain
-                if not app.https:
-                    raise SettingsError(M("the app’s own HTTPS is off"))
-                done = app.https.remake(str(body.get("name") or ""))   # (its Recent Events note: ownhttps's, as for any new authority)
-                return self._json({"ok": done, "names": app.https.names})
-            if path == "/api/tls/trust":  # Trust New Certificate: the one the service answers with now pinned in the old one's place
-                service = str(body.get("service") or "")
-                if not re.fullmatch(r"(plex|truenas|syncthing|mqtt|plex2:[A-Za-z0-9_-]{1,64}|server:s[1-9][0-9]{0,3})", service):
-                    raise SettingsError(M("unknown service"))
-                fp = str(body.get("fingerprint") or "").lower()
-                if not re.fullmatch(r"[0-9a-f]{64}", fp):
-                    raise SettingsError(M("the certificate’s fingerprint is missing"))
-                got = app.trust_certificate(service, fp)
-                if "error" not in got:
-                    app.test_connections_async(then_checks=False)
-                return self._json(got)
-            if path == "/api/checks":
-                rescan = body.get("rescan", True)
-                if not isinstance(rescan, bool):
-                    raise SettingsError(M("rescan must be true or false"))
-                app.run_checks_async(rescan=rescan)
-                return self._json({"started": True})
-            if path == "/api/mqtt/reconnect":
-                app.ha.retry()
-                return self._json({"started": True})
-            if path == "/api/benchmark":
-                app.run_benchmark()
-                return self._json({"started": True})
-            if path == "/api/warmup/run":
-                return self._json({"started": app.start_warmup(manual=True)})
-            if path == "/api/cachelog/reset":
-                app.cachelog.reset_stats()
-                app.cachelog.save(force=True)
-                app.activity.event("settings", M("“How Long Cached Data Lasts” started again"))
-                return self._json({"reset": True})
-            if path == "/api/optimize/adopt":
-                # a library's optimizer choices made the same as another Dionysus's that shares its folders (its marker: peers.py)
-                key, inst = body.get("library"), body.get("instance")
-                if not isinstance(key, str) or not app.library_info(key) or not isinstance(inst, str) or not inst:
-                    raise SettingsError(M("library and instance are needed"))
-                from . import peers
-                got = peers.adopt_choices(app, key, inst)
-                if got["changed"]:
-                    app.activity.event("settings", M("{library}: the optimizer’s choices are now {name}’s", library=(app.library_info(key) or {}).get("title") or key, name=got["name"]))
-                    threading.Thread(target=app.publish_peers, name="peers", daemon=True).start()  # (the other side hears of it; Health and the Optimizer page follow)
-                    app.run_checks_async()
-                return self._json({"changed": got["changed"], "settings": app.settings.public()})
-            if path == "/api/optimize/library":
-                key = body.get("library")
-                if not isinstance(key, str) or not app.library_info(key):
-                    raise SettingsError(M("unknown library: {key}", key=str(key)))
-                mode = body.get("mode", "optimize")
-                if mode not in ("optimize", "covers"):
-                    raise SettingsError(M("mode must be optimize or covers"))
-                from . import peers, safety
-                why = peers.optimizer_conflict(app, key) or app.mirror_health.hold(key)
-                if why:
-                    raise SettingsError(why)  # (another Dionysus would undo it, or wouldn't see the claims: said on Health / Mirror Checks too)
-                if mode == "optimize":  # files are rewritten: room for the largest (and what a snapshot keeps of the rewritten), and a backup that can be made
-                    sums = (app.optimizing.summary or {}).get(key) or {}
-                    ready = safety.readiness(app, key, "largest", retained=int(sums.get("todo_bytes") or 0), tool="optimizer")
-                    if not ready["ready"]:
-                        raise SettingsError(M("Not yet: {why}", why=safety.why_not(ready)))
-                files = body.get("files")  # (the files ticked on the page, their Plex paths; none: every file that needs it)
-                if files is not None and (mode != "optimize" or not isinstance(files, list) or not all(isinstance(f, str) for f in files) or not files):
-                    raise SettingsError(M("files must be a list of the files to optimize"))
-                got = app.optimizing.queue(key, mode, files)  # now, or after the jobs before it
-                return self._json({"started": got == "started", "queued": got == "queued"})
+    # Proving who you are, the one check of each way, for the sign-in (_login, _login_passkey) and every step of
+    # System → Access (_proof): each counted against the lockout, right or wrong.
+    def _code_ok(self, code, address: str) -> bool:
+        """The authenticator's code (taken once: check_code keeps its step)."""
+        via = self.auth.check_code(code)
+        self.auth.note_attempt(address, bool(via))
+        return bool(via)
+
+    def _code_sign(self, code, address: str):
+        """A code to sign in with, or to prove it's you on System → Access (None), or the refusal: (message, status). Codes are
+        few figures to guess, so wrong ones count for every address together (Auth.code_failed): CODE_FAILS pause
+        codes for an hour, as many more stop them until a sign-in another way (Auth.codes_reset), each said in Recent
+        Events; while paused or stopped, none is checked. Each counts against the address's lockout too."""
+        state = self.auth.codes_state
+        if state == "paused":
+            return M("Too many wrong codes: codes are paused for an hour. Use your password or a passkey."), 429
+        if state == "stopped":
+            return M("Too many wrong codes: codes no longer sign in. Sign in with your password or a passkey (or the "
+                     "temporary password) to turn them back on."), 429
+        if self._code_ok(code, address):
+            return None
+        got = self.auth.code_failed()
+        self.app.activity.event("settings", M("failed sign-in from {address}: a wrong authenticator code", address=self.address_string()), "warn")
+        if got == "paused":
+            self.app.activity.event("settings", M("authenticator codes were paused for an hour: {n} wrong codes in a row", n=CODE_FAILS), "warn")
+        elif got == "stopped":
+            self.app.activity.event("settings", M("authenticator codes were stopped: {n} more wrong codes after the pause. A sign-in with "
+                                             "the password or a passkey turns them back on", n=CODE_FAILS), "warn")
+        return M("That code isn’t right. Type the code your authenticator app shows now."), 401
+
+    def _passkey_ok(self, said, address: str, site) -> dict | None:
+        """A passkey's answer ({id, client, auth, signature, user}: prove.js passkey) to a challenge given to ``address``
+        (Auth.passkey_sign_in): the passkey, or None — every refusal alike, after the same delay."""
+        said = said if isinstance(said, dict) else {}
+        try:
+            got = self.auth.passkey_sign_in(unb64url(said.get("id"), CREDENTIAL_ID_MOST), unb64url(said.get("client"), CLIENT_DATA_MOST),
+                                       unb64url(said.get("auth"), CBOR_MOST), unb64url(said.get("signature"), SIGNATURE_MOST),
+                                       unb64url(said.get("user") or "", 64), address, site)
+        except PasskeyError:
+            self.auth._wrong()
+            got = None
+        self.auth.note_attempt(address, got is not None)
+        return got
+
+    def _proof(self, current: str, code: str, address: str, either: bool, passkey=None):
+        """Whether someone signed in has proved it's them again (None), or the refusal, (message, status) for _error: the
+        password — or, where ``either``, any one way there is: a passkey's answer (where one is kept and may be used
+        here), the authenticator's code (with it on: _code_sign, its wrong ones counted with the
+        sign-in's). One of them only, the first given of passkey, password, code: a request is one guess."""
+        if self.auth.locked_out(address):
+            return M("Too many wrong passwords from this device. Try again in 15 minutes."), 429
+        if either and passkey is not None and self.auth.passkeys:
+            site = self._passkey_site()
+            if site is None:
+                return PASSKEY_HERE, 403
+            return None if self._passkey_ok(passkey, address, site) is not None else (PASSKEY_NO, 403)
+        if either and self.auth.totp_on and not current:
+            if not code:
+                return M("Type your password, or a code from your authenticator app."), 400
+            refused = self._code_sign(code, address)
+            return refused if refused is None or refused[1] == 429 else (refused[0], 403)
+        ok = self.auth.check_password(current)
+        if not ok and either and self.auth.use_recovery(current, wait=False):
+            # (the recovery key, in the password's field: proof enough, once — then a new one is made)
+            self.app.activity.event("settings", M("the recovery key was used to prove a change to the sign-in: it’s used up, and a new one is to be made"), "warn")
+            return None
+        if not ok:   # (a right one proves this step, and doesn't clear what else this address got wrong: what it does next counts)
+            self.auth.note_attempt(address, False)
+        return None if ok else (M("That isn’t your password."), 403)
+
+    def _post_account(self, path: str, body: dict):
+        """do_POST's account: a new password chosen, or the sign-in turned off — each by someone signed in who proves
+        it again (_proof: the password; turning sign-in off, with the authenticator on, its code in place of it), and
+        only where a password can't be read on the way."""
+        address = self.auth.client(self.headers, self.client_address[0])
+        if path.startswith("/api/account/passkey/"):
+            return self._post_passkey(path, body, address)
+        if path not in ("/api/account/password", "/api/account/remove", "/api/account/recovery", "/api/account/recovery/confirm") \
+                and not path.startswith("/api/account/totp/"):
             return _UNMATCHED
+        current, new, code = body.get("current", ""), body.get("new_password", ""), body.get("code", "")
+        if not all(isinstance(v, str) and len(v) <= 1024 for v in (current, new, code)):
+            raise SettingsError(M("a password must be text"))
+        if not self.auth.has_password:
+            raise SettingsError(M("There’s no password to change: no sign-in is set."))
+        if not self._private():
+            return self._error(M("Your password is taken over HTTPS only, so nobody on the network can read it. Open Dionysus "
+                                 "by its https:// address."), 403)
+        if self.auth.locked_out(address):
+            return self._error(M("Too many wrong passwords from this device. Try again in 15 minutes."), 429)
+        if path == "/api/account/recovery/confirm":
+            # (the new recovery key's first group typed back, showing it was saved: no proof asked — it was just shown
+            # here, to someone who proved it, and keeping it grants nothing more)
+            got = self.auth.recovery_confirm(body.get("key", "") if isinstance(body.get("key", ""), str) else "")
+            if got == "wrong":
+                return self._error(M("That isn’t how the recovery key begins. Type its first four characters as you saved them."), 403)
+            if got == "again":
+                return self._json({"error": RECOVERY_AGAIN, "again": True}, 403)
+            if got == "none":
+                raise SettingsError(M("No recovery key is waiting to be typed back. Make a new one."))
+            if got:
+                raise SettingsError(password_problem("unsaved"))
+            self.app.activity.event("settings", M("a new recovery key was made and kept; the old one no longer works"))
+            return self._json({"ok": True})
+        if path == "/api/account/totp/cancel":
+            # (the authenticator set up and not finished, forgotten: nothing to prove, nothing turned on)
+            if not self.auth.totp_cancel():
+                raise SettingsError(password_problem("unsaved"))
+            return self._json({"ok": True})
+        # (a new password, the authenticator's setup and its first code: the password itself; the rest, either)
+        either = path in ("/api/account/remove", "/api/account/recovery", "/api/account/totp/off")
+        refused = self._proof(current, code, address, either, body.get("passkey"))
+        if refused is not None:
+            return self._error(*refused)
+        if path == "/api/account/recovery":
+            key = self.auth.recovery_new()
+            if key is None:
+                raise SettingsError(M("There’s no password to change: no sign-in is set."))
+            return self._send(200, json.dumps({"ok": True, "key": key}).encode(), "application/json", {"Cache-Control": "no-store"})
+        if path.startswith("/api/account/totp/"):
+            return self._post_totp(path, body, address)
+        if path == "/api/account/remove":
+            if not self.auth.remove_password():   # (the authenticator, with the authenticator on, goes with it)
+                raise SettingsError(password_problem("unsaved"))
+            self.app.activity.event("settings", M("the sign-in was turned off: the web UI is open to the network"), "warn")
+            return self._send(200, b'{"ok": true}', "application/json", {"Set-Cookie": self.auth.cookie("", 0, secure=self._https())})
+        problem = self.auth.set_password(new)
+        if problem:
+            raise SettingsError(password_problem(problem))
+        self.app.activity.event("settings", M("the password was changed; every other browser is signed out"))
+        return self._send(200, b'{"ok": true}', "application/json",
+                          {"Set-Cookie": self.auth.cookie(self.auth.new_session(address), self.auth.session_seconds(), secure=self._https())})
 
-        def _post_tools(self, path: str, body: dict):
-            """do_POST's cards and tools: Plex and Syncthing, a mirror's link, updates, snapshots, a tool's scan and apply, trash, conversions."""
-            got = _integration_actions(app, path, body)  # (System → Plex and Syncthing: the cards' buttons)
-            if got is not None:
-                return self._json(got)
-            if path.startswith("/api/peer/"):
-                # System → Mirror Dionysus (peerlink.py): Pair Now and Unpair on a mirror's link ({"server": its id}), Test Again on every one
-                link = app.peerlinks.for_server(str(body.get("server") or ""))
-                if path == "/api/peer/test":
-                    app.peerlinks.tick_async(force=True, asked=True)
-                elif link is None:
-                    raise SettingsError(M("Which mirror: name its server."))
-                elif path == "/api/peer/pair":
-                    link.pair_now(str(body.get("code") or ""))  # (the code read off the other side's page, if one was typed)
-                elif path == "/api/peer/unpair":
-                    link.unpair()
-                else:
-                    raise SettingsError(M("unknown action"))
-                return self._json(jsonable(app.peerlinks.snapshot()))
-            if path == "/api/sync/discover":  # the Mirror page's Look for Mirrors: the account's servers that may be mirrors (sync.py)
-                app.sync.discover_async()
-                return self._json({"started": True})
-            if path == "/api/updates/check":  # Check Now: GitHub asked for the newest version (and, on dev, commit)
-                app.updates.check_async()
-                return self._json(app.updates.status())
-            if path == "/api/updates/apply":  # Update Now: the newer image pulled and the app redeployed by TrueNAS
-                try:
-                    return self._json(app.update_now())
-                except ValueError as e:
-                    raise SettingsError(e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))) from None
-            if path == "/api/tools/snapshot":  # a snapshot of the library's datasets, "I've made a backup", or the last error dismissed: {"library", "action": "take" | "ack" | "dismiss"}
-                from . import safety
-                key = str(body.get("library") or "")
-                if not app.library_info(key):
-                    raise SettingsError(M("unknown library: {key}", key=key))
-                try:
-                    if body.get("action") == "dismiss":
-                        safety.errors(app).pop(key, None)
-                    else:
-                        safety.take_snapshot(app, key, str(body.get("tool") or ""))
-                except ValueError as e:
-                    raise SettingsError(e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))) from None
-                return self._json(jsonable(safety.readiness(app, key)))
-            if path.startswith("/api/tools/"):
-                # a tool (tools/): {"action": "scan", "library", "options"} or {"action": "apply", "ids": [...]}
-                tool = app.tools.get(path[len("/api/tools/"):])
-                if tool is None:
-                    raise SettingsError(M("unknown tool"))
-                action = body.get("action")
-                if action == "scan":
-                    started = tool.scan_async(str(body.get("library") or ""), body.get("options") if isinstance(body.get("options"), dict) else {},
-                                              refresh=bool(body.get("refresh", True)))  # (Scan Again gathers the data again; the page's own first scan takes it as it is)
-                elif action == "apply":
-                    choices = c if isinstance(c := body.get("choices"), dict) else {}
-                    try:
-                        started = tool.apply_async([str(i) for i in body.get("ids") or []], {str(k): v for k, v in choices.items() if isinstance(v, dict)})
-                    except ValueError as e:
-                        raise SettingsError(e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))) from None
-                else:
-                    raise SettingsError(M("unknown action"))
-                return self._json(dict(jsonable(tool.snapshot()), started=started))
-            if path == "/api/trash":
-                # a file a tool set aside (trash.py): {"path", "action": "purge" | "restore" | "keep"}
-                try:
-                    app.trash.act(str(body.get("path") or ""), str(body.get("action") or ""))
-                except ValueError as e:
-                    raise SettingsError(e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))) from None
-                return self._json(jsonable(app.trash.snapshot()))
-            if path == "/api/conversions":
-                # A converted file's original (converting.py): {"original", "action": "delete" | "keep" | "check"}
-                try:
-                    app.conversions.act(str(body.get("original") or ""), str(body.get("action") or ""))
-                except ValueError as e:
-                    why = e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))
-                    raise SettingsError(why) from None
-                return self._json(jsonable(app.conversions.snapshot()))
-            return _UNMATCHED
+    def _post_totp(self, path: str, body: dict, address: str):
+        """_post_account's authenticator, proved already (_proof): set up with the password (a secret, waiting), then
+        turned on by a code of it with the password; turned off with any one proof. The recovery key isn't the
+        authenticator's: neither touches it. Wrong codes count against the same lockout as wrong passwords."""
+        code = body.get("code", "")
+        if path == "/api/account/totp/setup":
+            if self.auth.totp_on:
+                raise SettingsError(M("The authenticator is on already."))
+            secret = self.auth.totp_begin()
+            if not secret:
+                raise SettingsError(password_problem("unsaved"))
+            return self._send(200, json.dumps({"ok": True, "secret": secret, "uri": totp_uri(secret)}).encode(), "application/json",
+                              {"Cache-Control": "no-store"})
+        if path == "/api/account/totp/finish":
+            got = self.auth.totp_finish(code)
+            if got == "none":
+                raise SettingsError(M("Set up the authenticator again: what was set up has run out."))
+            self.auth.note_attempt(address, got != "wrong")
+            if got == "wrong":
+                return self._error(M("That code isn’t right. Type the code your authenticator app shows now."), 403)
+            if got:
+                raise SettingsError(password_problem("unsaved"))
+            self.app.activity.event("settings", M("the authenticator was turned on: a code from it now signs in in place of the password; every other browser is signed out"))
+            return self._send(200, b'{"ok": true}', "application/json",
+                              {"Set-Cookie": self.auth.cookie(self.auth.new_session(address), self.auth.session_seconds(), secure=self._https())})
+        if path != "/api/account/totp/off":
+            return self._error("not found", 404)
+        if not self.auth.totp_on:
+            raise SettingsError(M("The authenticator is off."))
+        if not self.auth.totp_off():
+            raise SettingsError(password_problem("unsaved"))
+        self.app.activity.event("settings", M("the authenticator was turned off: the password alone signs in"), "warn")
+        return self._json({"ok": True})
 
-        def _post_migration(self, path: str, body: dict):
-            """do_POST's library folder made a dataset (migrating.py): one action at a time."""
-            if path == "/api/migration":
-                # Turning a library folder into a dataset (migrating.py): one action at a time
-                mig, action = app.migration, body.get("action")
-                try:
-                    if action == "plan":
-                        return self._json(jsonable(mig.plan(str(body.get("library") or ""), str(body.get("folder") or ""))))
-                    if action == "check":
-                        return self._json(jsonable(mig.refresh(force=True)))
-                    if action == "scope":  # both servers, or this one only
-                        return self._json(jsonable(mig.set_scope(str(body.get("scope") or ""))))
-                    if action in ("sync_paused", "sync_resumed", "sync_checked", "sync_ignore", "sync_pause", "sync_resume", "files_checked", "mirror_files_checked", "plex_restarted"):  # what you've done where the app can't see; or done through Syncthing's API
-                        return self._json(jsonable(mig.confirm(action)))
-                    if action in ("copy", "catchup"):
-                        if action == "copy":  # the folder copied into the new dataset: a recent snapshot first (room is among its own checks)
-                            from . import safety
-                            ready = safety.readiness(app, str((mig.state or {}).get("library") or ""), 0, keeps=True, tool="dataset")
-                            if not ready["ready"]:
-                                raise SettingsError(M("Not yet: {why}", why=safety.why_not(ready)))
-                        return self._json(jsonable(mig.start_copy(mirror=action == "catchup")))
-                    if action in ("pause", "resume"):
-                        app.jobs.pause(action == "pause")
-                        return self._json(jsonable(mig.refresh()))
-                    if action == "stop":
-                        app.jobs.cancel()
-                        return self._json(jsonable(mig.refresh()))
-                    if action == "pass_then_move":
-                        return self._json(jsonable(mig.pass_then_move()))
-                    if action == "rename_old":
-                        return self._json(jsonable(mig.rename_old()))
-                    if action == "undo_rename":
-                        return self._json(jsonable(mig.undo_rename()))
-                    if action == "delete_old":
-                        return self._json(jsonable(mig.delete_old()))
-                    if action == "restart":
-                        return self._json(jsonable(mig.restart()))
-                    if action == "plex_restart":  # Plex restarted through TrueNAS
-                        return self._json(jsonable(mig.restart_plex()))
-                    if action == "cancel":  # what was cancelled, for the page to say (None: a finished one closed)
-                        return self._json(jsonable({"cancelled": mig.cancel()}))
-                    if action == "dismiss":  # the note that a conversion was cancelled, closed
-                        return self._json(jsonable(mig.dismiss()))
-                except ValueError as e:
-                    why = e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))  # (translated, when it can be)
-                    raise SettingsError(why) from None
+    def _post_settings(self, path: str, body: dict):
+        """do_POST's settings and the runs it starts: Settings, Test, Run Checks, MQTT, the benchmark, warm-up, the cache log, an optimizer run."""
+        if path == "/api/settings":
+            libs = (body.get("nextepisode") or {}).get("libraries") if isinstance(body.get("nextepisode"), dict) else None
+            if libs is not None:
+                self.app.check_prefetch_libraries(libs)
+            for feature in ("warmup", "nowplaying"):
+                sec = body.get(feature)
+                if isinstance(sec, dict) and sec.get("enabled") is True:
+                    ok, why = self.app.feature_available(feature)
+                    if not ok:
+                        raise SettingsError(why)
+            self.app.settings.update(body, api=True)
+            moved = list(self.app.settings.moved)
+            if moved:  # (a service moved to another host: its secret and pin went with the old one, F-1-2026-035)
+                self.app.activity.event("settings", M("{services} moved to another address: sign in or enter the key again, for the new one",
+                                                 services=", ".join(moved)), "warn")
+            if getattr(self.app, "ha", None):
+                self.app.ha.wake.set()  # Home Assistant shows the change straight away
+            if (body.get("general") or {}).get("update_check") is True and getattr(self.app, "updates", None):
+                self.app.updates.wake.set()  # check now, rather than in a few hours
+            # Re-run the checks this setting affects, so the page shows whether it worked.
+            if any(k in body for k in ("plex", "servers", "truenas")):
+                self.app.test_connections_async(then_checks=True, rescan="plex" in body or "servers" in body)
+            elif "syncthing" in body:  # (its card's lights: asked again now, nothing else re-run)
+                self.app.syncthing.tick_async(force=True)
+                if any(k.startswith(("throttle", "giveway")) for k in body["syncthing"]):
+                    self.app.syncthing.throttle_tick()  # (what's held follows the settings at once)
+            elif set(body) != {"themes"}:  # (a theme changes nothing a check looks at)
+                self.app.run_checks_async(rescan="excluded_libraries" in body.get("general", {}))
+            return self._json({"settings": self.app.settings.public(), "moved": moved})
+        if path in ("/api/themes/upload", "/api/themes/remove"):
+            return self._themes(path, body)
+        if path == "/api/test":
+            self.app.test_connections_async(then_checks=True, rescan=True)
+            return self._json({"started": True})
+        if path == "/api/servers/add":  # the System page's Add a Media Server: a card of its kind, to be filled in
+            sid = self.app.settings.add_server(str(body.get("kind") or ""))
+            self.app.activity.event("settings", M("{server} added as a media server", server=self.app.server_offers(sid).product))
+            self.app.test_connections_async(then_checks=True)
+            return self._json({"id": sid, "settings": self.app.settings.public()})
+        if path == "/api/servers/remove":  # its card's Remove: the server, its key and its pin gone, its libraries with the next scan
+            sid = str(body.get("id") or "")
+            name = "Plex" if sid == "plex" else self.app.server_offers(sid).product
+            self.app.settings.remove_server(sid)
+            self.app.tls_changed.pop("plex" if sid == "plex" else f"server:{sid}", None)
+            self.app.activity.event("settings", M("{server} removed from the media servers", server=name))
+            self.app.test_connections_async(then_checks=True, rescan=True)
+            return self._json({"settings": self.app.settings.public()})
+        if path == "/api/https/remake":  # System → Access's Use {name}: a new authority that signs for the NAS's name on the network's domain
+            if not self.app.https:
+                raise SettingsError(M("the app’s own HTTPS is off"))
+            done = self.app.https.remake(str(body.get("name") or ""))   # (its Recent Events note: ownhttps's, as for any new authority)
+            return self._json({"ok": done, "names": self.app.https.names})
+        if path == "/api/tls/trust":  # Trust New Certificate: the one the service answers with now pinned in the old one's place
+            service = str(body.get("service") or "")
+            if not re.fullmatch(r"(plex|truenas|syncthing|mqtt|plex2:[A-Za-z0-9_-]{1,64}|server:s[1-9][0-9]{0,3})", service):
+                raise SettingsError(M("unknown service"))
+            fp = str(body.get("fingerprint") or "").lower()
+            if not re.fullmatch(r"[0-9a-f]{64}", fp):
+                raise SettingsError(M("the certificate’s fingerprint is missing"))
+            got = self.app.trust_certificate(service, fp)
+            if "error" not in got:
+                self.app.test_connections_async(then_checks=False)
+            return self._json(got)
+        if path == "/api/checks":
+            rescan = body.get("rescan", True)
+            if not isinstance(rescan, bool):
+                raise SettingsError(M("rescan must be true or false"))
+            self.app.run_checks_async(rescan=rescan)
+            return self._json({"started": True})
+        if path == "/api/mqtt/reconnect":
+            self.app.ha.retry()
+            return self._json({"started": True})
+        if path == "/api/benchmark":
+            self.app.run_benchmark()
+            return self._json({"started": True})
+        if path == "/api/warmup/run":
+            return self._json({"started": self.app.start_warmup(manual=True)})
+        if path == "/api/cachelog/reset":
+            self.app.cachelog.reset_stats()
+            self.app.cachelog.save(force=True)
+            self.app.activity.event("settings", M("“How Long Cached Data Lasts” started again"))
+            return self._json({"reset": True})
+        if path == "/api/optimize/adopt":
+            # a library's optimizer choices made the same as another Dionysus's that shares its folders (its marker: peers.py)
+            key, inst = body.get("library"), body.get("instance")
+            if not isinstance(key, str) or not self.app.library_info(key) or not isinstance(inst, str) or not inst:
+                raise SettingsError(M("library and instance are needed"))
+            from . import peers
+            got = peers.adopt_choices(self.app, key, inst)
+            if got["changed"]:
+                self.app.activity.event("settings", M("{library}: the optimizer’s choices are now {name}’s", library=(self.app.library_info(key) or {}).get("title") or key, name=got["name"]))
+                threading.Thread(target=self.app.publish_peers, name="peers", daemon=True).start()  # (the other side hears of it; Health and the Optimizer page follow)
+                self.app.run_checks_async()
+            return self._json({"changed": got["changed"], "settings": self.app.settings.public()})
+        if path == "/api/optimize/library":
+            key = body.get("library")
+            if not isinstance(key, str) or not self.app.library_info(key):
+                raise SettingsError(M("unknown library: {key}", key=str(key)))
+            mode = body.get("mode", "optimize")
+            if mode not in ("optimize", "covers"):
+                raise SettingsError(M("mode must be optimize or covers"))
+            from . import peers, safety
+            why = peers.optimizer_conflict(self.app, key) or self.app.mirror_health.hold(key)
+            if why:
+                raise SettingsError(why)  # (another Dionysus would undo it, or wouldn't see the claims: said on Health / Mirror Checks too)
+            if mode == "optimize":  # files are rewritten: room for the largest (and what a snapshot keeps of the rewritten), and a backup that can be made
+                sums = (self.app.optimizing.summary or {}).get(key) or {}
+                ready = safety.readiness(self.app, key, "largest", retained=int(sums.get("todo_bytes") or 0), tool="optimizer")
+                if not ready["ready"]:
+                    raise SettingsError(M("Not yet: {why}", why=safety.why_not(ready)))
+            files = body.get("files")  # (the files ticked on the page, their Plex paths; none: every file that needs it)
+            if files is not None and (mode != "optimize" or not isinstance(files, list) or not all(isinstance(f, str) for f in files) or not files):
+                raise SettingsError(M("files must be a list of the files to optimize"))
+            got = self.app.optimizing.queue(key, mode, files)  # now, or after the jobs before it
+            return self._json({"started": got == "started", "queued": got == "queued"})
+        return _UNMATCHED
+
+    def _post_tools(self, path: str, body: dict):
+        """do_POST's cards and tools: Plex and Syncthing, a mirror's link, updates, snapshots, a tool's scan and apply, trash, conversions."""
+        got = _integration_actions(self.app, path, body)  # (System → Plex and Syncthing: the cards' buttons)
+        if got is not None:
+            return self._json(got)
+        if path.startswith("/api/peer/"):
+            # System → Mirror Dionysus (peerlink.py): Pair Now and Unpair on a mirror's link ({"server": its id}), Test Again on every one
+            link = self.app.peerlinks.for_server(str(body.get("server") or ""))
+            if path == "/api/peer/test":
+                self.app.peerlinks.tick_async(force=True, asked=True)
+            elif link is None:
+                raise SettingsError(M("Which mirror: name its server."))
+            elif path == "/api/peer/pair":
+                link.pair_now(str(body.get("code") or ""))  # (the code read off the other side's page, if one was typed)
+            elif path == "/api/peer/unpair":
+                link.unpair()
+            else:
                 raise SettingsError(M("unknown action"))
-            return _UNMATCHED
-
-        def _post_library(self, path: str, body: dict):
-            """do_POST's Library Health and the optimizer's scans: ignored issues, a check page's Scan Again, a survey."""
-            if path == "/api/library/health/ignore":
-                # an item's Library Health issues ignored (greyed out, kept for good) or brought back:
-                # {"library", "item", "action": "ignore" | "restore", "ids": [check ids]}
-                from .libhealth import set_ignored
-                key = str(body.get("library") or "")
-                if not app.library_info(key) or not body.get("item"):
-                    raise SettingsError(M("unknown library: {key}", key=key))
-                from .libhealth import ignored, scanning
-                busy = scanning(app, key, [str(i) for i in body.get("ids") or []] or ((ignored(app).get(key) or {}).get(str(body["item"])) or []))
-                if busy:
-                    raise SettingsError(busy)
-                if body.get("action") == "ignore":
-                    set_ignored(app, key, str(body["item"]), [str(i) for i in body.get("ids") or []])
-                elif body.get("action") == "restore":  # (``ids``: those only; none: every one)
-                    ids = [str(i) for i in body.get("ids") or []]
-                    set_ignored(app, key, str(body["item"]), ids or None, restore=True)
+            return self._json(jsonable(self.app.peerlinks.snapshot()))
+        if path == "/api/sync/discover":  # the Mirror page's Look for Mirrors: the account's servers that may be mirrors (sync.py)
+            self.app.sync.discover_async()
+            return self._json({"started": True})
+        if path == "/api/updates/check":  # Check Now: GitHub asked for the newest version (and, on dev, commit)
+            self.app.updates.check_async()
+            return self._json(self.app.updates.status())
+        if path == "/api/updates/apply":  # Update Now: the newer image pulled and the app redeployed by TrueNAS
+            try:
+                return self._json(self.app.update_now())
+            except ValueError as e:
+                raise SettingsError(e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))) from None
+        if path == "/api/tools/snapshot":  # a snapshot of the library's datasets, "I've made a backup", or the last error dismissed: {"library", "action": "take" | "ack" | "dismiss"}
+            from . import safety
+            key = str(body.get("library") or "")
+            if not self.app.library_info(key):
+                raise SettingsError(M("unknown library: {key}", key=key))
+            try:
+                if body.get("action") == "dismiss":
+                    safety.errors(self.app).pop(key, None)
                 else:
-                    raise SettingsError(M("unknown action"))
-                return self._json({"ok": True})
-            if path in ("/api/library/health/scan", "/api/library/health/action"):
-                # a check page whose findings are worked out in the background (Mirror Checks, libhealth.SOURCES): Scan
-                # Again {"library", "category"}; a finding's action (Scan Folder) {"library", "item", "check"}
-                from . import libhealth
-                key = str(body.get("library") or "")
-                if not app.library_info(key):
-                    raise SettingsError(M("unknown library: {key}", key=key))
+                    safety.take_snapshot(self.app, key, str(body.get("tool") or ""))
+            except ValueError as e:
+                raise SettingsError(e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))) from None
+            return self._json(jsonable(safety.readiness(self.app, key)))
+        if path.startswith("/api/tools/"):
+            # a tool (tools/): {"action": "scan", "library", "options"} or {"action": "apply", "ids": [...]}
+            tool = self.app.tools.get(path[len("/api/tools/"):])
+            if tool is None:
+                raise SettingsError(M("unknown tool"))
+            action = body.get("action")
+            if action == "scan":
+                started = tool.scan_async(str(body.get("library") or ""), body.get("options") if isinstance(body.get("options"), dict) else {},
+                                          refresh=bool(body.get("refresh", True)))  # (Scan Again gathers the data again; the page's own first scan takes it as it is)
+            elif action == "apply":
+                choices = c if isinstance(c := body.get("choices"), dict) else {}
                 try:
-                    if path == "/api/library/health/scan":
-                        return self._json({"started": libhealth.scan(app, key, str(body.get("category") or ""))})
-                    if not body.get("item") or not body.get("check"):
-                        raise SettingsError(M("item and check must name the finding"))
-                    return self._json({"said": jsonable(libhealth.act(app, key, str(body["item"]), str(body["check"])))})
-                except (ValueError, PlexError) as e:
-                    raise SettingsError(e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))) from None
-            if path == "/api/library/survey":
-                # read the layout of a library's files (Library Health): {"library", "force"?, "pause"?}.
-                # One library at a time: starting one pauses the other, which carries on when started again.
-                key = body.get("library")
-                if not isinstance(key, str) or not app.library_info(key):
-                    raise SettingsError(M("unknown library: {key}", key=str(key)))
-                if body.get("pause"):
-                    app.inspector.pause(key)
-                    return self._json(app.inspector.snapshot())
-                # "force": every file again; otherwise only files new or changed since they were inspected
-                return self._json(app.inspector.start(key, force=bool(body.get("force"))))
-            if path == "/api/optimizer/survey":  # the Optimizer page's Scan Again: every library's files looked at again now
-                app.optimizing.survey_soon()
-                return self._json({"started": True})
-            if path == "/api/optimizer/check":
-                # The optimizer's setup steps, checked again now (the Optimizer page's "Check again")
-                return self._json(jsonable(app.optimizing.diagnose()))
-            return _UNMATCHED
-
-        def _post_job(self, path: str, body: dict):
-            """do_POST's file job running now (pause, resume, cancel, retry, revert…)."""
-            if path == "/api/job":
-                # The file job running now, whatever kind: {"action": "pause" | "resume" | "cancel"}
-                a = body.get("action")
-                if a == "dismiss":
-                    app.jobs.dismiss()
-                    return self._json({"ok": True})
-                if a == "retry":  # a failed file (from the job log), tried again after the file in hand
-                    got = app.optimizing.retry(str(body.get("job") or ""), str(body.get("file") or ""))
-                    return self._json({"ok": got is not None})
-                if a == "remove":  # queued work, taken off the queue
-                    return self._json({"ok": app.jobs.remove(str(body.get("id") or ""))})
-                if a == "plex_revert":  # Plex's records put back from a backup of them (plexbackup.py): {"id"}
-                    try:
-                        return self._json(plexbackup.revert(app, str(body.get("id") or "")))
-                    except ValueError as e:
-                        raise SettingsError(e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))) from None
-                if a in ("revert", "rollback"):  # a tool's run undone: its changed files put back from the backup, or the whole snapshot rolled back
-                    from .tools import revert_job, rollback_job
-                    try:
-                        return self._json((revert_job if a == "revert" else rollback_job)(app, str(body.get("job") or "")))
-                    except ValueError as e:
-                        raise SettingsError(e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))) from None
-                ok = app.jobs.pause(a == "pause") if a in ("pause", "resume") else app.jobs.cancel() if a == "cancel" else None
-                if ok is None:
-                    raise SettingsError(M("unknown action"))
-                return self._json({"ok": ok})
-            return _UNMATCHED
-
-        def _post_plex(self, path: str, body: dict):
-            """do_POST's warm-up stop and the Plex sign-ins (a PIN, the second server's calls)."""
-            if path == "/api/warmup/stop":
-                app.stop_warmup()
-                return self._json({"stopping": True})
-            # Has the Plex sign-in been approved yet? (A POST: it saves the token when it has.)
-            # /api/plex2/pin/<id>: the second Plex server's sign-in (its account's token, to list its servers)
-            m = re.fullmatch(r"/api/plex(2?)/pin/(\d{1,12})", path)
-            if m:
-                try:
-                    token = check_pin(app.settings.section("general")["client_id"], int(m.group(2)))
-                except PlexError as e:
-                    return self._error(msg(e), 502)
-                if token and m.group(1):
-                    app.settings.update({"plex2": {"account_token": token}})
-                    app.activity.event("settings", M("signed in with Plex for the second server"))
-                elif token and body.get("server"):  # (a Plex added beside the first: the token its own card signs in with)
-                    app.server_signed_in(str(body.get("server")), token)
-                elif token:
-                    app.settings.update({"plex": {"token": token}})
-                    app.activity.event("settings", M("signed in with Plex"))
-                    app.test_connections_async(then_checks=True, rescan=True)
-                return self._json({"done": bool(token)})
-            if path in ("/api/plex2/servers", "/api/plex2/address", "/api/plex2/forget", "/api/plex2/refresh", "/api/plex2/choose"):
-                if path in SIGNED_ONLY and not auth.enabled:
-                    raise SettingsError(M("Entering an address by hand needs a sign-in: set DIONYSUS_TEMPORARY_PASSWORD in the app’s YAML and choose a password."))
-                try:
-                    return self._json(jsonable(_plex2_call(app, path, body)))
+                    started = tool.apply_async([str(i) for i in body.get("ids") or []], {str(k): v for k, v in choices.items() if isinstance(v, dict)})
                 except ValueError as e:
                     raise SettingsError(e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))) from None
-            if path in ("/api/plex/pin", "/api/plex2/pin"):
-                try:
-                    return self._json(create_pin(app.settings.section("general")["client_id"], self._back()))
-                except PlexError as e:
-                    return self._error(msg(e), 502)
-            return _UNMATCHED
+            else:
+                raise SettingsError(M("unknown action"))
+            return self._json(dict(jsonable(tool.snapshot()), started=started))
+        if path == "/api/trash":
+            # a file a tool set aside (trash.py): {"path", "action": "purge" | "restore" | "keep"}
+            try:
+                self.app.trash.act(str(body.get("path") or ""), str(body.get("action") or ""))
+            except ValueError as e:
+                raise SettingsError(e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))) from None
+            return self._json(jsonable(self.app.trash.snapshot()))
+        if path == "/api/conversions":
+            # A converted file's original (converting.py): {"original", "action": "delete" | "keep" | "check"}
+            try:
+                self.app.conversions.act(str(body.get("original") or ""), str(body.get("action") or ""))
+            except ValueError as e:
+                why = e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))
+                raise SettingsError(why) from None
+            return self._json(jsonable(self.app.conversions.snapshot()))
+        return _UNMATCHED
 
+    def _post_migration(self, path: str, body: dict):
+        """do_POST's library folder made a dataset (migrating.py): one action at a time."""
+        if path == "/api/migration":
+            # Turning a library folder into a dataset (migrating.py): one action at a time
+            mig, action = self.app.migration, body.get("action")
+            try:
+                if action == "plan":
+                    return self._json(jsonable(mig.plan(str(body.get("library") or ""), str(body.get("folder") or ""))))
+                if action == "check":
+                    return self._json(jsonable(mig.refresh(force=True)))
+                if action == "scope":  # both servers, or this one only
+                    return self._json(jsonable(mig.set_scope(str(body.get("scope") or ""))))
+                if action in ("sync_paused", "sync_resumed", "sync_checked", "sync_ignore", "sync_pause", "sync_resume", "files_checked", "mirror_files_checked", "plex_restarted"):  # what you've done where the app can't see; or done through Syncthing's API
+                    return self._json(jsonable(mig.confirm(action)))
+                if action in ("copy", "catchup"):
+                    if action == "copy":  # the folder copied into the new dataset: a recent snapshot first (room is among its own checks)
+                        from . import safety
+                        ready = safety.readiness(self.app, str((mig.state or {}).get("library") or ""), 0, keeps=True, tool="dataset")
+                        if not ready["ready"]:
+                            raise SettingsError(M("Not yet: {why}", why=safety.why_not(ready)))
+                    return self._json(jsonable(mig.start_copy(mirror=action == "catchup")))
+                if action in ("pause", "resume"):
+                    self.app.jobs.pause(action == "pause")
+                    return self._json(jsonable(mig.refresh()))
+                if action == "stop":
+                    self.app.jobs.cancel()
+                    return self._json(jsonable(mig.refresh()))
+                if action == "pass_then_move":
+                    return self._json(jsonable(mig.pass_then_move()))
+                if action == "rename_old":
+                    return self._json(jsonable(mig.rename_old()))
+                if action == "undo_rename":
+                    return self._json(jsonable(mig.undo_rename()))
+                if action == "delete_old":
+                    return self._json(jsonable(mig.delete_old()))
+                if action == "restart":
+                    return self._json(jsonable(mig.restart()))
+                if action == "plex_restart":  # Plex restarted through TrueNAS
+                    return self._json(jsonable(mig.restart_plex()))
+                if action == "cancel":  # what was cancelled, for the page to say (None: a finished one closed)
+                    return self._json(jsonable({"cancelled": mig.cancel()}))
+                if action == "dismiss":  # the note that a conversion was cancelled, closed
+                    return self._json(jsonable(mig.dismiss()))
+            except ValueError as e:
+                why = e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))  # (translated, when it can be)
+                raise SettingsError(why) from None
+            raise SettingsError(M("unknown action"))
+        return _UNMATCHED
+
+    def _post_library(self, path: str, body: dict):
+        """do_POST's Library Health and the optimizer's scans: ignored issues, a check page's Scan Again, a survey."""
+        if path == "/api/library/health/ignore":
+            # an item's Library Health issues ignored (greyed out, kept for good) or brought back:
+            # {"library", "item", "action": "ignore" | "restore", "ids": [check ids]}
+            from .libhealth import set_ignored
+            key = str(body.get("library") or "")
+            if not self.app.library_info(key) or not body.get("item"):
+                raise SettingsError(M("unknown library: {key}", key=key))
+            from .libhealth import ignored, scanning
+            busy = scanning(self.app, key, [str(i) for i in body.get("ids") or []] or ((ignored(self.app).get(key) or {}).get(str(body["item"])) or []))
+            if busy:
+                raise SettingsError(busy)
+            if body.get("action") == "ignore":
+                set_ignored(self.app, key, str(body["item"]), [str(i) for i in body.get("ids") or []])
+            elif body.get("action") == "restore":  # (``ids``: those only; none: every one)
+                ids = [str(i) for i in body.get("ids") or []]
+                set_ignored(self.app, key, str(body["item"]), ids or None, restore=True)
+            else:
+                raise SettingsError(M("unknown action"))
+            return self._json({"ok": True})
+        if path in ("/api/library/health/scan", "/api/library/health/action"):
+            # a check page whose findings are worked out in the background (Mirror Checks, libhealth.SOURCES): Scan
+            # Again {"library", "category"}; a finding's action (Scan Folder) {"library", "item", "check"}
+            from . import libhealth
+            key = str(body.get("library") or "")
+            if not self.app.library_info(key):
+                raise SettingsError(M("unknown library: {key}", key=key))
+            try:
+                if path == "/api/library/health/scan":
+                    return self._json({"started": libhealth.scan(self.app, key, str(body.get("category") or ""))})
+                if not body.get("item") or not body.get("check"):
+                    raise SettingsError(M("item and check must name the finding"))
+                return self._json({"said": jsonable(libhealth.act(self.app, key, str(body["item"]), str(body["check"])))})
+            except (ValueError, PlexError) as e:
+                raise SettingsError(e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))) from None
+        if path == "/api/library/survey":
+            # read the layout of a library's files (Library Health): {"library", "force"?, "pause"?}.
+            # One library at a time: starting one pauses the other, which carries on when started again.
+            key = body.get("library")
+            if not isinstance(key, str) or not self.app.library_info(key):
+                raise SettingsError(M("unknown library: {key}", key=str(key)))
+            if body.get("pause"):
+                self.app.inspector.pause(key)
+                return self._json(self.app.inspector.snapshot())
+            # "force": every file again; otherwise only files new or changed since they were inspected
+            return self._json(self.app.inspector.start(key, force=bool(body.get("force"))))
+        if path == "/api/optimizer/survey":  # the Optimizer page's Scan Again: every library's files looked at again now
+            self.app.optimizing.survey_soon()
+            return self._json({"started": True})
+        if path == "/api/optimizer/check":
+            # The optimizer's setup steps, checked again now (the Optimizer page's "Check again")
+            return self._json(jsonable(self.app.optimizing.diagnose()))
+        return _UNMATCHED
+
+    def _post_job(self, path: str, body: dict):
+        """do_POST's file job running now (pause, resume, cancel, retry, revert…)."""
+        if path == "/api/job":
+            # The file job running now, whatever kind: {"action": "pause" | "resume" | "cancel"}
+            a = body.get("action")
+            if a == "dismiss":
+                self.app.jobs.dismiss()
+                return self._json({"ok": True})
+            if a == "retry":  # a failed file (from the job log), tried again after the file in hand
+                got = self.app.optimizing.retry(str(body.get("job") or ""), str(body.get("file") or ""))
+                return self._json({"ok": got is not None})
+            if a == "remove":  # queued work, taken off the queue
+                return self._json({"ok": self.app.jobs.remove(str(body.get("id") or ""))})
+            if a == "plex_revert":  # Plex's records put back from a backup of them (plexbackup.py): {"id"}
+                try:
+                    return self._json(plexbackup.revert(self.app, str(body.get("id") or "")))
+                except ValueError as e:
+                    raise SettingsError(e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))) from None
+            if a in ("revert", "rollback"):  # a tool's run undone: its changed files put back from the backup, or the whole snapshot rolled back
+                from .tools import revert_job, rollback_job
+                try:
+                    return self._json((revert_job if a == "revert" else rollback_job)(self.app, str(body.get("job") or "")))
+                except ValueError as e:
+                    raise SettingsError(e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))) from None
+            ok = self.app.jobs.pause(a == "pause") if a in ("pause", "resume") else self.app.jobs.cancel() if a == "cancel" else None
+            if ok is None:
+                raise SettingsError(M("unknown action"))
+            return self._json({"ok": ok})
+        return _UNMATCHED
+
+    def _post_plex(self, path: str, body: dict):
+        """do_POST's warm-up stop and the Plex sign-ins (a PIN, the second server's calls)."""
+        if path == "/api/warmup/stop":
+            self.app.stop_warmup()
+            return self._json({"stopping": True})
+        # Has the Plex sign-in been approved yet? (A POST: it saves the token when it has.)
+        # /api/plex2/pin/<id>: the second Plex server's sign-in (its account's token, to list its servers)
+        m = re.fullmatch(r"/api/plex(2?)/pin/(\d{1,12})", path)
+        if m:
+            try:
+                token = check_pin(self.app.settings.section("general")["client_id"], int(m.group(2)))
+            except PlexError as e:
+                return self._error(msg(e), 502)
+            if token and m.group(1):
+                self.app.settings.update({"plex2": {"account_token": token}})
+                self.app.activity.event("settings", M("signed in with Plex for the second server"))
+            elif token and body.get("server"):  # (a Plex added beside the first: the token its own card signs in with)
+                self.app.server_signed_in(str(body.get("server")), token)
+            elif token:
+                self.app.settings.update({"plex": {"token": token}})
+                self.app.activity.event("settings", M("signed in with Plex"))
+                self.app.test_connections_async(then_checks=True, rescan=True)
+            return self._json({"done": bool(token)})
+        if path in ("/api/plex2/servers", "/api/plex2/address", "/api/plex2/forget", "/api/plex2/refresh", "/api/plex2/choose"):
+            if path in SIGNED_ONLY and not self.auth.enabled:
+                raise SettingsError(M("Entering an address by hand needs a sign-in: set DIONYSUS_TEMPORARY_PASSWORD in the app’s YAML and choose a password."))
+            try:
+                return self._json(jsonable(_plex2_call(self.app, path, body)))
+            except ValueError as e:
+                raise SettingsError(e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))) from None
+        if path in ("/api/plex/pin", "/api/plex2/pin"):
+            try:
+                return self._json(create_pin(self.app.settings.section("general")["client_id"], self._back()))
+            except PlexError as e:
+                return self._error(msg(e), 502)
+        return _UNMATCHED
+
+
+def make_handler(app):
+    """The HTTP handler for ``app``, its login checked."""
+    handler = type("Handler", (_Handler,), {"app": app, "auth": getattr(app, "auth", None) or Auth(),
+                                            "refused": {}, "refused_lock": threading.Lock(), "probes": TrustProbes()})
     # (each request said, so a read that writes is caught: safewrites; and before that, held to the table: routes)
-    return routes.handler(TABLE, refuse=False)(safewrites.handler(Handler))
+    return routes.handler(TABLE, refuse=False)(safewrites.handler(handler))
 
 
 def serve(app, host: str, port: int):

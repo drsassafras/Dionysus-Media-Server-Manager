@@ -134,6 +134,22 @@ def problems(data: dict, extra: bool = False) -> list[tuple[str, str]]:
 
     def say(check: str, line: str) -> None:
         bad.append((check, line))
+    app = _format_problems(data, extra, say)
+    tables: dict[str, dict] = {k: (v if isinstance(v := data.get(k), dict) else {}) for k in ("groups", "sets", "settings")}
+    groups, sets, settings = tables["groups"], tables["sets"], tables["settings"]
+    _group_problems(groups, sets, say)
+    seen: dict[tuple, list[str]] = {}
+    for id_, s in settings.items():
+        _setting_problems(id_, s, settings, groups, sets, app, seen, say)
+    for k in ("groups", "sets"):
+        if k in data and not isinstance(data[k], dict):
+            say("format", f"[{k}]: a table of them")
+    return bad
+
+
+def _format_problems(data: dict, extra: bool, say) -> str:
+    """What's wrong with a settings file's [format] and its tables' names (``extra``: settings added to a file's, no
+    [format] of their own). The app it's of, whose own fields are named <app>_<field>."""
     fmt = data.get("format")
     app = ""
     if not extra:
@@ -149,8 +165,11 @@ def problems(data: dict, extra: bool = False) -> list[tuple[str, str]]:
     for k in data:
         if k not in ("format", "groups", "sets", "settings"):
             say("format", f"[{k}]: not a table of a settings file (format, groups, sets, settings)")
-    tables: dict[str, dict] = {k: (v if isinstance(v := data.get(k), dict) else {}) for k in ("groups", "sets", "settings")}
-    groups, sets, settings = tables["groups"], tables["sets"], tables["settings"]
+    return app
+
+
+def _group_problems(groups: dict, sets: dict, say) -> None:
+    """What's wrong with a settings file's [groups] and [sets]: each one's id, keys and where a set is saved."""
     for name, table, fields, must in (("groups", groups, GROUP_FIELDS, ("title",)), ("sets", sets, SET_FIELDS, ("title", "member", "saved", "members_from"))):
         for id_, g in table.items():
             where = f"[{name}.{id_}]"
@@ -179,108 +198,119 @@ def problems(data: dict, extra: bool = False) -> list[tuple[str, str]]:
                     say("format", f"{where} shared_saved: only a set that's shared has a value for every member (shared = true)")
                 if isinstance(g["shared_saved"], dict):
                     _saved(g["shared_saved"], where + " shared_saved:", say, in_set=False, of_set=True)
-    seen: dict[tuple, list[str]] = {}
-    for id_, s in settings.items():
-        where = f"[settings.{id_}]"
-        if not ID.fullmatch(id_):
-            say("format", f"{where}: an id is lowercase letters, digits and _")
-        if not isinstance(s, dict):
-            say("format", f"{where}: a table")
-            continue
-        for k, v in s.items():
-            own = bool(app) and k.startswith(app + "_")
-            if k == "info":
-                continue   # (its parts are held under "info", below)
-            if not own and (k not in FIELDS or (FIELDS[k] is not object and (not isinstance(v, FIELDS[k]) or (isinstance(v, bool) and FIELDS[k] is not bool)))):
-                say("format", f"{where} {k}: not a field of a setting" + (f" (one of {app}'s own is named {app}_<field>)" if app else "") + ", or not the kind of value it takes")
-        parent = settings.get(s.get("under", "")) if s.get("under") else None
-        for k in ("label", "kind", "saved"):
-            if not s.get(k):
-                say("format", f"{where} {k}: missing")
-        if s.get("kind") and s["kind"] not in KINDS:
-            say("format", f"{where} kind = {s['kind']!r}: one of {', '.join(KINDS)}")
-        group = s.get("group") or (parent.get("group", "") if isinstance(parent, dict) else "")
-        if not group:
-            say("format", f"{where} group: missing")
-        elif group not in groups:
-            say("format", f"{where} group = {group!r}: no such group")
-        for e in _each(s):
-            if e not in sets:
-                say("format", f"{where} each = {e!r}: no such set")
-        if len(_each(s)) > 2:
-            say("format", f"{where} each: two sets at the most, one inside the other")
-        if isinstance(s.get("saved"), dict):
-            _saved(s["saved"], where, say, in_set=bool(_each(s)))
-            if _each(s) and not s["saved"].get("file") and not any(isinstance(sets.get(e), dict) and isinstance(sets[e].get("saved"), dict) and sets[e]["saved"].get("file") for e in _each(s)):
-                say("format", f"{where} saved.file: neither it nor its set says which of the app's files")
-        when = s.get("shown_when")
-        if isinstance(when, dict) and not ((set(when) == {"setting", "is"} and when["setting"] in settings) or (set(when) == {"feature"} and isinstance(when["feature"], str) and when["feature"])):
-            say("format", f"{where} shown_when: {{ setting = \"<a setting's id>\", is = <its value> }}, or {{ feature = \"<what the app answers>\" }}")
-        # info: required, in its parts, each long enough and with words of its own
-        for line in info_problems(s, sub="under" in s):
-            say("info", f"{where} {line}")
-        if isinstance(s.get("summary"), str) and re.search(r"\bdefaults?\b", s["summary"], re.I):
-            say("info", f"{where} summary: says the default (the revert button does that)")
-        # the default: said exactly one way
-        ways = [k for k in ("default", "default_from") if k in s] + (["required"] if s.get("required") is True else [])
-        if len(ways) != 1:
-            say("defaults", f"{where}: says its default {'no way' if not ways else 'more than one way (' + ', '.join(ways) + ')'}: "
-                            "default (a fixed value), default_from with default_says (worked out), or required = true (there's none)")
-        if ("default_from" in s) != ("default_says" in s) or ("default_says" in s and not _sentences(str(s["default_says"]) + ".")):
-            say("defaults", f"{where}: default_from (what works it out) and default_says (how, in words) go together")
-        if s.get("revert") is False and not str(s.get("revert_why", "")).strip():
-            say("defaults", f"{where} revert = false: says why (revert_why)")
-        # a sub-setting
-        if "under" in s:
-            if not isinstance(parent, dict):
-                say("subsettings", f"{where} under = {s['under']!r}: no such setting")
-            else:
-                if "under" in parent:
-                    say("subsettings", f"{where} under = {s['under']!r}: that's under {parent['under']!r} itself (one level only)")
-                if s.get("group") and s["group"] != parent.get("group"):
-                    say("subsettings", f"{where} group: its parent's ({parent.get('group')!r}), or left out")
-                if _each(s) != _each(parent):
-                    say("subsettings", f"{where} each: its parent's set ({_each(parent)})")
-                if "shown_when" in s:
-                    say("subsettings", f"{where} shown_when: a sub-setting is shown when its parent is")
-        # the field its kind gets
-        kind = s.get("kind")
-        if kind == "choice" and ("choices" in s) == ("choices_from" in s):
-            say("fields", f"{where}: a choice has choices or choices_from (one of them)")
-        if "choices" in s and not (s["choices"] and all(isinstance(c, list) and len(c) == 2 and isinstance(c[1], str) for c in s["choices"])):
-            say("fields", f"{where} choices: [[value, \"Label\"], …]")
-        if kind in ("number", "slider") and not ("min" in s and "max" in s):
-            say("fields", f"{where}: a {kind} has its min and max")
-        if kind in ("number", "slider") and "min" in s and "max" in s and s["min"] > s["max"]:
-            say("fields", f"{where}: its min is over its max")
-        if "type" in s and (kind not in ("text", "list", "lines", "pairs") or s["type"] not in TYPES):
-            say("fields", f"{where} type = {s.get('type')!r}: for a text, a list, lines or pairs, one of {', '.join(TYPES)}")
-        if "pattern" in s:
-            if not str(s.get("pattern_says", "")).strip():
-                say("fields", f"{where} pattern: says what's wanted when it doesn't match (pattern_says)")
-            try:
-                re.compile(s["pattern"])
-            except re.error as e:
-                say("fields", f"{where} pattern: {e}")
-        if "default" in s and kind in KINDS and kind != "secret":
-            try:
-                _held(id_, s, s["default"], dict(s.get("choices", [])) if isinstance(s.get("choices"), list) and all(isinstance(c, list) and len(c) == 2 for c in s["choices"]) and not _unhashable(s["choices"]) else None)
-            except SettingsError as e:
-                say("fields", f"{where} default: {e}")
-        if kind == "secret" and "default" in s:
-            say("fields", f"{where}: a secret has no default in the file")
-        # one id, one place saved
-        if isinstance(s.get("saved"), dict) and isinstance(s["saved"].get("key"), str):
-            at = (tuple(_each(s)), s["saved"].get("file", ""), s["saved"]["key"])
-            for other in seen.get(at, []):   # (two that are never shown together — one setting's value picks between them — may be kept in one place)
-                a, b = s.get("shown_when") or {}, settings[other].get("shown_when") or {}
-                if not ("setting" in a and a.get("setting") == b.get("setting") and a.get("is") != b.get("is")):
-                    say("unique", f"{where} saved: {other} is saved there too ({s['saved']['key']})")
-            seen.setdefault(at, []).append(id_)
-    for k in ("groups", "sets"):
-        if k in data and not isinstance(data[k], dict):
-            say("format", f"[{k}]: a table of them")
-    return bad
+
+
+def _setting_problems(id_: str, s: object, settings: dict, groups: dict, sets: dict, app: str, seen: dict[tuple, list[str]], say) -> None:
+    """What's wrong with one setting: its fields, group and sets, its info, its default, as a sub-setting, the field its
+    kind gets, and where it's saved (``seen``: where each setting so far is saved, one id to one place)."""
+    where = f"[settings.{id_}]"
+    if not ID.fullmatch(id_):
+        say("format", f"{where}: an id is lowercase letters, digits and _")
+    if not isinstance(s, dict):
+        say("format", f"{where}: a table")
+        return
+    for k, v in s.items():
+        own = bool(app) and k.startswith(app + "_")
+        if k == "info":
+            continue   # (its parts are held under "info", below)
+        if not own and (k not in FIELDS or (FIELDS[k] is not object and (not isinstance(v, FIELDS[k]) or (isinstance(v, bool) and FIELDS[k] is not bool)))):
+            say("format", f"{where} {k}: not a field of a setting" + (f" (one of {app}'s own is named {app}_<field>)" if app else "") + ", or not the kind of value it takes")
+    parent = settings.get(s.get("under", "")) if s.get("under") else None
+    for k in ("label", "kind", "saved"):
+        if not s.get(k):
+            say("format", f"{where} {k}: missing")
+    if s.get("kind") and s["kind"] not in KINDS:
+        say("format", f"{where} kind = {s['kind']!r}: one of {', '.join(KINDS)}")
+    group = s.get("group") or (parent.get("group", "") if isinstance(parent, dict) else "")
+    if not group:
+        say("format", f"{where} group: missing")
+    elif group not in groups:
+        say("format", f"{where} group = {group!r}: no such group")
+    for e in _each(s):
+        if e not in sets:
+            say("format", f"{where} each = {e!r}: no such set")
+    if len(_each(s)) > 2:
+        say("format", f"{where} each: two sets at the most, one inside the other")
+    if isinstance(s.get("saved"), dict):
+        _saved(s["saved"], where, say, in_set=bool(_each(s)))
+        if _each(s) and not s["saved"].get("file") and not any(isinstance(sets.get(e), dict) and isinstance(sets[e].get("saved"), dict) and sets[e]["saved"].get("file") for e in _each(s)):
+            say("format", f"{where} saved.file: neither it nor its set says which of the app's files")
+    when = s.get("shown_when")
+    if isinstance(when, dict) and not ((set(when) == {"setting", "is"} and when["setting"] in settings) or (set(when) == {"feature"} and isinstance(when["feature"], str) and when["feature"])):
+        say("format", f"{where} shown_when: {{ setting = \"<a setting's id>\", is = <its value> }}, or {{ feature = \"<what the app answers>\" }}")
+    # info: required, in its parts, each long enough and with words of its own
+    for line in info_problems(s, sub="under" in s):
+        say("info", f"{where} {line}")
+    if isinstance(s.get("summary"), str) and re.search(r"\bdefaults?\b", s["summary"], re.I):
+        say("info", f"{where} summary: says the default (the revert button does that)")
+    _default_problems(where, s, say)
+    _subsetting_problems(where, s, parent, say)
+    _field_problems(id_, where, s, say)
+    # one id, one place saved
+    if isinstance(s.get("saved"), dict) and isinstance(s["saved"].get("key"), str):
+        at = (tuple(_each(s)), s["saved"].get("file", ""), s["saved"]["key"])
+        for other in seen.get(at, []):   # (two that are never shown together — one setting's value picks between them — may be kept in one place)
+            a, b = s.get("shown_when") or {}, settings[other].get("shown_when") or {}
+            if not ("setting" in a and a.get("setting") == b.get("setting") and a.get("is") != b.get("is")):
+                say("unique", f"{where} saved: {other} is saved there too ({s['saved']['key']})")
+        seen.setdefault(at, []).append(id_)
+
+
+def _default_problems(where: str, s: dict, say) -> None:
+    """A setting's default: said exactly one way, worked out in words, and a revert turned off says why."""
+    ways = [k for k in ("default", "default_from") if k in s] + (["required"] if s.get("required") is True else [])
+    if len(ways) != 1:
+        say("defaults", f"{where}: says its default {'no way' if not ways else 'more than one way (' + ', '.join(ways) + ')'}: "
+                        "default (a fixed value), default_from with default_says (worked out), or required = true (there's none)")
+    if ("default_from" in s) != ("default_says" in s) or ("default_says" in s and not _sentences(str(s["default_says"]) + ".")):
+        say("defaults", f"{where}: default_from (what works it out) and default_says (how, in words) go together")
+    if s.get("revert") is False and not str(s.get("revert_why", "")).strip():
+        say("defaults", f"{where} revert = false: says why (revert_why)")
+
+
+def _subsetting_problems(where: str, s: dict, parent: object, say) -> None:
+    """A sub-setting (under another, its ``parent``): one level only, in its parent's group and set, shown with it."""
+    if "under" in s:
+        if not isinstance(parent, dict):
+            say("subsettings", f"{where} under = {s['under']!r}: no such setting")
+        else:
+            if "under" in parent:
+                say("subsettings", f"{where} under = {s['under']!r}: that's under {parent['under']!r} itself (one level only)")
+            if s.get("group") and s["group"] != parent.get("group"):
+                say("subsettings", f"{where} group: its parent's ({parent.get('group')!r}), or left out")
+            if _each(s) != _each(parent):
+                say("subsettings", f"{where} each: its parent's set ({_each(parent)})")
+            if "shown_when" in s:
+                say("subsettings", f"{where} shown_when: a sub-setting is shown when its parent is")
+
+
+def _field_problems(id_: str, where: str, s: dict, say) -> None:
+    """The field a setting's kind gets: its choices, its range, its type and pattern, and a default it holds."""
+    kind = s.get("kind")
+    if kind == "choice" and ("choices" in s) == ("choices_from" in s):
+        say("fields", f"{where}: a choice has choices or choices_from (one of them)")
+    if "choices" in s and not (s["choices"] and all(isinstance(c, list) and len(c) == 2 and isinstance(c[1], str) for c in s["choices"])):
+        say("fields", f"{where} choices: [[value, \"Label\"], …]")
+    if kind in ("number", "slider") and not ("min" in s and "max" in s):
+        say("fields", f"{where}: a {kind} has its min and max")
+    if kind in ("number", "slider") and "min" in s and "max" in s and s["min"] > s["max"]:
+        say("fields", f"{where}: its min is over its max")
+    if "type" in s and (kind not in ("text", "list", "lines", "pairs") or s["type"] not in TYPES):
+        say("fields", f"{where} type = {s.get('type')!r}: for a text, a list, lines or pairs, one of {', '.join(TYPES)}")
+    if "pattern" in s:
+        if not str(s.get("pattern_says", "")).strip():
+            say("fields", f"{where} pattern: says what's wanted when it doesn't match (pattern_says)")
+        try:
+            re.compile(s["pattern"])
+        except re.error as e:
+            say("fields", f"{where} pattern: {e}")
+    if "default" in s and kind in KINDS and kind != "secret":
+        try:
+            _held(id_, s, s["default"], dict(s.get("choices", [])) if isinstance(s.get("choices"), list) and all(isinstance(c, list) and len(c) == 2 for c in s["choices"]) and not _unhashable(s["choices"]) else None)
+        except SettingsError as e:
+            say("fields", f"{where} default: {e}")
+    if kind == "secret" and "default" in s:
+        say("fields", f"{where}: a secret has no default in the file")
 
 
 def _unhashable(choices: list) -> bool:

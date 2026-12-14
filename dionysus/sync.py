@@ -121,44 +121,7 @@ def compare_library(src: _Side, dst: _Side, what: dict, checks_on: dict | None =
         if kind not in r["kinds"]:
             r["kinds"].append(kind)
         r["changes"].append({"kind": kind, "from": str(frm), "to": str(to)})
-    # the groups: items on either server joined by the files they share (their place in the folder)
-    parent: dict = {}
-
-    def find(x):
-        while parent.setdefault(x, x) != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
-
-    def union(a, b):
-        ra, rb = find(a), find(b)
-        if ra != rb:
-            parent[ra] = rb
-    for rel, k in src.by_rel.items():
-        union(("s", k), ("r", rel))
-    for rel, k in dst.by_rel.items():
-        union(("d", k), ("r", rel))
-    for k, it in src.items.items():
-        if it["files"]:
-            find(("s", k))
-    for k, it in dst.items.items():
-        if it["files"]:
-            find(("d", k))
-    groups: dict = {}
-    for node in list(parent):
-        g = groups.setdefault(find(node), {"s": [], "d": []})
-        if node[0] in ("s", "d"):
-            g[node[0]].append(node[1])
-    # an item not there by its files (named otherwise there) pairs by its online entry, when that's one
-    # item there that is likewise only on that side
-    solo_d = {dst.items[g["d"][0]]["guid"]: gk for gk, g in groups.items() if g["d"] and not g["s"] and len(g["d"]) == 1 and dst.items[g["d"][0]]["matched"]}
-    for gk, g in list(groups.items()):
-        if g["s"] and not g["d"] and len(g["s"]) == 1:
-            it = src.items[g["s"][0]]
-            other = solo_d.get(it["guid"]) if it["matched"] else None
-            if other and other != gk and other in groups:
-                g["d"] = groups.pop(other)["d"]
-                solo_d.pop(it["guid"], None)
+    groups = _groups(src, dst)
     for g in groups.values():
         S = sorted((src.items[k] for k in g["s"]), key=lambda it: sort_key(it["label"]))
         D = sorted((dst.items[k] for k in g["d"]), key=lambda it: sort_key(it["label"]))
@@ -222,6 +185,48 @@ def compare_library(src: _Side, dst: _Side, what: dict, checks_on: dict | None =
                 rows.append(r)
     rows.sort(key=lambda r: sort_key(r["title"]))
     return {"counts": counts, "items": rows[:limit] if limit else rows, "matched": len(pairs), "total": len(src.items)}
+
+
+def _groups(src: _Side, dst: _Side) -> dict:
+    """The items on either server joined by the files they share (their place in the folder): {group: {"s": [source
+    keys], "d": [other keys]}}. An item not there by its files (named otherwise there) pairs by its online entry, when
+    that's one item there that is likewise only on that side."""
+    parent: dict = {}
+
+    def find(x):
+        while parent.setdefault(x, x) != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+    for rel, k in src.by_rel.items():
+        union(("s", k), ("r", rel))
+    for rel, k in dst.by_rel.items():
+        union(("d", k), ("r", rel))
+    for k, it in src.items.items():
+        if it["files"]:
+            find(("s", k))
+    for k, it in dst.items.items():
+        if it["files"]:
+            find(("d", k))
+    groups: dict = {}
+    for node in list(parent):
+        g = groups.setdefault(find(node), {"s": [], "d": []})
+        if node[0] in ("s", "d"):
+            g[node[0]].append(node[1])
+    solo_d = {dst.items[g["d"][0]]["guid"]: gk for gk, g in groups.items() if g["d"] and not g["s"] and len(g["d"]) == 1 and dst.items[g["d"][0]]["matched"]}
+    for gk, g in list(groups.items()):
+        if g["s"] and not g["d"] and len(g["s"]) == 1:
+            it = src.items[g["s"][0]]
+            other = solo_d.get(it["guid"]) if it["matched"] else None
+            if other and other != gk and other in groups:
+                g["d"] = groups.pop(other)["d"]
+                solo_d.pop(it["guid"], None)
+    return groups
 
 
 def _compare_pair(a: dict, b: dict, what: dict, add) -> None:

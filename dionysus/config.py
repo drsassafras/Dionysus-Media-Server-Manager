@@ -332,6 +332,7 @@ def _url(section: str, value) -> str:
 
 
 def _coerce(section: str, key: str, value, current):
+    """Check an incoming value strictly against what the setting accepts, and return it."""
     if section == "themes":
         from .themes import ThemeError, coerce
         try:
@@ -339,16 +340,7 @@ def _coerce(section: str, key: str, value, current):
         except ThemeError as e:
             raise SettingsError(e.args[0]) from None
     if section == "tools":
-        if not isinstance(value, dict) or any(not isinstance(k, str) or not isinstance(v, dict) for k, v in value.items()):
-            raise SettingsError(M("tools.{tool} must map each library (or “*”) to its options", tool=key))
-        out = {}
-        for lib, opts in value.items():
-            if any(not isinstance(o, str) or not isinstance(v, (bool, str)) or (isinstance(v, str) and len(v) > 40) for o, v in opts.items()):
-                raise SettingsError(M("tools.{tool}: each option is true, false or a choice", tool=key))
-            if opts:
-                out[str(lib)] = dict(opts)
-        return out
-    """Check an incoming value strictly against what the setting accepts, and return it."""
+        return _tools(key, value)
     where = f"{section}.{key}"
     if (section, key) in CHOICES:
         choices = CHOICES[(section, key)]
@@ -381,64 +373,21 @@ def _coerce(section: str, key: str, value, current):
     if (section, key) in (("plex", "token"), ("truenas", "api_key"), ("syncthing", "api_key"), ("plex2", "account_token")):
         return _text(section, key, value, 255, spaces=False)
     if (section, key) == ("tls", "pins"):  # each service's pinned certificate (tlspin.py): a SHA-256, or "" to forget it
-        if not isinstance(value, dict) or len(value) > MAX_ITEMS:
-            raise SettingsError(M("tls.pins must map each service to its certificate’s SHA-256"))
-        out = {}
-        for k, v in value.items():
-            if not re.fullmatch(r"[a-z0-9_.-]{1,80}(:[A-Za-z0-9_-]{1,64})?", str(k)) or not (v == "" or (isinstance(v, str) and re.fullmatch(r"[0-9a-fA-F]{64}", v))):
-                raise SettingsError(M("tls.pins must map each service to its certificate’s SHA-256"))
-            if v:
-                out[str(k)] = v.lower()
-        return out
+        return _pins(value)
     if (section, key) == ("syncthing", "folders"):  # per library: the Syncthing folder chosen for it by hand
         if not isinstance(value, dict) or len(value) > MAX_ITEMS or any(not isinstance(v, dict) or not _LIB_KEY.fullmatch(str(k)) for k, v in value.items()):
             raise SettingsError(M("{setting} must map each library to its Syncthing folder", setting="syncthing.folders"))
         return {str(k): {"folder": _text(section, "folder", str(v.get("folder") or ""), 200, spaces=False)} for k, v in value.items() if v.get("folder")}
     if (section, key) in (("plex2", "servers"), ("peer", "servers")):
-        # the mirrored servers by machine id: as reached (name, url, token, relay: through Plex's relay only), or the Dionysus's address at each one's site
-        if not isinstance(value, dict) or len(value) > MAX_ITEMS or any(not isinstance(v, dict) or not _LIB_KEY.fullmatch(str(k)) for k, v in value.items()):
-            raise SettingsError(M("{setting} must map each server’s id to its settings", setting=f"{section}.servers"))
-        out = {}
-        for k, v in value.items():
-            url = _url(section, str(v.get("url") or "")) if v.get("url") else ""
-            token = str(v.get("token") or "")
-            if token == SECRET_MASK:  # (the page sends the mask back: the token kept)
-                token = str(((current or {}).get(str(k)) or {}).get("token") or "")
-            direct = str(v.get("direct") or "").strip().lower()  # the server's own *.plex.direct name (plex2.remember): what its certificate is verified against
-            if direct and not (len(direct) <= 253 and direct.endswith(".plex.direct") and re.fullmatch(r"[a-z0-9.-]+", direct)):
-                direct = ""
-            out[str(k)] = {"url": url} if section == "peer" else {"name": _text(section, "name", str(v.get("name") or ""), 200), "url": url,
-                                                                 "token": _text(section, "token", token, 255, spaces=False), "relay": bool(v.get("relay")),
-                                                                 "direct": direct}
-        return out
+        return _servers(section, value, current)
     if (section, key) == ("library_health", "subtitle_language"):
         if not isinstance(value, str) or not re.fullmatch(r"[a-z]{2,3}", value.strip().lower()):
             raise SettingsError(M("library_health.subtitle_language must be a two- or three-letter language code"))
         return value.strip().lower()
     if (section, key) == ("library_health", "checks"):
-        from .libhealth import CHECKS
-        ids = {c["id"] for cat in CHECKS.values() for c in cat}
-        if not isinstance(value, dict) or any(not isinstance(v, bool) for v in value.values()):
-            raise SettingsError(M("library_health.checks must set each check’s id to true or false"))
-        # the checks' ids, the tools' chips (tool_<name>) and the check pages' (page_<page>); an id of a check that was renamed or retired is dropped,
-        # not refused — else every later save of the switches would fail on it
-        return {str(k): v for k, v in value.items() if k in ids or re.fullmatch(r"(tool|page)_[a-z_]+", str(k))}
+        return _health_checks(value)
     if (section, key) == ("plex2", "libraries"):
-        if not isinstance(value, dict) or len(value) > MAX_ITEMS:
-            raise SettingsError(M("plex2.libraries must map this server’s library keys (or “*”) to each one’s state"))
-        out = {}
-        for k, v in value.items():
-            if not (k == "*" or _LIB_KEY.fullmatch(str(k))):
-                raise SettingsError(M("plex2.libraries must map this server’s library keys (or “*”) to each one’s state"))
-            if v is None:
-                continue
-            if (not isinstance(v, dict) or v.get("state") not in ("unset", "none", "mirror")
-                    or not (v.get("key", "") == "" or (isinstance(v.get("key"), str) and _LIB_KEY.fullmatch(v["key"])))
-                    or not (v.get("server", "") == "" or (isinstance(v.get("server"), str) and _LIB_KEY.fullmatch(v["server"])))):
-                raise SettingsError(M("plex2.libraries: each library’s state is “unset”, “none” or “mirror”, with the mirror’s server and the key of its library there (or none)"))
-            mirror = v["state"] == "mirror"
-            out[str(k)] = {"state": v["state"], "server": str(v.get("server") or "") if mirror else "", "key": str(v.get("key") or "") if mirror else ""}
-        return out
+        return _mirror_libraries(value)
     if (section, key) == ("mqtt", "host"):
         value = _text(section, key, value, 253).strip()
         if value and not _HOST.fullmatch(value):
@@ -462,92 +411,193 @@ def _coerce(section: str, key: str, value, current):
             raise SettingsError(M("{setting} may only use letters, numbers, - _ and /", setting=key))
         return value
     if (section, key) == ("warmup", "libraries"):
-        if not isinstance(value, dict) or len(value) > MAX_ITEMS:
-            raise SettingsError(M("warmup.libraries must be an object"))
-        out = {}
-        for lib, choice in value.items():
-            if not (_LIB_KEY.fullmatch(str(lib)) or lib == "*"):
-                raise SettingsError(M("unknown library: {key}", key=str(lib)))
-            if choice is None:
-                continue
-            if not isinstance(choice, dict) or any(k not in ("schedule", "seconds") for k in choice):
-                raise SettingsError(M("each library’s warm-up choices must be an object"))
-            if "schedule" in choice and choice["schedule"] not in WARMUP_SCHEDULES:
-                raise SettingsError(M("unknown warm-up schedule: {mode}", mode=str(choice["schedule"])))
-            secs = choice.get("seconds")
-            if secs is not None and (isinstance(secs, bool) or not isinstance(secs, (int, float)) or not math.isfinite(secs)
-                                     or secs != int(secs) or not 0 <= secs <= 180):
-                raise SettingsError(M("{setting} must be between {min} and {max}", setting="seconds", min="0", max="180"))
-            row = {k: v for k, v in choice.items() if not (k == "schedule" and v == "default") and v is not None}
-            if "seconds" in row:
-                row["seconds"] = int(row["seconds"])
-            if row:
-                out[str(lib)] = row
-        return out
+        return _warmup_libraries(value)
     if (section, key) == ("optimizer", "libraries"):
-        if not isinstance(value, dict) or len(value) > MAX_ITEMS:
-            raise SettingsError(M("optimizer.libraries must be an object"))
-        out = {}
-        for lib, choice in value.items():
-            if not _LIB_KEY.fullmatch(str(lib)):
-                raise SettingsError(M("unknown library: {key}", key=str(lib)))
-            if choice is None:
-                continue
-            if (not isinstance(choice, dict) or any(k not in ("sync", "mkv", "images", "tags") for k in choice)
-                    or choice.get("images", "unmatched") not in ("unmatched", "compress", "remove", "plex")
-                    or choice.get("tags", "keep") not in ("keep", "excessive", "strip")
-                    or any(not isinstance(choice[k], bool) for k in ("sync", "mkv") if k in choice)):
-                raise SettingsError(M("each library’s optimizer choices must be {\"sync\": true/false, \"mkv\": true/false, "
-                                      "\"images\": \"unmatched\", \"remove\", \"compress\" or \"plex\", \"tags\": \"keep\", \"excessive\" or \"strip\"}"))
-            if choice:
-                out[str(lib)] = dict(choice)
-        return out
+        return _optimizer_libraries(value)
     if key == "libraries":
-        if not isinstance(value, dict) or len(value) > MAX_ITEMS:
-            raise SettingsError(M("nextepisode.libraries must be an object"))
-        out = {}
-        for lib, choice in value.items():
-            if not (_LIB_KEY.fullmatch(str(lib)) or lib == "*"):
-                raise SettingsError(M("unknown library: {key}", key=str(lib)))
-            if choice is None:
-                continue  # null puts a library back to its defaults
-            if not isinstance(choice, dict) or any(k not in PREFETCH_FIELDS for k in choice):
-                raise SettingsError(M("each library’s prefetch choices must be an object"))
-            for k, v in choice.items():
-                if v not in PREFETCH_FIELDS[k]:
-                    raise SettingsError(M("unknown prefetch choice: {mode}", mode=str(v)))
-            out[str(lib)] = {k: v for k, v in choice.items() if not (k != "end_at" and v == "default")}
-        return out
+        return _prefetch_libraries(value)
     if key == "disk_speeds":
-        if not isinstance(value, dict) or len(value) > MAX_ITEMS:
-            raise SettingsError(M("disk_speeds must be an object"))
-        out = {}
-        for name, row in value.items():
-            _text(section, key, name, 255)
-            if row is None:
-                continue  # null removes a dataset's measurement
-            if not isinstance(row, dict):
-                raise SettingsError(M("disk speed must be an object"))
-            mb, at = row.get("mb_s"), row.get("measured_at")
-            if isinstance(mb, bool) or not isinstance(mb, (int, float)) or not (math.isfinite(mb) and 10 <= mb <= 20000):
-                raise SettingsError(M("disk speed must be between 10 and 20000 MB/s"))
-            if at is not None and not (isinstance(at, str) and _ISO_TIME.fullmatch(at)):
-                raise SettingsError(M("disk speed measured_at must be a date and time"))
-            out[name] = {"mb_s": int(mb), "measured_at": at}
-        return out
+        return _disk_speeds(section, key, value)
     if key == "path_map":
-        if not isinstance(value, list) or len(value) > MAX_ITEMS:
-            raise SettingsError(M("path_map must be a list"))
-        rows = []
-        for row in value:
-            if not isinstance(row, dict):
-                raise SettingsError(M("each media mapping must be an object"))
-            plex, local = row.get("plex") or "", row.get("local") or ""
-            if plex and local:  # a row without both is a mapping being removed
-                # Plex's side is only matched as text (Plex may even run on Windows); ours must be a real path here
-                rows.append({"plex": _text(section, key, plex, 1024).rstrip("/") or "/", "local": _path(section, key, local)})
-        return rows
+        return _path_map(section, key, value)
     raise SettingsError(M("{setting} can’t be changed", setting=where))  # anything not covered above
+
+
+def _health_checks(value):
+    """Library health's switches: each check's id, a tool's chip (tool_<name>) or a check page's (page_<page>), on or
+    off. An id of a check that was renamed or retired is dropped, not refused — else every later save of the switches
+    would fail on it."""
+    from .libhealth import CHECKS
+    ids = {c["id"] for cat in CHECKS.values() for c in cat}
+    if not isinstance(value, dict) or any(not isinstance(v, bool) for v in value.values()):
+        raise SettingsError(M("library_health.checks must set each check’s id to true or false"))
+    return {str(k): v for k, v in value.items() if k in ids or re.fullmatch(r"(tool|page)_[a-z_]+", str(k))}
+
+
+def _tools(key: str, value):
+    """A tool's options for each library (or “*”): true, false or a choice."""
+    if not isinstance(value, dict) or any(not isinstance(k, str) or not isinstance(v, dict) for k, v in value.items()):
+        raise SettingsError(M("tools.{tool} must map each library (or “*”) to its options", tool=key))
+    out = {}
+    for lib, opts in value.items():
+        if any(not isinstance(o, str) or not isinstance(v, (bool, str)) or (isinstance(v, str) and len(v) > 40) for o, v in opts.items()):
+            raise SettingsError(M("tools.{tool}: each option is true, false or a choice", tool=key))
+        if opts:
+            out[str(lib)] = dict(opts)
+    return out
+
+
+def _pins(value):
+    """Each service's pinned certificate (tlspin.py): a SHA-256, or "" to forget it."""
+    if not isinstance(value, dict) or len(value) > MAX_ITEMS:
+        raise SettingsError(M("tls.pins must map each service to its certificate’s SHA-256"))
+    out = {}
+    for k, v in value.items():
+        if not re.fullmatch(r"[a-z0-9_.-]{1,80}(:[A-Za-z0-9_-]{1,64})?", str(k)) or not (v == "" or (isinstance(v, str) and re.fullmatch(r"[0-9a-fA-F]{64}", v))):
+            raise SettingsError(M("tls.pins must map each service to its certificate’s SHA-256"))
+        if v:
+            out[str(k)] = v.lower()
+    return out
+
+
+def _servers(section: str, value, current):
+    """The mirrored servers by machine id: as reached (name, url, token, relay: through Plex's relay only), or the
+    Dionysus's address at each one's site."""
+    if not isinstance(value, dict) or len(value) > MAX_ITEMS or any(not isinstance(v, dict) or not _LIB_KEY.fullmatch(str(k)) for k, v in value.items()):
+        raise SettingsError(M("{setting} must map each server’s id to its settings", setting=f"{section}.servers"))
+    out = {}
+    for k, v in value.items():
+        url = _url(section, str(v.get("url") or "")) if v.get("url") else ""
+        token = str(v.get("token") or "")
+        if token == SECRET_MASK:  # (the page sends the mask back: the token kept)
+            token = str(((current or {}).get(str(k)) or {}).get("token") or "")
+        direct = str(v.get("direct") or "").strip().lower()  # the server's own *.plex.direct name (plex2.remember): what its certificate is verified against
+        if direct and not (len(direct) <= 253 and direct.endswith(".plex.direct") and re.fullmatch(r"[a-z0-9.-]+", direct)):
+            direct = ""
+        out[str(k)] = {"url": url} if section == "peer" else {"name": _text(section, "name", str(v.get("name") or ""), 200), "url": url,
+                                                             "token": _text(section, "token", token, 255, spaces=False), "relay": bool(v.get("relay")),
+                                                             "direct": direct}
+    return out
+
+
+def _mirror_libraries(value):
+    """This server's library keys (or “*”), each one's state: unset, none, or mirrored to a library of a server there."""
+    if not isinstance(value, dict) or len(value) > MAX_ITEMS:
+        raise SettingsError(M("plex2.libraries must map this server’s library keys (or “*”) to each one’s state"))
+    out = {}
+    for k, v in value.items():
+        if not (k == "*" or _LIB_KEY.fullmatch(str(k))):
+            raise SettingsError(M("plex2.libraries must map this server’s library keys (or “*”) to each one’s state"))
+        if v is None:
+            continue
+        if (not isinstance(v, dict) or v.get("state") not in ("unset", "none", "mirror")
+                or not (v.get("key", "") == "" or (isinstance(v.get("key"), str) and _LIB_KEY.fullmatch(v["key"])))
+                or not (v.get("server", "") == "" or (isinstance(v.get("server"), str) and _LIB_KEY.fullmatch(v["server"])))):
+            raise SettingsError(M("plex2.libraries: each library’s state is “unset”, “none” or “mirror”, with the mirror’s server and the key of its library there (or none)"))
+        mirror = v["state"] == "mirror"
+        out[str(k)] = {"state": v["state"], "server": str(v.get("server") or "") if mirror else "", "key": str(v.get("key") or "") if mirror else ""}
+    return out
+
+
+def _warmup_libraries(value):
+    """Each library's warm-up choices (or “*”'s): its schedule and seconds."""
+    if not isinstance(value, dict) or len(value) > MAX_ITEMS:
+        raise SettingsError(M("warmup.libraries must be an object"))
+    out = {}
+    for lib, choice in value.items():
+        if not (_LIB_KEY.fullmatch(str(lib)) or lib == "*"):
+            raise SettingsError(M("unknown library: {key}", key=str(lib)))
+        if choice is None:
+            continue
+        if not isinstance(choice, dict) or any(k not in ("schedule", "seconds") for k in choice):
+            raise SettingsError(M("each library’s warm-up choices must be an object"))
+        if "schedule" in choice and choice["schedule"] not in WARMUP_SCHEDULES:
+            raise SettingsError(M("unknown warm-up schedule: {mode}", mode=str(choice["schedule"])))
+        secs = choice.get("seconds")
+        if secs is not None and (isinstance(secs, bool) or not isinstance(secs, (int, float)) or not math.isfinite(secs)
+                                 or secs != int(secs) or not 0 <= secs <= 180):
+            raise SettingsError(M("{setting} must be between {min} and {max}", setting="seconds", min="0", max="180"))
+        row = {k: v for k, v in choice.items() if not (k == "schedule" and v == "default") and v is not None}
+        if "seconds" in row:
+            row["seconds"] = int(row["seconds"])
+        if row:
+            out[str(lib)] = row
+    return out
+
+
+def _optimizer_libraries(value):
+    """Each library's optimizer choices: sync, mkv, images and tags."""
+    if not isinstance(value, dict) or len(value) > MAX_ITEMS:
+        raise SettingsError(M("optimizer.libraries must be an object"))
+    out = {}
+    for lib, choice in value.items():
+        if not _LIB_KEY.fullmatch(str(lib)):
+            raise SettingsError(M("unknown library: {key}", key=str(lib)))
+        if choice is None:
+            continue
+        if (not isinstance(choice, dict) or any(k not in ("sync", "mkv", "images", "tags") for k in choice)
+                or choice.get("images", "unmatched") not in ("unmatched", "compress", "remove", "plex")
+                or choice.get("tags", "keep") not in ("keep", "excessive", "strip")
+                or any(not isinstance(choice[k], bool) for k in ("sync", "mkv") if k in choice)):
+            raise SettingsError(M("each library’s optimizer choices must be {\"sync\": true/false, \"mkv\": true/false, "
+                                  "\"images\": \"unmatched\", \"remove\", \"compress\" or \"plex\", \"tags\": \"keep\", \"excessive\" or \"strip\"}"))
+        if choice:
+            out[str(lib)] = dict(choice)
+    return out
+
+
+def _prefetch_libraries(value):
+    """Each library's prefetch choices (or “*”'s); null puts a library back to its defaults."""
+    if not isinstance(value, dict) or len(value) > MAX_ITEMS:
+        raise SettingsError(M("nextepisode.libraries must be an object"))
+    out = {}
+    for lib, choice in value.items():
+        if not (_LIB_KEY.fullmatch(str(lib)) or lib == "*"):
+            raise SettingsError(M("unknown library: {key}", key=str(lib)))
+        if choice is None:
+            continue  # null puts a library back to its defaults
+        if not isinstance(choice, dict) or any(k not in PREFETCH_FIELDS for k in choice):
+            raise SettingsError(M("each library’s prefetch choices must be an object"))
+        for k, v in choice.items():
+            if v not in PREFETCH_FIELDS[k]:
+                raise SettingsError(M("unknown prefetch choice: {mode}", mode=str(v)))
+        out[str(lib)] = {k: v for k, v in choice.items() if not (k != "end_at" and v == "default")}
+    return out
+
+
+def _disk_speeds(section: str, key: str, value):
+    """Each dataset's measured speed (MB/s) and when; null removes a measurement."""
+    if not isinstance(value, dict) or len(value) > MAX_ITEMS:
+        raise SettingsError(M("disk_speeds must be an object"))
+    out = {}
+    for name, row in value.items():
+        _text(section, key, name, 255)
+        if row is None:
+            continue  # null removes a dataset's measurement
+        if not isinstance(row, dict):
+            raise SettingsError(M("disk speed must be an object"))
+        mb, at = row.get("mb_s"), row.get("measured_at")
+        if isinstance(mb, bool) or not isinstance(mb, (int, float)) or not (math.isfinite(mb) and 10 <= mb <= 20000):
+            raise SettingsError(M("disk speed must be between 10 and 20000 MB/s"))
+        if at is not None and not (isinstance(at, str) and _ISO_TIME.fullmatch(at)):
+            raise SettingsError(M("disk speed measured_at must be a date and time"))
+        out[name] = {"mb_s": int(mb), "measured_at": at}
+    return out
+
+
+def _path_map(section: str, key: str, value):
+    """The media mappings: Plex's path to each folder and the path to it here (a row without both is being removed)."""
+    if not isinstance(value, list) or len(value) > MAX_ITEMS:
+        raise SettingsError(M("path_map must be a list"))
+    rows = []
+    for row in value:
+        if not isinstance(row, dict):
+            raise SettingsError(M("each media mapping must be an object"))
+        plex, local = row.get("plex") or "", row.get("local") or ""
+        if plex and local:  # a row without both is a mapping being removed
+            # Plex's side is only matched as text (Plex may even run on Windows); ours must be a real path here
+            rows.append({"plex": _text(section, key, plex, 1024).rstrip("/") or "/", "local": _path(section, key, local)})
+    return rows
 
 
 # A saved secret goes only to the host it was saved for. Each keyed service: its address setting, its secret, and its

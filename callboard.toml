@@ -171,6 +171,7 @@ pep723 = true
 likely_bugs = true
 dead_code = true
 strict_inference = true
+complexity = true
 
 [types.dev]
 errors = "fail"
