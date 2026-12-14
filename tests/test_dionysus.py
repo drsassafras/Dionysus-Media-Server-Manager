@@ -28022,7 +28022,8 @@ class PeerLinkEdgeTests(unittest.TestCase):
         for cmd in sorted(set(pl.COMMANDS) - set(open_cmds)):
             body = dict.fromkeys(pl.API_SHAPES[cmd]["request"], "")
             with self.assertRaisesRegex(pl.PeerError, "proven", msg=f"/peer/v1/{cmd} answered an unproven pairing"):
-                a.mirror_link.request("GET" if cmd in ("status", "files") else "POST", f"/peer/v1/{cmd}", None if cmd in ("status", "files") else body)
+                read = cmd in ("status", "files", "authority")   # (asked as its table says: GET)
+                a.mirror_link.request("GET" if read else "POST", f"/peer/v1/{cmd}", None if read else body)
         self.assertFalse(a.mirror_link.talk())
         # remote update is off as shipped, even for a proven pairing
         self.assertFalse(config.DEFAULTS["peer"]["remote_update"])
@@ -28110,8 +28111,8 @@ class PeerLinkEdgeTests(unittest.TestCase):
         from dionysus import peerlink as pl
         a, ua, b, ub = self._paired()
         link = a.mirror_link
-        with self.assertRaisesRegex(pl.PeerError, "not found"):
-            link.request("GET", "/peer/v1/nope")                                                      # (the other side's error, in words)
+        with self.assertRaisesRegex(pl.PeerError, "no such route"):
+            link.request("GET", "/peer/v1/nope")                                                      # (the other side's door's error, in words)
         good = pl.signature(link._key(), "GET", "/peer/v1/status", "abc", "n9", b"")
         req = urllib.request.Request(ub + "/peer/v1/status", headers={"X-Plexcache-Peer": link.instance(), "X-Plexcache-Time": "abc", "X-Plexcache-Nonce": "n9", "X-Plexcache-Signature": good})
         with self.assertRaises(urllib.error.HTTPError) as got:

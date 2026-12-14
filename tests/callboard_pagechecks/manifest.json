@@ -9,8 +9,8 @@
  },
  "files": {
   "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  "pagechecks.js": "eae5f5237c7577c94482fea11b0e62dc8bda5e554602ec2239379e19e558bf7e",
-  "template.toml": "e9dce1358451d0048e1fb3411961e3dda2b627efc15d6541f0dea398571bcc30",
+  "pagechecks.js": "2e0a8dd199009349e300df61c789ad4fb4ecbc865843924202d68ffaab89f274",
+  "template.toml": "ff8f840fc68f285f5b49534b5fb9531ac7a3a5717fdc1c30bb26fe04a9255e04",
   "test_pagechecks.py": "ca5a1d608d1ec0b438fcd8c491014cee33dfa3396a64e02ab0520ef516692dd4"
  }
 }

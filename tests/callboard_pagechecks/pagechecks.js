@@ -280,7 +280,9 @@ async function startServer(name, spec, root, guard = {}) {
 //                       P-256 at least, not signed with SHA-1 or MD5, lasting 398 days at most and not ended, and
 //                       naming the address it was asked by. A server over plain HTTP has none to hold
 //   tls_only            each server is reached over HTTPS and never falls back to plain HTTP: asked in plain HTTP at
-//                       its address, it answers nothing, or only a redirect to HTTPS. A server over plain HTTP alone
+//                       its address, it answers nothing, or only a redirect to HTTPS (asked by a loopback name, this
+//                       computer asking itself, a page is allowed; it's asked again by a name that isn't one, and that
+//                       is held to the rule). A server over plain HTTP alone
 //                       says why in its plan ("plain_http": "<why>": answers this computer only, a LAN behind its own
 //                       router), or is said
 //   slow_senders_dropped  no sender holds a server by sending nothing: a connection that says nothing, a request whose
@@ -1830,8 +1832,28 @@ async function run(plan, opts = {}) {
   };
   // Whether a server falls back to plain HTTP (once for each server of the plan): one over HTTPS is asked in plain HTTP
   // at its own address, by a socket of this file's own, and may answer nothing (the handshake fails) or a redirect to
-  // HTTPS, never a page; one over plain HTTP alone says why in its plan ("plain_http").
-  const plainAsked = new Set();
+  // HTTPS, never a page; one over plain HTTP alone says why in its plan ("plain_http"). Asked by a loopback name (this
+  // computer asking itself: nothing crosses the network) a page is allowed, and the server is asked again by a name
+  // that isn't one (PLAIN_NAME, at the same address), which is held to the rule.
+  const plainAsked = new Set(), PLAIN_NAME = "cb-lan-name.local";
+  const loopbackName = (host) => host === "localhost" || /^127\./.test(host) || host === "::1" || host === "[::1]";
+  const askPlainOnce = (to, host) => new Promise((ok) => {
+    const parts = []; let n = 0;
+    const sock = require("net").connect({ host: to.hostname, port: Number(to.port) }, () => sock.write(`GET / HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`));
+    const done = () => { sock.destroy(); ok(Buffer.concat(parts).toString("latin1")); };
+    sock.setTimeout(10000, done);
+    sock.on("data", (d) => { if (n < 65536) { parts.push(d); n += d.length; } });
+    sock.on("end", done); sock.on("close", done); sock.on("error", done);
+  });
+  // (what a plain HTTP answer is: null where there's none in HTTP — the connection is TLS's alone —, else its status,
+  // where it sends the browser and whether that's a redirect to HTTPS)
+  const plainAnswer = (got) => {
+    const m = /^HTTP\/\d(?:\.\d)? (\d{3})/.exec(got);
+    if (!m) return null;
+    const head = got.slice(0, got.indexOf("\r\n\r\n") < 0 ? got.length : got.indexOf("\r\n\r\n"));
+    const where = (/\r\nlocation:\s*(\S+)/i.exec(head) || [])[1] || "";
+    return { status: m[1], where, sent_on: /^30[1278]$/.test(m[1]) && /^https:\/\//i.test(where) };
+  };
   const askPlain = async (servers, label) => {
     for (const s of Object.values(servers)) {
       if (plainAsked.has(s.name)) continue;
@@ -1841,19 +1863,12 @@ async function run(plan, opts = {}) {
         if (typeof why !== "string" || !why.trim()) say("tls_only", `the server ${s.name}, which answers over plain HTTP alone and doesn't say why,`, label);
         continue;
       }
-      const got = await new Promise((ok) => {
-        const parts = []; let n = 0;
-        const sock = require("net").connect({ host: to.hostname, port: Number(to.port) }, () => sock.write(`GET / HTTP/1.1\r\nHost: ${to.host}\r\nConnection: close\r\n\r\n`));
-        const done = () => { sock.destroy(); ok(Buffer.concat(parts).toString("latin1")); };
-        sock.setTimeout(10000, done);
-        sock.on("data", (d) => { if (n < 65536) { parts.push(d); n += d.length; } });
-        sock.on("end", done); sock.on("close", done); sock.on("error", done);
-      });
-      const m = /^HTTP\/\d(?:\.\d)? (\d{3})/.exec(got);
-      if (!m) continue;   // (no answer in HTTP: the connection is TLS's alone)
-      const head = got.slice(0, got.indexOf("\r\n\r\n") < 0 ? got.length : got.indexOf("\r\n\r\n"));
-      const where = (/\r\nlocation:\s*(\S+)/i.exec(head) || [])[1] || "";
-      if (!(/^30[1278]$/.test(m[1]) && /^https:\/\//i.test(where))) say("tls_only", `the server ${s.name}, which answered plain HTTP with ${m[1]}${where ? ` (to ${where})` : ""} rather than a redirect to HTTPS,`, label);
+      let host = to.host, got = plainAnswer(await askPlainOnce(to, host));
+      if (got && !got.sent_on && loopbackName(to.hostname)) {   // (this computer asking itself: asked again by another name)
+        host = `${PLAIN_NAME}${to.port ? ":" + to.port : ""}`;
+        got = plainAnswer(await askPlainOnce(to, host));
+      }
+      if (got && !got.sent_on) say("tls_only", `the server ${s.name}, which answered plain HTTP${host === to.host ? "" : ` by the name ${host}`} with ${got.status}${got.where ? ` (to ${got.where})` : ""} rather than a redirect to HTTPS,`, label);
     }
   };
   // What a server's answers give away of what serves it (once for each server of the plan, with the first page's):
