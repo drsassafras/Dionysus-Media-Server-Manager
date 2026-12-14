@@ -7565,24 +7565,24 @@ PCI18N.ready.then(function () {
     }
     try {
       keptScroll[page] = window.scrollY;
-      const mark = middleMark();
-      keptMark[page] = mark ? { at: mark.at, tag: mark.tag, words: mark.words, nth: mark.nth } : null;
+      const mid = middleMark();
+      keptMark[page] = mid ? { at: mid.at, tag: mid.tag, words: mid.words, nth: mid.nth } : null;
       const tools = {};
       Object.keys(TOOL).forEach(function (n) { if (TOOL[n] && TOOL[n].key) tools[n] = TOOL[n].key; });
       sessionStorage.setItem("pc-kept", JSON.stringify({ open: KEPT, lib: { key: LIB.key, view: LIB.view }, tools: tools, scroll: keptScroll, mark: keptMark }));
     } catch { /* storage unavailable */ }
   });
   // the place scrolled to, once the page is long enough to have it (a list still coming in draws it a little later);
-  // a scroll, key or touch of your own first, and it's left where you put it. What was in the middle of the window (mark:
+  // a scroll, key or touch of your own first, and it's left where you put it. What was in the middle of the window (mid:
   // middleMark) is put back where it was, where it's drawn: what's above it still being worked out (a light being
   // checked, shorter for now) doesn't move it, and once that's in, the redraw holds it still (middle) — the place again.
-  function scrollBack(y, mark) {
+  function scrollBack(y, mid) {
     let left = 50;
     const stop = function () { left = 0; };
     ["wheel", "touchstart", "keydown", "pointerdown"].forEach(function (ev) { window.addEventListener(ev, stop, { once: true, passive: true }); });
     (function tryIt() {
       if (left-- <= 0) return;
-      const el = mark && saidAgain(mark), to = el ? Math.round(window.scrollY + el.getBoundingClientRect().top - mark.at) : y;
+      const el = mid && saidAgain(mid), to = el ? Math.round(window.scrollY + el.getBoundingClientRect().top - mid.at) : y;
       if (document.scrollingElement.scrollHeight - window.innerHeight >= to) { window.scrollTo(0, to); return; }
       setTimeout(tryIt, 100);
     })();

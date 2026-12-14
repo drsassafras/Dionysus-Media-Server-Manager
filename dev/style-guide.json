@@ -1013,13 +1013,19 @@
    "files": "kept again",
    "looks": 0,
    "on": "no look changed"
+  },
+  {
+   "date": "2026-12-13",
+   "files": "kept again",
+   "looks": 0,
+   "on": "no look changed"
   }
  ],
- "seal": "96646ca61c1a56521e1ecb74c13a4f90a290bb1efed2fc69a2fe45714c663a07",
+ "seal": "610bc9a9b709ccf37559093235d64021dd55f20679d889588b02a0311e6f3753",
  "files": {
   "dionysus/themes.py": "46fe4983ada985cc0d6969c9d871f987626c3f69",
   "dionysus/web/app.css": "8db7a4565a6f80a4bdcb4a4a26ec1dc554dc925c",
-  "dionysus/web/app.js": "78897147f92bd740b71f5722ab05207d7641205c",
+  "dionysus/web/app.js": "0955085652873f9b4e139465eb7682c630f14752",
   "dionysus/web/apple-touch-icon.png": "5c81853ad26b960043b08ce08002ba01fc43e8c1",
   "dionysus/web/bubble.js": "fc896348fd5df6a590bff32388247591e2ba43ee",
   "dionysus/web/decor.js": "c229afdc71fb0f425257b41c98841b9e747a2029",
@@ -1042,7 +1048,7 @@
   "dionysus/web/login.html": "64f5befaaeeb50b924d8904ea55d35b310a0e232",
   "dionysus/web/login.js": "7141d68012451fdf63a89534481f4633b8f83308",
   "dionysus/web/logo.svg": "d5101a6c1a005ce8cae715aa9023130f259b8a17",
-  "dionysus/web/prove.js": "1f4c033a44d04bd4d05a03014750b751d5c64461",
+  "dionysus/web/prove.js": "7eecf9ad20a2445da13d3006de47d16dde98ff1d",
   "dionysus/web/theatre-light.svg": "202b54b9e55f327a291a7321766dc4d9f22d193b",
   "dionysus/web/theatre-playing.svg": "533ad127282e4cbcdd3b2305f70677d2faa09143",
   "dionysus/web/theatre-tab.svg": "2960114dfa2b1a068e03c38607563da17072b28b",
