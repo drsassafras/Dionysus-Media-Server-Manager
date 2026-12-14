@@ -1,6 +1,7 @@
 // The ⓘ's bubble, one way on every page that has one (the app's, app.js, and the sign-in page's, login.js): longer
 // explanations sit behind a small "i" next to what they explain. Hover or focus shows them; a click (or tap) pins them
-// open until you click elsewhere. Each ⓘ is a button.info whose data-info names what it says in PCBubble.INFO.
+// open until you click elsewhere. Each ⓘ is a button.info whose data-info names what it says in PCBubble.INFO; any other
+// button with a data-info (a tool card's own chips, app.js chipParts) opens the same bubble the same way, in its own look.
 (function () {
   "use strict";
   const T = PCI18N.T, esc = PCI18N.esc;
@@ -58,7 +59,7 @@
   document.body.appendChild(pop);
   function said(id) { const h = INFO[id]; return paras(h && typeof h === "object" ? words(h) : h); }
   function show(btn, pinned) {
-    if (popFor && popFor !== btn.dataset.info) document.querySelectorAll('.info[aria-expanded="true"]').forEach(function (b) { b.setAttribute("aria-expanded", "false"); });
+    if (popFor && popFor !== btn.dataset.info) document.querySelectorAll('[data-info][aria-expanded="true"]').forEach(function (b) { b.setAttribute("aria-expanded", "false"); });
     popFor = btn.dataset.info; popPinned = !!pinned;
     set(pop, said(popFor));
     pop.hidden = false;
@@ -85,14 +86,14 @@
   }
   function hide() {
     if (!popFor) return;
-    document.querySelectorAll('.info[data-info="' + popFor + '"]').forEach(function (b) { b.setAttribute("aria-expanded", "false"); b.removeAttribute("aria-describedby"); });
+    document.querySelectorAll('[data-info="' + popFor + '"]').forEach(function (b) { b.setAttribute("aria-expanded", "false"); b.removeAttribute("aria-describedby"); });
     popFor = null; popPinned = false; pop.hidden = true;
     if (popUp) { pop.hidePopover(); popUp = false; }
   }
   // A page drawn again: an open bubble kept on its (new) button.
   function reattach() {
     if (!popFor) return;
-    const b = document.querySelector('.info[data-info="' + popFor + '"]');
+    const b = document.querySelector('[data-info="' + popFor + '"]');
     if (!b) { hide(); return; }
     b.setAttribute("aria-expanded", "true");
     b.setAttribute("aria-describedby", "infopop");
@@ -100,9 +101,9 @@
     place(b);
   }
   const hoverable = window.matchMedia && window.matchMedia("(hover: hover)").matches;
-  // (only the page's own ⓘ, data-info: a setting's ⓘ, data-set-info, opens the settings drawer's bubble, never this one —
+  // (only the page's own ⓘ and chips, data-info: a setting's ⓘ, data-set-info, opens the settings drawer's bubble, never this one —
   // opened for one, this bubble came up empty under it, a white dot, and stayed, since it had nothing to close by)
-  const own = function (t) { return t && t.closest ? t.closest(".info[data-info]") : null; };
+  const own = function (t) { return t && t.closest ? t.closest("button[data-info]") : null; };
   document.addEventListener("mouseover", /** @param {On<MouseEvent>} e */ function (e) {
     if (!hoverable || popPinned) return;
     const b = own(e.target);

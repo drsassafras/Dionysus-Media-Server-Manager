@@ -3908,6 +3908,22 @@ class ThemeTests(unittest.TestCase):
         self.assertIn('grapeArrow(!keepRight)', js)
         self.assertIn(b'data-grapes', self.req("GET", "/theme.js")[1])
 
+    def test_a_grape_checkbox_keeps_its_size(self):
+        """A rule that takes a checkbox's own look away (appearance:none: the grapes' checkboxes) takes its size with it, so
+        it gives one back: else a checkbox no other rule sizes — a tool card's tick, All and This page under Apply — is
+        drawn 0 by 0, there but not seen, and nothing can be ticked."""
+        css = re.sub(r"/\*.*?\*/", "", _read(self._root("dionysus", "web", "app.css"), encoding="utf-8"), flags=re.S)
+        plain = [(sel, body) for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+                 if "checkbox" in sel and re.search(r"(?:^|;)\s*appearance:\s*none", body)]
+        self.assertTrue(plain, "no rule draws the grapes' checkboxes")
+        for sel, body in plain:
+            for prop in ("width", "height"):
+                self.assertRegex(body, r"(?:^|;)\s*" + prop + r":\s*\d", f"{sel.strip()}: appearance:none without a {prop}")
+        # the ticks themselves: a plain input in the card's title and in the Apply row, sized by nothing of their own
+        js = _read(self._root("dionysus", "web", "app.js"), encoding="utf-8")
+        self.assertIn("'<input type=\"checkbox\" data-act=\"tool-sel\"", js)
+        self.assertIn('<label class="det"><input type="checkbox" data-act="tool-all"', js)
+
     def test_every_progress_bar_wears_the_theme(self):
         """Every progress bar is the one shared bar (class "meter", role "progressbar"), which a theme with grapes draws as the
         leafy vine (decor.js meters): none made another way, so none goes plain. A usage meter (how full something is) is
@@ -9322,6 +9338,30 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
                          [(None, ["own"], ["a"]), (True, ["b", "own"], []), (None, ["c", "own"], [])])
         lone = self._node(fn + "\nconsole.log(JSON.stringify(placeBlocks({checks: [{id: 'why'}]}, [{check: {id: 'm', status: 'fail'}}])));")
         self.assertEqual([k["id"] for k in lone["checks"]], ["m", "why"])                    # (no sides: the card's own)
+
+    def test_card_title_chips_open_in_the_bubble(self):
+        """A card's own chips, on its title's line beside the tick (Match, Edited fields, Same match), open in the ⓘ's bubble
+        over the page, as an ⓘ does: what they say opened under them on that line pushed it apart and the card's sides out
+        of place. The chips on a card's sides still open under them (one at a time, in pairs). Each card keeps its tick."""
+        app, _tt = self._tools_library()
+        got = self._render(app.state(), "merge")
+        cards = self._cards(got["html"])
+        self.assertTrue(cards)
+        for tick, top, rest in cards:
+            self.assertTrue(tick, "a card without its tick")
+            chips = re.findall(r'<button type="button" class="badge b-\w+ sschip"[^>]*>', top)
+            self.assertTrue(chips, "no chip on the card's title line")
+            for c in chips:
+                self.assertRegex(c, r'data-info="(i[0-9a-z]+)" aria-expanded="false" aria-controls="infopop"')
+                self.assertNotIn("tool-chip", c)                                       # (no redraw: nothing opens in the card)
+                self.assertTrue(got["info"].get(some(re.search(r'data-info="([^"]+)"', c)).group(1)), "a chip whose bubble says nothing")
+            self.assertNotIn('class="ssval"', top)
+            self.assertNotIn("data-info=", rest)                                       # (the sides' chips: as they were, opening in the card)
+        web = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dionysus", "web")
+        js = _read(os.path.join(web, "app.js"), encoding="utf-8")
+        self.assertIn('(c.checks && c.checks.length ? chips(c.tool, c.id, c.checks, c.id, true) : "")', js[js.index("  function cmpRow("):js.index("  function cmpQuiet(")])
+        bubble = _read(os.path.join(web, "bubble.js"), encoding="utf-8")
+        self.assertIn('t.closest("button[data-info]")', bubble)                              # (the bubble opens for any of them)
 
     def test_card_boxes_open_one_at_a_time_and_in_pairs(self):
         """On a card, one box opens at a time: opening another closes it. A box with a pair (its file, the mirror, a
@@ -17566,7 +17606,10 @@ class AuthenticatorTests(unittest.TestCase):
         self.assertFalse(auth.totp_on)
         self.assertEqual(auth.recovery_state, "ok")                              # (the authenticator off: the key left)
         self.assertEqual(ask("POST", "/api/account/totp/off", {"current": "the-first-password"}, Cookie=cookie)[0], 400)   # (off already)
-        self.assertEqual(ask("POST", "/api/account/totp/nope", {"current": "the-first-password"}, Cookie=cookie)[0], 404)   # (no such step)
+        import dionysus.routes as routesmod
+        for refusing in (True, False):   # (no such step: refused by the routes door, and by the handler's own behind it)
+            with mock.patch.object(routesmod, "refusing", return_value=refusing), self.assertLogs("routes", "WARNING"):
+                self.assertEqual(ask("POST", "/api/account/totp/nope", {"current": "the-first-password"}, Cookie=cookie)[0], 404)
         # the recovery key's own Disable and Delete, with the password: the key gone, nothing else
         self.turned_on(auth)
         _, _, cookie = ask("POST", "/login", {"password": "the-first-password"})
@@ -17868,7 +17911,10 @@ class PasskeyTests(unittest.TestCase):
         is taken with no passkey kept, and another session isn't proved by it. A passkey path the app doesn't serve: 404."""
         app, ask, cookie = self.signed_in()
         b = self.authmod.b64url
-        self.assertEqual(ask("POST", "/api/account/passkey/nope", {}, Cookie=cookie, **self.HTTPS)[0], 404)
+        self.assertEqual(ask("POST", "/api/account/passkey/nope", {}, Cookie=cookie, **self.HTTPS)[0], 404)   # (the routes door's)
+        import dionysus.routes as routesmod
+        with mock.patch.object(routesmod, "refusing", return_value=False), self.assertLogs("routes", "WARNING"):   # (and the handler's own, behind it)
+            self.assertEqual(ask("POST", "/api/account/passkey/nope", {}, Cookie=cookie, **self.HTTPS)[0], 404)
         self.assertEqual(ask("POST", "/api/account/passkey/prove", {"passkey": {}}, Cookie=cookie, **self.HTTPS)[0], 403)   # (none kept)
         first, second = SoftPasskey(-7, self.folder), SoftPasskey(-257, self.folder)
         self.assertEqual(self.add(ask, cookie, first)[0], 200)
@@ -20886,8 +20932,9 @@ class SyncthingTests(unittest.TestCase):
         app.syncthing.restart_app("syncthing")
         self.assertEqual(TRUENAS.apps_called[before:], [("app.redeploy", ["syncthing"])])
         self.assertIn("TrueNAS asked to restart Syncthing’s app syncthing", [en(e["message"]) for e in app.activity.snapshot()["events"]])
+        from dionysus.truenas import TrueNASError
         app.settings.update({"truenas": {"api_key": "wrong"}})
-        with self.assertRaises(Exception):
+        with self.assertRaises(TrueNASError):
             app.syncthing.restart_app("syncthing")
         self.assertEqual(len(TRUENAS.apps_called), before + 1)
 
@@ -21820,10 +21867,10 @@ class IntegrationStandardTests(unittest.TestCase):
         self.assertEqual(app.lan6_networks(), want)                                  # (kept an hour)
         app._lan6_networks = (time.time() - 3601, want)
         self.assertEqual(app.lan6_networks(), [])
-        app._lan6_networks = None
+        app._lan6_networks = (0.0, [])                                              # (run out)
         with mock.patch.object(app, "truenas", side_effect=OSError("not reached")):
             self.assertEqual(app.lan6_networks(), [])                                # (TrueNAS not reached)
-        app._lan6_networks = None
+        app._lan6_networks = (0.0, [])                                              # (run out)
         app.settings.update({"truenas": {"api_key": ""}})
         with mock.patch.object(app, "truenas", side_effect=AssertionError("asked without a key")):
             self.assertEqual(app.lan6_networks(), [])

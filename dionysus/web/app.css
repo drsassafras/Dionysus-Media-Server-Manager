@@ -918,8 +918,10 @@ svg.edgevine{position:absolute;overflow:visible;pointer-events:none;z-index:-1}
 /* a progress bar's state (devtools' blocks: passed, warned, failed): its filled part, or with grapes its ripe grapes, in
    the badge's colour */
 .meter.ok{--accent:var(--ok);--wine:var(--ok)}.meter.warn{--accent:var(--warn);--wine:var(--warn)}.meter.bad{--accent:var(--bad);--wine:var(--bad)}
-/* and every checkbox is a grape, unripe till it's ticked: decor.js draws each state in the theme's colours */
-:root[data-checks="on"] input[type=checkbox]{appearance:none;border:0;border-radius:35%;background:var(--check-off) center/100% 100% no-repeat;cursor:pointer}
+/* and every checkbox is a grape, unripe till it's ticked: decor.js draws each state in the theme's colours. Its size is
+   given here: a checkbox without its own look has none of its own, so one no other rule sizes (a card's tick, All) would
+   be drawn 0 by 0 — there, but not seen (test_a_grape_checkbox_keeps_its_size) */
+:root[data-checks="on"] input[type=checkbox]{appearance:none;width:18px;height:18px;border:0;border-radius:35%;background:var(--check-off) center/100% 100% no-repeat;cursor:pointer}
 :root[data-checks="on"] input[type=checkbox]:hover{background-image:var(--check-hover)}
 :root[data-checks="on"] input[type=checkbox]:checked{background-image:var(--check-on)}
 :root[data-checks="on"] input[type=checkbox]:indeterminate{background-image:var(--check-mixed)}

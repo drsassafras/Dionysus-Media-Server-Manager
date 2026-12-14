@@ -115,12 +115,17 @@ PCI18N.ready.then(function () {
   // Hover or focus shows them; a click (or tap) pins them open until you click elsewhere.
   // (the bubble itself, and what's behind every ⓘ: bubble.js, shared with the sign-in page)
   const INFO = PCBubble.INFO, INLINE_MAX = 70;
-  function info(html, about) {
-    if (!html) return "";
+  // what a bubble says, kept in INFO under a name made from it (the same words, the same name): the name
+  function infoId(html) {
     let h = 0;
     for (let i = 0; i < html.length; i++) h = (h * 31 + html.charCodeAt(i)) | 0;
     const id = "i" + (h >>> 0).toString(36);
     INFO[id] = html;
+    return id;
+  }
+  function info(html, about) {
+    if (!html) return "";
+    const id = infoId(html);
     return '<button type="button" class="info" data-info="' + id + '" aria-label="' + esc(about ? T("About {what}", { what: about }) : T("About this")) +
       '" aria-expanded="false" aria-controls="infopop"><span aria-hidden="true">i</span></button>';
   }
@@ -5784,20 +5789,27 @@ PCI18N.ready.then(function () {
     });
   }
   // @end
-  function chips(name, rowId, items, cardId) {
-    const p = chipParts(name, rowId, items, cardId);
+  // ``pop``: a card's own chips, on its title's line (cmpRow), which open in the ⓘ's bubble (bubble.js), over the page:
+  // what they say opened under them pushed the title's line apart and the card's sides out of place
+  function chips(name, rowId, items, cardId, pop) {
+    const p = chipParts(name, rowId, items, cardId, pop);
     return '<div class="sschips">' + p.buttons + "</div>" + p.shown;
   }
   // the chips' buttons, and what the open one says (to go under them): {buttons, shown}
-  function chipParts(name, rowId, items, cardId) {
+  function chipParts(name, rowId, items, cardId, pop) {
     cardId = cardId == null ? rowId : cardId;
-    let out = "", shown = ""; const opens = chipsOpen(TOOL_OPEN[name + ":" + cardId], rowId, items);
+    let out = "", shown = ""; const opens = pop ? [] : chipsOpen(TOOL_OPEN[name + ":" + cardId], rowId, items);
     items.forEach(function (c, k) {
-      const id = rowId + "/" + c.id, open = opens[k];
+      const id = rowId + "/" + c.id, open = !!opens[k];
       const status = chipStatus(name, c);
+      const says = (c.text || "") + (c.lines || []).map(function (l) { return '<div class="det">' + l + "</div>"; }).join("");
+      if (pop) {
+        out += '<button type="button" class="badge b-' + esc(status) + ' sschip" data-info="' + infoId(says || esc(c.label)) + '" aria-expanded="false" aria-controls="infopop">' + esc(c.label) + "</button>";
+        return;
+      }
       out += '<button type="button" class="badge b-' + esc(status) + " sschip" + (open ? " on" : "") + '" aria-expanded="' + open + '" data-act="tool-chip" data-tool="' + name + '" data-id="' + esc(id) +
         '" data-card="' + esc(cardId) + '" data-group="' + esc(rowId) + '"' + (c.pair ? ' data-pair="' + esc(c.pair) + '"' : "") + ">" + esc(c.label) + "</button>";
-      if (open) shown += '<div class="ssval">' + (c.text || "") + (c.lines || []).map(function (l) { return '<div class="det">' + l + "</div>"; }).join("") + "</div>";
+      if (open) shown += '<div class="ssval">' + says + "</div>";
     });
     return { buttons: out, shown: shown };
   }
@@ -5858,7 +5870,7 @@ PCI18N.ready.then(function () {
     const tick = c.tick === false ? "" : toolCheck(c.tool, { id: c.id, title: c.title }, !sev.live || sev.blocked) + " ";
     const files = pathsShown(c.files || []);
     return '<div class="ssitem cmprow' + (sev.blocked ? " blocked" : "") + '" data-cmp="' + esc(c.tool) + '"><div class="sstop"><span class="what">' + tick + esc(c.title) + '</span><div class="sswarn">' +
-      (c.checks && c.checks.length ? chips(c.tool, c.id, c.checks, c.id) : "") + "</div></div>" + left +
+      (c.checks && c.checks.length ? chips(c.tool, c.id, c.checks, c.id, true) : "") + "</div></div>" + left +
       (c.swap ? '<button type="button" class="ssarrow mgarrow" ' + c.swap + ' title="' + esc(c.swapTitle || "") + '">' + arrow + "</button>"
         : '<span class="ssarrow mgarrow fixed" aria-hidden="true">' + arrow + "</span>") + right +
       (c.notes || []).map(function (x) { return '<div class="note ' + (x.status === "fail" ? "badbox" : "greybox") + (x.cls ? " " + x.cls : "") + '">' + x.html + "</div>"; }).join("") +
