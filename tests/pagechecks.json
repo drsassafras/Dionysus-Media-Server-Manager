@@ -7,6 +7,7 @@
     "{port}"
    ],
    "https": true,
+   "plain_page": "over plain HTTP from the local network each page is the trust page: it checks whether this device trusts Dionysus's own certificate and sends it on to https:// once it does, or points it to the steps to trust it, since a device that doesn't yet can't be helped over HTTPS without a browser warning first. Nothing signed in is taken over it, and from outside the local network plain HTTP is refused",
    "env": {
     "DEMO_SHOWCASE": "1"
    },
@@ -25,6 +26,7 @@
     "{port}"
    ],
    "https": true,
+   "plain_page": "over plain HTTP from the local network each page is the trust page: it checks whether this device trusts Dionysus's own certificate and sends it on to https:// once it does, or points it to the steps to trust it, since a device that doesn't yet can't be helped over HTTPS without a browser warning first. Nothing signed in is taken over it, and from outside the local network plain HTTP is refused",
    "env": {
     "DEMO_SHOWCASE": "1",
     "PLEXCACHE_USERNAME": "demo",

@@ -18212,7 +18212,7 @@ class OwnHttpsTests(unittest.TestCase):
         status, said, _ = self._plain(port, "GET", "/api/state?focus=x", host)
         self.assertEqual((status, said.get("Location")), (308, f"https://{host}/api/state?focus=x"))
         self.assertEqual(self._plain(port, "GET", "/api/state", "other.example/x")[0], 400)
-        status, said, body = self._plain(port, "POST", "/login", host, b'{"username": "admin", "password": "hunter2"}',
+        status, said, _ = self._plain(port, "POST", "/login", host, b'{"username": "admin", "password": "hunter2"}',
                                          {"Content-Type": "application/json", "Origin": f"http://{host}"})
         self.assertEqual(status, 403)
         self.assertNotIn("Set-Cookie", said)

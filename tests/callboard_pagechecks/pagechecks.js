@@ -282,7 +282,8 @@ async function startServer(name, spec, root, guard = {}) {
 //   tls_only            each server is reached over HTTPS and never falls back to plain HTTP: asked in plain HTTP at
 //                       its address, it answers nothing, or only a redirect to HTTPS (asked by a loopback name, this
 //                       computer asking itself, a page is allowed; it's asked again by a name that isn't one, and that
-//                       is held to the rule). A server over plain HTTP alone
+//                       is held to the rule, unless the plan says why it draws a page there: "plain_page": "<why>",
+//                       such as one that helps a device trust the certificate). A server over plain HTTP alone
 //                       says why in its plan ("plain_http": "<why>": answers this computer only, a LAN behind its own
 //                       router), or is said
 //   slow_senders_dropped  no sender holds a server by sending nothing: a connection that says nothing, a request whose
@@ -398,7 +399,7 @@ const PROBE_SAYS = {
   secrets_unsaid: "where a password and a session are never said back, printed or logged",
   software_unnamed: "names the software that serves it, where no answer says what serves it or which version (a Server header that's a bare name at most, no X-Powered-By)",
   errors_stay_plain: "was answered with more than the app's own word, where an answer to what can't be served holds no trace of the code and no stock error page of the serving software",
-  tls_only: "where each server is reached over HTTPS, and plain HTTP is answered with nothing but a redirect to HTTPS (or the plan says why a server is plain HTTP: \"plain_http\")",
+  tls_only: "where each server is reached over HTTPS, and plain HTTP is answered with nothing but a redirect to HTTPS (or the plan says why a server is plain HTTP: \"plain_http\", or why it draws a page over plain HTTP by a network name: \"plain_page\")",
   tls_modern: "where a server reached over HTTPS takes TLS 1.2 and up only, with forward secrecy, and its certificate is a sound one (an RSA key of 2048 bits or a curve of P-256 at least, not signed with SHA-1 or MD5, lasting 398 days at most, naming the address it's asked by)",
   slow_senders_dropped: "where a server drops a sender that sends nothing, or a byte at a time, within its patience",
   connections_capped: "where a server holds no more connections at once than its most, and answers again when they've gone",
@@ -1868,6 +1869,10 @@ async function run(plan, opts = {}) {
         host = `${PLAIN_NAME}${to.port ? ":" + to.port : ""}`;
         got = plainAnswer(await askPlainOnce(to, host));
       }
+      // (a page over plain HTTP by a network name, where the plan says why: "plain_page" — such as one that helps a
+      // device trust the server's certificate, which it can't be asked over HTTPS for until it does)
+      const page = (plan.servers[s.name] || {}).plain_page;
+      if (got && !got.sent_on && host !== to.host && typeof page === "string" && page.trim()) continue;
       if (got && !got.sent_on) say("tls_only", `the server ${s.name}, which answered plain HTTP${host === to.host ? "" : ` by the name ${host}`} with ${got.status}${got.where ? ` (to ${got.where})` : ""} rather than a redirect to HTTPS,`, label);
     }
   };
