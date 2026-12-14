@@ -88,6 +88,13 @@ releases = "endoflife:android"
 notes = "https://source.android.com/docs/whatsnew/release-notes"
 verified = { "14" = "2026-12-10", "16" = "2026-12-10", "17" = "2026-12-10" }
 
+[software.linux]
+name = "Linux"
+releases = "endoflife:ubuntu"
+notes = "https://documentation.ubuntu.com/release-notes/"
+major = 2
+verified = { "26.04" = "2026-12-14" }   # (update-ca-certificates; Fedora's update-ca-trust)
+
 [software.firefox]
 name = "Firefox"
 releases = "endoflife:firefox"

@@ -122,7 +122,8 @@ CALLS = {"the system's status": ("GET", "/rest/system/status"), "the version": (
          "a folder's state": ("GET", "/rest/db/status"), "a folder's ignore patterns": ("GET", "/rest/db/ignores"), "a folder's top-level entries": ("GET", "/rest/db/browse"),
          "what's still to come": ("GET", "/rest/db/need"), "what a device still needs": ("GET", "/rest/db/remoteneed"),
          "changing a folder's settings": ("PATCH", "/rest/config/folders/{id}"), "changing a device's settings": ("PATCH", "/rest/config/devices/{id}"),
-         "asking for a scan": ("POST", "/rest/db/scan")}
+         "asking for a scan": ("POST", "/rest/db/scan"), "a folder's last scan": ("GET", "/rest/stats/folder"),
+         "a file's record": ("GET", "/rest/db/file")}
 ORDERS = {"random": M("random"), "alphabetic": M("alphabetical"), "smallestFirst": M("smallest first"), "largestFirst": M("largest first"),
           "oldestFirst": M("oldest first"), "newestFirst": M("newest first")}
 # the findings' fixes the API can make: check -> (the folder's setting, its value, what was asked)
@@ -276,6 +277,29 @@ class SyncthingClient:
     def scan(self, folder: str, sub: str = "") -> None:
         """A folder scanned, or one path in it (``sub``)."""
         self._req("POST", "/rest/db/scan", {"folder": folder, **({"sub": sub} if sub else {})})
+
+    def folder_stats(self) -> dict:
+        """Each folder's statistics (/rest/stats/folder): {folder id: {"lastScan", "lastFile"}}."""
+        return self._req("GET", "/rest/stats/folder") or {}
+
+    def file(self, folder: str, name: str) -> dict:
+        """What Syncthing has on record for one file of a folder (/rest/db/file): {"local", "global", "availability"}, each
+        version with "deleted"."""
+        return self._req("GET", "/rest/db/file", {"folder": folder, "file": name}) or {}
+
+
+def when(stamp) -> float | None:
+    """A time as Syncthing gives it (RFC 3339, with nanoseconds: "2026-12-13T00:03:12.123456789-05:00"), as seconds since
+    the epoch; None for none, or Go's zero time ("0001-01-01T00:00:00Z": never)."""
+    m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:\d\d)$", str(stamp or ""))
+    if not m or m.group(1).startswith("0001-"):
+        return None
+    import datetime as dt
+    try:
+        t = dt.datetime.fromisoformat(m.group(1) + (m.group(3) if m.group(3) != "Z" else "+00:00"))
+    except ValueError:
+        return None
+    return t.timestamp() + float(m.group(2) or 0)
 
 
 def luhn32(s: str) -> str:
@@ -688,6 +712,9 @@ class Syncthing:
             if my:
                 tried("changing a device's settings", lambda: c.patch_device(my, {}))
             api["asking for a scan"] = api.get("a folder's state")
+            if folders:
+                tried("a folder's last scan", c.folder_stats)
+                api["a file's record"] = api.get("a folder's last scan")  # (a file not in its records answers 404 too: known with the stats, from the same release)
             for name in CALLS:
                 api.setdefault(name, None)
         except SyncthingError as e:
@@ -728,6 +755,63 @@ class Syncthing:
         self.client().patch_folder(folder, {"paused": paused})
         self.app.activity.event("sync", M("Syncthing asked to pause the folder {folder}", folder=folder) if paused else M("Syncthing asked to resume the folder {folder}", folder=folder))
         self.refresh()
+
+    def started(self) -> float | None:
+        """When Syncthing last started (its system status's startTime), asked now: None when it can't be told."""
+        try:
+            return when(self.client().status().get("startTime"))
+        except SyncthingError:
+            return None
+
+    def last_scan(self, folder: str) -> float | None:
+        """When Syncthing last finished scanning a folder (/rest/stats/folder), asked now: None when it can't be told."""
+        try:
+            return when(((self.client().folder_stats() or {}).get(folder) or {}).get("lastScan"))
+        except SyncthingError:
+            return None
+
+    def file_state(self, folder: str, name: str) -> str:
+        """How Syncthing has one file of a folder on record here: "there", "deleted" (its record here says deleted: it was
+        found gone, and the deletion goes to the other devices), "unknown" (no record of it yet: not scanned) or "" (can't
+        be asked)."""
+        try:
+            got = self.client().file(folder, name)
+        except SyncthingError as e:
+            return "unknown" if e.code in ("state", "missing") else ""
+        local = got.get("local") if isinstance(got, dict) else None
+        if not isinstance(local, dict) or not local.get("name"):
+            return "unknown"
+        return "deleted" if local.get("deleted") else "there"
+
+    def app_info(self) -> dict | None:
+        """The TrueNAS app that runs Syncthing: {"name", "volumes": [{"source" (on the host), "target" (in its container),
+        "propagation"}]} — None without TrueNAS, or with no app (or more than one) that runs Syncthing."""
+        try:
+            with self.app.truenas() as tn:
+                apps = [a for a in tn.apps(config=True) or [] if isinstance(a, dict) and _runs_syncthing(a)]
+        except Exception:  # noqa: BLE001 — no TrueNAS, no permission: not known
+            return None
+        if len(apps) != 1:
+            return None
+        a, vols = apps[0], []
+        for svc in ((a.get("config") or {}).get("services") or {}).values():
+            for v in (svc or {}).get("volumes") or []:
+                if isinstance(v, dict) and v.get("target"):
+                    vols.append({"source": str(v.get("source") or ""), "target": str(v["target"]),
+                                 "propagation": str((v.get("bind") or {}).get("propagation") or "")})
+                elif isinstance(v, str) and ":" in v:  # (the short form: source:target[:options])
+                    parts = v.split(":")
+                    opts = parts[2].split(",") if len(parts) > 2 else []
+                    vols.append({"source": parts[0], "target": parts[1],
+                                 "propagation": next((o for o in opts if o.endswith(("slave", "shared", "private"))), "")})
+        return {"name": str(a.get("name") or a.get("id") or ""), "volumes": vols}
+
+    def restart_app(self, name: str) -> None:
+        """Syncthing's app restarted through TrueNAS (app.redeploy): its container started again, which sees every dataset
+        mounted since. Its folders stay as they are (a paused one stays paused). Logged."""
+        with self.app.truenas() as tn:
+            tn.call("app.redeploy", [name])
+        self.app.activity.event("sync", M("TrueNAS asked to restart Syncthing’s app {app}", app=name))
 
     def add_ignores(self, folder: str, lines: list[str]) -> list[str]:
         """The lines not among the folder's ignore patterns added to them (the API's; Syncthing writes its .stignore). What

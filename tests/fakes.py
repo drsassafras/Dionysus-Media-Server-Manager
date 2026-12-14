@@ -823,7 +823,7 @@ class FakeTrueNAS:
                     continue
                 elif req["method"] == "core.get_methods":  # (every method this TrueNAS has, by name; methods_missing: left out)
                     have = ["auth.login_with_api_key", "system.version", "system.host_id", "interface.query", "pool.query", "pool.dataset.query", "zfs.dataset.query", "disk.query",
-                            "app.query", "app.pull_images", "app.redeploy", "app.image.query", "core.get_methods"] + \
+                            "app.query", "app.pull_images", "app.redeploy", "app.image.query", "pool.snapshottask.query", "core.get_methods"] + \
                            [self.snapshot_api + x for x in (".query", ".create", ".delete", ".rollback")]
                     result = {m: {"description": ""} for m in have if m not in self.methods_missing}
                 elif req["method"] == "system.version":
@@ -852,6 +852,8 @@ class FakeTrueNAS:
                     result = [{"id": ds, "name": ds, "properties": {k: v for k, v in allp.items() if k in wanted}}]
                 elif req["method"] == "disk.query":
                     result = [{"name": "nvme1n1", "size": 480 * 10 ** 9}]
+                elif req["method"] == "pool.snapshottask.query":  # (the periodic snapshot tasks: one, recursive, over the whole pool unless a test says)
+                    result = getattr(self, "snapshot_tasks", [{"id": 1, "dataset": "tank", "recursive": True, "exclude": [], "enabled": True}])
                 # the snapshot API by TrueNAS version: pool.snapshot.* from 25.04, zfs.snapshot.* before (snapshot_api
                 # says which this fake TrueNAS has; the other name is "Method does not exist", as TrueNAS answers)
                 elif req["method"].endswith((".snapshot.query", ".snapshot.delete", ".snapshot.create", ".snapshot.rollback")) and \
@@ -1355,6 +1357,9 @@ class FakeSyncthing:
         self.listing: dict[str, list[str]] = {}  # folder id -> the names at its top level (/rest/db/browse)
         self.need: dict[str, list[str]] = {}  # folder id -> files still to come here (/rest/db/need)
         self.remote_need: dict[tuple[str, str], list[str]] = {}  # (folder id, device) -> files that device still needs (/rest/db/remoteneed)
+        self.start_time = "2026-01-01T00:00:00.123456789Z"  # when it last started (/rest/system/status startTime): long before any test's dataset
+        self.last_scan: dict[str, str] = {}  # folder id -> when it last finished a scan (/rest/stats/folder lastScan)
+        self.records: dict[tuple[str, str], bool] = {}  # (folder id, file) -> whether its record here says deleted (/rest/db/file); others unknown
         self.calls: list[tuple[str, str]] = []
         self.plain = False
         self.missing: set[str] = set()  # paths this release "hasn't got" (404), for the API compatibility light
@@ -1407,7 +1412,15 @@ class FakeSyncthing:
                     self.wfile.write(body)
                     return None
                 if self.command == "GET" and path == "/rest/system/status":
-                    return self._reply({"myID": fake.my_id, "uptime": 100})
+                    return self._reply({"myID": fake.my_id, "uptime": 100, "startTime": fake.start_time})
+                if self.command == "GET" and path == "/rest/stats/folder":
+                    return self._reply({f["id"]: {"lastScan": fake.last_scan.get(f["id"], "0001-01-01T00:00:00Z")} for f in fake.folders})
+                if self.command == "GET" and path == "/rest/db/file":
+                    gone = fake.records.get((params.get("folder", ""), params.get("file", "")))
+                    if gone is None:
+                        return self._reply({"error": "no such object in the index"}, 404)
+                    rec = {"name": params.get("file"), "deleted": gone}
+                    return self._reply({"local": rec, "global": rec, "availability": []})
                 if self.command == "GET" and path == "/rest/system/version":
                     return self._reply({"version": "v1.29.2", "os": "linux", "arch": "amd64"})
                 if self.command == "GET" and path == "/rest/config":

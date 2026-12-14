@@ -30,6 +30,11 @@ way in it knows of (ways): covered, one this authority signs for (Add), or one t
 The names found or told to use and the domains learnt are kept beside the certificate (LEARNT), so the first
 certificate after a restart is for them already.
 
+Only a domain the container was told (resolv.conf's search and domain lines: the network's own config) is signed whole
+by the authority. A domain learnt from an answer (the router's name for an address) or a name a browser used is signed
+name by name, exactly: an answer that said ``nas.com`` gets the authority ``nas.com`` and never all of ``.com``. No list
+of public domains is needed for that, and none would stay right (a home network may use a real ending, such as .box).
+
 Where it can't be made (no ``openssl``, a config folder that can't be written), the app answers plain HTTP as it did, and
 says so: in the log, under Recent Events, and on System → Access."""
 
@@ -239,6 +244,7 @@ class Own:
         self._asked: dict[str, float] = {}  # (the addresses asked about: when, or 0 for one a name was found for)
         self._seen_at = 0.0             # (when see last took a name: no one makes the certificate again and again)
         self.domains = network_domains()
+        self._configured = list(self.domains)   # (the domains the container was told: the only ones signed whole, see renew)
         self.servers = name_servers()
         self.unsignable: list[str] = []   # (names the DNS gave that the authority doesn't sign for: System → Access offers a new one)
         self._given = True   # (see given)
@@ -298,7 +304,7 @@ class Own:
                     self.unsignable = [*self.unsignable, got[0]][-MOST_FOUND:]
             try:
                 made = secureheaders.certificate(self.folder, [*said_names(), *self._own, *hosts, *self._seen, *self._found], app="Dionysus",
-                                                 suffixes=self.domains)
+                                                 suffixes=self._configured)   # (a domain learnt from an answer is never signed whole: its names one by one)
                 if made["made"] or self._context is None:
                     self._context = secureheaders.context(made["cert"], made["key"])
             except (secureheaders.HttpsError, OSError, ValueError) as e:

@@ -20,13 +20,16 @@
     <div id="untrusted" role="alert" hidden><div class="lightrow"><span class="light l-warn" aria-hidden="true"></span><div class="grow"><div class="what"><span data-i18n>This browser doesn’t trust this connection</span><button type="button" class="info" data-info="untrusted" aria-label="About this" data-i18n-aria-label="About this" aria-expanded="false" aria-controls="infopop"><span aria-hidden="true">i</span></button></div></div></div>
       <div class="fopts"><button type="button" class="link" id="trust-btn" aria-expanded="false" aria-controls="trust-steps">How to trust it</button></div>
       <div class="login-help" id="trust-steps" hidden>
+        <p id="trust-changed" hidden data-i18n>Dionysus made a new certificate authority since this browser last trusted one, so the one it trusts no longer matches. Trust the new one (its fingerprint is below); the old one, also named Dionysus local authority, can be deleted.</p>
         <p data-os="mac" hidden data-howto="macos.trust_certificate"></p>
         <p data-os="mac" hidden data-howto="macos.trust_certificate_terminal"></p>
         <p data-os="windows" hidden data-howto="windows.trust_certificate"></p>
         <p data-os="ios" hidden data-howto="ios.trust_certificate"></p>
         <p data-os="android" hidden data-howto="android.trust_certificate"></p>
+        <p data-os="linux" hidden data-howto="linux.trust_certificate"></p>
         <p data-os="other" hidden data-i18n-html>Download the certificate and add it to this device’s trusted certificate authorities.</p>
         <p data-os="firefox" hidden data-howto="firefox.trust_certificate"></p>
+        <p data-i18n>Trusted it already? Quit the browser completely (on a Mac, ⌘Q: closing its windows isn’t enough) and open this page again, since a browser that stays open can keep its last answer.</p>
         <p><span data-i18n>Its fingerprint (SHA-256), the same as on System → Access:</span> <code id="fingerprint" class="mono"></code></p>
         <p><a class="btn pri" id="download" href="/authority.crt" download="dionysus-authority.crt" data-fetch-download data-i18n>Download the Certificate</a></p>
       </div></div>
@@ -38,14 +41,11 @@
     <p class="hint" id="hint-code" hidden><span data-i18n>Now type the code your authenticator app shows for Dionysus.</span></p>
     <p class="hint" id="hint-codes-paused" hidden><span data-i18n>Too many wrong codes were typed, so codes don’t sign in for an hour. Sign in with your password or a passkey.</span></p>
     <p class="hint" id="hint-codes-stopped" hidden><span data-i18n>Too many wrong codes were typed, so codes no longer sign in. Sign in with your password or a passkey (or the temporary password) to turn them back on.</span></p>
+    <p class="hint" id="hint-none" hidden><span data-i18n>Nothing set up to sign in can be used here.</span></p>
+    <p class="hint" id="hint-passkeys" hidden><span data-i18n>Your passkeys can be used here once Dionysus is opened by its name over HTTPS this browser trusts.</span></p>
     <p class="hint" id="hint-wan" hidden><span data-i18n>This page came over plain HTTP from outside your local network, where nothing signs in. Open Dionysus by its https:// address.</span></p>
     <input id="u" class="sr-only" name="username" type="text" autocomplete="username" value="Dionysus" tabindex="-1" aria-hidden="true">
     <div id="proof"></div>
-    <div class="login-help" id="help" hidden>
-      <p data-i18n>Type your recovery key in the password’s field (over HTTPS): you set a new way to sign in, such as a new password, and keep a new recovery key. No recovery key? Use a temporary password from the app’s settings:</p>
-      <p data-howto="truenas.signin_where"></p>
-      <p data-i18n-html><strong>Each temporary password works once.</strong> Once a password is set, a new one works for an hour after the app restarts with it.</p>
-    </div>
     <div id="fld-recover" hidden>
       <div id="rec-choose">
       <p class="hint"><span data-i18n>That’s your recovery key. Set at least one way to sign in anew, then keep the new recovery key on the next page. Nothing changes until you finish.</span></p>
@@ -68,8 +68,16 @@
     <div class="fld" id="fld-new" hidden><label for="n" data-i18n>New password</label><input id="n" name="new-password" type="password" autocomplete="new-password" minlength="8"><div class="help" data-i18n>At least 8 characters.</div></div>
     <div id="fld-totp-off" hidden><div class="chk"><label><input type="checkbox" id="totp-off"><span data-i18n>Also turn the authenticator off and remove passkeys (a lost device)</span></label></div></div>
     <p class="login-err" id="err" role="alert" hidden></p>
-    <button class="btn pri" type="submit" data-i18n>Sign In</button>
+    <div id="go"><button class="btn pri" type="submit" data-i18n>Sign In</button></div>
     <div id="proof-passkey"></div>
+    <div class="fopts" id="help-row" hidden><button type="button" class="link" id="help-btn" aria-expanded="false" aria-controls="help" data-i18n>Can’t sign in?</button></div>
+    <div class="login-help" id="help" hidden>
+      <p id="help-ways" data-i18n>Any one way you’ve set up signs you in: your password, a code from your authenticator app, your recovery key or a passkey.</p>
+      <p id="help-key" data-i18n>Your recovery key lets you set a new way to sign in, such as a new password, and gives you a new recovery key. Lost it too, or none of these works? Set a temporary password in TrueNAS:</p>
+      <p id="help-temp" hidden data-i18n>If none of these works, set a temporary password in TrueNAS:</p>
+      <p data-howto="truenas.signin_where"></p>
+      <p data-i18n-html><strong>Each temporary password works once.</strong> Once a password is set, a new one works for an hour after the app restarts with it.</p>
+    </div>
   </form>
 </main>
 <script src="/static/i18n.js"></script>

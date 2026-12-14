@@ -19,35 +19,43 @@
   }, true);   // (first: the page's own listeners read the cleaned code)
   function esc(v) { return PCI18N.esc(v == null ? "" : String(v)); }
   // The fields, as HTML. o: {ids: {password, passwordFld, code, codeFld, recovery, recoveryFld} (the fields' ids, and
-  // their boxes'), ways: {password, code, recovery} (what may be used here: recovery, the recovery key in a field of its
-  // own, where the page offers it so), mode: "password", "code" or "recovery" (the field shown), values: {password, code, recovery},
-  // labels: {password, code (the code's own, where it isn't "Authenticator code")}, aside: HTML beside the password's label (the sign-in page's Forgot
-  // password?), others: true where the other ways are offered under it too (any one of them is enough: a step's proof,
-  // and the sign-in, but for its second step's code where the server asks for one after the password)}. Each switch is a link with data-prove="<mode>": the page draws the
-  // fields again in that mode. Every other way that may be used is offered, each by a link of its own, so all of them show.
+  // their boxes'), ways: {password, code, recovery} (what may be used here, each on its own: none presumed, not the
+  // password either), mode: "all" (every way that may be used, each its own field, an OR between them: any one of them is
+  // enough — a step's proof, and the sign-in), or "password", "code" or "recovery" (that field alone: the sign-in's own
+  // steps, such as the code the server asks for after the password), values: {password, code, recovery}, labels:
+  // {password, code (the code's own, where it isn't "Authenticator code")}, aside: HTML beside the first field's label
+  // (the sign-in page's Forgot password?)}.
   function fields(o) {
     const ids = o.ids, ways = o.ways || {}, vals = o.values || {}, mode = o.mode;
-    let out = "";
-    if (mode === "password" && ways.password) {
-      const label = '<label for="' + ids.password + '">' + o.labels.password + "</label>";
-      out += '<div class="fld" id="' + ids.passwordFld + '">' + (o.aside ? '<div class="fopts login-label">' + label + o.aside + "</div>" : label) +
-        '<input id="' + ids.password + '" name="password" type="password" autocomplete="current-password" value="' + esc(vals.password) + '"></div>';
-    }
-    if (mode === "code" && ways.code) {
-      out += '<div class="fld" id="' + ids.codeFld + '"><label for="' + ids.code + '">' + ((o.labels || {}).code || H("Authenticator code")) + "</label>" +
-        '<input id="' + ids.code + '" class="otp" name="one-time-code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" value="' + esc(digits(vals.code)) + '"></div>';
-    }
-    if (mode === "recovery" && ways.recovery) {
-      out += '<div class="fld" id="' + ids.recoveryFld + '"><label for="' + ids.recovery + '">' + H("Recovery key") + "</label>" +
-        '<input id="' + ids.recovery + '" name="recovery-key" type="text" autocomplete="off" spellcheck="false" autocapitalize="characters" value="' + esc(vals.recovery) + '"></div>';
-    }
-    if (o.others) {
-      const said = { password: H("Use your password instead"), code: H("Use an authenticator code"), recovery: H("Use your recovery key") };
-      const other = ["password", "code", "recovery"].filter(function (w) { return w !== mode && ways[w]; })
-        .map(function (w) { return '<button type="button" class="link" data-prove="' + w + '">' + said[w] + "</button>"; }).join("");
-      if (other) out += '<div class="fopts">' + other + "</div>";
-    }
-    return out;
+    let aside = o.aside || "";
+    const labelled = function (id, words) {
+      const label = '<label for="' + id + '">' + words + "</label>", by = aside;
+      aside = "";
+      return by ? '<div class="fopts login-label">' + label + by + "</div>" : label;
+    };
+    const drawn = {
+      password: function () {
+        return '<div class="fld" id="' + ids.passwordFld + '">' + labelled(ids.password, (o.labels || {}).password || H("Password")) +
+          '<input id="' + ids.password + '" name="password" type="password" autocomplete="current-password" value="' + esc(vals.password) + '"></div>';
+      },
+      code: function () {
+        return '<div class="fld" id="' + ids.codeFld + '">' + labelled(ids.code, (o.labels || {}).code || H("Authenticator code")) +
+          '<input id="' + ids.code + '" class="otp" name="one-time-code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" value="' + esc(digits(vals.code)) + '"></div>';
+      },
+      recovery: function () {
+        return '<div class="fld" id="' + ids.recoveryFld + '">' + labelled(ids.recovery, H("Recovery key")) +
+          '<input id="' + ids.recovery + '" name="recovery-key" type="text" autocomplete="off" spellcheck="false" autocapitalize="characters" value="' + esc(vals.recovery) + '"></div>';
+      }
+    };
+    return ["password", "code", "recovery"].filter(function (w) { return ways[w] && (mode === "all" || mode === w); })
+      .map(function (w) { return drawn[w](); }).join('<p class="or-split">' + H("or") + "</p>");
+  }
+  // The way given in fields drawn "all" (ids: the fields' ids): the first filled in of the password, the code and the
+  // recovery key — {way, value} — or null where none is. One is sent: a request is one guess.
+  function given(ids) {
+    const at = function (id) { const el = /** @type {HTMLInputElement | null} */ (id ? document.getElementById(id) : null); return el ? el.value : ""; };
+    const way = ["password", "code", "recovery"].find(function (w) { return !!at(ids[w]); });
+    return way ? { way: way, value: way === "code" ? digits(at(ids.code)) : at(ids[way]) } : null;
   }
   // The fields drawn into ``slot`` (the sign-in page's): only where they'd change — a field already there stays the
   // very one, with what was typed or filled in it, while the page around it is drawn again. Whether it drew them.
@@ -55,10 +63,12 @@
     const plain = fields(Object.assign({}, o, { values: {} }));
     if (slot.getAttribute("data-drawn") === plain) return false;
     const now = function (id) { const el = /** @type {HTMLInputElement | null} */ (document.getElementById(id)); return el ? el.value : undefined; };
-    const kept = { password: now(o.ids.password), code: slot.getAttribute("data-mode") === o.mode ? now(o.ids.code) : undefined };
+    const kept = { password: now(o.ids.password), code: slot.getAttribute("data-mode") === o.mode ? now(o.ids.code) : undefined,
+      recovery: o.ids.recovery ? now(o.ids.recovery) : undefined };
     const vals = Object.assign({}, o.values || {});
     if (kept.password !== undefined && vals.password === undefined) vals.password = kept.password;
     if (kept.code !== undefined && vals.code === undefined) vals.code = kept.code;
+    if (kept.recovery !== undefined && vals.recovery === undefined) vals.recovery = kept.recovery;
     slot.innerHTML = PCI18N.html(fields(Object.assign({}, o, { values: vals })));
     slot.setAttribute("data-drawn", plain);
     slot.setAttribute("data-mode", o.mode);
@@ -128,5 +138,7 @@
         return { id: b64url(cred.rawId), client: b64url(res.clientDataJSON), auth: b64url(res.authenticatorData), signature: b64url(res.signature), user: res.userHandle ? b64url(res.userHandle) : "" };
       });
   }
-  window.PCPROVE = { fields: fields, keyHtml: keyHtml, mount: mount, setup: setup, passkeyButton: passkeyButton, passkey: passkey, create: create, passkeyName: passkeyName, digits: digits, b64url: b64url, unb64url: unb64url, LEN: LEN };
+  // (the OR between two ways, as the fields have it: before a passkey's button, after the fields)
+  function or() { return '<p class="or-split">' + H("or") + "</p>"; }
+  window.PCPROVE = { or: or, fields: fields, given: given, keyHtml: keyHtml, mount: mount, setup: setup, passkeyButton: passkeyButton, passkey: passkey, create: create, passkeyName: passkeyName, digits: digits, b64url: b64url, unb64url: unb64url, LEN: LEN };
 })();

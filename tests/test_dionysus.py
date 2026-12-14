@@ -7830,6 +7830,44 @@ const shows = () => ({ open: p.text(main()).includes("Pairing is open"), unprove
         self.assertIn('id="secure"', _read(os.path.join(web, "trust.html"), encoding="utf-8"))
         self.assertIn('getElementById("secure").setAttribute("href", "https://" + location.host + "/login#steps")', _read(os.path.join(web, "trust.js"), encoding="utf-8"))
 
+    def test_system_says_at_the_top_when_this_browser_refuses_the_certificate(self):
+        """Where this browser refused the certificate this page came with (made for this address), System says so at the
+        top too, pointing to Access's Trusted HTTPS, so it isn't missed; nowhere else (trusted, or no test here). The
+        steps to trust it say to quit the browser completely (one left open keeps its last answer, though the computer
+        trusts it), have Linux's, and, where the authority this browser last showed it trusts (pc-trusted-ca) isn't the
+        one there now, say a new one was made since."""
+        st = jsonable(_new_app().state())
+        fp = "52:F3:9E:DE:16:A8:AF:BA:0E:BB:7F:D3:D6:14:6A:FB:D8:B7:47:05:BB:88:7F:06:22:D5:D0:30:E3:F5:48:D6"
+        st["https"] = {"asked": True, "on": True, "problem": "", "names": ["localhost", "127.0.0.1", "192.168.50.222"], "domains": ["starlit"],
+                       "unsignable": [], "fingerprint": fp, "looked": {}, "servers": []}
+        at_ip = {"protocol": "https:", "host": "192.168.50.222:8643", "hostname": "192.168.50.222", "port": "8643"}
+        top = "This browser doesn’t trust Dionysus’s certificate, so it warns before each visit"
+        changed = "Dionysus made a new certificate authority since this browser last trusted one"
+
+        def system(worker=None, storage=None, location=at_ip):
+            return self._render(dict(st, _location=location, _storage=storage or {}, **({} if worker is None else {"_worker": worker})), "system")
+        refused = "An unknown error occurred when fetching the script."
+        warned = system(refused)
+        self.assertIn(top, warned["text"])
+        self.assertLess(warned["text"].index(top), warned["text"].index("Trusted HTTPS"))
+        self.assertNotIn(changed, warned["text"])
+        self.assertNotIn(top, system("registers")["text"])
+        self.assertNotIn(top, system(None)["text"])   # (no test here: Access says it can't confirm it, nothing at the top)
+        # (an address the certificate isn't made for: Access says why, which no trusting fixes)
+        self.assertNotIn(top, system(refused, location={"protocol": "https:", "host": "nas.starlit:8643", "hostname": "nas.starlit", "port": "8643"})["text"])
+        # an authority trusted here before that isn't the one now: said in the light, and the same one isn't
+        self.assertIn(changed, system(refused, {"pc-trusted-ca": "03:E5:0D:0B"})["text"])
+        self.assertNotIn(changed, system(refused, {"pc-trusted-ca": fp})["text"])
+        # the steps: Linux's, and quit the browser completely
+        self.assertTrue(__import__("dionysus.howto", fromlist=["say"]).say("linux.trust_certificate"))
+        web = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dionysus", "web")
+        login = _read(os.path.join(web, "login.html"), encoding="utf-8")
+        self.assertIn('data-os="linux" hidden data-howto="linux.trust_certificate"', login)
+        self.assertIn('id="trust-changed" hidden', login)
+        self.assertIn("Quit the browser completely", login)
+        app = _read(os.path.join(web, "app.js"), encoding="utf-8")
+        self.assertIn('linux: ["linux.trust_certificate"]', app)
+
     def test_access_lists_each_way_in(self):
         """System → Access's Ways in, under the four lights: one row for each way in the server knows (tls.ways), as
         wayIn says it stands — covered (green), one the authority signs for with Add, or one it can't with Use {name}
@@ -7906,17 +7944,16 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
   await settle();
   out.rest = { inputs: inputs(), links: links(), hints: hints(), focus: p.document.activeElement.id, help: !!p.document.getElementById("help-btn") };
   if (which === "ok") {
-    const pw = p.document.getElementById("p");
-    p.click(form().querySelector('[data-prove="code"]'));
-    const c = p.document.getElementById("c");
-    out.code = { inputs: inputs(), links: links(), focus: p.document.activeElement.id, otp: c.classList.contains("otp"), pattern: c.getAttribute("pattern") };
+    const pw = p.document.getElementById("p"), c = p.document.getElementById("c");
+    out.code = { otp: c.classList.contains("otp"), pattern: c.getAttribute("pattern") };
     type(c, "123-456");
     out.pasted = c.value;
     answers.push({ status: 401, body: { error: "That code isn’t right." } });
     submit(); await settle();
     out.wrong = { err: p.text(p.document.getElementById("err")), value: p.document.getElementById("c").value, same: p.document.getElementById("c") === c };
-    p.click(form().querySelector('[data-prove="password"]'));
-    out.back = { inputs: inputs(), focus: p.document.activeElement.id, fresh: p.document.getElementById("p") !== pw };
+    type(pw, "the-password");
+    submit(); await settle();
+    out.back = { inputs: inputs(), same: p.document.getElementById("p") === pw };
   }
   if (which === "recover") {
     const key = "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789", check = (id) => { const el = p.document.getElementById(id); el.checked = !el.checked;
@@ -8003,12 +8040,12 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         pw = ["p", "password", "current-password", "password", ""]
         code = ["c", "text", "one-time-code", "one-time-code", "numeric"]
         ok = got["ok"]
-        self.assertEqual(ok["rest"], {"inputs": [user, pw], "links": ["Use an authenticator code"], "hints": [], "focus": "p", "help": True})
-        self.assertEqual(ok["code"], {"inputs": [user, code], "links": ["Use your password instead"], "focus": "c", "otp": True, "pattern": "[0-9]*"})
+        self.assertEqual(ok["rest"], {"inputs": [user, pw, code], "links": [], "hints": [], "focus": "p", "help": True})   # (both at once: none presumed)
+        self.assertEqual(ok["code"], {"otp": True, "pattern": "[0-9]*"})
         self.assertEqual(ok["pasted"], "123456")
         self.assertEqual(ok["wrong"], {"err": "That code isn’t right.", "value": "", "same": True})
-        self.assertEqual(ok["sent"], [{"code": "123456"}])   # (alone: no password with it)
-        self.assertEqual(ok["back"], {"inputs": [user, pw], "focus": "p", "fresh": True})
+        self.assertEqual(ok["sent"], [{"code": "123456"}, {"password": "the-password"}])   # (each alone: one way, the first filled in)
+        self.assertEqual(ok["back"], {"inputs": [user, pw, code], "same": True})
         for which, hint in (("paused", "hint-codes-paused"), ("stopped", "hint-codes-stopped")):
             self.assertEqual(got[which]["rest"], {"inputs": [user, pw], "links": [], "hints": [hint], "focus": "p", "help": True}, which)
         off = got["off"]
@@ -8039,6 +8076,158 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
                                        dict(done, key="wxyq", new_password="", code="", coded=True),
                                        dict(done, key="wxyz", new_password="", code="", coded=True)])
 
+    def test_the_sign_in_page_offers_every_way_set_up_and_none_presumed(self):
+        """The sign-in page offers each way the server's block says signs in here, every combination of them, none
+        presumed — not the password either: the password and the recovery key share one field (Password or recovery key;
+        Password, or Recovery key, where only one is kept), the authenticator's code its own, an OR between them, and a
+        passkey its own button (a passkey alone: no Sign In, nothing to type). Can’t sign in?, at the foot of the form,
+        opens how to get back in: every way, the recovery key's step where one is kept, and the temporary password's steps
+        for when none works. With none of them, no form: it says so, and how to get back in. The YAML's temporary password alone opens
+        the password's field to type it; over plain HTTP only it and a code; from outside the local network over plain
+        HTTP, nothing, and no recovery steps either. Passkeys kept that can't be used here are said; a passkey still
+        waiting on the browser's trust test isn't "none" yet. What's sent: the code alone, the recovery key as the
+        server takes it. Run in node on the shared stand-in page (tests/dom.js), with the page's own scripts."""
+        import itertools
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node isn't installed")
+        script = r"""
+const fs = require("fs"), path = require("path"), [dom, web, cfgText, how] = process.argv.slice(2), { page } = require(dom);
+const cfg = JSON.parse(cfgText);
+const html = /<body[^>]*>([\s\S]*?)<script\b/i.exec(fs.readFileSync(path.join(web, "login.html"), "utf-8"))[1] +
+  '<script type="application/json" id="signin">' + cfgText + "</script>";
+const sent = [], https = cfg["private"] && how !== "loopback";
+const p = page(html, { base: (https ? "https://truenas.starlit:8643" : "http://truenas.starlit:8642") + "/login",
+  fetch: (u, init) => { const w = new URL(u).pathname;
+    if (w === "/login") { sent.push(JSON.parse(init.body)); return Promise.resolve({ ok: false, status: 401, json: () => Promise.resolve({ error: "wrong password" }) }); }
+    return new Promise(() => {}); },
+  globals: { location: { protocol: https ? "https:" : "http:", host: "truenas.starlit", hostname: "truenas.starlit", pathname: "/login", hash: "", search: "", replace() {}, reload() {} },
+    PublicKeyCredential: function () {},
+    navigator: { language: "en-CA", languages: ["en-CA"], credentials: {},
+      serviceWorker: { register: () => how === "waiting" ? new Promise(() => {}) : how === "untrusted" ? Promise.reject(new Error("An SSL certificate error occurred when fetching the script."))
+        : Promise.resolve({ unregister: () => Promise.resolve(true) }) } } } });
+for (const f of ["i18n.js", "bubble.js", "prove.js", "login.js"]) p.run(fs.readFileSync(path.join(web, f), "utf-8"));
+const form = () => p.document.getElementById("login");
+const seen = (el) => !!el && !el.hidden && !el.closest("[hidden]");
+const inputs = () => form().querySelectorAll("input").filter((i) => seen(i) && i.getAttribute("type") !== "checkbox" && i.id !== "u").map((i) => i.id);
+const links = () => form().querySelectorAll("[data-prove]").map((b) => b.getAttribute("data-prove"));
+const hints = () => form().querySelectorAll("p.hint").filter(seen).map((h) => h.id);
+const help = () => ["help-ways", "help-key", "help-temp"].filter((id) => seen(p.document.getElementById(id)));
+const type = (el, v) => { el.value = v; el.dispatchEvent({ type: "input", bubbles: true, target: el, preventDefault() {}, stopPropagation() {} }); };
+const submit = () => form().dispatchEvent({ type: "submit", bubbles: true, target: form(), preventDefault() {}, stopPropagation() {} });
+const settle = () => new Promise((ok) => setTimeout(ok, 30));
+(async () => {
+  await settle();
+  const asked = p.document.getElementById("help-btn"), label = form().querySelector("#proof label");
+  // (Can’t sign in?: the form's last thing shown, after the Sign In button and the passkey's)
+  const shown = form().children.filter(seen), last = shown[shown.length - 1];
+  const out = { inputs: inputs(), links: links(), passkey: seen(p.document.getElementById("passkey-btn")), submit: seen(form().querySelector("button[type=submit]")),
+    hints: hints(), help: help(), link: seen(asked) ? p.text(asked) : "", last: last ? last.id : "", label: label ? p.text(label) : "", focus: p.document.activeElement.id };
+  out.ors = form().querySelectorAll(".or-split").filter(seen).length;
+  out.required = form().querySelectorAll("input").filter((i) => seen(i) && i.required && i.id !== "u").map((i) => i.id);
+  // nothing filled in: said, nothing sent
+  if (out.inputs.length) { submit(); await settle(); out.empty = p.text(p.document.getElementById("err")); }
+  // what each field sends, filled in alone: the code alone, the recovery key as the password's field would
+  const ways = { p: "password", c: "code", k: "recovery" };
+  for (const id of out.inputs) {
+    for (const other of out.inputs) type(p.document.getElementById(other), "");
+    type(p.document.getElementById(id), id === "c" ? "123456" : id === "k" ? "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789" : "the-password");
+    submit(); await settle();
+    out[ways[id]] = { err: p.text(p.document.getElementById("err")) };
+  }
+  if (seen(asked)) { p.click(asked); out.opened = help(); out.expanded = asked.getAttribute("aria-expanded"); }
+  out.sent = sent;
+  out.errors = p.errors.map(String);
+  console.log(JSON.stringify(out));
+  process.exit(0);
+})().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
+"""
+        ids = {"password": "p", "code": "c", "recovery": "k"}
+        body = {"password": {"password": "the-password"}, "code": {"code": "123456"}, "recovery": {"password": "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789"}}
+        wrong = {"password": "That password isn’t right.", "code": "wrong password", "recovery": "That recovery key isn’t right."}
+        either = "That password or recovery key isn’t right."
+        with tempfile.TemporaryDirectory() as tmp:
+            run = os.path.join(tmp, "run.js")
+            with open(run, "w", encoding="utf-8") as fh:
+                fh.write(script)
+
+            def page(said: dict | None = None, how: str = ""):
+                cfg = dict({"password": False, "temporary": False, "private": True, "lan": True, "code": False, "codes": "",
+                            "recovery": False, "passkey": False, "passkeys": False}, **(said or {}))
+                r = subprocess.run([node, run, os.path.join(ROOT, "tests", "dom.js"), os.path.join(ROOT, "dionysus", "web"), json.dumps(cfg), how],
+                                   capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                got = json.loads(r.stdout)
+                self.assertEqual(got["errors"], [])
+                return got
+
+            # over HTTPS, every combination of the password, the code, the recovery key and a passkey
+            for password, code, recovery, passkey in itertools.product((False, True), repeat=4):
+                said = {"password": password, "code": code, "recovery": recovery, "passkey": passkey, "passkeys": passkey}
+                with self.subTest(**said):
+                    got = page(said)
+                    # (the password and the recovery key in one field: the password's, where there's a password)
+                    typed = [w for w, on in (("password", password), ("code", code), ("recovery", recovery and not password)) if on]
+                    none = not typed and not passkey
+                    self.assertEqual(got["inputs"], [ids[w] for w in typed])          # (every one at once, none presumed)
+                    self.assertEqual(got["label"], "" if not typed else "Password or recovery key" if password and recovery else
+                                     "Password" if password else "Authenticator code" if typed[0] == "code" else "Recovery key")
+                    self.assertEqual(got["links"], [])
+                    self.assertEqual(got["focus"], ids[typed[0]] if typed else "")
+                    # an OR between each two, and before a passkey's button where a field's offered too
+                    self.assertEqual(got["ors"], max(len(typed) - 1, 0) + (1 if typed and passkey else 0))
+                    self.assertEqual(got["required"], [ids[w] for w in typed] if len(typed) == 1 else [])
+                    self.assertEqual(got.get("empty"), "Type your password, a code from your authenticator app or your recovery key, or use a passkey." if typed else None)
+                    self.assertEqual(got["passkey"], passkey)
+                    self.assertEqual(got["submit"], bool(typed))   # (a passkey alone: its own button, no Sign In)
+                    self.assertEqual(got["hints"], ["hint-none"] if none else [])
+                    # (no way in: how to get back in, open; otherwise behind Can’t sign in?, the form's last thing)
+                    self.assertEqual(got["help"], ["help-temp"] if none else [])
+                    self.assertEqual(got.get("opened"), None if none else ["help-ways", "help-key" if recovery else "help-temp"])
+                    self.assertEqual(got.get("expanded"), None if none else "true")
+                    self.assertEqual(got["link"], "" if none else "Can’t sign in?")
+                    self.assertEqual(got["last"], "help" if none else "help-row")
+                    for way in typed:
+                        self.assertEqual(got[way], {"err": either if way == "password" and recovery else wrong[way]}, way)
+                    self.assertEqual(got["sent"], [body[w] for w in typed])
+                    if none:
+                        self.assertNotIn("password", got)
+
+            # the YAML's temporary password and nothing else: its field (Welcome), Can’t sign in? to its steps
+            got = page({"temporary": True})
+            self.assertEqual((got["inputs"], got["hints"], got["submit"], got["link"]), (["p"], ["hint-setup"], True, "Can’t sign in?"))
+            # with the recovery key kept too: the one field takes either
+            got = page({"temporary": True, "recovery": True})
+            self.assertEqual((got["inputs"], got["label"], got["sent"]), (["p"], "Password or recovery key", [{"password": "the-password"}]))
+            # the example password, or what's kept unreadable, with no temporary one: nothing signs in — how to get back in
+            got = page()
+            self.assertEqual((got["inputs"], got["hints"], got["help"], got["submit"]), ([], ["hint-none"], ["help-temp"], False))
+            # plain HTTP on the local network: the password isn't taken — only the temporary one, or a code
+            got = page({"password": True, "private": False, "recovery": False}, "plain")
+            self.assertEqual((got["inputs"], got["hints"]), ([], ["hint-plain", "hint-none"]))
+            got = page({"password": True, "private": False, "temporary": True}, "plain")
+            self.assertEqual((got["inputs"], got["links"], got["hints"]), (["p"], [], ["hint-plain"]))
+            got = page({"password": True, "private": False, "code": True, "codes": "ok"}, "plain")
+            self.assertEqual((got["inputs"], got["links"], got["hints"], got["sent"]), (["c"], [], ["hint-plain-code"], [{"code": "123456"}]))
+            # plain HTTP from outside it: nothing signs in, and nothing of the temporary password's steps (they'd not work)
+            got = page({"password": True, "private": False, "lan": False, "temporary": True}, "plain")
+            self.assertEqual((got["inputs"], got["hints"], got["help"], got["submit"], got["link"]), ([], ["hint-wan"], [], False, ""))
+            # plain HTTP with the recovery key kept: it isn't taken there, so the field is the temporary password's alone
+            got = page({"password": True, "private": False, "temporary": True, "recovery": True}, "plain")
+            self.assertEqual((got["inputs"], got["label"], got["password"]), (["p"], "Password", {"err": "That password isn’t right."}))
+            # passkeys kept that can't be used here: said, and the other ways offered (or none)
+            got = page({"password": True, "passkeys": True})
+            self.assertEqual((got["inputs"], got["passkey"], got["hints"]), (["p"], False, ["hint-passkeys"]))
+            got = page({"passkeys": True})
+            self.assertEqual((got["inputs"], got["hints"], got["help"]), ([], ["hint-none", "hint-passkeys"], ["help-temp"]))
+            # a passkey this browser doesn't trust the page for: said, as nothing else signs in
+            got = page({"passkey": True, "passkeys": True}, "untrusted")
+            self.assertEqual((got["passkey"], got["hints"]), (False, ["hint-none", "hint-passkeys"]))
+            # still asking whether the browser trusts the page: not "none" yet, nothing said
+            got = page({"passkey": True, "passkeys": True}, "waiting")
+            self.assertEqual((got["inputs"], got["passkey"], got["hints"], got["help"]), ([], False, [], []))
+
     def test_access_sets_the_authenticator_up_and_keeps_the_recovery_key_in_its_own_box(self):
         """System → Access. Set Up Authenticator: one page (prove.js's setup) — Launch the app, a large OR, Enter it
         manually, then the code it shows, with no recovery key anywhere in it; Turn Authenticator On takes the code (a
@@ -8054,7 +8243,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         st = jsonable(_new_app().state())
         st["https"] = {"asked": True, "on": True, "problem": "", "names": ["localhost", "truenas.starlit"], "domains": ["starlit"],
                        "unsignable": [], "fingerprint": "AB:CD", "looked": {}, "servers": []}
-        st["auth"] = dict(st["auth"], enabled=True, password=True, totp=False, recovery="none", codes="", passkeys=[])
+        st["auth"] = dict(st["auth"], enabled=True, signs=True, password=True, totp=False, recovery="none", codes="", passkeys=[])
         script = r"""
 const fs = require("fs"), path = require("path"), [dom, web, file] = process.argv.slice(2), { page } = require(dom);
 const state = JSON.parse(fs.readFileSync(file, "utf-8"));
@@ -8189,19 +8378,19 @@ const key = "WXYZ-2345-6789-ABCD-EFGH-JKLM-NPQR-STUV";
         self.assertIn("Recovery key kept", got["kept"]["text"])
         self.assertEqual(got["kept"]["acts"], ["Make a New Recovery Key", "Disable and Delete"])   # (kept: its Disable and Delete)
         pw = "the-password"
-        self.assertEqual(got["sent"], [["totp/setup", {"current": pw}], ["totp/finish", {"current": pw, "code": "123456"}],
-                                       ["totp/finish", {"current": pw, "code": "123456"}],
-                                       ["totp/setup", {"current": pw}], ["totp/cancel", {}],
+        self.assertEqual(got["sent"], [["totp/setup", {"current": pw, "code": ""}], ["totp/finish", {"code": "123456"}],   # (its code alone: proved at its setup)
+                                       ["totp/finish", {"code": "123456"}],
+                                       ["totp/setup", {"current": pw, "code": ""}], ["totp/cancel", {}],
                                        ["recovery", {"current": pw, "code": ""}],
                                        ["recovery/confirm", {"key": "wxyq"}], ["recovery/confirm", {"key": "wxyq"}],
                                        ["recovery/confirm", {"key": "wxyz"}]])
 
     def test_access_asks_for_a_proof_only_once_a_step_is_pressed_and_holds_it_still(self):
-        """System → Access's steps (each way in's Disable and Delete, the authenticator's, the passkeys'): at rest, the lights and the
-        buttons only (no field a password manager fills but Password's, nothing drawn anew under it); a button
-        pressed opens its step — the shared fields (prove.js): any one way to prove it's you, the code's six places first
-        (a paste cleaned to its figures), the password or a passkey instead; with codes paused, not the code — the same
-        button again to do it, and Cancel. A step open holds the card still over the page's
+        """System → Access's steps (each way in's set up or change and its Disable and Delete): at rest, the lights and
+        the buttons only (no field a password manager fills, Password's included: nothing drawn anew under it); a button
+        pressed opens its step — the shared fields (prove.js, "all"): every way kept to confirm it's you at once, any one
+        enough (the code's six places, a paste cleaned to its figures), and a passkey's button; with codes paused, not
+        the code — the same button again to do it, and Cancel. A step open holds the card still over the page's
         own refresh: the fields typed or filled in stay the very ones, even out of focus (a password manager's fill, then
         the code typed from the phone: redrawn every 4 s under it, the page hung in Brave). And a refresh never asks again
         while its last request is still out (a slow answer stacked up refreshes, each drawn once they all came in). Add a
@@ -8214,7 +8403,7 @@ const key = "WXYZ-2345-6789-ABCD-EFGH-JKLM-NPQR-STUV";
         st = jsonable(_new_app().state())
         st["https"] = {"asked": True, "on": True, "problem": "", "names": ["localhost", "truenas.starlit"], "domains": ["starlit"],
                        "unsignable": [], "fingerprint": "AB:CD", "looked": {}, "servers": []}
-        st["auth"] = dict(st["auth"], enabled=True, password=True, totp=True, recovery="ok", codes="ok",
+        st["auth"] = dict(st["auth"], enabled=True, signs=True, password=True, totp=True, recovery="ok", codes="ok",
                           passkeys=[{"id": "abc_-1", "name": "Mac (Safari)", "added": 1796900000, "used": 0}],
                           stored={"totp": True, "recovery": True, "passkeys": 1})
         script = r"""
@@ -8272,19 +8461,13 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
   hang = true; const out0 = polls; poll(); poll(); poll(); await settle(); out.stacked = polls - out0; hang = false;
   // …but one never answered doesn't stop the refresh: after 30 s it asks again
   const now = Date.now; Date.now = () => now() + 31000; poll(); Date.now = now; await settle(); out.unstuck = polls - out0;
-  // the password in its place; Use a Passkey opens the browser's box straight from the press
-  p.click(card().querySelector('[data-prove="password"]'));
-  out.password = { fields: fields(), ways: ways(), focus: p.document.activeElement.id };
-  // the recovery key: a field of its own, offered with the rest
-  p.click(card().querySelector('[data-prove="recovery"]'));
-  out.recovery = { fields: fields(), ways: ways(), focus: p.document.activeElement.id };
-  p.click(card().querySelector('[data-prove="password"]'));
+  // Use a Passkey opens the browser's box straight from the press
   p.click(card().querySelector("[data-prove-passkey]"));
   out.gotten = gotten;
   // Cancel: back at rest
   p.click(p.button("Cancel", card()));
   out.cancelled = { fields: fields(), acts: acts() };
-  // Add a Passkey: its step (no passkey to prove it: its own box is the one opened), then its press opens the box at once
+  // Add a Passkey: its step (a passkey's proof given first, as its own press opens a box), then its press opens the box at once
   p.click(card().querySelector('[data-step="passkey-add"]'));
   await settle();
   out.passkey = { fields: fields(), ways: ways(), focus: p.document.activeElement.id };
@@ -8323,63 +8506,63 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         got = json.loads(r.stdout)
         self.assertEqual(got["errors"], [])
         user = ["acct-user", "text", "username", "username", ""]
-        at_rest = [user, ["acct-current", "password", "current-password", "password", ""], ["acct-new", "password", "new-password", "new-password", ""]]
-        self.assertEqual(got["rest"]["fields"], at_rest)                         # (Password's own: the password itself)
+        at_rest = []
+        self.assertEqual(got["rest"]["fields"], at_rest)                         # (nothing to type at rest, Password's included)
         steps = [a for a in got["rest"]["acts"] if a[0] == "acct-step"]
-        self.assertEqual(steps, [["acct-step", "account-remove", "Disable and Delete"], ["acct-step", "recovery-new", "Make a New Recovery Key"],
-                                 ["acct-step", "recovery-remove", "Disable and Delete"],
-                                 ["acct-step", "totp-off", "Disable and Delete"], ["acct-step", "passkey-remove", "Remove"],
-                                 ["acct-step", "passkey-add", "Add a Passkey"], ["acct-step", "passkeys-remove", "Disable and Delete"]])
-        self.assertFalse([a for a in got["rest"]["acts"] if a[0] in ("account-remove", "recovery-new", "recovery-remove", "totp-off", "passkey-add",
-                                                                      "passkey-remove", "passkeys-remove")])
+        self.assertEqual(steps, [["acct-step", "password-set", "Change Password"], ["acct-step", "account-remove", "Disable and Delete"],
+                                 ["acct-step", "recovery-new", "Make a New Recovery Key"], ["acct-step", "recovery-remove", "Disable and Delete"],
+                                 ["acct-step", "totp-setup", "Set Up Again"], ["acct-step", "totp-off", "Disable and Delete"],
+                                 ["acct-step", "passkey-remove", "Remove"], ["acct-step", "passkey-add", "Add a Passkey"],
+                                 ["acct-step", "passkeys-remove", "Disable and Delete"]])
+        self.assertFalse([a for a in got["rest"]["acts"] if a[0] in ("password-set", "account-remove", "recovery-new", "recovery-remove", "totp-setup",
+                                                                      "totp-off", "passkey-add", "passkey-remove", "passkeys-remove")])
+        pw = ["acct-proof-pw", "password", "current-password", "password", ""]
         code = ["acct-proof-code", "text", "one-time-code", "one-time-code", "numeric"]
-        self.assertEqual(got["off"]["fields"], at_rest + [code])
+        key = ["acct-proof-key", "text", "off", "recovery-key", ""]
+        every = [user, pw, code, key]                                             # (every way kept, at once: none presumed; the name a password manager matches, ahead)
+        self.assertEqual(got["off"]["fields"], every)
         self.assertTrue(got["off"]["otp"])
         self.assertIn(["totp-off", "", "Disable and Delete"], got["off"]["acts"])
         self.assertIn(["acct-cancel", "", "Cancel"], got["off"]["acts"])
         self.assertIn(["acct-step", "recovery-new", "Make a New Recovery Key"], got["off"]["acts"])   # (another box: its button stays)
-        self.assertEqual(got["off"]["ways"], ["Use your password instead", "Use your recovery key", "Use a Passkey (Fingerprint or Face ID)"])   # (every way there is)
-        self.assertEqual(got["off"]["focus"], "acct-proof-code")
+        self.assertEqual(got["off"]["ways"], ["Use a Passkey (Fingerprint or Face ID)"])
+        self.assertEqual(got["off"]["focus"], "acct-proof-pw")
         self.assertTrue(got["off"]["labelled"])
-        self.assertEqual(got["empty"], "Type your password, or a code from your authenticator app.")   # (not "Type your password first.")
+        self.assertEqual(got["empty"], "Confirm it’s you first: your password, a code from your authenticator app, your recovery key or a passkey.")
         self.assertEqual(got["pasted"], "123456")
         self.assertEqual(got["held"], {"asked": 2, "sameCode": True, "value": "123456"})
         self.assertEqual((got["stacked"], got["unstuck"]), (1, 2))
-        self.assertEqual(got["password"]["fields"], at_rest + [["acct-proof-pw", "password", "current-password", "password", ""]])
-        self.assertEqual(got["password"]["ways"], ["Use an authenticator code", "Use your recovery key", "Use a Passkey (Fingerprint or Face ID)"])
-        self.assertEqual(got["password"]["focus"], "acct-proof-pw")
-        self.assertEqual(got["recovery"]["fields"], at_rest + [["acct-proof-key", "text", "off", "recovery-key", ""]])
-        self.assertEqual(got["recovery"]["ways"], ["Use your password instead", "Use an authenticator code", "Use a Passkey (Fingerprint or Face ID)"])
-        self.assertEqual(got["recovery"]["focus"], "acct-proof-key")
         self.assertEqual(got["gotten"], 1)                                      # (the box opened straight from the press)
         self.assertEqual(got["cancelled"]["fields"], at_rest)
         self.assertEqual([a for a in got["cancelled"]["acts"] if a[0] == "acct-step"], steps)
-        self.assertEqual(got["passkey"]["fields"], at_rest + [code])
-        self.assertEqual(got["passkey"]["ways"], ["Use your password instead", "Use your recovery key"])   # (no passkey to prove adding one)
+        self.assertEqual(got["passkey"]["fields"], every)
+        self.assertEqual(got["passkey"]["ways"], ["Use a Passkey (Fingerprint or Face ID)"])   # (given first: passkey/prove)
         self.assertEqual(got["created"], 1)
         self.assertIn(["passkey-remove", "", "Remove"], got["remove"]["acts"])
         self.assertIn("Use a Passkey (Fingerprint or Face ID)", got["remove"]["ways"])
-        self.assertEqual(got["signoff"]["fields"], [user, code])               # (in Password's place, while it's open)
+        self.assertEqual(got["signoff"]["fields"], every)
         self.assertIn(["account-remove", "", "Disable and Delete"], got["signoff"]["acts"])
         self.assertIn("Codes paused for an hour", got["lights"])
-        self.assertEqual(got["paused"]["fields"], at_rest + [["acct-proof-pw", "password", "current-password", "password", ""]])
-        self.assertEqual(got["paused"]["ways"], ["Use your recovery key", "Use a Passkey (Fingerprint or Face ID)"])
+        self.assertEqual(got["paused"]["fields"], [user, pw, key])              # (not the code while codes are paused)
+        self.assertEqual(got["paused"]["ways"], ["Use a Passkey (Fingerprint or Face ID)"])
 
-    def test_access_offers_disable_and_delete_for_what_is_kept_with_no_password(self):
-        """System → Access with no password (the sign-in off): each way in still kept — the recovery key, the authenticator,
-        the passkeys — drawn in its own box, said to do nothing, with its Disable and Delete; pressed, what it deletes and
-        Disable and Delete again with Cancel, and no proof asked (there's nothing to prove it with); sent as
-        /api/account/forget with only what's deleted. A way in not kept has no box. Run in node on the shared stand-in page
-        (tests/dom.js), with the app's own script."""
+    def test_access_sets_each_way_up_with_no_password_presumed(self):
+        """System → Access with no password: nothing kept (the sign-in off) — every box drawn with its set-up button, and
+        no proof asked: Set Password takes the new password alone; the authenticator alone kept — Set Password asks you
+        to confirm it's you with a code (no password field: there's none to type), its own Set Up Again and Disable and
+        Delete, which says it's the only way in. Run in node on the shared stand-in page (tests/dom.js), with the app's
+        own script."""
         import subprocess
         node = shutil.which("node")
         if not node:
             self.skipTest("node isn't installed")
-        st = jsonable(_new_app().state())
-        st["https"] = {"asked": True, "on": True, "problem": "", "names": ["localhost", "truenas.starlit"], "domains": ["starlit"],
-                       "unsignable": [], "fingerprint": "AB:CD", "looked": {}, "servers": []}
-        st["auth"] = dict(st["auth"], enabled=False, password=False, totp=False, recovery="", codes="", passkeys=[],
-                          stored={"totp": True, "recovery": False, "passkeys": 2})
+        base = jsonable(_new_app().state())
+        base["https"] = {"asked": True, "on": True, "problem": "", "names": ["localhost", "truenas.starlit"], "domains": ["starlit"],
+                         "unsignable": [], "fingerprint": "AB:CD", "looked": {}, "servers": []}
+        states = {"nothing": dict(base["auth"], enabled=False, signs=False, password=False, totp=False, recovery="none", codes="", passkeys=[],
+                                  stored={"totp": False, "recovery": False, "passkeys": 0}),
+                  "code": dict(base["auth"], enabled=True, signs=True, password=False, totp=True, recovery="none", codes="ok", passkeys=[],
+                               stored={"totp": True, "recovery": False, "passkeys": 0})}
         script = r"""
 const fs = require("fs"), path = require("path"), [dom, web, file] = process.argv.slice(2), { page } = require(dom);
 const state = JSON.parse(fs.readFileSync(file, "utf-8"));
@@ -8401,28 +8584,28 @@ const card = () => p.document.getElementById("access");
 const legends = () => card().querySelectorAll("fieldset legend").map((l) => p.text(l));
 const box = (name) => card().querySelectorAll("fieldset").find((f) => p.text(f).startsWith(name));
 const acts = (b) => b.querySelectorAll("button[data-act]").map((x) => [x.getAttribute("data-act"), x.getAttribute("data-step") || "", p.text(x)]);
+const fields = (b) => b.querySelectorAll("input").map((i) => i.id);
+const type = (el, v) => { el.value = v; el.dispatchEvent({ type: "input", bubbles: true, target: el, preventDefault() {}, stopPropagation() {} }); };
 const toast = () => { const t = p.document.getElementById("toast"); return t ? p.text(t) : ""; };
 const settle = () => new Promise((ok) => setTimeout(ok, 30));
 (async () => {
   const out = {};
-  await p.wait(() => card() && box("Authenticator"), "System → Access, what's kept");
+  await p.wait(() => card() && box("Authenticator"), "System → Access");
   out.legends = legends();
-  out.totp = { text: p.text(box("Authenticator")), acts: acts(box("Authenticator")) };
-  out.passkeys = { text: p.text(box("Passkeys")), acts: acts(box("Passkeys")) };
-  out.fields = card().querySelectorAll("input").map((i) => i.id);
-  p.click(box("Authenticator").querySelector('[data-step="totp-off"]'));
+  out.rest = { fields: fields(card()), acts: ["Password", "Recovery Key", "Authenticator", "Passkeys"].map((n) => acts(box(n))), password: p.text(box("Password")) };
+  p.click(box("Password").querySelector('[data-step="password-set"]'));
   await settle();
-  out.open = { text: p.text(box("Authenticator")), acts: acts(box("Authenticator")), fields: box("Authenticator").querySelectorAll("input").map((i) => i.id) };
-  state.auth.stored = { totp: false, recovery: false, passkeys: 2 };
-  p.click(box("Authenticator").querySelector('button.pri[data-act="totp-off"]'));
+  out.open = { fields: fields(box("Password")), acts: acts(box("Password")), focus: p.document.activeElement.id };
+  type(p.document.getElementById("acct-new"), "a-brand-new-password");
+  if (p.document.getElementById("acct-proof-code")) type(p.document.getElementById("acct-proof-code"), "123 456");
+  p.click(box("Password").querySelector('button.pri[data-act="password-set"]'));
   await settle(); await settle();
-  out.deleted = { toast: toast(), legends: legends() };
-  p.click(box("Passkeys").querySelector('[data-step="passkeys-remove"]'));
-  await settle();
-  state.auth.stored = { totp: false, recovery: false, passkeys: 0 };
-  p.click(box("Passkeys").querySelector('button.pri[data-act="passkeys-remove"]'));
-  await settle(); await settle();
-  out.gone = { toast: toast(), legends: legends() };
+  out.set = toast();
+  if (state.auth.totp) {
+    p.click(box("Authenticator").querySelector('[data-step="totp-off"]'));
+    await settle();
+    out.off = { text: p.text(box("Authenticator")), fields: fields(box("Authenticator")) };
+  }
   out.sent = sent;
   out.errors = p.errors.map(String);
   p.close();
@@ -8430,31 +8613,36 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
   process.exit(0);
 })().catch((e) => { console.error((e && e.stack || e) + "\nThe page: " + p.text(p.document.getElementById("main")).slice(0, 600)); process.exit(1); });
 """
+        got = {}
         with tempfile.TemporaryDirectory() as tmp:
-            with open(os.path.join(tmp, "state.json"), "w", encoding="utf-8") as fh:
-                json.dump(st, fh)
             with open(os.path.join(tmp, "run.js"), "w", encoding="utf-8") as fh:
                 fh.write(script)
-            r = subprocess.run([node, os.path.join(tmp, "run.js"), os.path.join(ROOT, "tests", "dom.js"), os.path.join(ROOT, "dionysus", "web"),
-                                os.path.join(tmp, "state.json")], capture_output=True, text=True, timeout=60)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        got = json.loads(r.stdout)
-        self.assertEqual(got["errors"], [])
-        boxes = ("Password", "Recovery Key", "Authenticator", "Passkeys")
-        self.assertEqual([x for x in got["legends"] if x in boxes], ["Authenticator", "Passkeys"])   # (no password, no recovery key kept: no box)
-        self.assertIn("does nothing while no password is set", got["totp"]["text"])
-        self.assertEqual(got["totp"]["acts"], [["acct-step", "totp-off", "Disable and Delete"]])
-        self.assertIn("Passkeys kept: 2", got["passkeys"]["text"])
-        self.assertEqual(got["passkeys"]["acts"], [["acct-step", "passkeys-remove", "Disable and Delete"]])
-        self.assertEqual(got["fields"], [])                                     # (nothing a password manager fills)
-        self.assertIn("Deletes the authenticator", got["open"]["text"])
-        self.assertEqual(got["open"]["acts"], [["totp-off", "", "Disable and Delete"], ["acct-cancel", "", "Cancel"]])
-        self.assertEqual(got["open"]["fields"], [])                             # (no proof asked: no sign-in to prove it with)
-        self.assertEqual(got["deleted"]["toast"], "Authenticator deleted.")
-        self.assertEqual([x for x in got["deleted"]["legends"] if x in boxes], ["Passkeys"])
-        self.assertEqual(got["gone"]["toast"], "Passkeys deleted.")
-        self.assertEqual([x for x in got["gone"]["legends"] if x in boxes], [])
-        self.assertEqual(got["sent"], [["forget", {"what": "totp"}], ["forget", {"what": "passkeys"}]])
+            for which, auth in states.items():
+                with open(os.path.join(tmp, "state.json"), "w", encoding="utf-8") as fh:
+                    json.dump(dict(base, auth=auth), fh)
+                r = subprocess.run([node, os.path.join(tmp, "run.js"), os.path.join(ROOT, "tests", "dom.js"), os.path.join(ROOT, "dionysus", "web"),
+                                    os.path.join(tmp, "state.json")], capture_output=True, text=True, timeout=60)
+                self.assertEqual(r.returncode, 0, which + ": " + r.stderr)
+                got[which] = json.loads(r.stdout)
+                self.assertEqual(got[which]["errors"], [], which)
+        boxes = ["Password", "Recovery Key", "Authenticator", "Passkeys"]
+        none = got["nothing"]
+        self.assertEqual([x for x in none["legends"] if x in boxes], boxes)      # (every way, to set up: none presumed)
+        self.assertEqual(none["rest"]["fields"], [])                            # (nothing a password manager fills)
+        self.assertIn("No password", none["rest"]["password"])
+        self.assertEqual(none["rest"]["acts"][0], [["acct-step", "password-set", "Set Password"]])
+        self.assertEqual(none["rest"]["acts"][1], [["acct-step", "recovery-new", "Make a Recovery Key"]])
+        self.assertEqual(none["rest"]["acts"][2], [["acct-step", "totp-setup", "Set Up Authenticator"]])
+        self.assertEqual(none["open"], {"fields": ["acct-user", "acct-new"], "acts": [["password-set", "", "Set Password"], ["acct-cancel", "", "Cancel"]], "focus": "acct-new"})
+        self.assertEqual(none["set"], "Password set. Every other browser is signed out.")
+        self.assertEqual(none["sent"], [["password", {"new_password": "a-brand-new-password"}]])   # (nothing kept: nothing to confirm)
+        code = got["code"]
+        self.assertEqual(code["rest"]["acts"][0], [["acct-step", "password-set", "Set Password"]])   # (no password: nothing to delete)
+        self.assertEqual(code["rest"]["acts"][2], [["acct-step", "totp-setup", "Set Up Again"], ["acct-step", "totp-off", "Disable and Delete"]])
+        self.assertEqual(code["open"]["fields"], ["acct-user", "acct-new", "acct-proof-code"])   # (confirmed with a code: no password asked to set one)
+        self.assertEqual(code["sent"], [["password", {"current": "", "code": "123456", "new_password": "a-brand-new-password"}]])
+        self.assertIn("It’s your only way in, so the sign-in turns off", code["off"]["text"])
+        self.assertEqual(code["off"]["fields"], ["acct-user", "acct-proof-code"])
 
     def test_passkey_buttons_show_only_where_a_passkey_works(self):
         """The sign-in page's Sign In with a Passkey and System → Access's Add a Passkey: shown only over HTTPS this
@@ -8463,7 +8651,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         st = jsonable(_new_app().state())
         st["https"] = {"asked": True, "on": True, "problem": "", "names": ["localhost", "truenas.starlit", "192.168.50.222"], "domains": ["starlit"],
                        "unsignable": [], "fingerprint": "AB:CD", "looked": {}, "servers": []}
-        st["auth"] = dict(st["auth"], enabled=True, password=True, passkeys=[{"id": "abc_-1", "name": "Mac (Safari)", "added": 1796900000, "used": 0}])
+        st["auth"] = dict(st["auth"], enabled=True, signs=True, password=True, passkeys=[{"id": "abc_-1", "name": "Mac (Safari)", "added": 1796900000, "used": 0}])
         by_name = {"protocol": "https:", "host": "truenas.starlit:8643", "hostname": "truenas.starlit", "port": "8643"}
         at_ip = {"protocol": "https:", "host": "192.168.50.222:8643", "hostname": "192.168.50.222", "port": "8643"}
         plain = {"protocol": "http:", "host": "truenas.starlit:8642", "hostname": "truenas.starlit", "port": "8642"}
@@ -9524,16 +9712,18 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         self.assertEqual([b["opener"].split(" class=")[1].split('"')[1] for b in got["bubbles"]], ["info", "link", "link"])
         self.assertIn("Trust Dionysus’s certificate once (How to trust it)", got["bubbles"][0]["text"])
         self.assertIn("Download the Certificate", got["bubbles"][1]["text"])
-        # (the sign-in page's: a link, Forgot password?, that opens the help under it; its ⓘ is in the notice that
+        # (the sign-in page's: a link, Can’t sign in?, that opens the help under it; its ⓘ is in the notice that
         # shows only where the browser doesn't trust the page, and opens the same bubble as the app's)
         got = self._render(pages[-1][1], "login")
         self.assertEqual([b["opener"].split(" class=")[1].split('"')[1] for b in got["bubbles"]], ["link"])
         self.assertIn("DIONYSUS_TEMPORARY_PASSWORD", got["bubbles"][0]["text"])
-        # (that link sits beside the Password label, above the field, and a second click shut the help again; the card's
-        # title is Login, with no "Where to find" link and no "Sign in with your password." line)
+        # (that link sits at the foot of the form, after the passkey's, the help under it, and a second click shut the help
+        # again; the field's label is a plain one; the card's title is Login, with no "Where to find" link and no "Sign in
+        # with your password." line)
         self.assertIn('id="help-btn"', got["bubbles"][0]["opener"])
-        self.assertRegex(got["html"], r'<div class="fopts login-label"><label for="p"[^>]*>Password</label><button[^>]*id="help-btn"[^>]*aria-expanded="false"[^>]*>Forgot password\?</button></div><input id="p"')
-        self.assertRegex(got["html"], r'<div class="login-help" id="help" hidden')
+        self.assertRegex(got["html"], r'<label for="p"[^>]*>Password</label><input id="p"')
+        self.assertRegex(got["html"], r'<div id="proof-passkey"[^>]*>[\s\S]*</div>\s*<div class="fopts" id="help-row"><button[^>]*id="help-btn"[^>]*aria-expanded="false"[^>]*>Can’t sign in\?</button></div>\s*<div class="login-help" id="help" hidden')
+        self.assertNotIn("Forgot password", got["html"])
         self.assertRegex(got["html"], r'<h2 class="login-title"[^>]*>Login</h2>')
         for gone in ("where-btn", "Where to find", "Sign in with your password."):
             self.assertNotIn(gone, got["html"])
@@ -13999,6 +14189,69 @@ class MirrorMigrationTests(unittest.TestCase):
         self.assertEqual(mg.their_folder([{"name": "Audiobooks"}], "Books"), {"name": "Audiobooks"})  # (its only one)
         self.assertIsNone(mg.their_folder(None, "Books"))
 
+    def test_snapshot_coverage_and_syncthing_app(self):
+        """A periodic snapshot task covers the dataset (its own, or a recursive one above it, not excluded); none, or one on the
+        parent that isn't recursive, is said as a warning at Create and Verify (it stops nothing). Syncthing's times read as it
+        gives them, and its TrueNAS app's volumes with their propagation, in both YAML forms."""
+        from dionysus import migrating as mg
+        from dionysus import syncthing
+        rec = {"dataset": "tank/media", "recursive": True, "exclude": []}
+        self.assertTrue(mg.snapshots_cover(rec, "tank/media/Books"))
+        self.assertTrue(mg.snapshots_cover({"dataset": "tank/media/Books"}, "tank/media/Books"))
+        self.assertFalse(mg.snapshots_cover(dict(rec, recursive=False), "tank/media/Books"))
+        self.assertFalse(mg.snapshots_cover(dict(rec, exclude=["tank/media/Books"]), "tank/media/Books"))
+        self.assertFalse(mg.snapshots_cover(dict(rec, exclude=["tank/media"]), "tank/media/Books"))
+        self.assertFalse(mg.snapshots_cover(rec, "tank/mediaX/Books"))
+        self.assertFalse(mg.snapshots_cover({"dataset": ""}, "tank/media/Books"))
+        _app, mig, _d, folder, mounted, props = self._setup(mirror=False)
+        self._ready_dataset(folder, mounted, props)
+        mig.plan("9", folder)
+        tasks: list = [{"dataset": "tank/media", "recursive": False, "enabled": True}]
+
+        def call(_tn, method, params=None):
+            self.assertEqual(method, "pool.snapshottask.query")
+            return tasks
+        with mock.patch.object(type(_app.truenas()), "call", call, create=True):
+            c = self._by_id(mig.refresh())["snapshots"]
+            self.assertEqual((c["ok"], c["level"]), (False, "warn"))
+            self.assertIn("for tank/media isn’t recursive", en(c["detail"]))
+            self.assertNotIn("snapshots", {x["id"] for x in mig.blocking()})                # (a warning: stops nothing)
+            tasks[:] = []
+            self.assertIn("No periodic snapshot task in TrueNAS covers tank/media/Books", en(self._by_id(mig.refresh())["snapshots"]["detail"]))
+            tasks[:] = [{"dataset": "tank/media", "recursive": False, "enabled": False}, {"dataset": "tank", "recursive": True, "exclude": []}]
+            self.assertNotIn("snapshots", self._by_id(mig.refresh()))
+        self.assertNotIn("snapshots", self._by_id(mig.refresh()))                            # (TrueNAS can't be asked: nothing said)
+        # Syncthing's times: RFC 3339 with nanoseconds, any offset; Go's zero time is never
+        self.assertEqual(syncthing.when("2026-12-13T05:03:12.5Z"), 1797138192.5)
+        self.assertEqual(syncthing.when("2026-12-13T00:03:12.500000000-05:00"), 1797138192.5)
+        for bad in ("0001-01-01T00:00:00Z", "", None, "yesterday"):
+            self.assertIsNone(syncthing.when(bad))
+        apps = [{"name": "syncthing", "config": {"services": {"syncthing": {"volumes": [
+                    {"type": "bind", "source": "/mnt/tank/media", "target": "/media", "bind": {"propagation": "rslave"}},
+                    "/mnt/tank/config:/var/syncthing:rw", "/mnt/tank/b:/b:ro,rshared"]}}}},
+                {"name": "plex", "active_workloads": {"images": ["plexinc/pms-docker"]}}]
+
+        class TN:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def apps(self, config=False):
+                return apps
+        with mock.patch.object(_app, "truenas", TN):
+            self.assertEqual(_app.syncthing.app_info(), {"name": "syncthing", "volumes": [
+                {"source": "/mnt/tank/media", "target": "/media", "propagation": "rslave"},
+                {"source": "/mnt/tank/config", "target": "/var/syncthing", "propagation": ""},
+                {"source": "/mnt/tank/b", "target": "/b", "propagation": "rshared"}]})
+            info = _app.syncthing.app_info()
+            self.assertTrue(mig._propagates(info, {"path": "/media"}, "Books", ""))
+            self.assertFalse(mig._propagates(info, {"path": "/var/syncthing"}, "x", ""))
+            self.assertFalse(mig._propagates(info, None, "", ""))
+            apps.append({"name": "syncthing2"})                                              # (two that run it: which one isn't known)
+            self.assertIsNone(_app.syncthing.app_info())
+
     def test_folder_sync_checks(self):
         """With Syncthing's root at the folder: said, nothing to do. Above it: its .stignore must leave out the new dataset
         and the old folder (the lines to add given). None found with a mirror watched: you say nothing else carries them
@@ -14047,11 +14300,28 @@ class MirrorMigrationTests(unittest.TestCase):
         mounted.add(folder)
         props["tank/media/Books"] = props.pop("tank/media/Books-new")
         self.assertEqual(mig.refresh()["state"]["step"], "verify")
-        self.assertEqual([x["id"] for x in mig.blocking()], ["sync_resumed"])
+        # Syncthing restarted first: started before the dataset took the folder's place, it would find the folder empty and send
+        # every file as deleted (no TrueNAS, no API here: said by you)
+        self.assertEqual([x["id"] for x in mig.blocking()], ["sync_sees", "sync_resumed"])
+        c = self._by_id(mig.refresh())["sync_sees"]
+        self.assertEqual(c["action"], "sync_restarted")
+        self.assertIn("record every file in it as deleted", en(c["detail"]))
+        self.assertEqual(self._by_id(mig.refresh())["sync_resumed"]["action"], "")    # (no resume offered before then)
+        with self.assertRaisesRegex(ValueError, "Syncthing has to see the dataset first"):
+            mig.confirm("sync_resumed")
+        with self.assertRaises(ValueError):
+            mig.confirm("sync_seen")                                                     # (not before it's resumed)
+        mig.confirm("sync_restarted")
+        self.assertEqual([x["id"] for x in mig.blocking()], ["plex_restarted", "sync_resumed"])
         with self.assertRaises(ValueError):
             mig.delete_old()
         mig.confirm("sync_resumed")
         mig.confirm("plex_restarted")                                                # (Plex restarted: said by you)
+        # resumed: the old copy stays until you say Syncthing finds the files (none recorded deleted)
+        self.assertEqual([x["id"] for x in mig.blocking()], ["sync_seen"])
+        with self.assertRaises(ValueError):
+            mig.delete_old()
+        mig.confirm("sync_seen")
         self.assertEqual(mig.delete_old()["state"]["step"], "done")
         with self.assertRaises(ValueError):
             mig.confirm("nonsense")
@@ -14252,7 +14522,7 @@ class MirrorMigrationTests(unittest.TestCase):
             mounted.add(folder)
             props["tank/media/Books"] = props.pop("tank/media/Books-new")
             self.assertEqual(mig.refresh()["state"]["step"], "verify")
-            some(mig.state).update(plex_restarted=True, sync_resumed=True)
+            some(mig.state).update(plex_restarted=True, sync_restarted=time.time() + 1, sync_resumed=True, sync_seen=True)
             mig.refresh(force=True)
         # on at the start: said at step 2, nothing changed yet
         st = to_switch()
@@ -15607,7 +15877,7 @@ class LoginTests(unittest.TestCase):
         self.assertTrue(cookie.startswith("pc_session="))
         status, body, _ = self.req("GET", "/api/state", headers={"Cookie": cookie})
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["auth"], {"enabled": True, "password": True, "temporary": "", "legacy": True, "totp": False, "recovery": "none", "codes": "",
+        self.assertEqual(json.loads(body)["auth"], {"enabled": True, "signs": True, "password": True, "temporary": "", "legacy": True, "totp": False, "recovery": "none", "codes": "",
                                         "stored": {"totp": False, "recovery": False, "passkeys": 0}, "passkeys": []})
         self.assertIn(b"app.js", self.req("GET", "/", headers={"Cookie": cookie})[1])
         # Cookie flags
@@ -16020,8 +16290,15 @@ class LoginTests(unittest.TestCase):
         _, body, _ = self.req("GET", "/")
         for text in (b'id="t"', b'fld-temporary', b'mode-btn'):   # (one password field: no separate temporary one)
             self.assertNotIn(text, body)
-        self.assertIn('id="help-btn"', _read(os.path.join(ROOT, "dionysus", "web", "login.js"), encoding="utf-8"))   # (drawn by login.js, beside the label prove.js draws)
-        for text in (b'id="proof"', b'id="hint-choose"', b'autocomplete="new-password"', b"DIONYSUS_TEMPORARY_PASSWORD", b'id="signin">{"code":false,"codes":"","lan":true,"passkey":false,"password":true,"private":true,"temporary":false}'):
+        # (Can’t sign in?, at the foot of the form, and what it opens: every way, the recovery key's step, and the
+        # temporary password for when none works)
+        self.assertRegex(body.decode("utf-8"), r'id="help-row" hidden><button[^>]*id="help-btn"[^>]*>Can’t sign in\?</button>')
+        for text in ("Any one way you’ve set up signs you in: your password, a code from your authenticator app, your recovery key or a passkey.",
+                     "Your recovery key lets you set a new way to sign in, such as a new password, and gives you a new recovery key.",
+                     "If none of these works, set a temporary password in TrueNAS:"):
+            self.assertIn(text.encode("utf-8"), body)
+        self.assertNotIn(b"Forgot password", body)
+        for text in (b'id="proof"', b'id="hint-choose"', b'autocomplete="new-password"', b"DIONYSUS_TEMPORARY_PASSWORD", b'id="signin">{"code":false,"codes":"","lan":true,"passkey":false,"passkeys":false,"password":true,"private":true,"recovery":false,"temporary":false}'):
             self.assertIn(text, body)
         # (the example isn't on the page: typed, it's said under the form — AccountTests)
         self.assertNotIn(b"change-me", body)
@@ -16069,7 +16346,7 @@ class LoginTests(unittest.TestCase):
             self.assertFalse(self.authmod.Auth.from_env(tempfile.mkdtemp(dir=TMP)).enabled)
             os.environ.update(DIONYSUS_TEMPORARY_PASSWORD="one-time-only")
             self.assertEqual(self.authmod.Auth.from_env(tempfile.mkdtemp(dir=TMP)).state(),
-                             {"enabled": True, "password": False, "temporary": "waiting", "legacy": True, "totp": False, "recovery": "", "codes": "",
+                             {"enabled": True, "signs": False, "password": False, "temporary": "waiting", "legacy": True, "totp": False, "recovery": "none", "codes": "",
                                         "stored": {"totp": False, "recovery": False, "passkeys": 0}, "passkeys": []})
         finally:
             os.environ.clear()
@@ -16194,10 +16471,10 @@ class AccountTests(unittest.TestCase):
         a = self.authmod
         app, ask = self.served(lambda d: a.Auth(d, temporary="one-time-only"))
         auth = app.auth
-        self.assertEqual(auth.state(), {"enabled": True, "password": False, "temporary": "waiting", "legacy": False, "totp": False, "recovery": "", "codes": "",
+        self.assertEqual(auth.state(), {"enabled": True, "signs": False, "password": False, "temporary": "waiting", "legacy": False, "totp": False, "recovery": "none", "codes": "",
                                         "stored": {"totp": False, "recovery": False, "passkeys": 0}, "passkeys": []})
         status, page, _ = ask("GET", "/")
-        self.assertIn(b'id="signin">{"code":false,"codes":"","lan":true,"passkey":false,"password":false,"private":true,"temporary":true}', page)
+        self.assertIn(b'id="signin">{"code":false,"codes":"","lan":true,"passkey":false,"passkeys":false,"password":false,"private":true,"recovery":false,"temporary":true}', page)
         self.assertEqual(ask("GET", "/api/state")[0], 401)
         # typed in the password field, it asks for a new password first: no session, and nothing used up
         status, answer, cookie = ask("POST", "/login", {"password": "one-time-only"})
@@ -16231,7 +16508,7 @@ class AccountTests(unittest.TestCase):
         status, answer, cookie = ask("POST", "/login", {"password": "one-time-only", "new_password": "a-password-of-mine"})
         self.assertEqual((status, answer), (200, {"ok": True}))
         self.assertEqual(ask("GET", "/api/state", Cookie=cookie)[0], 200)
-        self.assertEqual(auth.state(), {"enabled": True, "password": True, "temporary": "used", "legacy": False, "totp": False, "recovery": "none", "codes": "",
+        self.assertEqual(auth.state(), {"enabled": True, "signs": True, "password": True, "temporary": "used", "legacy": False, "totp": False, "recovery": "none", "codes": "",
                                         "stored": {"totp": False, "recovery": False, "passkeys": 0}, "passkeys": []})
         self.assertTrue(any("chosen with the temporary password" in str(e["message"]) for e in app.activity.snapshot()["events"]))
         # used: it doesn't work again, now or after a restart with the line still in the YAML
@@ -16252,7 +16529,7 @@ class AccountTests(unittest.TestCase):
         auth = app.auth
         self.assertEqual(auth.temporary_state(), "waiting")
         _, page, _ = ask("GET", "/")
-        self.assertIn(b'id="signin">{"code":false,"codes":"","lan":true,"passkey":false,"password":true,"private":true,"temporary":true}', page)
+        self.assertIn(b'id="signin">{"code":false,"codes":"","lan":true,"passkey":false,"passkeys":false,"password":true,"private":true,"recovery":false,"temporary":true}', page)
         _, _, before = ask("POST", "/login", {"password": "the-first-password"})   # (a browser signed in meanwhile)
         self.assertEqual(ask("GET", "/api/state", Cookie=before)[0], 200)
         # left unused past the hour: no way in, though the line is still there
@@ -16290,7 +16567,7 @@ class AccountTests(unittest.TestCase):
         app, ask = self.served(lambda _d: a.Auth(d, temporary="one-time-only"))
         auth, lan = app.auth, {"Host": "nas.local:8642"}
         _, page, _ = ask("GET", "/", **lan)
-        self.assertIn(b'id="signin">{"code":false,"codes":"","lan":true,"passkey":false,"password":true,"private":false,"temporary":true}', page)
+        self.assertIn(b'id="signin">{"code":false,"codes":"","lan":true,"passkey":false,"passkeys":false,"password":true,"private":false,"recovery":false,"temporary":true}', page)
         # the saved password isn't checked there: only a temporary one signs in, and anything else is a wrong guess
         auth._fails.clear()
         with mock.patch.object(auth, "check_password", side_effect=AssertionError("checked over plain HTTP")):
@@ -16309,7 +16586,7 @@ class AccountTests(unittest.TestCase):
         try:
             with mock.patch.object(servermod, "local_address", lambda _a: False):       # as if from the internet
                 _, page, _ = ask("GET", "/", **lan)
-                self.assertIn(b'id="signin">{"code":false,"codes":"","lan":false,"passkey":false,"password":true,"private":false,"temporary":true}', page)
+                self.assertIn(b'id="signin">{"code":false,"codes":"","lan":false,"passkey":false,"passkeys":false,"password":true,"private":false,"recovery":false,"temporary":true}', page)
                 status, answer, cookie = ask("POST", "/login", {"password": "one-time-only"}, **lan)
                 self.assertEqual((status, cookie), (403, ""))
                 self.assertIn("local network", en(answer["error"]))
@@ -16361,11 +16638,13 @@ class AccountTests(unittest.TestCase):
         auth._fails.clear()
         status, _, gone = ask("POST", "/api/account/remove", {"current": "the-second-password"}, Cookie=fresh)
         self.assertEqual((status, gone), (200, "pc_session="))
-        self.assertEqual(auth.state(), {"enabled": False, "password": False, "temporary": "", "legacy": True, "totp": False, "recovery": "", "codes": "",
+        self.assertEqual(auth.state(), {"enabled": False, "signs": False, "password": False, "temporary": "", "legacy": True, "totp": False, "recovery": "none", "codes": "",
                                         "stored": {"totp": False, "recovery": False, "passkeys": 0}, "passkeys": []})
         self.assertEqual(ask("GET", "/api/state")[0], 200)                                       # (open, as with no lines before)
-        self.assertEqual(ask("POST", "/api/account/password", change)[0], 400)                   # (no password to change)
         self.assertFalse(a.Auth(app.config_dir, legacy_password="the-first-password").enabled)   # …and stays off: the old lines aren't read again
+        # nothing kept, so nothing to prove: a password set again from the open page, and the sign-in on
+        self.assertEqual(ask("POST", "/api/account/password", {"new_password": "the-third-password"})[0], 200)
+        self.assertEqual(ask("GET", "/api/state")[0], 401)
         self.assertTrue(any("sign-in was turned off" in str(e["message"]) for e in app.activity.snapshot()["events"]))
 
     def test_an_account_that_cant_be_read_or_kept_opens_nothing(self):
@@ -16584,8 +16863,7 @@ class AuthenticatorTests(unittest.TestCase):
         a = self.authmod
         d = tempfile.mkdtemp(dir=TMP)
         auth = a.Auth(d)
-        self.assertEqual(auth.recovery_state, "")                               # (no sign-in: nothing)
-        self.assertIsNone(auth.recovery_new())
+        self.assertEqual((auth.recovery_state, auth.signs_in), ("none", False))  # (no sign-in: none kept, and one may be made)
         self.assertEqual(auth.set_password("the-first-password"), "")
         self.assertEqual((auth.totp_on, auth.recovery_state), (False, "none"))  # (a password alone: one may be made)
         key = auth.recovery_new()
@@ -16629,12 +16907,12 @@ class AuthenticatorTests(unittest.TestCase):
         self.assertTrue(auth.use_recovery(second.lower().replace("-", " ")))
         self.assertFalse(auth.use_recovery(second))
         self.assertEqual(a.Auth(d).recovery_state, "none")
-        # turning the sign-in off keeps it, doing nothing, till a password is chosen again; its own Disable and Delete
+        # the password deleted: it stays, and signs in on its own (the sign-in stays on); its own Disable and Delete
         # (forget) deletes it
         fourth = auth.recovery_new()
         self.assertEqual(auth.recovery_confirm(fourth), "")
         self.assertTrue(auth.remove_password())
-        self.assertEqual((auth.recovery_state, auth._key_is(fourth), auth.stored()["recovery"]), ("", False, True))
+        self.assertEqual((auth.recovery_state, auth._key_is(fourth), auth.stored()["recovery"], auth.enabled), ("ok", True, True, True))
         self.assertEqual(auth.set_password("the-second-password"), "")
         self.assertEqual((auth.recovery_state, auth._key_is(fourth)), ("ok", True))
         self.assertTrue(auth.forget("recovery"))
@@ -16679,12 +16957,11 @@ class AuthenticatorTests(unittest.TestCase):
         self.assertEqual(ask("POST", "/api/account/totp/finish", {"current": "the-first-password", "code": wrong}, Cookie=cookie)[0], 403)
         self.assertEqual(auth._fails["127.0.0.1"][0], 2)                         # (counted, after the wrong password: a right one proves the step, and clears nothing)
         self.assertFalse(auth.state()["totp"])
-        self.assertEqual(ask("POST", "/api/account/totp/finish", {"current": "not-it", "code": now}, Cookie=cookie)[0], 403)
         auth._fails["127.0.0.1"] = (a.LOCKOUT_FAILS, time.time())
         self.assertEqual(ask("POST", "/api/account/totp/finish", {"current": "the-first-password", "code": now}, Cookie=cookie)[0], 429)
         auth._fails.clear()
         self.assertEqual([ask("GET", "/api/state", Cookie=c)[0] for c in (other, cookie)], [200, 200])
-        status, answer, fresh = ask("POST", "/api/account/totp/finish", {"current": "the-first-password", "code": now}, Cookie=cookie)
+        status, answer, fresh = ask("POST", "/api/account/totp/finish", {"code": now}, Cookie=cookie)   # (its code alone: proved at its setup)
         self.assertEqual((status, answer), (200, {"ok": True}))
         self.assertEqual([ask("GET", "/api/state", Cookie=c)[0] for c in (other, fresh)], [401, 200])
         state = ask("GET", "/api/state", Cookie=fresh)[1]["auth"]
@@ -16693,7 +16970,13 @@ class AuthenticatorTests(unittest.TestCase):
         for gone in ("/api/account/totp/confirm", "/api/account/totp/key", "/api/account/totp/recovery"):
             self.assertEqual(ask("POST", gone, {"current": "the-first-password"}, Cookie=fresh)[0], 404, gone)
         self.assertTrue(any("authenticator was turned on" in str(e["message"]) for e in app.activity.snapshot()["events"]))
-        self.assertEqual(ask("POST", "/api/account/totp/setup", {"current": "the-first-password"}, Cookie=fresh)[0], 400)   # (on already)
+        # set up again (a new phone): with a code of the one on now, in its place once the new one's code is typed
+        status, answer, _ = ask("POST", "/api/account/totp/setup", {"code": self.code(auth, 1)}, Cookie=fresh)
+        self.assertEqual(status, 200)
+        self.assertTrue(auth.totp_on)                                            # (the old one signs in till then)
+        status, _, fresh = ask("POST", "/api/account/totp/finish", {"code": a.hotp(self.key(answer["secret"]), int(time.time()) // 30)}, Cookie=fresh)
+        self.assertEqual(status, 200)                                            # (every other browser signed out; this one anew)
+        self.assertEqual(auth._account["totp"]["secret"], answer["secret"])
         # Cancel: a setup not finished forgotten (signed in; nothing to prove)
         auth.totp_off()
         self.assertTrue(auth._key_is(kept))                                      # (off: the key stays)
@@ -16715,7 +16998,7 @@ class AuthenticatorTests(unittest.TestCase):
         self.assertEqual(ask("GET", "/api/state", Cookie=cookie)[1]["auth"]["recovery"], "none")
         self.assertEqual(ask("POST", "/api/account/recovery", {"current": "the-first-password"})[0], 401)        # (not signed in)
         self.assertEqual(ask("POST", "/api/account/recovery", {"current": "the-first-password"}, Cookie=cookie, **lan)[0], 403)   # (plain HTTP)
-        self.assertEqual(ask("POST", "/api/account/recovery", {}, Cookie=cookie)[0], 403)                         # (no proof)
+        self.assertEqual(ask("POST", "/api/account/recovery", {}, Cookie=cookie)[0], 400)                         # (no proof)
         self.assertEqual(ask("POST", "/api/account/recovery", {"current": "not-it"}, Cookie=cookie)[0], 403)
         auth._fails.clear()
         status, answer, _ = ask("POST", "/api/account/recovery", {"current": "the-first-password"}, Cookie=cookie)
@@ -16734,6 +17017,15 @@ class AuthenticatorTests(unittest.TestCase):
         self.assertEqual(ask("GET", "/api/state", Cookie=cookie)[1]["auth"]["recovery"], "ok")
         self.assertEqual(ask("POST", "/api/account/recovery/confirm", {"key": key[:4]}, Cookie=cookie)[0], 400)   # (nothing waiting)
         self.assertTrue(any("recovery key was made and kept" in str(e["message"]) for e in app.activity.snapshot()["events"]))
+        # (the sign-in page's one field, Password or recovery key: a wrong key is answered as a wrong password is, the
+        # same words, and counted as a wrong guess for that device — nothing says which it was meant to be)
+        auth._fails.clear()
+        bad_key = ("A" if key[-1] != "A" else "B").join((key[:-1], ""))
+        said = [ask("POST", "/login", {"password": typed})[:2] for typed in (bad_key, "not-the-password")]
+        self.assertEqual(said[0], said[1])
+        self.assertEqual(said[0][0], 401)
+        self.assertEqual([n for n, _at in auth._fails.values()], [2])
+        auth._fails.clear()
         # with a password alone, the whole key signs in, in its step: a new password set, a new key kept by its first four
         status, answer, _ = ask("POST", "/login", {"password": key})
         self.assertEqual((status, answer), (200, {"ok": False, "recover": True, "passkey": False, "totp": False}))
@@ -16955,7 +17247,7 @@ class AuthenticatorTests(unittest.TestCase):
         app, ask = self.served(lambda _d: a.Auth(d, temporary="one-time-only"))
         auth, lan = app.auth, {"Host": "nas.local:8642"}
         _, page, _ = ask("GET", "/", **lan)
-        self.assertIn(b'id="signin">{"code":true,"codes":"ok","lan":true,"passkey":false,"password":true,"private":false,"temporary":true}', page)
+        self.assertIn(b'id="signin">{"code":true,"codes":"ok","lan":true,"passkey":false,"passkeys":false,"password":true,"private":false,"recovery":false,"temporary":true}', page)
         with mock.patch.object(auth, "check_password", side_effect=AssertionError("checked over plain HTTP")):
             status, answer, cookie = ask("POST", "/login", {"password": "the-first-password"}, **lan)
         self.assertEqual((status, cookie), (403, ""))
@@ -17040,9 +17332,11 @@ class AuthenticatorTests(unittest.TestCase):
         self.assertEqual(ask("POST", "/api/account/forget", {"what": "password", "current": "the-first-password"}, Cookie=cookie)[0], 400)   # (not one of them)
         auth._fails.clear()
         auth.codes_reset()
-        # Change Password: the password itself, a code isn't taken in its place
-        self.assertEqual(ask("POST", "/api/account/password", {"code": self.code(auth), "new_password": "a-second-password"}, Cookie=cookie)[0], 403)
+        # Change Password: any one proof, as every step — none presumed, not the password either (a wrong code refused)
+        self.assertEqual(ask("POST", "/api/account/password", {"code": wrong, "new_password": "a-second-password"}, Cookie=cookie)[0], 403)
+        self.assertEqual(ask("POST", "/api/account/password", {"code": self.code(auth), "new_password": "short"}, Cookie=cookie)[0], 400)   # (held to the rules first)
         auth._fails.clear()
+        auth.codes_reset()
         # a new recovery key with the recovery key alone, in the password's field (used up); off with a code alone
         status, answer, _ = ask("POST", "/api/account/recovery", {"current": old[0]}, Cookie=cookie)
         self.assertEqual(status, 200)
@@ -17053,7 +17347,6 @@ class AuthenticatorTests(unittest.TestCase):
         status, answer, _ = ask("POST", "/api/account/recovery", {"current": "the-first-password"}, Cookie=cookie)   # (the password alone)
         self.assertEqual(status, 200)
         self.assertEqual(ask("POST", "/api/account/recovery/confirm", {"key": answer["key"][:4]}, Cookie=cookie)[0], 200)
-        self.assertEqual(ask("POST", "/api/account/password", {"current": answer["key"], "new_password": "a-second-password"}, Cookie=cookie)[0], 403)   # (not Change Password's)
         self.assertEqual(ask("POST", "/api/account/totp/off", {"code": self.code(auth)}, Cookie=cookie)[0], 200)
         self.assertFalse(auth.totp_on)
         self.assertEqual(auth.recovery_state, "ok")                              # (the authenticator off: the key left)
@@ -17064,27 +17357,42 @@ class AuthenticatorTests(unittest.TestCase):
         self.assertEqual(ask("POST", "/api/account/forget", {"what": "recovery", "current": "the-first-password"}, Cookie=cookie)[0], 200)
         self.assertEqual((auth.recovery_state, auth.totp_on), ("none", True))
         self.assertIn("the recovery key was deleted", " ".join(en(e["message"]) for e in app.activity.snapshot()["events"]))
-        # on again, then the sign-in turned off with a code alone: the password only — the authenticator and the recovery
-        # key stay kept, doing nothing (no sign-in, no code taken)
+        # on again, then the password deleted with a code alone: the password only — the authenticator and the recovery
+        # key stay, each still signing in on its own (this browser signed in again: it just proved it's them)
         self.turned_on(auth)
         _, _, cookie = ask("POST", "/login", {"password": "the-first-password"})
-        status, _, _ = ask("POST", "/api/account/remove", {"code": self.code(auth, 1)}, Cookie=cookie)
+        status, _, cookie = ask("POST", "/api/account/remove", {"code": self.code(auth, 1)}, Cookie=cookie)
         self.assertEqual(status, 200)
-        self.assertEqual(auth.state(), {"enabled": False, "password": False, "temporary": "", "legacy": True, "totp": False, "recovery": "", "codes": "",
+        self.assertEqual(auth.state(), {"enabled": True, "signs": True, "password": False, "temporary": "", "legacy": True, "totp": True, "recovery": "ok", "codes": "ok",
                                         "stored": {"totp": True, "recovery": True, "passkeys": 0}, "passkeys": []})
-        kept = a.Auth(app.config_dir)._account
-        self.assertIn("totp", kept)
-        self.assertIn("recovery", kept)
-        # each deleted on its own, with nothing to prove; an unknown one refused
-        self.assertEqual(ask("POST", "/api/account/forget", {"what": "nothing"})[0], 400)
-        self.assertEqual(ask("POST", "/api/account/forget", {"what": "totp"})[0], 200)
+        self.assertEqual(ask("GET", "/api/state", Cookie=cookie)[0], 200)
+        auth._account["totp"]["last_step"] = -1                                  # (the test's codes again, as a later minute's would be)
+        self.assertEqual(ask("POST", "/login", {"code": self.code(auth)})[0], 200)          # (a code alone signs in, no password)
+        # each deleted on its own, with a proof of the others; an unknown one refused; the last one turns the sign-in off
+        self.assertEqual(ask("POST", "/api/account/forget", {"what": "nothing"}, Cookie=cookie)[0], 400)
+        self.assertEqual(ask("POST", "/api/account/forget", {"what": "totp"}, Cookie=cookie)[0], 400)   # (nothing given)
+        auth._account["totp"]["last_step"] = -1
+        self.assertEqual(ask("POST", "/api/account/forget", {"what": "totp", "code": self.code(auth)}, Cookie=cookie)[0], 200)
         self.assertEqual(auth.stored(), {"totp": False, "recovery": True, "passkeys": 0})
-        self.assertEqual(ask("POST", "/api/account/forget", {"what": "recovery"})[0], 200)
+        self.assertTrue(auth.enabled)                                            # (the recovery key still signs in)
+        events = lambda: " ".join(en(e["message"]) for e in app.activity.snapshot()["events"])
+        self.assertNotIn("sign-in was turned off", events())
+        self.assertEqual(ask("POST", "/api/account/recovery", {}, Cookie=cookie)[0], 400)   # (a new key wants a proof too)
+        recovery = auth.recovery_new()
+        assert recovery is not None
+        self.assertEqual(auth.recovery_confirm(recovery[:4]), "")
+        self.assertEqual(ask("POST", "/api/account/forget", {"what": "recovery", "current": recovery}, Cookie=cookie)[0], 200)   # (proved with itself: used up)
         self.assertEqual(auth.stored(), {"totp": False, "recovery": False, "passkeys": 0})
+        self.assertFalse(auth.enabled)
+        self.assertIn("sign-in was turned off", events())
         kept = a.Auth(app.config_dir)._account
         self.assertNotIn("totp", kept)
         self.assertNotIn("recovery", kept)
-        self.assertIn("the authenticator was deleted", " ".join(en(e["message"]) for e in app.activity.snapshot()["events"]))
+        self.assertIn("the authenticator was deleted", events())
+        # with nothing kept, nothing to prove: a password set with none, and the sign-in on again
+        self.assertEqual(ask("POST", "/api/account/password", {"new_password": "a-third-password"})[0], 200)
+        self.assertTrue(auth.enabled)
+        self.assertEqual(ask("GET", "/api/state")[0], 401)
 
 
 def _cbor(v) -> bytes:
@@ -17298,15 +17606,18 @@ class PasskeyTests(unittest.TestCase):
 
     def test_a_call_it_doesnt_have_and_what_isnt_text_are_refused(self):
         """System → Access's passkey calls take text only, none too long; a call under /api/account/passkey/ that isn't
-        one of them isn't found; and with no password set there's no passkey to make, said before anything else."""
+        one of them isn't found; and with nothing kept (no sign-in), none is made: Dionysus answers only to its address
+        then, where a passkey can't be."""
         app, ask, cookie = self.signed_in()
         for body in ({"name": 5}, {"current": ["the-first-password"]}, {"client": "x" * 24001, "attestation": "x"}):
             self.assertEqual(ask("POST", "/api/account/passkey/add", body, Cookie=cookie, **self.HTTPS)[0], 400, body)
         self.assertEqual(ask("POST", "/api/account/passkey/nothing", {}, Cookie=cookie, **self.HTTPS)[0], 404)
         self.assertEqual(app.auth.passkeys, [])
         _, ask = self.served(self.authmod.Auth)
-        status, said, _ = ask("POST", "/api/account/passkey/options", {})   # (this computer: the one place it answers without a sign-in)
-        self.assertEqual((status, en(said["error"])), (400, "There’s no password to change: no sign-in is set."))
+        status, said, _ = ask("POST", "/api/account/passkey/options", {})   # (this computer, by no name: no passkey made here)
+        self.assertEqual((status, en(said["error"])), (403, "Passkeys work only over HTTPS, with Dionysus opened by its name (such as truenas.starlit), in a browser that trusts its certificate."))
+        status, said, _ = ask("POST", "/api/account/passkey/options", {}, **self.HTTPS)   # (by its name: with no sign-in, only its address answers)
+        self.assertEqual((status, en(said["error"]).startswith("Without a sign-in")), (403, True))
 
     def test_only_over_https_at_the_apps_name(self):
         _app, ask, cookie = self.signed_in()
@@ -17362,17 +17673,24 @@ class PasskeyTests(unittest.TestCase):
         self.assertIn("a passkey was removed: Mac (Safari)", " ".join(en(e["message"]) for e in app.activity.snapshot()["events"]))
         # their Disable and Delete, with a proof: every one gone
         self.assertEqual(self.add(ask, cookie, key)[0], 200)
-        self.assertEqual(ask("POST", "/api/account/forget", {"what": "passkeys"}, Cookie=cookie, **self.HTTPS)[0], 403)   # (nothing given: no password)
+        self.assertEqual(ask("POST", "/api/account/forget", {"what": "passkeys"}, Cookie=cookie, **self.HTTPS)[0], 400)   # (nothing given)
         app.auth._fails.clear()
         self.assertEqual(ask("POST", "/api/account/forget", {"what": "passkeys", "current": "the-first-password"}, Cookie=cookie, **self.HTTPS)[0], 200)
         self.assertNotIn("passkeys", app.auth._account)
         self.assertIn("every passkey was deleted", " ".join(en(e["message"]) for e in app.activity.snapshot()["events"]))
-        # the sign-in turned off: they stay kept, doing nothing, till their own Disable and Delete (no proof: no sign-in)
+        # the password deleted: the passkey stays, and signs in on its own; its Disable and Delete, proved by a passkey,
+        # was the last way in — the sign-in off
         self.assertEqual(self.add(ask, cookie, key)[0], 200)
-        self.assertEqual(ask("POST", "/api/account/remove", {"current": "the-first-password"}, Cookie=cookie, **self.HTTPS)[0], 200)
-        self.assertEqual((app.auth.passkeys, app.auth.stored()["passkeys"]), ([], 1))
-        self.assertEqual(ask("POST", "/api/account/forget", {"what": "passkeys"})[0], 200)   # (by its address: with no sign-in, not by a name)
+        status, _, cookie = ask("POST", "/api/account/remove", {"current": "the-first-password"}, Cookie=cookie, **self.HTTPS)
+        self.assertEqual(status, 200)
+        self.assertEqual((len(app.auth.passkeys), app.auth.enabled, app.auth.has_password), (1, True, False))
+        status, _, cookie = self.sign_in(ask, key, count=20)
+        self.assertEqual(status, 200)                                              # (a passkey alone, no password)
+        status, o, _ = ask("POST", "/api/account/passkey/proof", {}, Cookie=cookie, **self.HTTPS)
+        self.assertEqual(ask("POST", "/api/account/forget", {"what": "passkeys", "passkey": key.get(o["challenge"], count=21)}, Cookie=cookie, **self.HTTPS)[0], 200)
         self.assertNotIn("passkeys", app.auth._account)
+        self.assertFalse(app.auth.enabled)
+        self.assertIn("sign-in was turned off", " ".join(en(e["message"]) for e in app.activity.snapshot()["events"]))
 
     def test_the_temporary_password_box_removes_them(self):
         a = self.authmod
@@ -17907,6 +18225,33 @@ class OwnHttpsTests(unittest.TestCase):
                 stop.set()
                 keeping.join(2)
             self.assertGreater(again.call_count, 1)   # (asked again, without waiting for the certificate's next look)
+
+    def test_a_learnt_domain_is_never_signed_whole(self):
+        """The router answers with a public name (nas.com): the authority made for it signs nas.com exactly, never all of
+        .com, and a name a browser used (shop.com) is only ever offered. A domain the container was told (resolv.conf) is
+        the only one signed whole."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"DIONYSUS_HTTPS_NAMES": ""}), \
+                mock.patch.object(ownhttps, "network_domains", return_value=[]), \
+                mock.patch.object(ownhttps, "name_servers", return_value=["192.168.50.1"]), \
+                mock.patch.object(ownhttps.socket, "gethostbyaddr", side_effect=OSError("Unknown host")):
+            own = ownhttps.Own(tmp)
+            own.renew(["192.168.50.222"])
+            with mock.patch.object(ownhttps, "ptr", return_value="nas.com"):
+                own._look_up(["192.168.50.222"])
+            self.assertIn("nas.com", own.names)
+            self.assertTrue(own.signs("nas.com"))
+            self.assertFalse(own.signs("bank.com"))
+            own.give()
+            own.offer("shop.com")
+            self.assertFalse(own.signs("shop.com"))
+            self.assertIn("shop.com", own.unsignable)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"DIONYSUS_HTTPS_NAMES": ""}), \
+                mock.patch.object(ownhttps, "network_domains", return_value=["starlit"]), \
+                mock.patch.object(ownhttps, "ptr", return_value=None), \
+                mock.patch.object(ownhttps.socket, "gethostbyaddr", side_effect=OSError("Unknown host")):
+            own = ownhttps.Own(tmp)
+            own.renew(["192.168.50.222"])
+            self.assertTrue(own.signs("anything.starlit"))   # (told by the container's own config: signed whole)
 
     def test_a_restart_keeps_the_names_it_was_told_to_use(self):
         """Use truenas.starlit (remake), then the app starts again on the same folder with the network's DNS silent: the
@@ -20372,7 +20717,7 @@ class SyncthingTests(unittest.TestCase):
         self.assertEqual([lights[k]["status"] for k in ("found", "server", "key", "api", "folders", "devices", "throttle")], ["ok", "ok", "ok", "ok", "warn", "ok", "ok"])  # (Music is elsewhere; the throttle watches from the start)
         self.assertEqual(en(lights["throttle"]["text"]), "Watching: nobody is playing")
         self.assertEqual(en(lights["found"]["text"]), "Syncthing’s address set by hand")
-        self.assertEqual(en(lights["api"]["text"]), "API compatibility: all 12 calls known")
+        self.assertEqual(en(lights["api"]["text"]), "API compatibility: all 14 calls known")
         self.assertEqual(sy.status["api"]["asking for a scan"], True)  # (not tried: known with the folder calls)
         self.assertEqual(en(lights["folders"]["text"]), "1 mirrored library without a Syncthing folder")
         self.assertIn("Not covered by any folder in Syncthing: Music.", en(lights["folders"]["detail"]))
@@ -20391,7 +20736,7 @@ class SyncthingTests(unittest.TestCase):
         html = got["html"][got["html"].index('id="syncthing"'):]
         html = html[:html.index("</section>")]
         self.assertIn('<svg class="brandmark"', html)
-        for t in ("Syncthing’s address set by hand", "Syncthing answers", "Syncthing API key accepted", "API compatibility: all 12 calls known", "Watching: nobody is playing", "Hold Syncthing back while people watch", 'data-set-field="syncthing_throttle_kbps"', "1 mirrored library without a Syncthing folder", "Connected to Cottage NAS", "Test Again", "How to find the API key"):
+        for t in ("Syncthing’s address set by hand", "Syncthing answers", "Syncthing API key accepted", "API compatibility: all 14 calls known", "Watching: nobody is playing", "Hold Syncthing back while people watch", 'data-set-field="syncthing_throttle_kbps"', "1 mirrored library without a Syncthing folder", "Connected to Cottage NAS", "Test Again", "How to find the API key"):
             self.assertIn(t, html)
         self.assertIn('data-set-field="syncthing_url"', html)
         self.assertIn('data-set-field="syncthing_api_key"', html)
@@ -20410,7 +20755,7 @@ class SyncthingTests(unittest.TestCase):
         app.settings.update({"syncthing": {"api_key": "st-key"}})
         sy.refresh()
         api = sy.lights()["api"]
-        self.assertEqual((api["status"], en(api["text"])), ("warn", "API compatibility: 1 of 12 calls missing"))
+        self.assertEqual((api["status"], en(api["text"])), ("warn", "API compatibility: 1 of 14 calls missing"))
         self.assertIn("the connections (GET /rest/system/connections)", en(api["detail"]))
         self.assertTrue(sy.talking())  # (the rest still read)
         st.missing.clear()
@@ -20957,6 +21302,33 @@ class SyncthingTests(unittest.TestCase):
         mounted.add(folder)
         props["tank/media/Books"] = props.pop("tank/media/Books-new")
         self.assertEqual(mig.refresh()["state"]["step"], "verify")
+        # Syncthing started before the dataset took the folder's place (its startTime): not resumed until it's restarted, or it
+        # would find the folder empty and send every file as deleted
+        ids = mm._by_id(mig.refresh())
+        self.assertEqual((ids["sync_sees"]["ok"], ids["sync_sees"]["action"]), (False, ""))      # (no Syncthing app in TrueNAS: restarted by you, seen by itself)
+        self.assertIn("press Check Again", en(ids["sync_sees"]["detail"]))
+        self.assertEqual((ids["sync_resumed"]["ok"], ids["sync_resumed"]["action"]), (False, ""))
+        with self.assertRaisesRegex(ValueError, "Syncthing has to see the dataset first"):
+            mig.confirm("sync_resume")
+        self.assertTrue(st.folders[0]["paused"])
+        # its app found in TrueNAS: restarted from here (the folder stays paused), waited for until it answers started since
+        with mock.patch.object(app.syncthing, "app_info", lambda: {"name": "syncthing", "volumes": [{"source": d, "target": d, "propagation": ""}]}), \
+                mock.patch.object(app.syncthing, "restart_app") as restart:
+            c = mm._by_id(mig.refresh())["sync_sees"]
+            self.assertEqual(c["action"], "sync_restart")
+            self.assertIn("Restart Syncthing Now restarts its app syncthing through TrueNAS", en(c["detail"]))
+            mig.restart_sync()
+            restart.assert_called_once_with("syncthing")
+            c = mm._by_id(mig.refresh())["sync_sees"]
+            self.assertEqual((c["ok"], c["level"], c["doing"]), (False, "waiting", "Restarting"))
+            st.start_time = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + 5)) + ".5Z"    # (back, started since)
+            self.assertTrue(mm._by_id(mig.refresh())["sync_sees"]["ok"])
+        # or a volume that passes new datasets on (rslave): seen without a restart
+        some(mig.state).pop("sync_restart_asked")
+        st.start_time = "2026-01-01T00:00:00Z"
+        with mock.patch.object(app.syncthing, "app_info", lambda: {"name": "syncthing", "volumes": [{"source": "/mnt/x", "target": d, "propagation": "rslave"}]}):
+            self.assertTrue(mm._by_id(mig.refresh())["sync_sees"]["ok"])
+        st.start_time = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + 5)) + "Z"
         c = mm._by_id(mig.refresh())["sync_resumed"]
         self.assertEqual((c["ok"], c["action"]), (False, "sync_resume"))
         with self.assertRaises(ValueError):
@@ -20983,6 +21355,32 @@ class SyncthingTests(unittest.TestCase):
         self.assertTrue(any("Syncthing’s scan of media/Books didn’t finish here: Nothing answered. It scans the folder at its next interval all the same." in en(e["message"])
                             for e in app.activity.snapshot()["events"]))
         mig.confirm("plex_restarted")                                                # (Plex restarted: said by you)
+        # resumed: the old copy stays until Syncthing has scanned since and has the dataset's files on record, none deleted
+        c = mm._by_id(mig.refresh())["sync_scanned"]
+        self.assertEqual((c["ok"], c["level"], c["doing"]), (False, "waiting", "Scanning"))
+        self.assertEqual([x["id"] for x in mig.blocking()], ["sync_scanned"])
+        with self.assertRaises(ValueError):
+            mig.delete_old()
+        st.last_scan["media"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + 5)) + ".25-00:00"
+        from dionysus import migrating
+        names = migrating._sample_files(folder)                                            # (the dataset's files, its hidden ones left out)
+        self.assertEqual(sorted(names), ["Book One/cover.jpg", "Book One/disc 1/01.m4b", "Book Two.m4b", "latest.m4b"])
+        c = mm._by_id(mig.refresh())["sync_scanned"]
+        self.assertEqual((c["ok"], c["level"]), (False, "waiting"))                       # (no record of them yet)
+        self.assertIn("no record yet", en(c["detail"]))
+        for n in names:
+            st.records[("media", "Books/" + n)] = False
+        st.records[("media", "Books/" + names[0])] = True                                  # one recorded deleted: it doesn't see the dataset
+        c = mm._by_id(mig.refresh())["sync_scanned"]
+        self.assertEqual((c["ok"], c["level"], c["action"]), (False, "error", "sync_pause"))
+        self.assertIn("recorded as deleted (" + names[0], en(c["detail"]))
+        with self.assertRaises(ValueError):
+            mig.delete_old()
+        self.assertTrue(os.path.isdir(os.path.join(d, ".Books.plexcache-old")))            # (the old copy kept: what they're put back from)
+        st.records[("media", "Books/" + names[0])] = False
+        c = mm._by_id(mig.refresh())["sync_scanned"]
+        self.assertTrue(c["ok"], c)
+        self.assertIn("4 of its files looked up in Syncthing’s records: none recorded as deleted", en(c["detail"]))
         self.assertEqual(mig.delete_old()["state"]["step"], "done")
         events = [str(e["message"]) for e in app.activity.snapshot()["events"]]
         for what in ("pause the folder media", "resume the folder media", "ignore patterns for media"):

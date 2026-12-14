@@ -10,8 +10,10 @@ The app's YAML never holds the password. What it may hold is a temporary one (DI
 sign-in page, it lets whoever can edit the YAML choose the password — on a fresh install, or again when it's forgotten.
 Each value works once, and where there's a password already only for TEMPORARY_SECONDS after the start that first saw
 it, so a line left in the YAML is no way in. The example in compose.yaml (DEFAULT_PASSWORD) is never accepted. With no
-password chosen and no temporary one waiting, the web UI is open to anyone on the network, as it was with the YAML's
-lines left out.
+way in kept and no temporary password waiting, the web UI is open to anyone on the network, as it was with the YAML's
+lines left out. Each way in — the password, the authenticator, a passkey, the recovery key — signs in on its own
+(signs_in), none presuming a password; every change to them is proved with any one of them, and the last one deleted
+turns the sign-in off.
 
 Before this the YAML held the login itself (PLEXCACHE_USERNAME and PLEXCACHE_PASSWORD). Where both are still set and no
 password has been chosen yet, that password is taken once, hashed, as the account's; from then on the lines are ignored.
@@ -54,7 +56,7 @@ authenticator on, it isn't taken: it would sign in with the password alone).
 Passkeys (WebAuthn, Level 3): the browser's own box asks for a fingerprint or a face (Touch ID, Face ID) and the device
 signs the server's challenge with a key that never leaves it. Only over HTTPS, at a name the app's certificate is for or
 the YAML gives (passkey_site: never an address, never plain HTTP), which is the passkey's relying party. Added on System
-→ Access with the password (and a code, with the authenticator on); each kept in account.json as its public key (a
+→ Access with any one proof (a passkey's given first, as its own press opens a box: prove); each kept in account.json as its public key (a
 PEM, built from the COSE key the device gave: ES256 or RS256), its signature counter, a name, when added and last used.
 A passkey signs in in place of the password and the code: the device's own check of the fingerprint or face is the
 second factor (the UV flag). The challenges are the server's (PASSKEY_CHALLENGE_SECONDS, each once, for the address and
@@ -132,6 +134,7 @@ _common: frozenset[str] | None = None
 # Passkeys: a challenge lasts this long and is taken once; so many wait at most (every address together, and for one);
 # so many passkeys are kept; a name this long; the signature algorithms taken (COSE: ES256, RS256)
 PASSKEY_CHALLENGE_SECONDS, PASSKEY_CHALLENGES, PASSKEY_PER_ADDRESS = 300, 256, 4
+PROVED_SECONDS = 300  # a passkey's proof on System → Access holds this long, for that session's next step (Auth.prove)
 PASSKEY_MOST, PASSKEY_NAME = 20, 64
 ES256, RS256 = -7, -257
 PASSKEY_RP_NAME, PASSKEY_USER = "Dionysus", "Dionysus"
@@ -540,6 +543,7 @@ class Auth:
         self._challenge_lock = threading.Lock()
         self._recovering: dict[str, dict] = {}  # the recovery key's digest -> its sign-in under way (_recovery)
         self._new_key: _NewKey | None = None  # a new recovery key made on System → Access, waiting to be typed back
+        self._proved: dict[str, float] = {}  # a session's SHA-256 -> until when it's proved it's them (prove)
         self._start(legacy_password or "")
 
     @classmethod
@@ -623,7 +627,7 @@ class Auth:
         if seen.get("used"):
             return "used"
         now = time.time()
-        if self.has_password and now - float(seen.get("at") or 0) >= TEMPORARY_SECONDS:
+        if self.signs_in and now - float(seen.get("at") or 0) >= TEMPORARY_SECONDS:
             return "expired"
         # (used over plain HTTP, where anyone on the network could have read it: an hour from then, whatever's set)
         if seen.get("plain_at") and now - float(seen["plain_at"]) >= TEMPORARY_SECONDS:
@@ -634,21 +638,31 @@ class Auth:
     def default_password(self) -> bool:
         """The example password is all there is (compose.yaml's temporary one, or the old lines'): nothing signs in
         until the YAML has one of the owner's own."""
-        return not self.has_password and (self._legacy_default or self.temporary_state() == "example")
+        return not self.signs_in and (self._legacy_default or self.temporary_state() == "example")
+
+    @property
+    def signs_in(self) -> bool:
+        """Whether any way in is kept: the password, the authenticator, a passkey or the recovery key — each signs in on
+        its own, none needs another (and none presumes a password)."""
+        return self.has_password or self.totp_on or bool(self.passkeys) or self._recovery_kept()
+
+    def _recovery_kept(self) -> bool:
+        key = self._account.get("recovery")
+        return isinstance(key, dict) and isinstance(key.get("digest"), str)
 
     @property
     def enabled(self) -> bool:
-        """Whether the web UI asks for a sign-in: a password is chosen, a temporary one waits to choose it with, or
-        what's kept can't be read (then nothing is open until a temporary password puts it right)."""
-        return self.has_password or self.damaged or self._legacy_default or self.temporary_state() in ("waiting", "example")
+        """Whether the web UI asks for a sign-in: a way in is kept (signs_in), a temporary password waits to choose one
+        with, or what's kept can't be read (then nothing is open until a temporary password puts it right)."""
+        return self.signs_in or self.damaged or self._legacy_default or self.temporary_state() in ("waiting", "example")
 
     def state(self) -> dict:
         """For the page: whether a sign-in is asked for, whether a password is chosen, how the YAML's temporary password
         stands, whether the old lines are still there to take out, the recovery key (``recovery``: recovery_state), the
         authenticator: on, and
-        whether codes sign in (``codes``: "ok", "paused" for an hour, or "stopped": codes_state), what's kept of each way in
-        with or without a password (``stored``: stored), and the passkeys (each its id, name, when added and last used)."""
-        return {"enabled": self.enabled, "password": self.has_password, "temporary": self.temporary_state(), "legacy": self.legacy_lines,
+        whether codes sign in (``codes``: "ok", "paused" for an hour, or "stopped": codes_state), whether any way in is
+        kept (``signs``: signs_in, each on its own), what's kept of each (``stored``: stored), and the passkeys (each its id, name, when added and last used)."""
+        return {"enabled": self.enabled, "signs": self.signs_in, "password": self.has_password, "temporary": self.temporary_state(), "legacy": self.legacy_lines,
                 "totp": self.totp_on, "recovery": self.recovery_state, "codes": self.codes_state, "stored": self.stored(),
                 "passkeys": [{"id": k["id"], "name": k["name"], "added": k["added"], "used": k["used"]} for k in self.passkeys]}
 
@@ -691,19 +705,16 @@ class Auth:
         return ""
 
     def remove_password(self) -> bool:
-        """Turn the sign-in off: the password deleted and every session ended (False: the file couldn't be written).
-        Only the password: the authenticator, the passkeys and the recovery key stay kept (``stored``), and do nothing
-        until a password is chosen again; each has its own Disable and Delete (forget). An authenticator set up and not
-        finished goes, as it needs the password to finish."""
+        """The password deleted and every session ended (False: the file couldn't be written). Only the password: the
+        authenticator, the passkeys and the recovery key stay, and each still signs in on its own; with none of them
+        kept, the sign-in is off."""
         with self._state:
             before = json.loads(json.dumps(self._account))
             self._account.update(password=None, epoch=secrets.token_hex(16), legacy_done=True)
-            self._account.pop("totp_pending", None)
             if not self._save():
                 self._account = before
                 return False
-            self._quick, self._new_key = None, None
-            self._recovering = {}
+            self._quick = None
         return True
 
     # (each of the Access card's ways in, by its name for forget and stored, and what of account.json is its own)
@@ -729,6 +740,24 @@ class Auth:
                 self._new_key = None   # (one shown and not typed back yet goes too)
         return True
 
+    def prove(self, token: str | None) -> None:
+        """A session that proved it's them with a passkey on System → Access, ahead of a step whose own press opens the
+        browser's box (adding a passkey): proved for PROVED_SECONDS, that session only, used once (proved)."""
+        if not token:
+            return
+        now = time.time()
+        with self._state:
+            self._proved = {k: v for k, v in self._proved.items() if v > now}
+            self._proved[hashlib.sha256(token.encode()).hexdigest()] = now + PROVED_SECONDS
+
+    def proved(self, token: str | None) -> bool:
+        """Whether this session proved it's them (prove) and it still holds: taken, so it proves one step only."""
+        if not token:
+            return False
+        with self._state:
+            until = self._proved.pop(hashlib.sha256(token.encode()).hexdigest(), 0.0)
+        return until > time.time()
+
     def stored(self) -> dict:
         """What's kept of each way in besides the password, whether or not a password lets it sign in: the authenticator
         (turned on: one set up and not finished has its Cancel), the recovery key, and how many passkeys — for each Disable and Delete, which is offered
@@ -743,15 +772,12 @@ class Auth:
     def totp_on(self) -> bool:
         """Whether a code from an authenticator app signs in (or, CODE_ALONE False, is asked for after the password)."""
         kept = self._account.get("totp")
-        return self.has_password and isinstance(kept, dict) and totp_key(kept.get("secret")) is not None
+        return isinstance(kept, dict) and totp_key(kept.get("secret")) is not None
 
     @property
     def recovery_state(self) -> str:
         """The recovery key: "ok" (made, and typed back), "unconfirmed" (one made with the authenticator before it was the
-        account's own, never typed back: it works, and may not have been kept), "none" (used, or never made), "" with no
-        sign-in."""
-        if not self.has_password:
-            return ""
+        account's own, never typed back: it works, and may not have been kept), "none" (used, or never made)."""
         key = self._account.get("recovery")
         return "none" if not isinstance(key, dict) or not isinstance(key.get("digest"), str) else "ok" if key.get("confirmed") else "unconfirmed"
 
@@ -858,11 +884,9 @@ class Auth:
     def recovery_new(self) -> str | None:
         """A new recovery key (System → Access, proved), shown and waiting (RECOVERY_PENDING_SECONDS) for its first group
         typed back (recovery_confirm), which puts it in the old one's place — till then the old one, if any, still works.
-        None with no sign-in. Asked again, another (the one before forgotten)."""
+        Asked again, another (the one before forgotten)."""
         key = new_recovery_key()
         with self._state:
-            if not self.has_password:
-                return None
             self._new_key = _NewKey(key, RECOVERY_PENDING_SECONDS)
         return key
 
@@ -988,7 +1012,7 @@ class Auth:
     def _key_is(self, typed) -> bool:
         """Whether ``typed`` is the recovery key kept (confirmed or not: it was shown), compared in constant time."""
         digest = recovery_digest(typed)
-        key = self._account.get("recovery") if self.has_password else None
+        key = self._account.get("recovery")
         return bool(digest) and isinstance(key, dict) and isinstance(key.get("digest"), str) and hmac.compare_digest(digest, key["digest"])
 
     def recovery_confirm(self, typed) -> str:
@@ -997,7 +1021,7 @@ class Auth:
         ran out), "unsaved"."""
         with self._state:
             new = self._new_key
-            if new is None or new.until <= time.time() or not self.has_password:
+            if new is None or new.until <= time.time():
                 self._new_key = None
                 return "none"
             back = new.typed_back(typed)
@@ -1054,9 +1078,8 @@ class Auth:
     # ------------------------------------------------------------ passkeys
     @property
     def passkeys(self) -> list[dict]:
-        """The passkeys kept (only where there's a password, and only those whole): each {id, key, alg, count, name,
-        added, used, rp}."""
-        kept = self._account.get("passkeys") if self.has_password else None
+        """The passkeys kept (only those whole): each {id, key, alg, count, name, added, used, rp}."""
+        kept = self._account.get("passkeys")
         return [k for k in kept if isinstance(k, dict) and isinstance(k.get("id"), str) and isinstance(k.get("key"), str)
                 and k.get("alg") in (ES256, RS256) and isinstance(k.get("count"), int) and isinstance(k.get("name"), str)
                 and isinstance(k.get("rp"), str) and isinstance(k.get("added"), int) and isinstance(k.get("used"), int)] \

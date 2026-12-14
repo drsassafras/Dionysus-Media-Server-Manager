@@ -36,8 +36,24 @@
       PCI18N.ready.then(function () { link.textContent = T("Download the Profile"); });
     }
     // (the fingerprint as the trust page's probe answers it: no probe of its own, so no word asked after)
-    fetch("/trust/seen?n=", { cache: "no-store" }).then(function (r) { return r.json(); })
-      .then(function (said) { document.getElementById("fingerprint").textContent = said.fingerprint || ""; }).catch(function () { return null; });
+    fingerprint().then(function (fp) {
+      document.getElementById("fingerprint").textContent = fp;
+      // (a new authority since this browser last trusted one: said first, and the steps opened)
+      let was = "";
+      try { was = localStorage.getItem(TRUSTED_CA) || ""; } catch { /* storage unavailable */ }
+      if (was && fp && was !== fp) {
+        document.getElementById("trust-changed").hidden = false;
+        disclose("trust-btn", "trust-steps", true, HOW);
+      }
+    });
+  }
+  // The authority's fingerprint, as the trust page's probe answers it (no probe of its own, so no word asked after): ""
+  // where it can't be had. The one this browser last showed it trusts is kept (TRUSTED_CA, as app.js keeps it), so a new
+  // authority made since is said here.
+  const TRUSTED_CA = "pc-trusted-ca";
+  function fingerprint() {
+    return fetch("/trust/seen?n=", { cache: "no-store" }).then(function (r) { return r.json(); })
+      .then(function (said) { return String(said.fingerprint || ""); }).catch(function () { return ""; });
   }
   document.getElementById("trust-btn").addEventListener("click", function () {
     disclose("trust-btn", "trust-steps", document.getElementById("trust-steps").hidden, HOW);
@@ -62,14 +78,18 @@
   let trusted = location.protocol === "https:" ? /** @type {boolean | null} */ (null) : false;
   // (what the notice's ⓘ says: a warning there was, or a test that couldn't be made)
   function info() {
-    PCBubble.INFO.untrusted = unsure ? PCI18N.esc(T("This browser doesn’t let this page test whether it trusts Dionysus’s certificate (some browsers, or their privacy settings, turn off what the test uses), so it can’t be confirmed. If it warned you before this page, trust Dionysus’s certificate once (How to trust it).")) : PCI18N.esc(T("It warned you before this page. Trust Dionysus’s certificate once (How to trust it), then open this page again. Trusted it already? Then the certificate isn’t made for this address yet: sign in by the NAS’s IP address and press Use under System → Access."));
+    PCBubble.INFO.untrusted = unsure ? PCI18N.esc(T("This browser doesn’t let this page test whether it trusts Dionysus’s certificate (some browsers, or their privacy settings, turn off what the test uses), so it can’t be confirmed. If it warned you before this page, trust Dionysus’s certificate once (How to trust it).")) : PCI18N.esc(T("It warned you before this page. Trust Dionysus’s certificate once (How to trust it), then quit the browser completely and open this page again. Trusted it and restarted the browser already? Then the certificate isn’t made for this address yet: sign in by the NAS’s IP address and press Use under System → Access."));
   }
   if (location.protocol === "https:") {
     let url = "/trust/sw.js";
     try {
       if (!navigator.serviceWorker) throw new Error("no service workers");
       if (window.trustedTypes) url = window.trustedTypes.createPolicy("dionysus-trust", { createScriptURL: function () { return "/trust/sw.js"; } }).createScriptURL("/trust/sw.js");
-      navigator.serviceWorker.register(url, { scope: "/trust/" }).then(function (reg) { trusted = true; draw(); passkeyReady(); return reg.unregister().catch(function () { return null; }); },
+      navigator.serviceWorker.register(url, { scope: "/trust/" }).then(function (reg) {
+        trusted = true; draw(); passkeyReady();
+        fingerprint().then(function (fp) { if (fp) try { localStorage.setItem(TRUSTED_CA, fp); } catch { /* storage unavailable */ } });
+        return reg.unregister().catch(function () { return null; });
+      },
         function (e) { untrusted(refused(e)); }).catch(function () { return null; });
     } catch { untrusted(false); }   // (no service workers, or no Trusted Types policy for one: it can't be told)
   }
@@ -79,26 +99,26 @@
     disclose("trust-btn", "trust-steps", !document.getElementById("trust-steps").hidden, HOW);
     document.getElementById("langslot").appendChild(PCI18N.picker());
   });
-  // The help with the password (where the temporary one is set): Forgot password?, beside the field's label, opens
-  // it under the field and shuts it again
+  // How to get back in (every way that signs in, the recovery key's step, where the temporary password is set): Can’t
+  // sign in?, at the foot of the form, opens it under the link and shuts it again
   let helpOpen = false;
   function showHelp(open) {
     helpOpen = open;
     document.getElementById("help").hidden = !open;
-    const btn = document.getElementById("help-btn");
-    if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+    document.getElementById("help-btn").setAttribute("aria-expanded", open ? "true" : "false");
   }
   // How the sign-in stands, as the server said it with the page (its signin block): password, one is chosen; temporary,
   // the settings' temporary one is waiting; private, a password may be typed here (HTTPS, or this computer); lan, the
-  // temporary one may be used here (private, or a device on the local network). Where there's no block, a password to
-  // sign in with.
-  let cfg = { password: true, temporary: false, "private": true, lan: true };
+  // temporary one may be used here (private, or a device on the local network); code, a code signs in here on its own;
+  // recovery, a recovery key is kept and may be typed here; passkey, a passkey may sign in here; passkeys, one is kept
+  // (usable here or not). Where there's no block, a password to sign in with.
+  let cfg = { password: true, temporary: false, "private": true, lan: true, code: false, recovery: false, passkey: false, passkeys: false };
   try { cfg = Object.assign(cfg, JSON.parse((document.getElementById("signin") || {}).textContent || "{}")); } catch { /* as above */ }
   // One password field: the password, or the settings' temporary one. Typed there over HTTPS (or on this computer),
   // the temporary one opens the new-password field (the server answers "choose"), kept here and sent again with the
   // password chosen. Over plain HTTP only the temporary one signs in, for that visit, and nothing is chosen.
   let temporary = "";   // (the temporary password, while a new one is chosen with it)
-  // The recovery key, typed in the password's field over HTTPS (the server answers "recover", no session, nothing spent):
+  // The recovery key, typed in the password's field (Password or recovery key) or its own over HTTPS (the server answers "recover", no session, nothing spent):
   // kept here, and sent again with each part of its step — a new password, the authenticator set up again (recover
   // "totp": its setup, prove.js's, as System → Access has it), a passkey made on this device ("passkey-options", then
   // "passkey", the box opened straight from the press), at least one of them, on the step's first page ("ways"; with the
@@ -119,29 +139,61 @@
     });
   }
   function checked(id) { return /** @type {HTMLInputElement} */ (document.getElementById(id)).checked; }
-  // With the authenticator on, a code from it signs in in place of the password (cfg.code: where the server takes one
-  // here, over HTTPS or plain HTTP on the local network): Use an authenticator code swaps the password's field for the
-  // code's. The recovery key is typed in the password's field. Where the server asks for the code after the password instead (it answers "code", no
-  // session yet: server.py's CODE_ALONE off), the password is kept here and sent again with the code.
+  // Every way that signs in here is offered at once, each its own field with an OR between (prove.js's "all", as System →
+  // Access's steps have them), and a passkey its own button: any one of them signs in, the first filled in sent. A code
+  // from the authenticator signs in on its own (cfg.code: where the server takes one here, over HTTPS or plain HTTP on the
+  // local network). Where the server asks for the code after the password instead (it answers "code", no session yet:
+  // server.py's CODE_ALONE off), the password is kept here and sent again with the code, its field alone.
   let pending = "", totp = false;   // (pending: the password, while its code is asked for; totp: on, or a passkey kept, said by "choose")
-  let mode = "password";   // (the field shown: the "password" (or the recovery key), or the authenticator's "code")
   // (plain HTTP from outside the local network: nothing signs in here, so no field is offered)
   const wan = !cfg["private"] && !cfg.lan;
   function show(id, on) { document.getElementById(id).hidden = !on; }
+  // (what was typed to sign in, once it's kept for the step after: the password's field, or the recovery key's)
+  function clear() {
+    ["p", "k"].forEach(function (id) { const el = /** @type {HTMLInputElement | null} */ (document.getElementById(id)); if (el) el.value = ""; });
+  }
   // The password's field and the code's are the shared ones (prove.js, as System → Access's steps have them), drawn
   // into the form only where what's asked changes: a field typed or filled in stays the very one.
-  const IDS = { password: "p", passwordFld: "fld-password", code: "c", codeFld: "fld-code" };
+  const IDS = { password: "p", passwordFld: "fld-password", code: "c", codeFld: "fld-code", recovery: "k", recoveryFld: "fld-key" };
+  // The ways that sign in here, as the server's block says, each offered as it is wherever it's asked (prove.js): the
+  // password's field (the password chosen, or the YAML's temporary one: never presumed — over plain HTTP only the
+  // temporary one), the authenticator's code, the recovery key, and a passkey. The password and the recovery key share
+  // one field, Password or recovery key (the server tries what's typed as each: server.py _login); the recovery key alone
+  // has its own, Recovery key. None of them while a step of the sign-in's own is open (a new password chosen, the code
+  // after the password, the recovery key's step). keyToo: the password's field takes the recovery key too.
+  function waysNow() {
+    const busy = !!temporary || !!pending || !!recovering;
+    const typed = !busy && !wan && (cfg["private"] ? !!(cfg.password || cfg.temporary) : !!(cfg.lan && cfg.temporary));
+    const key = !busy && !!cfg["private"] && !!cfg.recovery;
+    return { password: typed, code: !!pending || (!busy && !wan && !!cfg.code), recovery: key && !typed, keyToo: typed && key,
+      passkey: !busy && passkeyOk() };
+  }
+  // (nothing that signs in can be used here: the page says how to get back in, in place of the form. A passkey still
+  // being asked whether it can — the browser's trust tested — isn't nothing yet)
+  function noWays(ways) {
+    if (temporary || pending || recovering || ways.password || ways.code || ways.recovery || ways.passkey) return false;
+    return !(cfg.passkey && trusted === null);
+  }
   let drawn = false;
   function draw() {
     const choosing = !!temporary, coding = !!pending, inStep = !!recovering;
-    const aside = '<button type="button" class="link" id="help-btn" aria-expanded="' + helpOpen + '" aria-controls="help">' + PCI18N.H("Forgot password?") + "</button>";
-    const codes = coding || (!!cfg.code && !choosing && !wan);
-    const ways = { password: !choosing && !coding && !inStep && !wan, code: codes && !inStep };
-    const fresh = PCPROVE.mount(document.getElementById("proof"), { ids: IDS, ways: ways, mode: shown(),
-      labels: { password: PCI18N.H("Password") }, aside: aside, others: !coding && !choosing && !inStep });
-    const p = document.getElementById("p"), c = document.getElementById("c");
-    if (fresh && !drawn && p) p.focus();   // (the page opened: the password's field ready, as autofocus had it)
-    drawn = true;
+    const ways = waysNow(), none = noWays(ways);
+    const fresh = PCPROVE.mount(document.getElementById("proof"), { ids: IDS, ways: ways, mode: coding ? "code" : "all",
+      labels: { password: PCI18N.H(ways.keyToo ? "Password or recovery key" : "Password") } });
+    const p = document.getElementById("p"), c = document.getElementById("c"), k = document.getElementById("k");
+    const first = p || c || k;
+    if (fresh && !drawn && first) first.focus();   // (the page opened: the field shown ready, as autofocus had it)
+    if (first) drawn = true;
+    // (no way in here: how to get back in, open, in place of the form — the temporary password's steps, or with the
+    // recovery key kept, it first; nothing of it from outside the local network over plain HTTP, where neither signs in)
+    show("help", (none && !wan) || (helpOpen && !none));
+    // (Can’t sign in?, at the foot of the form: where something signs in here, and no step of the sign-in's own is open)
+    show("help-row", !none && !wan && !coding && !choosing && !inStep);
+    show("help-ways", !none);
+    show("help-key", !!cfg.recovery && !!cfg["private"]);
+    show("help-temp", !(cfg.recovery && cfg["private"]));
+    show("hint-none", none && !wan);
+    show("hint-passkeys", !inStep && !choosing && !coding && !!cfg.passkeys && !ways.passkey && !(cfg.passkey && trusted === null));
     show("fld-recover", inStep);
     show("fld-rn", inStep && checked("rec-pw"));
     const onWays = inStep && recoverPage === "ways", keeping = inStep && recoverPage === "key", typing = inStep && recoverPage === "type";
@@ -163,7 +215,7 @@
     show("fld-new", choosing);
     show("fld-totp-off", choosing && totp);
     document.querySelector("#login button[type=submit]").textContent = typing ? T("Finish and Sign In") : keeping ? T("I’ve Saved It") : inStep ? T("Next") : T("Sign In");
-    show("hint-setup", !choosing && !cfg.password && cfg["private"]);
+    show("hint-setup", !choosing && !cfg.password && !!cfg["private"] && ways.password);
     show("hint-choose", choosing);
     show("hint-code", coding);
     show("hint-codes-paused", !choosing && cfg.codes === "paused");
@@ -171,21 +223,20 @@
     show("hint-plain", !cfg["private"] && !wan && !cfg.code);
     show("hint-plain-code", !cfg["private"] && !wan && !!cfg.code);
     show("hint-wan", wan);
-    if (c) c.required = true;
-    if (p) p.required = true;
+    // (a field required only where it's the one way to type: with several, any one of them is enough)
+    const one = [p, c, k].filter(Boolean).length === 1;
+    [p, c, k].forEach(function (f) { if (f) /** @type {HTMLInputElement} */ (f).required = one; });
     document.getElementById("n").required = choosing;
     document.querySelector("#login button[type=submit]").disabled = wan;
+    // (a passkey alone: its own button, no Sign In — hidden by its slot, a plain div, as a .btn's display outranks [hidden])
+    show("go", ways.password || ways.code || ways.recovery || choosing || coding || inStep);
     const slot = document.getElementById("proof-passkey");
-    if (!slot.firstChild) slot.innerHTML = PCI18N.html(PCPROVE.passkeyButton({ id: "passkey-btn", label: "", shown: false }));
+    if (!slot.firstChild) slot.innerHTML = PCI18N.html('<div id="passkey-or">' + PCPROVE.or() + "</div>" + PCPROVE.passkeyButton({ id: "passkey-btn", label: "", shown: false }));
+    show("passkey-or", ways.password || ways.code || ways.recovery);   // (an OR before it, where a field is offered too)
     const pk = document.getElementById("passkey-btn");
     pk.textContent = T("Sign In with a Passkey (Fingerprint or Face ID)");
-    pk.hidden = !(passkeyOk() && !choosing && !coding && !inStep);
+    pk.hidden = !ways.passkey;
     slot.hidden = pk.hidden;   // (a .btn's display outranks [hidden]: the slot, a plain div, hides it)
-  }
-  // (the field shown: the code's where it's asked for after the password, or picked where a code signs in alone)
-  function shown() {
-    if (pending) return "code";
-    return cfg.code && !temporary && mode !== "password" ? mode : "password";
   }
   // A passkey (fingerprint or Face ID, through the browser's own box): offered where the server says one may sign in here
   // (there's one, and this is HTTPS at Dionysus's name), the browser has WebAuthn, and it trusts this page. Its challenge
@@ -202,20 +253,11 @@
       .then(function (o) { passkeyAsk = o; passkeyAt = Date.now(); return o; })
       .catch(function () { return null; });
   }
-  // (the form's own buttons drawn by prove.js: Forgot password?, the switch between the password and the code, and
-  // the passkey's)
+  // (the form's own buttons: Can’t sign in? at its foot, and the passkey's)
   document.getElementById("login").addEventListener("click", /** @param {On<MouseEvent>} e */ function (e) {
-    const t = e.target.closest ? e.target.closest("#help-btn, [data-prove], [data-prove-passkey]") : null;
+    const t = e.target.closest ? e.target.closest("#help-btn, [data-prove-passkey]") : null;
     if (!t) return;
     if (t.id === "help-btn") { showHelp(document.getElementById("help").hidden); return; }
-    if (t.hasAttribute("data-prove")) {
-      mode = t.getAttribute("data-prove") || "password";
-      document.getElementById("err").hidden = true;
-      draw();
-      const f = document.getElementById(shown() === "password" ? "p" : "c");
-      if (f) f.focus();
-      return;
-    }
     signInWithPasskey();
   });
   function signInWithPasskey() {
@@ -289,7 +331,7 @@
   document.getElementById("login").addEventListener("click", /** @param {On<MouseEvent>} e */ function (e) {
     const save = e.target.closest ? e.target.closest("#rec-download") : null;
     if (save && recoverKey) {
-      PCI18N.save(new Blob([T("Dionysus recovery key: if you forget your password or lose your phone, type it in the password’s field to sign in, once.") + "\n\n" + recoverKey + "\n"], { type: "text/plain" }), "dionysus-recovery-key.txt");
+      PCI18N.save(new Blob([T("Dionysus recovery key: if you forget your password or lose your phone, type it on the sign-in page to sign in, once.") + "\n\n" + recoverKey + "\n"], { type: "text/plain" }), "dionysus-recovery-key.txt");
       return;
     }
     const t = e.target.closest ? e.target.closest("#rec-copy, #rec-totp-setup [data-copy]") : null;
@@ -331,21 +373,28 @@
       document.getElementById("rk").focus();
       return;
     }
+    // (the sign-in itself: the first way filled in, of those offered — nothing filled in, said, and nothing sent)
+    const typed = !recovering && !temporary && !pending ? PCPROVE.given(IDS) : null;
+    if (!recovering && !temporary && !pending && !typed) {
+      err.textContent = T("Type your password, a code from your authenticator app or your recovery key, or use a passkey.");
+      err.hidden = false;
+      btn.disabled = false;
+      return;
+    }
     const coded = recovering && checked("rec-totp") && !!recoverCoded && recoverCoded === code;
     const body = recovering ? { password: recovering, recover: "done", key: document.getElementById("rk").value,
       new_password: checked("rec-pw") ? document.getElementById("rn").value : "", code: checked("rec-totp") && rc && !coded ? rc.value : "", coded: coded,
       others_out: checked("rec-pk") && !!recoverAdded && checked("rec-pk-others") }
       : temporary ? { password: temporary, new_password: document.getElementById("n").value, totp_off: totp && document.getElementById("totp-off").checked }
       : pending ? { password: pending, code: document.getElementById("c").value }
-        : shown() !== "password" ? { code: document.getElementById("c").value }
-          : { password: document.getElementById("p").value };
+        : typed && typed.way === "code" ? { code: typed.value } : { password: typed ? typed.value : "" };
     fetch("/login", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify(body) })
       .then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (data) {
           if (r.ok && data.code) {
             // the right password, with the authenticator on: kept for the next step, and the code's field opened
             pending = body.password || "";
-            document.getElementById("p").value = "";
+            clear();
             btn.disabled = false;
             draw();
             document.getElementById("c").focus();
@@ -358,7 +407,7 @@
               cfgRecoverPasskey = !!data.passkey;
               recoverTotp = !!data.totp;
               recoverPage = "ways";
-              document.getElementById("p").value = "";
+              clear();
               recover({ recover: "key" }).then(function (got) {
                 recoverKey = got.key || "";
                 btn.disabled = false;
@@ -374,7 +423,7 @@
             // the temporary password: kept for the next step, and the new-password field opened
             totp = !!data.totp || !!data.passkeys;
             temporary = body.password;
-            document.getElementById("p").value = "";
+            clear();
             btn.disabled = false;
             draw();
             document.getElementById("n").focus();
@@ -408,11 +457,12 @@
           const c = document.getElementById("c");
           if (c) c.value = "";
           if (r.status === 429 && body.code !== undefined && !pending) {
-            // (codes paused or stopped meanwhile: said, and the password's field back)
-            mode = "password";
+            // (codes paused or stopped meanwhile: said, and the fields drawn again without the code's)
+            cfg.code = false;
             draw();
           }
-          err.textContent = r.status === 401 && !pending && body.code === undefined ? T("That password isn’t right.") :
+          err.textContent = r.status === 401 && !pending && body.code === undefined ? (typed && typed.way === "recovery" ? T("That recovery key isn’t right.")
+              : waysNow().keyToo ? T("That password or recovery key isn’t right.") : T("That password isn’t right.")) :
             data.error ? PCI18N.msg(data.error) : T("Couldn’t sign in ({status}).", { status: r.status });
           err.hidden = false;
           btn.disabled = false;

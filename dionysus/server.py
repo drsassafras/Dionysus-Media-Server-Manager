@@ -216,12 +216,16 @@ def signin_block(auth: Auth, private: bool, lan: bool = True, passkey: bool = Fa
     ``lan``, the temporary one may be used here (private, or a device on the local network); ``code``, a code from the
     authenticator app signs in here on its own (it's on, codes haven't gone wrong too often, and this is HTTPS with
     CODE_ALONE, or plain HTTP on the local network); ``codes``, where they would, how they stand ("ok", "paused" for an
-    hour, "stopped": Auth.codes_state); ``passkey``, a
-    passkey may sign in here (there's one, and this is HTTPS at a name it can be used at: passkey_site)."""
+    hour, "stopped": Auth.codes_state); ``recovery``, a recovery key is kept and may be typed here (over HTTPS, or this
+    computer); ``passkey``, a passkey may sign in here (there's one, and this is HTTPS at a name it can be used at:
+    passkey_site); ``passkeys``, one is kept, whether or not it can be used here (the page says where it could be; not
+    said over plain HTTP from outside the local network, where nothing signs in). The
+    page offers each of them, none presumed, and with none, how to get back in in place of the form."""
     data = {"password": auth.has_password, "temporary": auth.temporary_state() == "waiting", "private": bool(private),
             "lan": bool(private or lan), "code": bool(auth.codes_ok and (CODE_ALONE if private else lan)),
             "codes": auth.codes_state if (CODE_ALONE if private else lan) else "",
-            "passkey": bool(passkey and auth.passkeys)}
+            "recovery": bool(private and auth.recovery_state in ("ok", "unconfirmed")),
+            "passkey": bool(passkey and auth.passkeys), "passkeys": bool((private or lan) and auth.passkeys)}
     return '<script type="application/json" id="signin">' + json.dumps(data, separators=(",", ":"), sort_keys=True) + "</script>"
 
 
@@ -248,7 +252,7 @@ def passkey_problem(problem: str) -> M:
 
 
 PASSKEY_HERE = M("Passkeys work only over HTTPS, with Dionysus opened by its name (such as truenas.starlit), in a browser that trusts its certificate.")
-PASSKEY_NO = M("That passkey didn’t sign you in. Sign in with your password.")
+PASSKEY_NO = M("That passkey didn’t sign you in. Sign in another way.")
 # (a new recovery key's first group typed back wrong RECOVERY_TRIES times: it's shown again, to be sure it was saved)
 RECOVERY_AGAIN = M("That didn’t match a few times. Look at the recovery key again and check it’s saved, then type its first four characters.")
 
@@ -1118,7 +1122,7 @@ class _Handler(BaseHTTPRequestHandler):
         authenticator's code. Only at a passkey_site; locked out as wrong passwords are, and counted with them; every
         refusal the same answer."""
         site = self._passkey_site()
-        if site is None or not self.auth.has_password:
+        if site is None:   # (a challenge answered whether or not one's kept: every refusal reads the same)
             return self._error(PASSKEY_HERE, 403)
         if self.auth.locked_out(address):
             return self._error(M("Too many wrong passwords from this device. Try again in 15 minutes."), 429)
@@ -1138,15 +1142,15 @@ class _Handler(BaseHTTPRequestHandler):
     def _post_passkey(self, path: str, body: dict, address: str):
         """System → Access's passkeys, for someone signed in, at a passkey_site only (removing one: over HTTPS, or this
         computer, anywhere): options for one to be made (a challenge, nothing asked: the page has them ready for the
-        browser's box); one made, or one removed, each with the password — or, with the authenticator on, a code of it
-        or the recovery key in the password's place (_proof). Wrong passwords, codes and answers count against the lockout."""
+        browser's box); one made, or one removed, each with any one proof (_proof) — or with nothing kept, none; a
+        passkey's answer ahead of adding one (``prove``: its own press opens the browser's box, so the proof comes first,
+        held for that session's next step). Wrong passwords, codes and answers count against the lockout."""
         texts = ("current", "code", "client", "attestation", "name", "id")
         if not all(isinstance(body.get(k, ""), str) and len(body.get(k, "")) <= 24000 for k in texts):
             raise SettingsError(M("a password must be text"))
-        if not self.auth.has_password:
-            raise SettingsError(M("There’s no password to change: no sign-in is set."))
         site = self._passkey_site()
-        if path not in ("/api/account/passkey/options", "/api/account/passkey/add", "/api/account/passkey/remove", "/api/account/passkey/proof"):
+        if path not in ("/api/account/passkey/options", "/api/account/passkey/add", "/api/account/passkey/remove", "/api/account/passkey/proof",
+                        "/api/account/passkey/prove"):
             return self._error("not found", 404)
         if site is None and not (path == "/api/account/passkey/remove" and self._private()):
             return self._error(PASSKEY_HERE, 403)
@@ -1157,14 +1161,21 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._error(PASSKEY_HERE, 403)
             return self._json({"challenge": self.auth.passkey_challenge("get", address, site[1]), "rpId": site[0],
                                "timeout": PASSKEY_CHALLENGE_SECONDS * 1000, "userVerification": "required"})
+        if path == "/api/account/passkey/prove":   # (a passkey's answer, ahead of a step that opens a box of its own)
+            if site is None or not self.auth.passkeys:
+                return self._error(PASSKEY_HERE, 403)
+            if self._passkey_ok(body.get("passkey"), address, site) is None:
+                return self._error(PASSKEY_NO, 403)
+            self.auth.prove(self.auth.cookie_value(self.headers, self._https()))
+            return self._json({"ok": True})
         if path == "/api/account/passkey/options" and site is not None:
             return self._json({"challenge": self.auth.passkey_challenge("create", address, site[1]), "rp": {"id": site[0], "name": PASSKEY_RP_NAME},
                                "user": {"id": self.auth.passkey_user(), "name": PASSKEY_USER, "displayName": PASSKEY_USER},
                                "algs": [ES256, RS256], "exclude": [k["id"] for k in self.auth.passkeys if k["rp"] == site[0]],
                                "timeout": PASSKEY_CHALLENGE_SECONDS * 1000})
-        # (a passkey's answer proves a removal; adding one, its box opened straight from the press, takes the password
-        # or a code: a second box for the proof would need a press of its own)
-        refused = self._proof(body.get("current", ""), body.get("code", ""), address, either=True,
+        # (a passkey's answer proves a removal; adding one, its box opened straight from the press, takes a typed proof
+        # or a passkey's given ahead: passkey/prove)
+        refused = self._proof(body.get("current", ""), body.get("code", ""), address,
                               passkey=body.get("passkey") if path == "/api/account/passkey/remove" else None)
         if refused is not None:
             return self._error(*refused)
@@ -1231,37 +1242,42 @@ class _Handler(BaseHTTPRequestHandler):
         self.auth.note_attempt(address, got is not None)
         return got
 
-    def _proof(self, current: str, code: str, address: str, either: bool, passkey=None):
-        """Whether someone signed in has proved it's them again (None), or the refusal, (message, status) for _error: the
-        password — or, where ``either``, any one way there is: a passkey's answer (where one is kept and may be used
-        here), the authenticator's code (with it on: _code_sign, its wrong ones counted with the
-        sign-in's). One of them only, the first given of passkey, password, code: a request is one guess."""
+    def _proof(self, current: str, code: str, address: str, passkey=None):
+        """Whether someone signed in has proved it's them again (None), or the refusal, (message, status) for _error: any
+        one way that's kept, none presumed — a passkey's answer (where one is kept and may be used here, or one given
+        ahead for this session: passkey/prove), the password or the recovery key (in ``current``: the key is used up),
+        the authenticator's code (_code_sign, its wrong ones counted with the sign-in's). One of them only, the first
+        given: a request is one guess. With no way in kept, nothing to prove: no sign-in is asked of anyone."""
+        if not self.auth.signs_in:
+            return None
         if self.auth.locked_out(address):
             return M("Too many wrong passwords from this device. Try again in 15 minutes."), 429
-        if either and passkey is not None and self.auth.passkeys:
+        if passkey is not None and self.auth.passkeys:
             site = self._passkey_site()
             if site is None:
                 return PASSKEY_HERE, 403
             return None if self._passkey_ok(passkey, address, site) is not None else (PASSKEY_NO, 403)
-        if either and self.auth.totp_on and not current:
-            if not code:
-                return M("Type your password, or a code from your authenticator app."), 400
+        if not current and not code and self.auth.proved(self.auth.cookie_value(self.headers, self._https())):
+            return None
+        if current:
+            ok = self.auth.check_password(current)
+            if not ok and self.auth.use_recovery(current, wait=False):
+                # (the recovery key: proof enough, once — then a new one is to be made)
+                self.app.activity.event("settings", M("the recovery key was used to prove a change to the sign-in: it’s used up, and a new one is to be made"), "warn")
+                return None
+            if not ok:   # (a right one proves this step, and doesn't clear what else this address got wrong: what it does next counts)
+                self.auth.note_attempt(address, False)
+            return None if ok else (M("That isn’t your password."), 403)
+        if code and self.auth.totp_on:
             refused = self._code_sign(code, address)
             return refused if refused is None or refused[1] == 429 else (refused[0], 403)
-        ok = self.auth.check_password(current)
-        if not ok and either and self.auth.use_recovery(current, wait=False):
-            # (the recovery key, in the password's field: proof enough, once — then a new one is made)
-            self.app.activity.event("settings", M("the recovery key was used to prove a change to the sign-in: it’s used up, and a new one is to be made"), "warn")
-            return None
-        if not ok:   # (a right one proves this step, and doesn't clear what else this address got wrong: what it does next counts)
-            self.auth.note_attempt(address, False)
-        return None if ok else (M("That isn’t your password."), 403)
+        return M("Confirm it’s you first: your password, a code from your authenticator app, your recovery key or a passkey."), 400
 
     def _post_account(self, path: str, body: dict):
-        """do_POST's account: a new password chosen, the password deleted (the sign-in turned off), or another way in
-        deleted (forget) — each by someone signed in who proves it again (_proof: the password; a deletion, with the
-        authenticator on, its code in place of it), and only where a password can't be read on the way. With no
-        password, only forget: a way in kept that does nothing, deleted with no proof."""
+        """do_POST's account: a password set or changed, the password deleted, another way in deleted (forget), a new
+        recovery key, the authenticator set up (again) or turned off — each by someone signed in who proves it again with
+        any one way that's kept (_proof; with none kept, nothing to prove), and only where what's typed can't be read on
+        the way. The sign-in is off once no way in is kept."""
         address = self.auth.client(self.headers, self.client_address[0])
         if path.startswith("/api/account/passkey/"):
             return self._post_passkey(path, body, address)
@@ -1274,12 +1290,6 @@ class _Handler(BaseHTTPRequestHandler):
         what = body.get("what", "")
         if path == "/api/account/forget" and (not isinstance(what, str) or what not in self.auth.FORGET):
             raise SettingsError(M("Nothing to delete by that name."))
-        if path == "/api/account/forget" and not self.auth.has_password:
-            # (a way in kept with no password, where it does nothing: deleted with no proof — with no sign-in, whoever
-            # opens the page may change anything already)
-            return self._forget(what)
-        if not self.auth.has_password:
-            raise SettingsError(M("There’s no password to change: no sign-in is set."))
         if not self._private():
             return self._error(M("Your password is taken over HTTPS only, so nobody on the network can read it. Open Dionysus "
                                  "by its https:// address."), 403)
@@ -1299,55 +1309,74 @@ class _Handler(BaseHTTPRequestHandler):
                 raise SettingsError(password_problem("unsaved"))
             self.app.activity.event("settings", M("a new recovery key was made and kept; the old one no longer works"))
             return self._json({"ok": True})
-        if path == "/api/account/totp/cancel":
+        if path in ("/api/account/totp/cancel", "/api/account/totp/finish"):
+            # (the authenticator set up and not finished, forgotten: nothing to prove, nothing turned on; or finished by
+            # its code — set up already with a proof, its secret shown only to whoever gave it)
+            if path == "/api/account/totp/finish":
+                return self._post_totp(path, body, address)
             # (the authenticator set up and not finished, forgotten: nothing to prove, nothing turned on)
             if not self.auth.totp_cancel():
                 raise SettingsError(password_problem("unsaved"))
             return self._json({"ok": True})
-        # (a new password, the authenticator's setup and its first code: the password itself; the rest, either)
-        either = path in ("/api/account/remove", "/api/account/recovery", "/api/account/totp/off", "/api/account/forget")
-        refused = self._proof(current, code, address, either, body.get("passkey"))
+        # (a new password first held to the rules, so a proof isn't spent on one that would be refused)
+        if path == "/api/account/password" and self.auth.password_problem(new):
+            raise SettingsError(password_problem(self.auth.password_problem(new)))
+        refused = self._proof(current, code, address, body.get("passkey"))
         if refused is not None:
             return self._error(*refused)
         if path == "/api/account/recovery":
             key = self.auth.recovery_new()
-            if key is None:
-                raise SettingsError(M("There’s no password to change: no sign-in is set."))
             return self._send(200, json.dumps({"ok": True, "key": key}).encode(), "application/json", {"Cache-Control": "no-store"})
         if path.startswith("/api/account/totp/"):
             return self._post_totp(path, body, address)
         if path == "/api/account/forget":
             return self._forget(what)
         if path == "/api/account/remove":
-            if not self.auth.remove_password():   # (the password only: the other ways in stay kept, doing nothing)
+            if not self.auth.remove_password():   # (the password only: the other ways in stay, each signing in on its own)
                 raise SettingsError(password_problem("unsaved"))
-            self.app.activity.event("settings", M("the sign-in was turned off: the web UI is open to the network"), "warn")
-            return self._send(200, b'{"ok": true}', "application/json", {"Set-Cookie": self.auth.cookie("", 0, secure=self._https())})
+            self.app.activity.event("settings", M("the password was deleted; every other browser is signed out"), "warn")
+            return self._signed_off_or_on(address)
+        had = self.auth.has_password
         problem = self.auth.set_password(new)
         if problem:
             raise SettingsError(password_problem(problem))
-        self.app.activity.event("settings", M("the password was changed; every other browser is signed out"))
+        self.app.activity.event("settings", M("the password was changed; every other browser is signed out") if had
+                                else M("a password was set; every other browser is signed out"))
         return self._send(200, b'{"ok": true}', "application/json",
                           {"Set-Cookie": self.auth.cookie(self.auth.new_session(address), self.auth.session_seconds(), secure=self._https())})
 
     def _forget(self, what: str):
-        """_post_account's Disable and Delete for one way in besides the password (Auth.forget), proved already where
-        there's a password: deleted, and said in the activity log."""
+        """_post_account's Disable and Delete for one way in besides the password (Auth.forget), proved already: deleted,
+        and said in the activity log (and the sign-in turned off, where it was the last way in)."""
         if not self.auth.forget(what):
             raise SettingsError(password_problem("unsaved"))
         said = {"totp": M("the authenticator was deleted"), "recovery": M("the recovery key was deleted"),
                 "passkeys": M("every passkey was deleted")}[what]
         self.app.activity.event("settings", said, "warn")
+        self._signed_off()
         return self._json({"ok": True})
 
+    def _signed_off(self) -> bool:
+        """Whether the last way in just went: said in the activity log — the web UI is open to the network."""
+        if self.auth.enabled:
+            return False
+        self.app.activity.event("settings", M("the sign-in was turned off: the web UI is open to the network"), "warn")
+        return True
+
+    def _signed_off_or_on(self, address: str):
+        """The answer once the password's gone (every session ended): with another way in kept, this browser signed in
+        again (it just proved it's them); with none, the sign-in off and its cookie cleared."""
+        if self._signed_off():
+            return self._send(200, b'{"ok": true}', "application/json", {"Set-Cookie": self.auth.cookie("", 0, secure=self._https())})
+        return self._send(200, b'{"ok": true}', "application/json",
+                          {"Set-Cookie": self.auth.cookie(self.auth.new_session(address), self.auth.session_seconds(), secure=self._https())})
+
     def _post_totp(self, path: str, body: dict, address: str):
-        """_post_account's authenticator, proved already (_proof): set up with the password (a secret, waiting), then
-        turned on by a code of it with the password; turned off with any one proof. The recovery key isn't the
+        """_post_account's authenticator: set up (or set up again, in its place) with any one proof (_proof: a secret,
+        waiting), then turned on by a code of it; turned off with any one proof. The recovery key isn't the
         authenticator's: neither touches it. Wrong codes count against the same lockout as wrong passwords."""
         code = body.get("code", "")
         if path == "/api/account/totp/setup":
-            if self.auth.totp_on:
-                raise SettingsError(M("The authenticator is on already."))
             secret = self.auth.totp_begin()
             if not secret:
                 raise SettingsError(password_problem("unsaved"))
@@ -1371,7 +1400,8 @@ class _Handler(BaseHTTPRequestHandler):
             raise SettingsError(M("The authenticator is off."))
         if not self.auth.totp_off():
             raise SettingsError(password_problem("unsaved"))
-        self.app.activity.event("settings", M("the authenticator was turned off: the password alone signs in"), "warn")
+        self.app.activity.event("settings", M("the authenticator was turned off"), "warn")
+        self._signed_off()
         return self._json({"ok": True})
 
     def _post_settings(self, path: str, body: dict):
@@ -1583,7 +1613,8 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._json(jsonable(mig.refresh(force=True)))
                 if action == "scope":  # both servers, or this one only
                     return self._json(jsonable(mig.set_scope(str(body.get("scope") or ""))))
-                if action in ("sync_paused", "sync_resumed", "sync_checked", "sync_ignore", "sync_pause", "sync_resume", "files_checked", "mirror_files_checked", "plex_restarted"):  # what you've done where the app can't see; or done through Syncthing's API
+                if action in ("sync_paused", "sync_resumed", "sync_checked", "sync_ignore", "sync_pause", "sync_resume", "files_checked", "mirror_files_checked", "plex_restarted",
+                              "sync_restarted", "sync_seen"):  # what you've done where the app can't see; or done through Syncthing's API
                     return self._json(jsonable(mig.confirm(action)))
                 if action in ("copy", "catchup"):
                     if action == "copy":  # the folder copied into the new dataset: a recent snapshot first (room is among its own checks)
@@ -1610,6 +1641,8 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._json(jsonable(mig.restart()))
                 if action == "plex_restart":  # Plex restarted through TrueNAS
                     return self._json(jsonable(mig.restart_plex()))
+                if action == "sync_restart":  # Syncthing's app restarted through TrueNAS, so it sees the dataset
+                    return self._json(jsonable(mig.restart_sync()))
                 if action == "cancel":  # what was cancelled, for the page to say (None: a finished one closed)
                     return self._json(jsonable({"cancelled": mig.cancel()}))
                 if action == "dismiss":  # the note that a conversion was cancelled, closed

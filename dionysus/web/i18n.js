@@ -229,7 +229,7 @@
   function system() {
     const ua = navigator.userAgent || "";
     const os = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? "ios"
-      : /Android/.test(ua) ? "android" : /Macintosh/.test(ua) ? "mac" : /Windows/.test(ua) ? "windows" : "other";
+      : /Android/.test(ua) ? "android" : /Macintosh/.test(ua) ? "mac" : /Windows/.test(ua) ? "windows" : /Linux|X11/.test(ua) && !/CrOS/.test(ua) ? "linux" : "other";
     return { os: os, firefox: /Firefox\//.test(ua) && os !== "ios" };
   }
   // The certificate's Download (a[data-fetch-download]: the sign-in page's How to trust it, System → Access), on a page

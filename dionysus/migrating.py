@@ -63,6 +63,10 @@ HOLD_WAIT = 180     # the other side holding its file jobs once this one switche
 COMPARE_WAIT = 120  # the last pass's compare, run by itself when the copy is done
 PLEX_RESTART_WAIT = 300  # Plex's app restarted through TrueNAS (app.redeploy): new containers, running
 FILES_WAIT = 600    # the other side reading its files for Verify
+SCAN_WAIT = 3600    # Syncthing scanning the folder once it's resumed (a large library takes a while)
+SYNC_SAMPLE = 24    # files of the dataset looked up in Syncthing's records once it has scanned: none may be recorded deleted
+SYNC_SAMPLE_FROM = 20000  # files listed at most to pick them from
+SEES_PROPAGATION = ("rslave", "rshared")  # a bind's propagation that passes datasets mounted later on into the container
 
 STEPS = ("create", "copy", "switch", "verify", "done")
 STATE = "migration.json"
@@ -402,6 +406,8 @@ class Migration:
                 raise ValueError(M("Syncthing doesn’t show a folder over this one: check again."))
             if what == "sync_resume" and st.get("step") != "verify":
                 raise ValueError("resumed once the dataset is in place")
+            if what == "sync_resume" and not self._sync_sees_now(st):
+                raise ValueError(M("Not yet: Syncthing has to see the dataset first (restarted since it took the folder’s place), or it sends every file as deleted."))
             try:
                 if what == "sync_ignore":
                     self.app.syncthing.add_ignores(f["id"], self._ignore_lines(st, root_over(st.get("folder") or "", rel)))
@@ -433,10 +439,14 @@ class Migration:
             st[what] = True
             self._save()
             return self.refresh()
-        if what not in ("sync_paused", "sync_resumed", "sync_checked", "plex_restarted"):
+        if what not in ("sync_paused", "sync_resumed", "sync_checked", "plex_restarted", "sync_restarted", "sync_seen"):
             raise ValueError("nothing to confirm")
-        if what in ("sync_resumed", "plex_restarted") and st.get("step") != "verify":
+        if what in ("sync_resumed", "plex_restarted", "sync_restarted", "sync_seen") and st.get("step") != "verify":
             raise ValueError("resumed once the dataset is in place")
+        if what == "sync_resumed" and not self._sync_sees_now(st):
+            raise ValueError(M("Not yet: Syncthing has to see the dataset first (restarted since it took the folder’s place), or it sends every file as deleted."))
+        if what == "sync_seen" and not st.get("sync_resumed"):
+            raise ValueError("resume the folder sync first")
         st[what] = time.time()
         self._save()
         return self.refresh()
@@ -505,10 +515,13 @@ class Migration:
         if step in UNDER_WAY:
             self._check_mirror(st, check, force)  # (the mirror first: chosen, or not, decides what the folder sync is asked)
             self._check_sync(st, check)
-        if step == "verify":  # (the folder sync resumed before the files are compared with the mirror's: it's what brings them in step)
+        if step == "verify":  # (the folder sync resumed, and seen to find the files, before they're compared with the mirror's: it's what brings them in step)
             ids = [c["id"] for c in checks]
-            if "sync_resumed" in ids and "mirror_files" in ids and ids.index("mirror_files") < ids.index("sync_resumed"):
-                checks.insert(ids.index("mirror_files"), checks.pop(ids.index("sync_resumed")))
+            if "mirror_files" in ids:
+                sync = [c for c in checks if c["id"] in SYNC_VERIFY]
+                rest = [c for c in checks if c["id"] not in SYNC_VERIFY]
+                at = next(i for i, c in enumerate(rest) if c["id"] == "mirror_files")
+                checks[:] = rest[:at] + sync + rest[at:]
         if step == "switch" and not st.get("copying") and not st.get("old_path"):
             # last, after the checks that gate step 3's button: Next points at what's in the way, not at a button that won't press
             check("renamed", False, M("The old folder set aside"),
@@ -562,6 +575,7 @@ class Migration:
         g = zfslog.grade(props.get("compression"))
         check("compression", g == zfslog.GOOD, M("Compression {value}", value=props.get("compression")),
               "" if g == zfslog.GOOD else M("It should be ZSTD (levels 3 to 19): set it in TrueNAS before copying."))
+        self._check_snapshots(st, check)
         st["owner"] = {"uid": f.get("uid"), "gid": f.get("gid"), "mode": f.get("mode")}
         st.setdefault("seen", time.time())  # (when it was first there: an optimizer started before can't see it)
         t = self._folder("probe", path=st["temp_folder"])
@@ -713,6 +727,7 @@ class Migration:
             self._sees(st, check, self.client.status(fresh=True), False, st["folder"], st["renamed"])
         if named:
             st["step"] = "verify"
+            st["named"] = time.time()  # (the dataset in the folder's place from now: an app started before can't see it)
             self._released()  # the folder's path holds its files again: other file jobs carry on
             libdata = getattr(self.app, "libdata", None)
             if libdata is not None:  # (its files read again, as they are on the dataset: what's compared with the other site's)
@@ -856,6 +871,7 @@ class Migration:
         self._check_plex_restart(st, check)
         if st.get("old_path"):
             self._check_files(st, check)
+        self._check_snapshots(st, check)
         now_count = self._plex_count(st["library"])
         before = st.get("plex_before")
         check("plex", before is None or now_count == before,
@@ -987,16 +1003,187 @@ class Migration:
                       "" if paused else howto.say("syncthing.pause_folder", name=name),
                       action="" if paused or st.get("old_path") else "sync_paused", gate="aside")
         elif step == "verify" and (st.get("sync_paused") or root):
+            sees = self._check_sync_sees(st, check, api, rel, name)
             if api is not None:
                 done = not api["paused"]
+                if done:
+                    st.setdefault("sync_resumed", time.time())  # (resumed in Syncthing itself: from when it was seen)
                 check("sync_resumed", done, M("The folder sync resumed here"),
                       "" if done else M("Resume the Folder in Syncthing resumes “{label}” and asks it to scan the folder now: it finds the same files where they were, and sends nothing.", label=label),
-                      action="" if done else "sync_resume")
+                      action="" if done or not sees else "sync_resume")
+                if done:
+                    self._check_sync_scanned(st, check, api, rel, name)
             else:
                 done = bool(st.get("sync_resumed"))
                 check("sync_resumed", done, M("The folder sync resumed here"),
                       "" if done else M("Resume the folder in Syncthing on this server: it finds the same files where they were, and sends nothing."),
-                      action="" if done else "sync_resumed")
+                      action="" if done or not sees else "sync_resumed")
+                if done:
+                    seen = bool(st.get("sync_seen"))
+                    check("sync_seen", seen, M("Syncthing finds the files in the dataset"),
+                          "" if seen else M("On Syncthing’s page on this server, wait until the folder over {name} shows Up to Date, then open Recent Changes: none "
+                                            "of {name}’s files may show as deleted. If any do, pause the folder at once and keep the old copy: it’s what they’re "
+                                            "put back from. Then press Syncthing Finds Them.", name=name),
+                          action="" if seen else "sync_seen")
+
+    def _sync_sees_now(self, st: dict) -> bool:
+        """Whether Syncthing sees the dataset in the folder's place now (its check looked at afresh): what resuming the folder
+        sync waits for."""
+        got: list[dict] = []
+        self._check_sync(st, self._checker(got))
+        c = next((c for c in got if c["id"] == "sync_sees"), None)
+        return c is None or bool(c["ok"])
+
+    def _check_sync_sees(self, st: dict, check, api: dict | None, rel: str, name: str) -> bool:
+        """Syncthing sees the dataset that took the folder's place: an app's container sees a dataset mounted after it started
+        only when its volume passes new mounts on (propagation rslave); otherwise only once it's restarted. Until then it finds
+        an empty folder where the files were, and, resumed, records each of them as deleted and sends that to the other site.
+        Seen by when it started (its API's startTime), or by its volume's propagation (its app's YAML, through TrueNAS); with
+        neither, said by you. Restarted from here through TrueNAS when its app is found (sync_restart)."""
+        title = M("Syncthing sees the dataset in the folder’s place")
+        sync = self.app.syncthing
+        named = float(st.get("named") or st.setdefault("named", time.time()))
+        started = sync.started() if api is not None else None
+        if started and started > named:
+            return check("sync_sees", True, title, M("Syncthing was started after the dataset took the folder’s place."))
+        info = sync.app_info()
+        if self._propagates(info, api, rel, st.get("folder") or ""):
+            return check("sync_sees", True, title, M("Syncthing’s volume passes new datasets on (rslave): it sees the dataset without a restart."))
+        if not started and float(st.get("sync_restarted") or 0) > named:
+            return check("sync_sees", True, title, M("Syncthing was restarted after the dataset took the folder’s place."))
+        resumed = api is not None and not api["paused"]
+        why = M("Syncthing was started before the dataset took {name}’s place, and an app’s container doesn’t see a dataset mounted after it "
+                "started. Resumed now, it would find {name} empty, record every file in it as deleted, and send that to the other site. Restart "
+                "Syncthing first: the folder stays paused.", name=name)
+        if resumed:
+            why = M("Syncthing was resumed before it could see the dataset: it may be recording {name}’s files as deleted and sending that to the other site. "
+                    "Pause the Folder in Syncthing now, then restart Syncthing. Keep the old copy until the folder sync has been seen to find every file.", name=name)
+            return check("sync_sees", False, title, why, action="sync_pause", level="error")
+        asked = st.get("sync_restart_asked")
+        if api is not None and asked and not (started and started > asked):
+            return check("sync_sees", False, title, M("TrueNAS is restarting Syncthing’s app: this step sees it back by itself."),
+                         level="waiting", doing=M("Restarting"), within=RESTART_WAIT,
+                         late=lambda waited: M("Syncthing hasn’t answered as restarted after {waited}. Restart its app in TrueNAS (Apps), then press Check Again.", waited=waited))
+        if info and info.get("name"):
+            return check("sync_sees", False, title, M("{first} {then}", first=why, then=M("Restart Syncthing Now restarts its app {app} through TrueNAS.", app=info["name"])),
+                         action="sync_restart")
+        if api is not None and started:  # (its start seen through its API: restarted anywhere, it's seen)
+            return check("sync_sees", False, title, M("{first} {then}", first=why, then=M("Restart its app in TrueNAS (Apps), or its container, then press Check Again.")))
+        return check("sync_sees", False, title, M("{first} {then}", first=why, then=M("Restart its app in TrueNAS (Apps), or its container, then press I’ve Restarted Syncthing.")),
+                     action="sync_restarted")
+
+    @staticmethod
+    def _propagates(info: dict | None, api: dict | None, rel: str, folder: str) -> bool:
+        """Whether the Syncthing app's volume that holds the library folder passes datasets mounted later on into its container
+        (its bind's propagation, from its YAML): matched by the path in its container (its API's folder path), or by the host
+        path."""
+        vols = (info or {}).get("volumes") or []
+        inside = ((api or {}).get("path") or "").rstrip("/")
+        inside = inside + "/" + rel if inside and rel else inside
+        try:
+            host = zfs.host_path(folder) if folder else ""
+        except Exception:  # noqa: BLE001 — not known: matched inside only
+            host = ""
+
+        def under(path: str, top: str) -> bool:
+            top = top.rstrip("/")
+            return bool(path and top) and (path == top or path.startswith(top + "/"))
+        best = None
+        for v in vols:
+            for path, top in ((inside, v.get("target") or ""), (host, v.get("source") or "")):
+                if under(path, top) and (best is None or len(top) > best[0]):
+                    best = (len(top), v)
+        return best is not None and best[1].get("propagation") in SEES_PROPAGATION
+
+    def restart_sync(self) -> dict:
+        """Syncthing's app restarted through TrueNAS (app.redeploy), so its container sees the dataset in the folder's place
+        before the folder is resumed. With its API connected, seen done once it answers started since; without, done when
+        TrueNAS takes the restart."""
+        st = self._moving()
+        if st.get("step") != "verify":
+            raise ValueError("Syncthing is restarted once the dataset is in place")
+        info = self.app.syncthing.app_info()
+        if not info or not info.get("name"):
+            raise ValueError(M("TrueNAS doesn’t show one app that runs Syncthing: restart it in TrueNAS yourself (Apps), then check again."))
+        api, _rel = self.app.syncthing.folder_over(st.get("folder") or "")
+        with self.lock:
+            st["sync_restart_asked"] = time.time()
+            self.waits.pop("sync_sees", None)
+        self._save()
+        try:
+            self.app.syncthing.restart_app(info["name"])
+        except Exception as e:  # noqa: BLE001 — a key not allowed to manage apps, or an older TrueNAS
+            with self.lock:
+                st.pop("sync_restart_asked", None)
+            self._save()
+            raise ValueError(M("TrueNAS couldn’t restart {app}: {why}. Restart it in TrueNAS yourself (Apps), then check again.", app=info["name"], why=str(e))) from None
+        if api is None:
+            st["sync_restarted"] = time.time()
+        self._save()
+        return self.refresh()
+
+    def _check_sync_scanned(self, st: dict, check, api: dict, rel: str, name: str) -> None:
+        """Once resumed, Syncthing has scanned the folder and finds the dataset's files: a sample of them looked up in its
+        records (/rest/db/file), none recorded as deleted. Until it's seen, the old copy stays: a folder sync that can't see the
+        dataset sends its files to the other site as deleted, and the old copy is what they're put back from."""
+        title = M("Syncthing has scanned the dataset and finds its files")
+        if st.get("sync_scanned"):
+            check("sync_scanned", True, title, M("{n} of its files looked up in Syncthing’s records: none recorded as deleted.", n=st["sync_scanned"].get("files", 0)))
+            return
+        sync, resumed = self.app.syncthing, float(st.get("sync_resumed") or 0)
+        last = sync.last_scan(api["id"])
+        if not last or last < resumed:
+            check("sync_scanned", False, title, M("Waiting for Syncthing to finish scanning “{label}” since it was resumed.", label=api.get("label") or api["id"]),
+                  level="waiting", doing=M("Scanning"), within=SCAN_WAIT,
+                  late=lambda waited: M("Syncthing hasn’t finished a scan of “{label}” in {waited}. Look at the folder on Syncthing’s page here, then press Check Again.",
+                                        label=api.get("label") or api["id"], waited=waited))
+            return
+        patterns = api.get("ignores") or []
+        prefix = rel.strip("/") + "/" if rel.strip("/") else ""
+        sample = [r for r in _sample_files(st.get("folder") or "") if not ignored_by(patterns, prefix + r)][:SYNC_SAMPLE]
+        states = {r: sync.file_state(api["id"], prefix + r) for r in sample}
+        gone = sorted(r for r, v in states.items() if v == "deleted")
+        if gone:
+            check("sync_scanned", False, title,
+                  M("Syncthing has {count} of {n} files looked up recorded as deleted ({list}): it doesn’t see the dataset, and sends that to the other site. "
+                    "Pause the Folder in Syncthing now, restart Syncthing, and keep the old copy: it’s what the files are put back from.",
+                    count=len(gone), n=len(sample), list=", ".join(gone[:5]) + (" …" if len(gone) > 5 else "")),
+                  action="sync_pause" if not api["paused"] else "", level="error")
+            return
+        unknown = sorted(r for r, v in states.items() if v != "there")
+        if unknown:
+            check("sync_scanned", False, title, M("Syncthing has no record yet of {list}: waiting for it to scan them.", list=", ".join(unknown[:5]) + (" …" if len(unknown) > 5 else "")),
+                  level="waiting", doing=M("Scanning"), within=SCAN_WAIT,
+                  late=lambda waited: M("After {waited}, Syncthing still has no record of {list}. Look at the folder on Syncthing’s page here, then press Check Again.",
+                                        waited=waited, list=", ".join(unknown[:5])))
+            return
+        st["sync_scanned"] = {"at": time.time(), "files": len(sample)}
+        check("sync_scanned", True, title, M("{n} of its files looked up in Syncthing’s records: none recorded as deleted.", n=len(sample)))
+
+    def _check_snapshots(self, st: dict, check) -> None:
+        """Said (a warning) when no periodic snapshot task in TrueNAS will take snapshots of the dataset: a task on the parent
+        that isn't recursive leaves a child dataset out. Nothing said when TrueNAS can't be asked."""
+        child = str(st.get("child") or "")
+        if not child:
+            return
+        try:
+            with self.app.truenas() as tn:
+                tasks = [t for t in tn.call("pool.snapshottask.query") or [] if isinstance(t, dict) and t.get("enabled", True)]
+        except Exception:  # noqa: BLE001 — no TrueNAS, no permission: not said
+            return
+        if any(snapshots_cover(t, child) for t in tasks):
+            return
+        title = M("Periodic snapshots of {name}", name=child)
+        flat = [t for t in tasks if child.startswith(str(t.get("dataset") or "").rstrip("/") + "/") and not t.get("recursive")]
+        if flat:
+            check("snapshots", False, title,
+                  M("The periodic snapshot task for {parent} isn’t recursive, so it leaves {name} out once it’s a dataset of its own: nothing would let you "
+                    "get its files back. In TrueNAS, Data Protection → Periodic Snapshot Tasks, make that task recursive, or add one for {name}.",
+                    parent=str(flat[0].get("dataset")), name=child), level="warn")
+        else:
+            check("snapshots", False, title,
+                  M("No periodic snapshot task in TrueNAS covers {name}: nothing would let you get its files back. In TrueNAS, Data Protection → "
+                    "Periodic Snapshot Tasks, add one for it, or make its parent’s recursive.", name=child), level="warn")
 
     def _mirror_seen(self, library) -> dict | None:
         """A mirror of the library's files seen though not chosen on the Mirror page — a server of the account with the same
@@ -1558,6 +1745,39 @@ class CopyJob(Job):
             with self.mig.lock:
                 st["copying"] = False
             self.mig._save()
+
+
+SYNC_VERIFY = ("sync_sees", "sync_resumed", "sync_scanned", "sync_seen")  # the folder sync's checks at Verify, in order
+
+
+def snapshots_cover(task: dict, dataset: str) -> bool:
+    """Whether a periodic snapshot task (pool.snapshottask.query) takes snapshots of ``dataset``: the task's own, or one below
+    it when it's recursive and not excluded."""
+    top = str(task.get("dataset") or "").rstrip("/")
+    if not top:
+        return False
+    if dataset == top:
+        return True
+    if not dataset.startswith(top + "/") or not task.get("recursive"):
+        return False
+    return not any(dataset == str(x).rstrip("/") or dataset.startswith(str(x).rstrip("/") + "/") for x in task.get("exclude") or [])
+
+
+def _sample_files(folder: str) -> list[str]:
+    """Files of a folder spread through it (their paths within it), for looking up in Syncthing's records: up to SYNC_SAMPLE
+    of the first SYNC_SAMPLE_FROM found, evenly picked; hidden files and folders (Syncthing's own, the app's) left out."""
+    found: list[str] = []
+    for base, dirs, files in os.walk(folder):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for fn in sorted(files):
+            if not fn.startswith("."):
+                found.append(os.path.relpath(os.path.join(base, fn), folder))
+        if len(found) >= SYNC_SAMPLE_FROM:
+            break
+    if len(found) <= SYNC_SAMPLE:
+        return found
+    step = len(found) / SYNC_SAMPLE
+    return [found[int(i * step)] for i in range(SYNC_SAMPLE)]
 
 
 def step_name(step):

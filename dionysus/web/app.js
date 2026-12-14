@@ -1639,6 +1639,8 @@ PCI18N.ready.then(function () {
     // what you've done where Dionysus can't see it
     if (c.action === "sync_paused") return row(b("sync_paused", H("I’ve Paused the Folder Sync Here"), true));
     if (c.action === "sync_resumed") return row(b("sync_resumed", H("I’ve Resumed the Folder Sync Here"), true));
+    if (c.action === "sync_restarted") return row(b("sync_restarted", H("I’ve Restarted Syncthing"), true));
+    if (c.action === "sync_seen") return row(b("sync_seen", H("Syncthing Finds Them"), true));
     if (c.action === "sync_checked") return row(b("sync_checked", H("Nothing Else Carries Them Away"), true));
     if (c.action === "plex_restarted") return row(b("plex_restarted", H("I’ve Restarted Plex"), true));
     if (c.action === "files_checked") return row(b("files_checked", H("They Were Removed on Purpose"), true));
@@ -1647,6 +1649,8 @@ PCI18N.ready.then(function () {
     if (c.action === "sync_ignore") return row(b("sync_ignore", H("Add Them in Syncthing"), true));
     if (c.action === "sync_pause") return row(b("sync_pause", H("Pause the Folder in Syncthing"), true));
     if (c.action === "sync_resume") return row(b("sync_resume", H("Resume the Folder in Syncthing"), true));
+    // Syncthing's app restarted through TrueNAS (so it sees the dataset), or by you
+    if (c.action === "sync_restart") return row(b("sync_restart", H("Restart Syncthing Now"), true) + b("sync_restarted", H("I’ve Restarted Syncthing"), false));
     // both servers, or this one only (chosen before the copy)
     if (c.action === "scope") {
       const both = (((ST.migration || {}).state) || {}).scope === "both";
@@ -4495,15 +4499,32 @@ PCI18N.ready.then(function () {
   // workers here, as in Brave with some Shields settings; a refusal worded some other way): never trusted then — the
   // trust page's probe can't tell trusted from gone on past a warning. undefined: not asked yet.
   let trustSeen, trustAsking = false, trustPolicy = null, trustSteps = false;
+  // The authority this browser last showed it trusts (its fingerprint, kept in this browser each time the test passes:
+  // TRUSTED_CA, as login.js keeps it): where it isn't the one Dionysus has now, a new authority was made since, and this
+  // browser trusts the old one only (caChanged). RESTART: a browser that stays open can keep its last answer, even once
+  // the computer trusts the authority (seen in Brave on macOS 26, 2026-12-14).
+  const TRUSTED_CA = "pc-trusted-ca";
+  const CA_CHANGED = N("Dionysus made a new certificate authority since this browser last trusted one, so the one it trusts no longer matches. Trust the new one (its fingerprint is below); the old one, also named Dionysus local authority, can be deleted.");
+  const RESTART = N("Trusted it already? Quit the browser completely (on a Mac, ⌘Q: closing its windows isn’t enough) and open this page again, since a browser that stays open can keep its last answer.");
+  function caChanged(tls) {
+    let was = "";
+    try { was = localStorage.getItem(TRUSTED_CA) || ""; } catch { /* storage unavailable */ }
+    return !!(was && tls.fingerprint && was !== tls.fingerprint);
+  }
+  // (whether this browser refused the certificate this page came with, where it's made for this address: System's top
+  // says so too, so it isn't missed under Access)
+  function trustRefused(tls) {
+    return wayIn(tls, { host: location.hostname, secure: location.protocol === "https:", seen: trustSeen }).trusted === "no";
+  }
   // How to trust it, open under Access's Trusted HTTPS light (trustSteps): this device's steps (PCI18N.system), as the
   // sign-in page's box says them, and the authority's fingerprint to compare. Over HTTPS only: the certificate it names
   // is fetched over the page.
   function trustBox(tls) {
     const sys = PCI18N.system(), ids = { mac: ["macos.trust_certificate", "macos.trust_certificate_terminal"], windows: ["windows.trust_certificate"],
-      ios: ["ios.trust_certificate"], android: ["android.trust_certificate"] }[sys.os] || [];
-    const steps = ids.map(function (id) { return "<p>" + howtoH(id) + "</p>"; }).join("") +
+      ios: ["ios.trust_certificate"], android: ["android.trust_certificate"], linux: ["linux.trust_certificate"] }[sys.os] || [];
+    const steps = (caChanged(tls) ? "<p>" + H(CA_CHANGED) + "</p>" : "") + ids.map(function (id) { return "<p>" + howtoH(id) + "</p>"; }).join("") +
       (sys.os === "other" ? "<p>" + H("Download the certificate and add it to this device’s trusted certificate authorities.") + "</p>" : "") +
-      (sys.firefox ? "<p>" + howtoH("firefox.trust_certificate") + "</p>" : "");
+      (sys.firefox ? "<p>" + howtoH("firefox.trust_certificate") + "</p>" : "") + "<p>" + H(RESTART) + "</p>";
     return '<div class="login-help" id="access-steps">' + steps +
       "<p>" + H("Its fingerprint (SHA-256):") + ' <code class="mono">' + esc(tls.fingerprint || "") + "</code></p></div>";
   }
@@ -4530,7 +4551,12 @@ PCI18N.ready.then(function () {
   function checkTrust() {
     if (trustAsking) return;
     trustAsking = true;
-    trustsThisPage().catch(function () { return null; }).then(function (seen) { trustSeen = seen; render(); });
+    trustsThisPage().catch(function () { return null; }).then(function (seen) {
+      trustSeen = seen;
+      const fp = (ST.https || {}).fingerprint;
+      if (seen === true && fp) try { localStorage.setItem(TRUSTED_CA, fp); } catch { /* storage unavailable */ }
+      render();
+    });
   }
   // How one way into Dionysus stands, for System → Access's Trusted HTTPS and HTTPS on a domain (this page's address)
   // and for each row of its Ways in (waysList): {host, byName, covered, trusted, domain, fix}. way: {host, secure
@@ -4578,55 +4604,63 @@ PCI18N.ready.then(function () {
   function accountLights(au) {
     let out = "";
     if (au.legacy) out += light("warn", T("Old sign-in lines"), T("The app’s YAML still has the username and password from before, as plain text. They’re no longer read.") + " " + howto("truenas.signin_old_lines"));
-    if (au.temporary === "waiting" && au.password) out += light("warn", T("A temporary password is waiting"), T("For an hour after the app started, whoever types it on the sign-in page chooses a new password."));
+    if (au.temporary === "waiting" && au.signs) out += light("warn", T("A temporary password is waiting"), T("For an hour after the app started, whoever types it on the sign-in page chooses a new password."));
     if (au.temporary === "used" || au.temporary === "expired") out += light("off", T("Temporary password"), (au.temporary === "used" ? T("It’s been used, and won’t work again.") : T("It ran out, and won’t work again.")) + " " + howto("truenas.temporary_remove"));
     return out ? '<div class="lights s-mt10">' + out + "</div>" : "";
   }
-  // System → Access: Password (the password itself, and the new one), and every other step that changes who may
-  // sign in — each way in's Disable and Delete, the recovery key's, the authenticator's, the passkeys' — opened only by its button (STEP:
-  // "account-remove", "recovery-new", "recovery-remove", "totp-setup", "totp-off", "passkey-add", "passkey-remove", with the passkey's
-  // id in STEP_ID, or "passkeys-remove"). Then
-  // it asks you to prove it's you, as the sign-in page does (prove.js, the same fields): any one way that can be used
-  // there (proofWays), the step's own button again to do it, and Cancel. What's typed is kept (ACCT) while the page is
-  // drawn again under it, and forgotten once it's sent; nothing at rest asks for a password a password manager fills.
-  let ACCT = { current: "", new_password: "", proof_current: "", proof_code: "", proof_key: "", totp_current: "", key_typed: "" };
-  let STEP = "", STEP_ID = "", PROVE = "";   // (PROVE: the way shown, "password", "code" or "recovery": the code where it can be used, till another's picked)
+  // System → Access: every step that changes who may sign in — each way in's set up or change and its Disable and
+  // Delete (STEP: "password-set", "account-remove", "recovery-new", "recovery-remove", "totp-setup", "totp-off",
+  // "passkey-add", "passkey-remove", with the passkey's id in STEP_ID, or "passkeys-remove") — opened only by its button.
+  // Then it asks you to confirm it's you, as the sign-in page does (prove.js, the same fields, "all"): every way that's
+  // kept and can be used here at once, any one enough — none presumed, not the password either; with no way kept,
+  // nothing to confirm. What's typed is kept (ACCT) while the page is drawn again under it, and forgotten once it's sent;
+  // nothing at rest asks for a password a password manager fills.
+  let ACCT = { new_password: "", proof_current: "", proof_code: "", proof_key: "", key_typed: "" };
+  let STEP = "", STEP_ID = "", PROVED = false;   // (PROVED: a passkey's proof given ahead of adding a passkey, held by the server)
   // (the sign-in's name, as the sign-in page's form saves it with the password: a password manager matches the saved login,
-  // and the authenticator code kept with it, by it; out of sight, as on the sign-in page — once, ahead of the card's fields)
+  // and the authenticator code kept with it, by it; out of sight, as on the sign-in page — once, ahead of an open step's
+  // fields, and only there: at rest the card has nothing to type in)
   const ACCT_USER = '<input id="acct-user" class="sr-only" name="username" type="text" autocomplete="username" value="Dionysus" tabindex="-1" aria-hidden="true">';
   const PROOF_IDS = { password: "acct-proof-pw", passwordFld: "acct-proof-pw-fld", code: "acct-proof-code", codeFld: "acct-proof-code-fld",
     recovery: "acct-proof-key", recoveryFld: "acct-proof-key-fld" };
-  // What proves it's you for a step (the server's rule, server.py _proof): the authenticator's setup takes the password
-  // itself; the rest any one of the password, the recovery key kept (in a field of its own), the authenticator's code with it on and codes
-  // taken, and a passkey kept that can be used here — but not for adding a passkey, whose own box opens on the step's press.
-  // Every one of them is offered when a step opens (a passkey kept that can't be used here, said so).
-  function proofWays(au, tls, step) {
-    const code = !!au.totp && au.codes === "ok" && step !== "totp-setup";   // (not while wrong ones have paused or stopped codes)
-    return { password: true, code: code, recovery: step !== "totp-setup" && (au.recovery === "ok" || au.recovery === "unconfirmed"),
-      passkey: step !== "totp-setup" && step !== "passkey-add" && (au.passkeys || []).length > 0 && passkeyCan(tls) };
+  // What confirms it's you for a step (the server's rule, server.py _proof): any one way that's kept — the password, the
+  // authenticator's code (with codes taken), the recovery key (in a field of its own) and a passkey that can be used here.
+  // Adding a passkey opens a box of its own, so a passkey's proof for it is given first (passkey/prove).
+  function proofWays(au, tls) {
+    return { password: !!au.password, code: !!au.totp && au.codes === "ok",   // (not while wrong ones have paused or stopped codes)
+      recovery: au.recovery === "ok" || au.recovery === "unconfirmed", passkey: (au.passkeys || []).length > 0 && passkeyCan(tls) };
   }
-  function proofMode(ways) { return PROVE && ways[PROVE] ? PROVE : ways.code ? "code" : "password"; }
-  // A step open: its fields, its own button, a passkey's where one can be used, and Cancel
-  function challenge(au, tls, act, label, id) {
-    const ways = proofWays(au, tls, act);
-    if (ways.passkey && !proofAsking && Date.now() - proofAt > 240000) proofReady();
-    // (as narrow as the sign-in page's card, its switches under the field they switch, the same wherever it's asked)
-    const unusable = !ways.passkey && act !== "totp-setup" && act !== "passkey-add" && (au.passkeys || []).length > 0;
-    return '<div class="s-maxw420">' + PCPROVE.fields({ ids: PROOF_IDS, ways: ways, mode: proofMode(ways), values: { password: ACCT.proof_current, code: ACCT.proof_code, recovery: ACCT.proof_key },
-      labels: { password: H("Your password") }, others: true }) + "</div>" +
+  // (how many ways in are kept: the last one's Disable and Delete turns the sign-in off)
+  function waysKept(au) {
+    const kept = au.stored || {};
+    return (au.password ? 1 : 0) + (kept.totp ? 1 : 0) + (kept.recovery ? 1 : 0) + (kept.passkeys ? 1 : 0);
+  }
+  // A step open: what it asks (extra: a new password's field), then the confirm-it's-you fields, its own button, a
+  // passkey's where one can be used, and Cancel — with no way in kept, its button and Cancel alone
+  function challenge(au, tls, act, label, id, extra) {
+    const ways = proofWays(au, tls), asks = !!au.signs && !(act === "passkey-add" && PROVED);
+    if (asks && ways.passkey && !proofAsking && Date.now() - proofAt > 240000) proofReady();
+    const unusable = asks && !ways.passkey && (au.passkeys || []).length > 0;
+    const typed = ways.password || ways.code || ways.recovery;
+    return ((asks && typed) || extra ? ACCT_USER : "") + (extra || "") + (asks ? '<p class="hint">' + H("Confirm it’s you: any one of these.") + "</p>" : "") +
+      // (as narrow as the sign-in page's card, the same wherever it's asked)
+      (asks && typed ? '<div class="s-maxw420">' + PCPROVE.fields({ ids: PROOF_IDS, ways: ways, mode: "all", values: { password: ACCT.proof_current, code: ACCT.proof_code, recovery: ACCT.proof_key },
+        labels: { password: H("Your password") } }) + "</div>" : "") +
       (unusable ? '<div class="det muted">' + H("Your passkeys can be used here once Dionysus is opened by its name over HTTPS this browser trusts.") + "</div>" : "") +
+      (act === "passkey-add" && PROVED ? '<div class="det muted">' + H("Confirmed with your passkey.") + "</div>" : "") +
       '<div class="acts"><button class="btn pri" type="button" data-act="' + act + '"' + (id ? ' data-id="' + esc(id) + '"' : "") + ">" + label + "</button>" +
-      (ways.passkey ? PCPROVE.passkeyButton({ id: "acct-proof-passkey", label: H("Use a Passkey (Fingerprint or Face ID)"), shown: true }) : "") +
+      (asks && ways.passkey ? PCPROVE.passkeyButton({ id: "acct-proof-passkey", label: H("Use a Passkey (Fingerprint or Face ID)"), shown: true }) : "") +
       '<button class="btn" type="button" data-act="acct-cancel">' + H("Cancel") + "</button></div>";
   }
-  // What's sent as the proof: the way shown's (the password, the recovery key in the password's place as the server takes
-  // it, or the code), or a passkey's answer
+  // What's sent as the proof: the first way filled in (the password, or the recovery key in its place as the server takes
+  // it, or the code), or a passkey's answer; nothing with no way kept
   function proofSent(au, tls, step, said) {
     if (said) return { current: "", code: "", passkey: said };
-    const mode = proofMode(proofWays(au, tls, step));
-    return mode === "password" ? { current: ACCT.proof_current, code: "" } : mode === "recovery" ? { current: ACCT.proof_key, code: "" } : { current: "", code: ACCT.proof_code };
+    if (!au.signs) return {};
+    const got = PCPROVE.given(PROOF_IDS);
+    return !got ? { current: "", code: "" } : got.way === "code" ? { current: "", code: got.value } : { current: got.value, code: "" };
   }
-  function proofGiven(au, tls, step) { const p = proofSent(au, tls, step); return !!(p.current || p.code); }
+  function proofGiven(au, tls, step) { return !au.signs || (step === "passkey-add" && PROVED) || !!PCPROVE.given(PROOF_IDS); }
   // (a passkey's challenge for a step, fetched ahead so Use a Passkey opens the browser's box straight from its press)
   let proofAsk = null, proofAt = 0, proofAsking = false;
   function proofReady() {
@@ -4635,30 +4669,29 @@ PCI18N.ready.then(function () {
       .catch(function () { proofAsk = null; proofAt = Date.now(); return null; })
       .then(function (o) { proofAsking = false; return o; });
   }
-  // A step done with its proof (or a passkey's answer, said): a way in's Disable and Delete (the password's turns the
-  // sign-in off), a new recovery key, a passkey removed. With no password, only a Disable and Delete, with nothing to prove.
+  // A step done with its proof (or a passkey's answer, said): a password set or changed, a way in's Disable and Delete,
+  // a new recovery key, a passkey removed.
   const FORGOTTEN = { "recovery-remove": "recovery", "passkeys-remove": "passkeys" };
   function stepDo(step, id, said) {
     const au = ST.auth || {};
-    const sent = au.password ? proofSent(au, ST.https || {}, step, said) : {};
+    const sent = proofSent(au, ST.https || {}, step, said);
     const what = FORGOTTEN[step] || (step === "totp-off" && !au.totp ? "totp" : "");
-    const path = what ? "/api/account/forget" : { "account-remove": "/api/account/remove", "recovery-new": "/api/account/recovery", "totp-off": "/api/account/totp/off",
-      "passkey-remove": "/api/account/passkey/remove" }[step];
-    return api(path, step === "passkey-remove" ? Object.assign(sent, { id: id }) : what ? Object.assign(sent, { what: what }) : sent).then(function (got) {
-      ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" });
-      STEP = ""; STEP_ID = ""; PROVE = "";
+    const path = what ? "/api/account/forget" : { "password-set": "/api/account/password", "account-remove": "/api/account/remove", "recovery-new": "/api/account/recovery",
+      "totp-off": "/api/account/totp/off", "passkey-remove": "/api/account/passkey/remove" }[step];
+    const body = step === "passkey-remove" ? Object.assign(sent, { id: id }) : what ? Object.assign(sent, { what: what })
+      : step === "password-set" ? Object.assign(sent, { new_password: ACCT.new_password }) : sent;
+    return api(path, body).then(function (got) {
+      ACCT = Object.assign(ACCT, { new_password: "", proof_current: "", proof_code: "", proof_key: "" });
+      STEP = ""; STEP_ID = ""; PROVED = false;
       if (step === "account-remove") { location.reload(); return null; }
       if (step === "recovery-new") { RKEY = got.key ? { key: got.key, back: false } : null; ACCT.key_typed = ""; }
-      if (step !== "recovery-new") toast({ "totp-off": T("Authenticator deleted."), "recovery-remove": T("Recovery key deleted."),
-        "passkeys-remove": T("Passkeys deleted.") }[step] || T("Passkey removed."));
+      if (step !== "recovery-new") toast({ "password-set": au.password ? T("Password changed. Every other browser is signed out.") : T("Password set. Every other browser is signed out."),
+        "totp-off": T("Authenticator deleted."), "recovery-remove": T("Recovery key deleted."), "passkeys-remove": T("Passkeys deleted.") }[step] || T("Passkey removed."));
       return load().then(function () { render(); });
     }, function (e) { toast(e.message, true); throw e; });
   }
-  // (what a step says when pressed with nothing to prove it: the ways it takes)
-  function proofAsked(step) {
-    const ways = proofWays(ST.auth || {}, ST.https || {}, step);
-    return ways.code ? T("Type your password, or a code from your authenticator app.") : T("Type your password first.");
-  }
+  // (what a step says when pressed with nothing to confirm it's you)
+  function proofAsked() { return T("Confirm it’s you first: your password, a code from your authenticator app, your recovery key or a passkey."); }
   function stepBtn(step, label, id) {
     return '<button class="btn" type="button" data-act="acct-step" data-step="' + step + '"' + (id ? ' data-id="' + esc(id) + '"' : "") + ">" + label + "</button>";
   }
@@ -4666,43 +4699,34 @@ PCI18N.ready.then(function () {
   // its fields stay the very ones typed or filled in, and aren't drawn anew under the person (or their password manager)
   // every few seconds
   function accessHeld() { return page === "system" && !!(STEP || TOTP || RKEY); }
-  // A way in's Disable and Delete: its button, offered wherever something of it is kept, whether or not it can sign in
-  // (with no password, nothing does); pressed, what it deletes (says) and the proof asked where there's a password — with
-  // none, nothing to prove: whoever opens the page may change anything already.
+  // A way in's Disable and Delete: its button, offered wherever something of it is kept; pressed, what it deletes (says)
+  // and the confirm-it's-you step (with no way kept, nothing to confirm)
   function deleteBtn(step) { return stepBtn(step, H("Disable and Delete")); }
   function deleteOpen(au, tls, step, says) {
-    return '<p class="hint">' + says + "</p>" + (au.password ? challenge(au, tls, step, H("Disable and Delete"))
-      : '<div class="acts"><button class="btn pri" type="button" data-act="' + step + '">' + H("Disable and Delete") + "</button>" +
-        '<button class="btn" type="button" data-act="acct-cancel">' + H("Cancel") + "</button></div>");
+    return '<p class="hint">' + says + "</p>" + challenge(au, tls, step, H("Disable and Delete"));
   }
-  // (what each Disable and Delete says it deletes)
+  // (what each Disable and Delete says it deletes: the last way in kept, that the sign-in turns off with it)
   function deleteSays(step, au) {
-    if (step === "recovery-remove") return H("Deletes your recovery key: it no longer signs you in. You can make a new one after.");
-    if (step === "passkeys-remove") return H("Deletes every passkey kept here: none of them signs in any more.");
-    return au.password ? H("Deletes the authenticator: your password alone signs in, and codes from the app stop working.")
-      : H("Deletes the authenticator kept here. Set it up again to use it.");
+    const last = waysKept(au) <= 1 ? " " + H("It’s your only way in, so the sign-in turns off: anyone on your network can open Dionysus.") : "";
+    if (step === "account-remove") return H("Deletes your password, and signs every other browser out. Your other ways in still sign you in.") + last;
+    if (step === "recovery-remove") return H("Deletes your recovery key: it no longer signs you in. You can make a new one after.") + last;
+    if (step === "passkeys-remove") return H("Deletes every passkey kept here: none of them signs in any more.") + last;
+    return H("Deletes the authenticator: codes from the app stop working.") + last;
   }
-  // With no password: each way in still kept, where it does nothing, with its Disable and Delete (the password set again,
-  // they sign in as before)
-  function keptForms(au, tls) {
-    const kept = au.stored || {}, idle = T("It’s kept, but does nothing while no password is set. Choose a password again and it works as before.");
-    function form(legend, title, step) {
-      return '<fieldset class="sub"><legend>' + legend + '</legend><div class="lights">' + light("off", title, idle) + "</div>" +
-        (STEP === step ? deleteOpen(au, tls, step, deleteSays(step, au)) : '<div class="acts">' + deleteBtn(step) + "</div>") + "</fieldset>";
-    }
-    return (kept.recovery ? form(H("Recovery Key"), T("Recovery key kept"), "recovery-remove") : "") +
-      (kept.totp ? form(H("Authenticator"), T("Authenticator kept"), "totp-off") : "") +
-      (kept.passkeys ? form(H("Passkeys"), T("Passkeys kept: {n}", { n: kept.passkeys }), "passkeys-remove") : "");
-  }
+  // System → Access, the password: set (with none) or changed, and its Disable and Delete — each through the
+  // confirm-it's-you step, which never presumes a password: asking for one to set one would lock out whoever has none
   function accountForm(au, tls) {
     let out = '<fieldset class="sub"><legend>' + H("Password") + "</legend>";
-    if (STEP === "account-remove") {
-      out += deleteOpen(au, tls, "account-remove", H("Deletes your password, so no sign-in is asked for: anyone on your network can open Dionysus. Your recovery key, authenticator and passkeys are kept, but do nothing until a password is set again."));
+    if (STEP === "account-remove" && au.password) {
+      out += deleteOpen(au, tls, "account-remove", deleteSays("account-remove", au));
+    } else if (STEP === "password-set") {
+      out += challenge(au, tls, "password-set", au.password ? H("Change Password") : H("Set Password"), "",
+        '<div class="grid s-maxw420"><div class="fld"><label for="acct-new">' + H("New password") + '</label><input id="acct-new" name="new-password" type="password" autocomplete="new-password" value="' + esc(ACCT.new_password) + '">' +
+        '<div class="help">' + H("At least 8 characters. A new password signs every other browser out.") + "</div></div></div>");
     } else {
-      out += '<div class="grid"><div class="fld"><label for="acct-current">' + H("Your password") + '</label><input id="acct-current" name="password" type="password" autocomplete="current-password" value="' + esc(ACCT.current) + '"></div>' +
-        '<div class="fld"><label for="acct-new">' + H("New password") + '</label><input id="acct-new" name="new-password" type="password" autocomplete="new-password" value="' + esc(ACCT.new_password) + '">' +
-        '<div class="help">' + H("At least 8 characters. A new password signs every other browser out.") + "</div></div></div>" +
-        '<div class="acts"><button class="btn" type="button" data-act="account-password">' + H("Change Password") + "</button>" + deleteBtn("account-remove") + "</div>";
+      out += '<div class="lights">' + (au.password ? light("ok", T("Password set"), T("Sign in with your password."))
+        : light("off", T("No password"), T("Set one to sign in with it. Your other ways in work without it."))) + "</div>" +
+        '<div class="acts">' + stepBtn("password-set", au.password ? H("Change Password") : H("Set Password")) + (au.password ? deleteBtn("account-remove") : "") + "</div>";
     }
     return out + (location.protocol === "https:" ? "" : '<div class="det muted">' + H("A password is taken over HTTPS only: open Dionysus by its https:// address to change it.") + "</div>") + "</fieldset>";
   }
@@ -4723,13 +4747,13 @@ PCI18N.ready.then(function () {
         '<button class="btn" type="button" data-act="recovery-back">' + H("Back") + "</button>" +
         '<button class="btn" type="button" data-act="recovery-cancel">' + H("Cancel") + "</button></div>";
     } else if (RKEY) {
-      out += '<div class="lights">' + light("warn", T("Your new recovery key"), T("Write it down or save it somewhere safe now: it isn’t shown again. If you forget your password or lose your phone, type it in the password’s field to sign in, once.")) + "</div>" +
+      out += '<div class="lights">' + light("warn", T("Your new recovery key"), T("Write it down or save it somewhere safe now: it isn’t shown again. If you forget your password or lose your phone, type it on the sign-in page to sign in, once.")) + "</div>" +
         '<div class="cmd"><code>' + PCPROVE.keyHtml(RKEY.key) + '</code><button class="btn" type="button" data-copy="' + esc(RKEY.key) + '">' + H("Copy") + "</button>" +
         '<button class="btn" type="button" data-act="recovery-download">' + H("Download") + "</button></div>" +
         '<div class="acts"><button class="btn pri" type="button" data-act="recovery-next">' + H("I’ve Saved It") + "</button>" +
         '<button class="btn" type="button" data-act="recovery-cancel">' + H("Cancel") + "</button></div>";
     } else {
-      out += '<div class="lights">' + (au.recovery === "ok" ? light("ok", T("Recovery key kept"), T("If you forget your password or lose your phone, type your recovery key in the password’s field to sign in, once."))
+      out += '<div class="lights">' + (au.recovery === "ok" ? light("ok", T("Recovery key kept"), T("If you forget your password or lose your phone, type it on the sign-in page to sign in, once."))
         : au.recovery === "unconfirmed" ? light("warn", T("Recovery key not confirmed"), T("It wasn’t typed back after it was shown, so it may not have been kept. Make a new one."))
         : light("warn", T("No recovery key"), T("Make one: if you forget your password or lose your phone, it signs you in, once."))) + "</div>";
       const label = au.recovery === "none" ? H("Make a Recovery Key") : H("Make a New Recovery Key");
@@ -4758,7 +4782,8 @@ PCI18N.ready.then(function () {
           : au.codes === "stopped" ? light("bad", T("Codes stopped: sign in another way to turn them back on"), T("Too many wrong codes were typed. Sign in with your password or a passkey over HTTPS, or with a temporary password, and codes sign in again."))
           : "") + "</div>";
       out += STEP === "totp-off" ? deleteOpen(au, tls, "totp-off", deleteSays("totp-off", au))
-        : '<div class="acts">' + deleteBtn("totp-off") + "</div>";
+        : STEP === "totp-setup" ? challenge(au, tls, "totp-setup", H("Set Up Again"))   // (a new phone: in the old one's place once its code is typed)
+        : '<div class="acts">' + stepBtn("totp-setup", H("Set Up Again")) + deleteBtn("totp-off") + "</div>";
     } else {
       out += '<div class="lights">' + light("off", T("Authenticator off"), T("Sign in with a 6-digit code from an authenticator app (Apple’s Passwords, or any other) in place of your password.")) + "</div>" +
         (STEP === "totp-setup" ? challenge(au, tls, "totp-setup", H("Set Up Authenticator"))
@@ -4829,7 +4854,7 @@ PCI18N.ready.then(function () {
     else if (way.trusted === "uncovered") out += light("warn", trusted, T("The certificate isn’t made for {name} yet, so the browser warns here whichever authority it trusts: see HTTPS on a domain.", { name: way.host }));
     else if (way.trusted === "asking") { checkTrust(); out += light("testing", trusted, "", true); }
     else if (way.trusted === "yes") out += light("ok", trusted, T("This browser trusts Dionysus’s certificate authority, so it shows no warning."));
-    else if (way.trusted === "no") out += light("warn", trusted, T("This browser doesn’t trust the certificate this page came with: it warned you before opening it. Download the certificate and trust it once, then open this page again."), false, crt, how);
+    else if (way.trusted === "no") out += light("warn", trusted, caChanged(tls) ? T(CA_CHANGED) : T("This browser doesn’t trust the certificate this page came with: it warned you before opening it. Download the certificate and trust it once, then open this page again."), false, crt, how);
     else out += light("warn", trusted, T("Can’t confirm this browser trusts the certificate: it doesn’t let this page test it (some browsers, or their privacy settings, turn off what the test uses). If it warned you before opening this page, download the certificate and trust it once."), false, crt, how);
     if (way.domain === "off") out += light("off", domain, T("Needs HTTPS first."));
     else if (way.domain === "yes") out += light("ok", domain, T("Opened by name ({name}), with trusted HTTPS: passkeys and browser notifications can be used here.", { name: way.host }));
@@ -4851,6 +4876,7 @@ PCI18N.ready.then(function () {
     let out = top(T("System"), H("Connections and system-wide options. Stored in the app’s config folder, so they survive updates."),
       '<button class="btn' + (testing ? " spinning" : "") + '" data-act="retest"' + (testing ? " disabled" : "") + ">" + (testing ? H("Testing…") : H("Re-test Settings")) + "</button>");
     out += banner(settingsSummary(c.summary), testing);
+    if (trustRefused(ST.https || {})) out += banner({ status: "warn", text: T("This browser doesn’t trust Dionysus’s certificate, so it warns before each visit and passkeys can’t be used here. How to fix it is in the Access card below, under Trusted HTTPS.") });
     out += '<div class="stack s-maxw980">';
 
     // ---- Access: who may use the web UI and the API
@@ -4860,7 +4886,7 @@ PCI18N.ready.then(function () {
         : badge(S.general.lan_only ? "info" : "warn", T("No sign-in")) + " " +
           (S.general.lan_only ? H("Any device on your local network can change settings and run the optimizer.") : H("Any device that can reach it can change settings and run the optimizer.")) + " " +
           howtoH("truenas.signin_yaml")) + "</div>" +
-      accountLights(au) + (au.password ? ACCT_USER + accountForm(au, tls) + recoveryForm(au, tls) + totpForm(au, tls) + passkeyForm(au, tls) : keptForms(au, tls)) +
+      accountLights(au) + accountForm(au, tls) + recoveryForm(au, tls) + totpForm(au, tls) + passkeyForm(au, tls) +
       // (how this browser reaches Dionysus: plain HTTP, HTTPS, and HTTPS on a domain — the aim: passkeys and notifications need it)
       '<div class="lights s-mt10">' + reachLights(tls) + "</div>" + waysList(tls) +
       '<div class="s-mt10">' + setRow("general_lan_only") + "</div></section>";
@@ -6749,8 +6775,8 @@ PCI18N.ready.then(function () {
       return;
     }
     // (proving who you are in a step, prove.js's buttons: another way picked, or a passkey's)
-    const pv = e.target.closest("#access [data-prove], #access [data-prove-passkey]");
-    if (pv) { action(pv.hasAttribute("data-prove") ? "prove-mode" : "prove-passkey", pv); return; }
+    const pv = e.target.closest("#access [data-prove-passkey]");
+    if (pv) { action("prove-passkey", pv); return; }
     const t = e.target.closest("[data-toggle],[data-guide],[data-act],[data-copy]");
     if (!t) return;
     if (t.dataset.toggle) {
@@ -7058,32 +7084,18 @@ PCI18N.ready.then(function () {
         else { toast(T("A new certificate authority couldn’t be made for {name}.", { name: name }), true); load(); }
       }).catch(function (e) { toast(e.message, true); load(); });
     }
-    else if (act === "account-password") {
-      api("/api/account/password", { current: ACCT.current, new_password: ACCT.new_password }).then(function () {
-        ACCT = Object.assign(ACCT, { current: "", new_password: "" });
-        toast(T("Password changed. Every other browser is signed out."));
-        load().then(function () { render(); });
-      }).catch(function (e) { toast(e.message, true); });
-    }
     else if (act === "acct-step") {
       // System → Access: a step opened (STEP), another one shut, and its first field ready to type in (or be filled)
-      STEP = el.dataset.step || ""; STEP_ID = el.dataset.id || ""; PROVE = "";
-      ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" });
+      STEP = el.dataset.step || ""; STEP_ID = el.dataset.id || ""; PROVED = false;
+      ACCT = Object.assign(ACCT, { new_password: "", proof_current: "", proof_code: "", proof_key: "" });
       render();
-      const first = document.getElementById(PROOF_IDS.code) || document.getElementById(PROOF_IDS.password);
+      const first = ["acct-new", PROOF_IDS.password, PROOF_IDS.code, PROOF_IDS.recovery].map(function (f) { return document.getElementById(f); }).find(Boolean);
       if (first) first.focus();
     }
     else if (act === "acct-cancel") {
-      STEP = ""; STEP_ID = ""; PROVE = "";
-      ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" });
+      STEP = ""; STEP_ID = ""; PROVED = false;
+      ACCT = Object.assign(ACCT, { new_password: "", proof_current: "", proof_code: "", proof_key: "" });
       render();
-    }
-    else if (act === "prove-mode") {
-      // (a step's other way to prove it's you, picked: its field in place of the one shown)
-      PROVE = el.dataset.prove || "";
-      render();
-      const f = document.getElementById(PROOF_IDS[PROVE] || PROOF_IDS.code);
-      if (f) f.focus();
     }
     else if (act === "prove-passkey") {
       // (Use a Passkey in a step: the browser's box straight from the press, its challenge fetched ahead; its answer the proof)
@@ -7092,25 +7104,30 @@ PCI18N.ready.then(function () {
       if (!o) { toast(T("Can’t reach Dionysus."), true); proofReady(); return; }
       el.disabled = true;
       const step = STEP, id = STEP_ID;
-      PCPROVE.passkey(o).then(function (said) { return stepDo(step, id, said); }).catch(function (e) {
+      // (adding a passkey opens a box of its own: the proof given first, held by the server for its press)
+      const done = function (said) {
+        if (step !== "passkey-add") return stepDo(step, id, said);
+        return api("/api/account/passkey/prove", { passkey: said }).then(function () { PROVED = true; render(); });
+      };
+      PCPROVE.passkey(o).then(done).catch(function (e) {
         if (!e || (e.name !== "NotAllowedError" && e.name !== "AbortError")) toast(String(e && e.message || e), true);
         el.disabled = false;
         proofReady();
       });
     }
-    else if (act === "account-remove" || act === "recovery-new" || act === "recovery-remove" || act === "totp-off" || act === "passkey-remove" || act === "passkeys-remove") {
-      // (with no password, only a Disable and Delete is offered, with nothing to prove)
-      if ((ST.auth || {}).password && !proofGiven(ST.auth || {}, ST.https || {}, act)) { toast(proofAsked(act), true); return; }
+    else if (act === "password-set" || act === "account-remove" || act === "recovery-new" || act === "recovery-remove" || act === "totp-off" || act === "passkey-remove" || act === "passkeys-remove") {
+      if (!proofGiven(ST.auth || {}, ST.https || {}, act)) { toast(proofAsked(), true); return; }
       el.disabled = true;
       stepDo(act, el.dataset.id || "").catch(function () { el.disabled = false; });
     }
     else if (act === "totp-setup") {
-      // the authenticator's setup: the password itself (kept, and sent again with its code)
+      // the authenticator's setup (or set up again): any one proof, then its code alone turns it on
+      const au = ST.auth || {};
+      if (!proofGiven(au, ST.https || {}, act)) { toast(proofAsked(), true); return; }
       el.disabled = true;
-      ACCT.totp_current = ACCT.proof_current;
-      api("/api/account/totp/setup", { current: ACCT.totp_current }).then(function (got) {
+      api("/api/account/totp/setup", proofSent(au, ST.https || {}, act)).then(function (got) {
         ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" });
-        STEP = ""; PROVE = "";
+        STEP = "";
         TOTP = { secret: got.secret, uri: got.uri };
         return load().then(function () { render(); });
       }).catch(function (e) { toast(e.message, true); el.disabled = false; });
@@ -7120,9 +7137,9 @@ PCI18N.ready.then(function () {
       const code = PCPROVE.digits(ACCT.proof_code);
       if (code.length !== PCPROVE.LEN) { toast(T("Type the 6-digit code your authenticator app shows."), true); return; }
       el.disabled = true;
-      api("/api/account/totp/finish", { current: ACCT.totp_current, code: code }).then(function () {
+      api("/api/account/totp/finish", { code: code }).then(function () {
         TOTP = null;
-        ACCT = Object.assign(ACCT, { totp_current: "", proof_current: "", proof_code: "", proof_key: "" });
+        ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" });
         toast(T("Authenticator on: sign in with a code from it."));
         return load().then(function () { render(); });
       }).catch(function (e) { toast(e.message, true); el.disabled = false; });
@@ -7131,7 +7148,7 @@ PCI18N.ready.then(function () {
       // System → Access: Add a Passkey — the proof asked for first, so the box isn't opened for nothing; then the
       // browser's box (the challenge fetched ahead, so it opens straight from the press), and what it made sent with it
       const au = ST.auth || {}, tls = ST.https || {};
-      if (!proofGiven(au, tls, act)) { toast(proofAsked(act), true); return; }
+      if (!proofGiven(au, tls, act)) { toast(proofAsked(), true); return; }
       el.disabled = true;
       const fresh = passkeyAsk && Date.now() - passkeyAt < 240000 ? passkeyAsk : null;
       passkeyAsk = null;
@@ -7144,7 +7161,7 @@ PCI18N.ready.then(function () {
         return api("/api/account/passkey/add", Object.assign(proofSent(au, tls, act), made));
       }).then(function () {
         ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" });
-        STEP = ""; STEP_ID = ""; PROVE = "";
+        STEP = ""; STEP_ID = ""; PROVED = false;
         toast(T("Passkey added: sign in with your fingerprint or Face ID."));
         return load().then(function () { render(); });
       }).catch(function (e) {
@@ -7158,7 +7175,7 @@ PCI18N.ready.then(function () {
     else if (act === "totp-cancel") {
       // (the setup forgotten, here and on the server: nothing was turned on)
       if (TOTP) api("/api/account/totp/cancel", {}).catch(function () { return null; });
-      TOTP = null; STEP = ""; PROVE = ""; ACCT = Object.assign(ACCT, { totp_current: "", proof_current: "", proof_code: "", proof_key: "" }); render();
+      TOTP = null; STEP = ""; ACCT = Object.assign(ACCT, { proof_current: "", proof_code: "", proof_key: "" }); render();
     }
     else if (act === "recovery-next" && RKEY) {
       // the new key's own page: its first four characters asked for, the key not shown
@@ -7181,7 +7198,7 @@ PCI18N.ready.then(function () {
       });
     }
     else if (act === "recovery-download" && RKEY) {
-      PCI18N.save(new Blob([T("Dionysus recovery key: if you forget your password or lose your phone, type it in the password’s field to sign in, once.") + "\n\n" + RKEY.key + "\n"], { type: "text/plain" }), "dionysus-recovery-key.txt");
+      PCI18N.save(new Blob([T("Dionysus recovery key: if you forget your password or lose your phone, type it on the sign-in page to sign in, once.") + "\n\n" + RKEY.key + "\n"], { type: "text/plain" }), "dionysus-recovery-key.txt");
     }
     else if (act === "retest") { flush().then(function () { return api("/api/test", {}); }).then(function () { ST.testing = true; render(); load(); }); }
     else if (act === "plex-signin") { signIn(el.dataset.server ? "server:" + el.dataset.server : undefined); }   // (the first Plex's, or an added Plex's own)
@@ -7342,7 +7359,7 @@ PCI18N.ready.then(function () {
 
   main.addEventListener("input", /** @param {On<Event>} e */ function (e) {
     const el = e.target;
-    const acct = { "acct-current": "current", "acct-new": "new_password", "acct-proof-pw": "proof_current", "acct-proof-code": "proof_code", "acct-proof-key": "proof_key", "acct-key": "key_typed" }[el.id];
+    const acct = { "acct-new": "new_password", "acct-proof-pw": "proof_current", "acct-proof-code": "proof_code", "acct-proof-key": "proof_key", "acct-key": "key_typed" }[el.id];
     if (acct) { ACCT[acct] = el.value; return; }   // (System → Access's password form: kept while the page is drawn again)
     if (el.dataset.lastsStale !== undefined) { lastsFreshUpdate(Number(el.value)); return; }
     if (el.dataset.covRange !== undefined) {
