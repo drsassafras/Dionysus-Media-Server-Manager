@@ -2935,8 +2935,13 @@ class PlaybackMonitorTests(unittest.TestCase):
             mon._bg_queue.clear()
 
     def test_prefetch_for_movies_in_a_collection(self):
+        import dionysus.reader as reader
         app, mon = self.app, self.app.monitor
         app.library_cacheable = lambda *a, **k: True       # the movie dataset is left at primarycache=metadata in tests
+        # (the library step's read waits while the collection's are loading, asking again every PAUSE_POLL: soon here,
+        # so what's waited for below is the reads, not a fixed pause that leaves a loaded machine little of the time)
+        self.addCleanup(setattr, reader, "PAUSE_POLL", reader.PAUSE_POLL)
+        reader.PAUSE_POLL = 0.05
 
         def jobs(sid):
             return mon._chains.get(sid, []) + [j for j in mon._bg_queue if j.player == sid]
@@ -16727,6 +16732,13 @@ class AccountTests(unittest.TestCase):
                 _, page, _ = ask("GET", "/", **{**https, "X-Forwarded-For": "192.168.1.20"})
                 self.assertIn(b'"away":false', page)
                 self.assertIn(b'"temporary":true', page)
+                # a device at a global IPv6 address: at home in one of the NAS's own networks (App.lan6_networks), away elsewhere
+                with mock.patch.object(app, "lan6_networks", return_value=[ipaddress.ip_network("2001:db8:1::/64")]) as own6:
+                    _, page, _ = ask("GET", "/", **{**https, "X-Forwarded-For": "2001:db8:1::5"})
+                    self.assertIn(b'"away":false', page)
+                    _, page, _ = ask("GET", "/", **{**https, "X-Forwarded-For": "2001:db8:2::5"})
+                    self.assertIn(b'"away":true', page)
+                    self.assertTrue(own6.called)
             finally:
                 app.settings.update({"general": {"lan_only": True}})
             # a plain HTTP page on the local network names the https:// address where the password and passkeys work
@@ -17554,6 +17566,7 @@ class AuthenticatorTests(unittest.TestCase):
         self.assertFalse(auth.totp_on)
         self.assertEqual(auth.recovery_state, "ok")                              # (the authenticator off: the key left)
         self.assertEqual(ask("POST", "/api/account/totp/off", {"current": "the-first-password"}, Cookie=cookie)[0], 400)   # (off already)
+        self.assertEqual(ask("POST", "/api/account/totp/nope", {"current": "the-first-password"}, Cookie=cookie)[0], 404)   # (no such step)
         # the recovery key's own Disable and Delete, with the password: the key gone, nothing else
         self.turned_on(auth)
         _, _, cookie = ask("POST", "/login", {"password": "the-first-password"})
@@ -17848,6 +17861,48 @@ class PasskeyTests(unittest.TestCase):
         self.assertEqual(ask("POST", "/login/passkey/options", {}, **self.HTTPS)[0], 429)
         self.assertEqual(ask("POST", "/login/passkey", key.get("x"), **self.HTTPS)[0], 429)
         self.assertIn("a passkey that didn’t check out", " ".join(en(e["message"]) for e in app.activity.snapshot()["events"]))
+
+    def test_a_passkey_proved_ahead_adds_another_once(self):
+        """passkey/prove (Auth.prove): a kept passkey's answer, given ahead of adding one (whose own press opens the
+        browser's box), proves that session's next step and that step only; a wrong answer is refused and counted, none
+        is taken with no passkey kept, and another session isn't proved by it. A passkey path the app doesn't serve: 404."""
+        app, ask, cookie = self.signed_in()
+        b = self.authmod.b64url
+        self.assertEqual(ask("POST", "/api/account/passkey/nope", {}, Cookie=cookie, **self.HTTPS)[0], 404)
+        self.assertEqual(ask("POST", "/api/account/passkey/prove", {"passkey": {}}, Cookie=cookie, **self.HTTPS)[0], 403)   # (none kept)
+        first, second = SoftPasskey(-7, self.folder), SoftPasskey(-257, self.folder)
+        self.assertEqual(self.add(ask, cookie, first)[0], 200)
+        status, o, _ = ask("POST", "/api/account/passkey/proof", {}, Cookie=cookie, **self.HTTPS)
+        self.assertEqual(status, 200)
+        said = first.get(o["challenge"], count=5)
+        app.auth._fails.clear()
+        self.assertEqual(ask("POST", "/api/account/passkey/prove", {"passkey": dict(said, signature=b(b"x" * 64))}, Cookie=cookie, **self.HTTPS)[0], 403)
+        self.assertEqual(app.auth._fails["127.0.0.1"][0], 1)                       # (a wrong answer: counted)
+        status, o, _ = ask("POST", "/api/account/passkey/proof", {}, Cookie=cookie, **self.HTTPS)
+        status, answer, _ = ask("POST", "/api/account/passkey/prove", {"passkey": first.get(o["challenge"], count=6)}, Cookie=cookie, **self.HTTPS)
+        self.assertEqual((status, answer), (200, {"ok": True}))
+        # another session isn't proved by it
+        _, _, other = ask("POST", "/login", {"password": "the-first-password"}, **self.HTTPS)
+        self.assertFalse(app.auth.proved(other.split("=", 1)[1]))
+        # this one's next step: the second passkey added with nothing typed — once
+        def add_unproved(key):
+            status, o, _ = ask("POST", "/api/account/passkey/options", {}, Cookie=cookie, **self.HTTPS)
+            self.assertEqual(status, 200, o)
+            client, att = key.create(o["challenge"])
+            return ask("POST", "/api/account/passkey/add", {"client": b(client), "attestation": b(att), "name": "iPhone"}, Cookie=cookie, **self.HTTPS)[0]
+        self.assertEqual(add_unproved(second), 200)
+        self.assertEqual([k["name"] for k in app.auth.passkeys], ["Mac (Safari)", "iPhone"])
+        self.assertEqual(add_unproved(SoftPasskey(-7, self.folder)), 400)          # (used: the next asks again)
+        # Auth.prove itself: nothing for no session; a proof that has run out doesn't hold
+        app.auth.prove(None)
+        app.auth.prove("")
+        self.assertFalse(app.auth.proved(None))
+        app.auth.prove("a-session")
+        app.auth._proved = {k: time.time() - 1 for k in app.auth._proved}
+        app.auth.prove("another-session")                                          # (one run out: dropped as another is kept)
+        self.assertEqual(len(app.auth._proved), 1)
+        self.assertFalse(app.auth.proved("a-session"))
+        self.assertTrue(app.auth.proved("another-session"))
 
     def test_removed_with_the_password_and_with_sign_in_and_a_lost_device(self):
         app, ask, cookie = self.signed_in()
@@ -20823,6 +20878,19 @@ class SyncthingTests(unittest.TestCase):
             ran.assert_called_once()
         self.assertFalse(app.syncthing.busy)
 
+    def test_its_app_restarted_through_truenas(self):
+        """Syncthing.restart_app: TrueNAS asked to redeploy Syncthing's app by its name (app.redeploy), and logged; a
+        refusal comes back to the caller (Convert Folder to Child Dataset's step says it)."""
+        app = _new_app()
+        before = len(getattr(TRUENAS, "apps_called", []))
+        app.syncthing.restart_app("syncthing")
+        self.assertEqual(TRUENAS.apps_called[before:], [("app.redeploy", ["syncthing"])])
+        self.assertIn("TrueNAS asked to restart Syncthing’s app syncthing", [en(e["message"]) for e in app.activity.snapshot()["events"]])
+        app.settings.update({"truenas": {"api_key": "wrong"}})
+        with self.assertRaises(Exception):
+            app.syncthing.restart_app("syncthing")
+        self.assertEqual(len(TRUENAS.apps_called), before + 1)
+
     def test_client(self):
         """The few calls the app makes, each refused with a wrong key, nothing at the address, or something else there."""
         from dionysus.syncthing import SyncthingClient, SyncthingError
@@ -21723,6 +21791,47 @@ class IntegrationStandardTests(unittest.TestCase):
         # MQTT is no integration of the standard's, by design (nothing to find, no API to verify)
         self.assertNotIn("mqtt", [c.name for c in ALL])
         self.assertIn("MQTT is not one of these by design", integrations.__doc__ or "")
+
+    def test_the_nas_own_ipv6_networks(self):
+        """App.lan6_networks, through TrueNASClient.networks (interface.query: each address with its prefix): the global
+        IPv6 networks of the host's interfaces, a /48 or narrower, each once; IPv4, link-local, fc00::/7, wider ones, an
+        address with no prefix and one that isn't an address left out. Kept an hour; none without TrueNAS's key."""
+        import ipaddress
+        app = _new_app()
+        TRUENAS.interfaces = [
+            {"name": "eno1", "aliases": [{"type": "INET", "address": "192.168.50.222", "netmask": 24},
+                                         {"type": "INET6", "address": "2001:db8:1::10", "netmask": 64},
+                                         {"type": "INET6", "address": "2001:db8:1::11", "netmask": 64},     # (the same network: once)
+                                         {"type": "INET6", "address": "2001:db8:9::1", "netmask": 32},      # (wider than a /48)
+                                         {"type": "INET6", "address": "2001:db8:7::1", "netmask": True},    # (no prefix said)
+                                         {"type": "INET6", "address": "2001:db8:8::1"},
+                                         {"type": "LINK", "address": "2001:db8:6::1", "netmask": 64},
+                                         {"type": "INET6", "address": "not-an-address", "netmask": 64}],
+             "state": {"aliases": [{"type": "INET6", "address": "2001:db8:2::10%eno1", "netmask": 56},
+                                   {"type": "INET6", "address": "fe80::1", "netmask": 64},
+                                   {"type": "INET6", "address": "fd7a:115c:a1e0::1234", "netmask": 128}]}}]
+        self.addCleanup(setattr, TRUENAS, "interfaces", [])
+        with app.truenas() as tn:
+            self.assertEqual(tn.networks(), ["192.168.50.222/24", "2001:db8:1::10/64", "2001:db8:1::11/64", "2001:db8:9::1/32", "not-an-address/64",
+                                             "2001:db8:2::10%eno1/56", "fe80::1/64", "fd7a:115c:a1e0::1234/128"])
+        want = [ipaddress.ip_network("2001:db8:1::/64"), ipaddress.ip_network("2001:db8:2::/56")]
+        self.assertEqual(app.lan6_networks(), want)
+        TRUENAS.interfaces = []
+        self.assertEqual(app.lan6_networks(), want)                                  # (kept an hour)
+        app._lan6_networks = (time.time() - 3601, want)
+        self.assertEqual(app.lan6_networks(), [])
+        app._lan6_networks = None
+        with mock.patch.object(app, "truenas", side_effect=OSError("not reached")):
+            self.assertEqual(app.lan6_networks(), [])                                # (TrueNAS not reached)
+        app._lan6_networks = None
+        app.settings.update({"truenas": {"api_key": ""}})
+        with mock.patch.object(app, "truenas", side_effect=AssertionError("asked without a key")):
+            self.assertEqual(app.lan6_networks(), [])
+        # TrueNAS's own error: no networks
+        from dionysus.truenas import TrueNASError
+        app.settings.update({"truenas": {"api_key": "good-key"}})
+        with app.truenas() as tn, mock.patch.object(tn, "call", side_effect=TrueNASError("refused")):
+            self.assertEqual(tn.networks(), [])
 
     def test_plex_api_light(self):
         """Plex publishes no API list, so each read the app makes is tried: green when all answer; orange naming a path a

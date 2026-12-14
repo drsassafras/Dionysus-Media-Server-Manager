@@ -1,6 +1,6 @@
 +++
 type = "feature"
-summary = "System warns when this browser doesn't trust Dionysus's certificate, and says how to fix it"
+summary = "System warns when this browser doesn't trust Dionysus's certificate, and how to fix it"
 +++
 
 The System page now says at the top when this browser doesn't trust Dionysus's certificate, pointing to the steps under Access → Trusted HTTPS. Those steps, and the sign-in page's "How to trust it", now:

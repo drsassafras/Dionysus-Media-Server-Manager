@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 MiB = 1024 * 1024
 CHUNK = MiB
+PAUSE_POLL = 5  # seconds between asking whether a paused read may go on (Pacer.check)
 
 
 class Stopped(Exception):
@@ -55,7 +56,7 @@ class Pacer:
         if self.stop.is_set():
             raise Stopped()
         while self.pause and self.pause():
-            if self.stop.wait(5):
+            if self.stop.wait(PAUSE_POLL):
                 raise Stopped()
 
     def wait_for(self, seconds: float, nbytes: int = 0) -> float:

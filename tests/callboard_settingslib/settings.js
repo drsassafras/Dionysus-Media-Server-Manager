@@ -68,6 +68,7 @@
   const saving = new Set();        // (the fields whose drafts are being saved now)
   const sameValue = (a, b) => JSON.stringify(a === undefined ? null : a) === JSON.stringify(b === undefined ? null : b);
 
+  let listening = false;   // (the page's own listeners for every drawer's ⓘ: added once, by the first drawer made)
   function make(opts) {
     opts = opts || {};
     const C = Object.assign({}, CLASSES, opts.classes || {});
@@ -150,8 +151,8 @@
     const infoButton = (s, m) => (bubble(), el("button", {type: "button", class: C.info, "aria-label": t("About {what}").replace("{what}", t(s.label)), "aria-expanded": String(popFor === keyOf(s.id, m)),
       "aria-controls": "set-pop", "data-set-info": keyOf(s.id, m),
       onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); const b = ev.currentTarget; if (popFor === b.getAttribute("data-set-info") && popPinned) hide(); else show(b, true); }}, "i"));
-    if (typeof document !== "undefined" && !make.listening) {
-      make.listening = true;
+    if (typeof document !== "undefined" && !listening) {
+      listening = true;
       const btn = (ev) => ev.target && ev.target.closest && ev.target.closest("[data-set-info], [data-set-opens]");
       const hovers = typeof matchMedia === "function" && matchMedia("(hover: hover)").matches;
       document.addEventListener("mouseover", (ev) => { const b = hovers && btn(ev); if (b && b.__setShow) b.__setShow(false); });
@@ -159,7 +160,7 @@
       document.addEventListener("focusin", (ev) => { const b = btn(ev); if (b && b.__setShow) b.__setShow(false); });
       document.addEventListener("focusout", (ev) => { const b = btn(ev); if (b && b.__setHide) b.__setHide(false); });
       document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") for (const b of document.querySelectorAll("[data-set-info]")) if (b.__setHide) { b.__setHide(true); break; } });
-      document.addEventListener("click", (ev) => { if (!(ev.target.closest && ev.target.closest("[data-set-info], #set-pop"))) { const b = document.querySelector("[data-set-info]"); if (b && b.__setHide) b.__setHide(true); } });
+      document.addEventListener("click", /** @param {MouseEvent & {target: Element}} ev */ (ev) => { if (!(ev.target.closest && ev.target.closest("[data-set-info], #set-pop"))) { const b = document.querySelector("[data-set-info]"); if (b && b.__setHide) b.__setHide(true); } });
     }
 
     // ---- a field, by its setting's kind: its value on the page, and what's typed read back as the setting keeps it

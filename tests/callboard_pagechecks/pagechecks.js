@@ -55,7 +55,7 @@ async function startServer(name, spec, root, guard = {}) {
   if (tmp) fs.mkdirSync(data);
   const held = { ...(tmp ? { TMPDIR: data, TMP: data, TEMP: data, SAFEWRITES_LOG: kept, ROUTES_LOG: door, ...(guard.strict ? { SAFEWRITES_STRICT: "1" } : {}) } : {}),
     ...(guard.inject ? { PAGECHECKS_INJECT: guard.inject } : {}) };
-  const port = await new Promise((ok) => { const srv = net.createServer().listen(0, "127.0.0.1", () => { const p = srv.address().port; srv.close(() => ok(p)); }); });
+  const port = await new Promise((ok) => { const srv = net.createServer().listen(0, "127.0.0.1", () => { const p = /** @type {import("net").AddressInfo} */ (srv.address()).port; srv.close(() => ok(p)); }); });
   const cmd = spec.cmd.map((a) => String(a).replace("{port}", String(port)));
   // What the server prints is kept (its last few thousand characters), so a server that didn't start says why here:
   // its own error, not only that it didn't; and how far it got, one still starting when the minute was up. (A Python
@@ -845,7 +845,7 @@ async function run(plan, opts = {}) {
         window.__cbDated = [];
         if (typeof ReportingObserver !== "function") return;
         try {
-          const o = new ReportingObserver((reports) => { for (const r of reports) window.__cbDated.push({ type: r.type, id: r.body && r.body.id, message: r.body && r.body.message }); },
+          const o = new ReportingObserver((reports) => { for (const r of reports) window.__cbDated.push({ type: r.type, id: r.body && /** @type {any} */ (r.body).id, message: r.body && /** @type {any} */ (r.body).message }); },
             { types: ["deprecation", "intervention"], buffered: true });
           o.observe();
           window.__cbDatedObserver = o;
@@ -894,7 +894,7 @@ async function run(plan, opts = {}) {
     if (dated && !p.isClosed()) {   // (deprecated_unused: what the page's ReportingObserver heard, those not yet handed to it too)
       const reports = await p.evaluate(() => {
         const o = window.__cbDatedObserver;
-        const late = o ? o.takeRecords().map((r) => ({ type: r.type, id: r.body && r.body.id, message: r.body && r.body.message })) : [];
+        const late = o ? o.takeRecords().map((r) => ({ type: r.type, id: r.body && /** @type {any} */ (r.body).id, message: r.body && /** @type {any} */ (r.body).message })) : [];
         return [...(window.__cbDated || []), ...late];
       }).catch(() => []);
       for (const v of reports) ear.deprecated.set(`${v.type}: ${String(v.id || "").slice(0, 60)}${v.message ? ` (${String(v.message).slice(0, 160)})` : ""}`, true);
@@ -1261,7 +1261,7 @@ async function run(plan, opts = {}) {
       const cookies = (await p.context().cookies().catch(() => [])).map((c) => c.value).filter((v) => v.length >= 12);
       const kept = await p.evaluate(async () => {
         const out = [];
-        for (const [name, store] of [["localStorage", localStorage], ["sessionStorage", sessionStorage]]) {
+        for (const [name, store] of /** @type {[string, Storage][]} */ ([["localStorage", localStorage], ["sessionStorage", sessionStorage]])) {
           try { for (let i = 0; i < store.length; i++) { const k = store.key(i); out.push([`${name} "${k}"`, k, String(store.getItem(k) || "")]); } } catch { /* none */ }
         }
         try {
@@ -1309,7 +1309,7 @@ async function run(plan, opts = {}) {
         if (!el) return null;
         el.setAttribute("data-callboard-here", "");
         const w = window.__cb.words(el);   // (and which of the elements saying those words it is: a page drawn anew has it again, in its place)
-        return { w, nth: [...document.querySelectorAll("body *")].filter((x) => window.__cb.words(x) === w).indexOf(el), top: el.getBoundingClientRect().top };
+        return { w, nth: [...document.querySelectorAll("body *")].filter((x) => window.__cb.words(x) === w).indexOf(/** @type {any} */ (el)), top: el.getBoundingClientRect().top };
       });
       if (!at) return;
       await p.waitForTimeout(live);
@@ -1381,7 +1381,7 @@ async function run(plan, opts = {}) {
       const C = window.__cb;
       const fields = [...document.querySelectorAll("input, select, textarea")].filter((el) => C.shown(el) && el.type !== "hidden" && !C.isSearch(el));
       const rows = s.row ? [...document.querySelectorAll(s.row)].filter(C.shown) : [...new Set(fields.map((el) => {
-        let row = el;
+        let row = /** @type {HTMLElement} */ (el);
         while (row.parentElement && row.parentElement !== document.body && row.parentElement.querySelectorAll("input, select, textarea").length === 1) row = row.parentElement;
         return row;
       }))];
@@ -1564,7 +1564,7 @@ async function run(plan, opts = {}) {
     fs.writeFileSync(file, word + "\n");
     const heard = new Set();
     const ear = http.createServer((req, res) => { heard.add(new URL(req.url, "http://x").searchParams.get("by") || "?"); res.writeHead(204); res.end(); });
-    await new Promise((ok) => ear.listen(0, "127.0.0.1", ok));
+    await new Promise((ok) => ear.listen(0, "127.0.0.1", () => ok(undefined)));
     const cookie = (await ctx.cookies(at).catch(() => [])).map((c) => `${c.name}=${c.value}`).join("; ");
     const to = new URL(at);
     // (a GET sent as it's written; its answer's first megabyte, and ``type``: what the last answer said it was; ``sent``:
@@ -1626,7 +1626,7 @@ async function run(plan, opts = {}) {
             n++;
             if (drawnIn(await get(asking(route, { [f.name]: mark })))) say("text_stays_text", `what was sent as ${f.name} to ${route.key} (in the page that answered it)`, label);
           }
-          const by = `${route.key} with ${f.name}`, there = `http://127.0.0.1:${ear.address().port}/?by=${encodeURIComponent(by)}`;
+          const by = `${route.key} with ${f.name}`, there = `http://127.0.0.1:${/** @type {import("net").AddressInfo} */ (ear.address()).port}/?by=${encodeURIComponent(by)}`;
           if (calls && fits(f.kind, there)) { n++; await get(asking(route, { [f.name]: there })); }
           if (cmds && fits(f.kind, "x".repeat(dir.length + 40))) for (const v of shelled(by)) { n++; await get(asking(route, { [f.name]: v })); }
           if (sends) for (const [how, v] of [["whole", `https://${AWAY}/cb`], ["as //host", `//${AWAY}/cb`], ["as /\\host", `/\\${AWAY}/cb`]]) {
@@ -1805,7 +1805,7 @@ async function run(plan, opts = {}) {
         const sock = require("tls").connect({ host: to.hostname, port: Number(to.port), rejectUnauthorized: false, ALPNProtocols: ["http/1.1"], ...o },
           () => done({ version: sock.getProtocol(), cipher: (sock.getCipher() || {}).name || "", cert: sock.getPeerX509Certificate() }));
         sock.setTimeout(10000, () => done({ error: "no answer in 10 seconds" }));
-        sock.on("error", (e) => done({ error: e.code || e.message }));
+        sock.on("error", (/** @type {NodeJS.ErrnoException} */ e) => done({ error: e.code || e.message }));
       });
       const bad = (what) => say("tls_modern", `the server ${s.name}, which ${what},`, label);
       for (const v of ["TLSv1", "TLSv1.1"]) {
@@ -1881,8 +1881,8 @@ async function run(plan, opts = {}) {
   // (the socket closed) gives nothing away.
   const quieted = new Set();
   const SOFTWARE = /\b(python|basehttp|simplehttp|cpython|werkzeug|gunicorn|uvicorn|waitress|tornado|aiohttp|flask|django|go-http|golang|nginx|apache|caddy|express|node\.?js|php|iis|jetty|tomcat)\b/i;
-  const TRACES = [[/Traceback \(most recent call last\)/, "a Python traceback"], [/File "[^"\n]+", line \d+/, "a Python traceback's line"], [/goroutine \d+ \[/, "a Go stack"], [/\bpanic: /, "a Go panic"],
-    [/\n\s+at .+\(?[^\s()]+:\d+:\d+\)?/, "a JavaScript stack"], [/Error code explanation/, "Python's stock error page"], [/<address>[^<]*(Apache|nginx)/i, "the web server's stock error page"]];
+  const TRACES = /** @type {[RegExp, string][]} */ ([[/Traceback \(most recent call last\)/, "a Python traceback"], [/File "[^"\n]+", line \d+/, "a Python traceback's line"], [/goroutine \d+ \[/, "a Go stack"], [/\bpanic: /, "a Go panic"],
+    [/\n\s+at .+\(?[^\s()]+:\d+:\d+\)?/, "a JavaScript stack"], [/Error code explanation/, "Python's stock error page"], [/<address>[^<]*(Apache|nginx)/i, "the web server's stock error page"]]);
   const askQuiet = async (servers, label) => {
     for (const s of Object.values(servers)) {
       if (quieted.has(s.name)) continue;
@@ -1897,8 +1897,8 @@ async function run(plan, opts = {}) {
         sock.on("end", done); sock.on("close", done); sock.on("error", done);
       });
       const ask = (line, body = "") => raw(`${line}\r\nHost: ${to.host}\r\nConnection: close\r\n${body ? `Content-Type: application/json\r\nContent-Length: ${body.length}\r\n` : ""}\r\n${body}`);
-      const asks = [["the server's first page", () => ask("GET / HTTP/1.1")], ["an address that's no route", () => ask(`GET ${nope} HTTP/1.1`)], ["a method there's none of (BREW)", () => ask("BREW / HTTP/1.1")],
-        ["a body that isn't JSON, sent to no route", () => ask(`POST ${nope} HTTP/1.1`, "{bad")], ["an address that can't be read (%zz)", () => ask("GET /%zz HTTP/1.1")], ["a first line that isn't HTTP", () => raw("CB-NOT-HTTP\r\n\r\n")]];
+      const asks = /** @type {[string, () => Promise<string>][]} */ ([["the server's first page", () => ask("GET / HTTP/1.1")], ["an address that's no route", () => ask(`GET ${nope} HTTP/1.1`)], ["a method there's none of (BREW)", () => ask("BREW / HTTP/1.1")],
+        ["a body that isn't JSON, sent to no route", () => ask(`POST ${nope} HTTP/1.1`, "{bad")], ["an address that can't be read (%zz)", () => ask("GET /%zz HTTP/1.1")], ["a first line that isn't HTTP", () => raw("CB-NOT-HTTP\r\n\r\n")]]);
       const named = new Set(), plain = new Set();
       for (const [what, send] of asks) {
         const got = await send(), cut = got.indexOf("\r\n\r\n"), head = cut < 0 ? got : got.slice(0, cut), body = cut < 0 ? "" : got.slice(cut + 4);
@@ -1920,8 +1920,8 @@ async function run(plan, opts = {}) {
   // and JSON as script. Asked as the page's own browser would, where the page is; an address the plan says is meant
   // ("exposed": {address: why}) is let be.
   const exposedOf = new Set();
-  const PLACES = [["/.git/HEAD", /^(?:ref: |[0-9a-f]{40}\s*$)/], ["/.git/config", /\[core\]/], ["/.svn/entries", /^(?:\d+|dir)\s*$/m], ["/.svn/wc.db", /^SQLite format/],
-    ["/.hg/requires", /\b(?:revlogv1|store|fncache)\b/], ["/.env", /^\s*[A-Z_][A-Z0-9_]*\s*=/m], ["/.DS_Store", /^\u0000\u0000\u0000\u0001Bud1/], ["/.htpasswd", /^[^:\s]+:\$/m]];
+  const PLACES = /** @type {[string, RegExp][]} */ ([["/.git/HEAD", /^(?:ref: |[0-9a-f]{40}\s*$)/], ["/.git/config", /\[core\]/], ["/.svn/entries", /^(?:\d+|dir)\s*$/m], ["/.svn/wc.db", /^SQLite format/],
+    ["/.hg/requires", /\b(?:revlogv1|store|fncache)\b/], ["/.env", /^\s*[A-Z_][A-Z0-9_]*\s*=/m], ["/.DS_Store", /^\u0000\u0000\u0000\u0001Bud1/], ["/.htpasswd", /^[^:\s]+:\$/m]]);
   const KEPT = /\.(?:py|go|rb|php|sh|toml|ya?ml|cfg|ini|conf|env|lock|mod|sum|sql|pem|key|properties)$|(?:^|\/)(?:Dockerfile|Makefile|requirements[^/]*\.txt|package(?:-lock)?\.json|composer\.json)$/;
   const DEV = ["/docs", "/redoc", "/swagger", "/swagger-ui", "/swagger-ui.html", "/swagger.json", "/openapi.json", "/api-docs", "/graphiql", "/metrics", "/debug", "/debug/pprof/", "/debug/vars",
     "/_debug", "/__debug__/", "/actuator", "/actuator/env", "/server-status", "/server-info", "/phpinfo.php", "/console", "/_profiler", "/trace.axd", "/elmah.axd"];
@@ -1939,7 +1939,7 @@ async function run(plan, opts = {}) {
     const plain = (text) => text.replace(/\b(?:nonce|integrity)="[^"]*"/g, "");
     try {
       await p.waitForTimeout(Math.min(live, 3000));
-      const loaded = await p.evaluate(() => performance.getEntriesByType("resource").map((e) => [e.name, e.initiatorType])).catch(() => []);
+      const loaded = await p.evaluate(() => performance.getEntriesByType("resource").map((e) => [e.name, /** @type {PerformanceResourceTiming} */ (e).initiatorType])).catch(() => []);
       const mine = loaded.filter(([u]) => { try { return new URL(u).origin === at; } catch { return false; } }).map(([u, kind]) => [new URL(u), kind]);
       if (want.has("source_not_served")) {
         for (const [where, shape] of PLACES) {
@@ -2165,9 +2165,9 @@ async function run(plan, opts = {}) {
         if (!want.has("connections_capped")) return;
         const socks = [], open = new Set();
         await Promise.all(Array.from({ length: most + 20 }, () => new Promise((ok) => {
-          const sock = net.connect({ host: to.hostname, port: Number(to.port) }, () => { open.add(sock); ok(); });
+          const sock = net.connect({ host: to.hostname, port: Number(to.port) }, () => { open.add(sock); ok(undefined); });
           socks.push(sock); setTimeout(ok, 5000);   // (one that neither connects nor fails: not waited for)
-          sock.on("data", () => {}); sock.on("end", () => open.delete(sock)); sock.on("close", () => { open.delete(sock); ok(); }); sock.on("error", () => { open.delete(sock); ok(); });
+          sock.on("data", () => {}); sock.on("end", () => open.delete(sock)); sock.on("close", () => { open.delete(sock); ok(undefined); }); sock.on("error", () => { open.delete(sock); ok(undefined); });
         })));
         // (the ones past its most: closed as the server gets to them — waited for a moment, well inside its patience)
         for (let waited = 0; open.size > most && waited < Math.min(5000, patience * 500); waited += 250) await new Promise((ok) => setTimeout(ok, 250));
@@ -2341,7 +2341,7 @@ async function run(plan, opts = {}) {
     for (const job of jobs) listed.add(job.url ? where(job.url) : `{${job.server}}` + new URL(job.path, "http://page.invalid").pathname + new URL(job.path, "http://page.invalid").hash);
     await new Promise((done) => {
       let running = 0, tick = null;
-      const over = () => { if (next >= jobs.length && running === 0) { clearInterval(tick); done(); } };
+      const over = () => { if (next >= jobs.length && running === 0) { clearInterval(tick); done(undefined); } };
       // (as many pages at work as it may have now: more started as it may have more, every second and as each is done)
       const more = () => { while (next < jobs.length && running < atOnce()) worker(); };
       const worker = async () => {
@@ -2362,7 +2362,7 @@ async function run(plan, opts = {}) {
                 // page's server keeps, one after another: what one types in and saves is never what another is watching)
                 // (first of all, the page only read: nothing has been asked of its servers yet but to start)
                 if (want.has("nothing_changed_on_read") && job.server) await task.run([i + 1, -1], () => onlyRead(job, servers, label));
-                const one = async ([, check, k]) => {
+                const one = async (/** @type {any[]} */ [, check, k]) => {
                   if (failed) return;
                   try {
                     const { ctx, p } = await fresh(job, servers);
