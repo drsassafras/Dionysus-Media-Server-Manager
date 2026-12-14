@@ -150,6 +150,13 @@ GUIDES: dict[str, dict[str, M]] = {
     "truenas.add_l2arc": {"24.10": M(
         "Add an SSD to the pool as a Cache (L2ARC) vdev in TrueNAS → Storage — or, to run on RAM only, tick “I won’t use "
         "an L2ARC” on [the SSD Cache page](/ssd).")},
+    "truenas.snapshots_not_recursive": {"24.10": M(
+        "The periodic snapshot task for {parent} isn’t recursive, so it leaves {name} out once it’s a dataset of its own: "
+        "nothing would let you get its files back. In TrueNAS, Data Protection → Periodic Snapshot Tasks, make that task "
+        "recursive, or add one for {name}.")},
+    "truenas.snapshots_none": {"24.10": M(
+        "No periodic snapshot task in TrueNAS covers {name}: nothing would let you get its files back. In TrueNAS, Data "
+        "Protection → Periodic Snapshot Tasks, add one for it, or make its parent’s recursive.")},
     # ---- Plex: Settings → Network and Remote Access
     "plex.custom_urls_unreachable": {"": M(
         "{what}. A remote client given it can’t reach this server. Settings → Network → Custom server access URLs in Plex.")},

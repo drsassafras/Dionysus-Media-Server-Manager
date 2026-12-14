@@ -118,10 +118,13 @@ def tagged(page: str, nonce: str, served) -> str:
 
 def over_https(connection, headers, address: str) -> bool:
     """Whether a request came over HTTPS: on the app's own (DIONYSUS_HTTPS), as a reverse proxy named in
-    DIONYSUS_TRUSTED_PROXY says (X-Forwarded-Proto, believed from it alone), or asked of the https:// name
-    DIONYSUS_URL gives (a proxy's own, which only it answers to)."""
+    DIONYSUS_TRUSTED_PROXY says (X-Forwarded-Proto, believed from it alone), or, from that proxy too, asked of the
+    https:// name DIONYSUS_URL gives (a proxy's own, which only it answers to). The name alone, from anyone else, isn't
+    HTTPS: a client reaching the app directly by that name would have a password taken over plain HTTP."""
     if secureheaders.https(connection, headers, proxied=trusted_proxy(address)):
         return True
+    if not trusted_proxy(address):
+        return False
     proxied = urllib.parse.urlsplit(envvar("URL", ""))
     return proxied.scheme == "https" and bool(proxied.netloc) and (headers.get("Host") or "").strip().lower() == proxied.netloc.lower()
 
@@ -202,7 +205,8 @@ OPEN_PATHS = {"/healthz", "/login", "/theme.css", "/theme.js", "/favicon.ico"}  
 # it doesn't), the files that page loads, the authority, and the container's health check. Everything else is sent on
 # to https://, and nothing signed in is ever taken over it. (The other Dionysus's requests, /peer/, are signed with the
 # pairing's key, as over plain HTTP without the app's own HTTPS.) This computer's own requests (loopback, by a loopback
-# name) are answered as ever: they never cross the network, and a browser counts them secure.
+# name) are answered as ever: they never cross the network, and a browser counts them secure. All of that is for the
+# local network: plain HTTP from outside it is refused whatever the app's HTTPS (_allowed).
 TRUST_WORKER = b"// Dionysus: a service worker that does nothing (System \xe2\x86\x92 Access registers it to tell whether this browser trusts the certificate, then removes it)\n"
 PLAIN_FILES = {"/healthz", "/theme.css", "/theme.js", "/favicon.ico", "/authority.crt", "/authority.mobileconfig", "/trust/seen"}
 TRUST_OPEN = {"/authority.crt", "/authority.mobileconfig", "/trust/seen", "/trust/probe", "/trust/sw.js"}   # (open where the app's own HTTPS is on)
@@ -210,20 +214,25 @@ _PLAIN_HOST = re.compile(r"[A-Za-z0-9.-]+(:\d{1,5})?|\[[0-9A-Fa-f:.]+\](:\d{1,5}
 _LOOPBACK_NAMES = ("localhost", "127.0.0.1", "::1")
 
 
-def signin_block(auth: Auth, private: bool, lan: bool = True, passkey: bool = False) -> str:
+def signin_block(auth: Auth, private: bool, lan: bool = True, passkey: bool = False, https: str = "") -> str:
     """The sign-in page's data block (``<script type="application/json" id="signin">``): ``password``, one is chosen;
     ``temporary``, the YAML's temporary one is waiting; ``private``, a password may be typed here (HTTPS, or this computer);
-    ``lan``, the temporary one may be used here (private, or a device on the local network); ``code``, a code from the
+    ``lan``, a code may be typed here over plain HTTP (private, or a device on the local network: the ``lan`` given is
+    whether it's on the local network, this computer among it); ``away``, the temporary one waits but this device is
+    outside the local network, where it isn't taken (``temporary`` is said only where it is); ``code``, a code from the
     authenticator app signs in here on its own (it's on, codes haven't gone wrong too often, and this is HTTPS with
     CODE_ALONE, or plain HTTP on the local network); ``codes``, where they would, how they stand ("ok", "paused" for an
     hour, "stopped": Auth.codes_state); ``recovery``, a recovery key is kept and may be typed here (over HTTPS, or this
     computer); ``passkey``, a passkey may sign in here (there's one, and this is HTTPS at a name it can be used at:
     passkey_site); ``passkeys``, one is kept, whether or not it can be used here (the page says where it could be; not
-    said over plain HTTP from outside the local network, where nothing signs in). The
+    said over plain HTTP from outside the local network, where nothing signs in); ``https``, the https:// address where
+    what this page can't take would be taken (the password, the recovery key, a passkey), where one is known and this
+    isn't it (""). Codes stand by this side's count (Auth.codes_where: the local network's, or outside it). The
     page offers each of them, none presumed, and with none, how to get back in in place of the form."""
-    data = {"password": auth.has_password, "temporary": auth.temporary_state() == "waiting", "private": bool(private),
-            "lan": bool(private or lan), "code": bool(auth.codes_ok and (CODE_ALONE if private else lan)),
-            "codes": auth.codes_state if (CODE_ALONE if private else lan) else "",
+    waiting, codes = auth.temporary_state() == "waiting", auth.codes_where(not lan)
+    data = {"password": auth.has_password, "temporary": waiting and bool(lan), "away": waiting and not lan, "private": bool(private),
+            "lan": bool(private or lan), "code": bool(codes == "ok" and (CODE_ALONE if private else lan)),
+            "codes": codes if (CODE_ALONE if private else lan) else "", "https": https,
             "recovery": bool(private and auth.recovery_state in ("ok", "unconfirmed")),
             "passkey": bool(passkey and auth.passkeys), "passkeys": bool((private or lan) and auth.passkeys)}
     return '<script type="application/json" id="signin">' + json.dumps(data, separators=(",", ":"), sort_keys=True) + "</script>"
@@ -309,15 +318,25 @@ LOCAL_NETS = [ipaddress.ip_network(n) for n in (
     "::1/128", "fc00::/7", "fe80::/10")]
 
 
-def local_address(address: str) -> bool:
-    """Is ``address`` (a client's IP) on the local network?"""
+def local_address(address: str, own6=None) -> bool:
+    """Is ``address`` (a client's IP) on the local network? ``own6()``: the global IPv6 networks this NAS's own
+    interfaces are on (App.lan6_networks), asked only for a global IPv6 address: a device in one is at home too."""
     try:
         ip = ipaddress.ip_address(address.split("%", 1)[0])
     except ValueError:
         return False
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
-    return any(ip in n for n in LOCAL_NETS)
+    if any(ip in n for n in LOCAL_NETS):
+        return True
+    return ip.version == 6 and own6 is not None and any(ip in n for n in (own6() or ()))
+
+
+# What a reverse proxy adds to say who it's passing a request on for. From a proxy DIONYSUS_TRUSTED_PROXY doesn't name,
+# the request comes from someone the app can't see: counted as outside the local network (_Handler._lan). A device
+# that adds one itself only makes itself an outsider. (The X-Forwarded-* headers are read only behind trusted_proxy:
+# F-1-2026-051's rule, LockoutKeyTests.)
+FORWARDED = ("Forwarded", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP")
 
 
 def host_allowed(host_header: str | None) -> bool:
@@ -389,13 +408,56 @@ class _Handler(BaseHTTPRequestHandler):
         itself. A password is taken, and chosen, only there."""
         return self._https() or loopback(self.client_address[0], self.headers.get("Host"))
 
+    def _own6(self):
+        """The global IPv6 networks this NAS is on (App.lan6_networks), for local_address."""
+        got = getattr(self.app, "lan6_networks", None)
+        return got() if callable(got) else []
+
+    def _unknown_proxy(self) -> bool:
+        """Whether this request came through a reverse proxy DIONYSUS_TRUSTED_PROXY doesn't name: it carries what a
+        proxy adds (FORWARDED), from an address that isn't one it trusts."""
+        return not trusted_proxy(self.client_address[0]) and any((self.headers.get(h) or "").strip() for h in FORWARDED)
+
+    def _lan(self) -> bool:
+        """Whether this request came from this computer or a device on the local network (local_address, the NAS's own
+        IPv6 networks among it): the client a trusted reverse proxy names, else the connection's own address. One
+        through a proxy the app doesn't trust (_unknown_proxy) counts as from outside: who sent it can't be seen."""
+        address = self.client_address[0]
+        if loopback(address, self.headers.get("Host")):
+            return True
+        if self._unknown_proxy():
+            return False
+        return local_address(self.auth.client(self.headers, self.client_address[0]), self._own6)
+
     def _login_page(self):
         """The sign-in page, told how the sign-in stands (its ``signin`` block, read by login.js): whether a password
-        is chosen yet, whether the YAML's temporary one is waiting, whether a password may be typed here, and whether
-        this device is on the local network (where plain HTTP may use the temporary one)."""
-        private = self._private()
-        lan = private or local_address(self.auth.client(self.headers, self.client_address[0]))
-        return self._file(os.path.join(WEB_DIR, "login.html"), head=signin_block(self.auth, private, lan, self._passkey_site() is not None))
+        is chosen yet, whether the YAML's temporary one is waiting, whether a password may be typed here, whether
+        this device is on the local network (where plain HTTP may use the temporary one, and only there it's taken at
+        all), and the https:// address where what isn't taken here would be."""
+        private, lan = self._private(), self._lan()
+        site = self._passkey_site()
+        return self._file(os.path.join(WEB_DIR, "login.html"), head=signin_block(self.auth, private, lan, site is not None,
+                                                                                 "" if site else self._https_address(lan)))
+
+    def _https_address(self, lan: bool) -> str:
+        """The https:// address (at this request's port) where a passkey and the password would be taken: a name the
+        app's certificate is for (on the local network only: it's signed by an authority the network's devices trust)
+        or the YAML gives (DIONYSUS_HTTPS_NAMES, DIONYSUS_URL's host), as passkey_site takes it. "" where none is known."""
+        own = getattr(self.app, "https", None)
+        names = [*ownhttps.said_names(), *(own.names if own and lan and own.current() else [])]
+        try:
+            port = urllib.parse.urlsplit("//" + (self.headers.get("Host") or "").strip()).port
+        except ValueError:
+            port = None
+        proxied = urllib.parse.urlsplit(envvar("URL", ""))
+        for name in names:
+            # (DIONYSUS_URL's own name at its own port; any other at this one)
+            at = proxied.port if proxied.scheme == "https" and proxied.hostname == name else port
+            host = f"{name}:{at}" if at and at != 443 else name
+            site = passkey_site(host, names)
+            if site:
+                return site[1]
+        return ""
 
     def _passkey_site(self) -> tuple[str, str] | None:
         """Where this request may make or use a passkey (auth.passkey_site): over HTTPS, at a name the app's
@@ -527,13 +589,32 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _allowed(self, path: str) -> bool:
         """Refuse what this app shouldn't answer at all: devices outside the local network (when
-        System → Local network only is on), and, without a sign-in, names that aren't local."""
+        System → Local network only is on: the connection's own address, a proxy's where there is one), plain HTTP
+        from outside it (_lan: a password or a session could be read on the way, and the app's own certificate is for
+        the local network's names, so it isn't sent on to https://), anything from outside it without a sign-in, and,
+        without a sign-in, names that aren't local. The other Dionysus's requests (/peer/) are signed with the pairing's
+        key, so only the first holds them."""
         if path == "/healthz":
             return True
-        if self.app.settings.section("general").get("lan_only") and not local_address(self.client_address[0]):
+        if self.app.settings.section("general").get("lan_only") and not local_address(self.client_address[0], self._own6):
             self._refuse(path, M("outside the local network"),
                          M("Dionysus only answers devices on your local network. To use it from elsewhere, turn off "
                            "“Local network only” in System, from a device on your network."))
+            return False
+        outside = not path.startswith("/peer/") and not self._lan()
+        if outside and self._unknown_proxy() and not self._https():
+            self._refuse(path, M("through a reverse proxy it doesn’t trust"),
+                         M("This request came through a reverse proxy at {address} that Dionysus doesn’t trust, so it can’t tell "
+                           "who sent it. Add that address to DIONYSUS_TRUSTED_PROXY in the app’s YAML.", address=self.client_address[0]))
+            return False
+        if outside and not self._https():
+            self._refuse(path, M("plain HTTP from outside the local network"),
+                         M("From outside your local network, Dionysus answers over HTTPS only. Open it by its https:// address."))
+            return False
+        if outside and not self.auth.enabled:
+            self._refuse(path, M("no sign-in, from outside the local network"),
+                         M("Without a sign-in, Dionysus only answers devices on your local network. From a device on your "
+                           "network, set DIONYSUS_TEMPORARY_PASSWORD in the app’s YAML and choose a password."))
             return False
         if not self.auth.enabled and not host_allowed(self.headers.get("Host")):
             self._refuse(path, M("not a local name"),
@@ -551,7 +632,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.refused[address] = self.refused.get(address, 0) if logged else now
         if not logged:
             self.app.activity.event("settings", M("refused a request from {address}: {why}", address=address, why=reason), "warn")
-        if path in PAGES or path == "/login":
+        if (path in PAGES or path == "/login") and self.command in ("GET", "HEAD"):   # (a sign-in sent: said as its answer is)
             page = "<!doctype html><meta charset=utf-8><title>Dionysus</title><style>" + REFUSED_CSS + "</style><p>"
             return self._send(403, (page + _html(str(why)) + "</p>").encode(), "text/html; charset=utf-8")
         return self._error(why, 403)
@@ -943,12 +1024,12 @@ class _Handler(BaseHTTPRequestHandler):
         if not all(isinstance(v, str) and len(v) <= 1024 for v in (pw, new, code, body.get("username", ""))) or \
                 not isinstance(body.get("totp_off", False), bool):
             return self._error(M("a password must be text"), 400)
-        address, private = self.auth.client(self.headers, self.client_address[0]), self._private()
+        address, private, lan = self.auth.client(self.headers, self.client_address[0]), self._private(), self._lan()
         if path != "/login":   # (the passkey's: its challenge, or its answer)
             return self._login_passkey(path, body, address)
         if self.auth.locked_out(address):
             return self._error(M("Too many wrong passwords from this device. Try again in 15 minutes."), 429)
-        if pw == DEFAULT_PASSWORD and (private or local_address(address)):
+        if pw == DEFAULT_PASSWORD and (private or lan):
             # (compose.yaml's example, typed: said under the form, whatever's set — it's public, so saying it gives
             # nothing away — and counted as a wrong guess. 400, not 403: the page's help box isn't opened for it)
             self.auth.note_attempt(address, False)
@@ -956,7 +1037,7 @@ class _Handler(BaseHTTPRequestHandler):
                                else M("failed sign-in from {address}", address=self.address_string()), "warn")
             return self._error(howto.say("truenas.default_password"), 400)
         if not private:
-            if not local_address(address):
+            if not lan:
                 # (plain HTTP from outside the local network: refused before anything is checked)
                 return self._error(M("Over plain HTTP, Dionysus signs in only devices on your local network. Open it by its "
                                      "https:// address."), 403)
@@ -996,7 +1077,10 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(200, b'{"ok": true}', "application/json",
                               {"Set-Cookie": self.auth.cookie(self.auth.new_session(address), self.auth.session_seconds(), secure=self._https())})
         saved = self.auth.check_password(pw, rehash=True, wait=False)
-        temporary = not saved and self.auth.check_temporary(pw)   # (a wrong one waits here, once)
+        # (a wrong one waits here, once. The temporary password is for whoever can edit the YAML, who is at home: from
+        # outside the local network it isn't taken, even over HTTPS, and is answered as any wrong password is, so the
+        # answer says nothing of it; the page says it isn't taken there: signin_block's "away")
+        temporary = not saved and self.auth.check_temporary(pw, taken=lan)
         # (the recovery key, typed in the password's field: a step of its own before anything signs in or is spent —
         # at least one way in set anew, and a new key shown and its first group typed back: _login_recover)
         if not saved and not temporary and recovery_digest(pw) and self.auth.recovery_ok(pw):
@@ -1211,7 +1295,8 @@ class _Handler(BaseHTTPRequestHandler):
         few figures to guess, so wrong ones count for every address together (Auth.code_failed): CODE_FAILS pause
         codes for an hour, as many more stop them until a sign-in another way (Auth.codes_reset), each said in Recent
         Events; while paused or stopped, none is checked. Each counts against the address's lockout too."""
-        state = self.auth.codes_state
+        outside = not self._lan()   # (wrong codes from outside the local network count apart: Auth.codes_where)
+        state = self.auth.codes_where(outside)
         if state == "paused":
             return M("Too many wrong codes: codes are paused for an hour. Use your password or a passkey."), 429
         if state == "stopped":
@@ -1219,7 +1304,7 @@ class _Handler(BaseHTTPRequestHandler):
                      "temporary password) to turn them back on."), 429
         if self._code_ok(code, address):
             return None
-        got = self.auth.code_failed()
+        got = self.auth.code_failed(outside)
         self.app.activity.event("settings", M("failed sign-in from {address}: a wrong authenticator code", address=self.address_string()), "warn")
         if got == "paused":
             self.app.activity.event("settings", M("authenticator codes were paused for an hour: {n} wrong codes in a row", n=CODE_FAILS), "warn")

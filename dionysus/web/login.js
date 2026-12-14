@@ -111,8 +111,11 @@
   // the settings' temporary one is waiting; private, a password may be typed here (HTTPS, or this computer); lan, the
   // temporary one may be used here (private, or a device on the local network); code, a code signs in here on its own;
   // recovery, a recovery key is kept and may be typed here; passkey, a passkey may sign in here; passkeys, one is kept
-  // (usable here or not). Where there's no block, a password to sign in with.
-  let cfg = { password: true, temporary: false, "private": true, lan: true, code: false, recovery: false, passkey: false, passkeys: false };
+  // (usable here or not); away, the temporary one waits but isn't taken here (outside the local network); https, the
+  // https:// address where what isn't taken here would be ("" where none is known, or this is it). Where there's no
+  // block, a password to sign in with.
+  let cfg = { password: true, temporary: false, "private": true, lan: true, code: false, recovery: false, passkey: false, passkeys: false,
+    away: false, https: "" };
   try { cfg = Object.assign(cfg, JSON.parse((document.getElementById("signin") || {}).textContent || "{}")); } catch { /* as above */ }
   // One password field: the password, or the settings' temporary one. Typed there over HTTPS (or on this computer),
   // the temporary one opens the new-password field (the server answers "choose"), kept here and sent again with the
@@ -148,6 +151,13 @@
   // (plain HTTP from outside the local network: nothing signs in here, so no field is offered)
   const wan = !cfg["private"] && !cfg.lan;
   function show(id, on) { document.getElementById(id).hidden = !on; }
+  // (the secure address the server named, as a link: only an https:// one)
+  const httpsAt = /^https:\/\/[^/?#\s]+$/.test(String(cfg.https || "")) ? String(cfg.https) : "";
+  if (httpsAt) {
+    const link = document.getElementById("https-link");
+    link.setAttribute("href", httpsAt + "/");
+    link.textContent = httpsAt.slice("https://".length);
+  }
   // (what was typed to sign in, once it's kept for the step after: the password's field, or the recovery key's)
   function clear() {
     ["p", "k"].forEach(function (id) { const el = /** @type {HTMLInputElement | null} */ (document.getElementById(id)); if (el) el.value = ""; });
@@ -223,6 +233,9 @@
     show("hint-plain", !cfg["private"] && !wan && !cfg.code);
     show("hint-plain-code", !cfg["private"] && !wan && !!cfg.code);
     show("hint-wan", wan);
+    show("hint-away", !inStep && !choosing && !coding && !!cfg.away);
+    // (the secure address, where this page can't take the password, or a passkey kept can't be used here)
+    show("hint-https", !inStep && !choosing && !coding && !wan && httpsAt !== "" && (!cfg["private"] || (!!cfg.passkeys && !ways.passkey)));
     // (a field required only where it's the one way to type: with several, any one of them is enough)
     const one = [p, c, k].filter(Boolean).length === 1;
     [p, c, k].forEach(function (f) { if (f) /** @type {HTMLInputElement} */ (f).required = one; });

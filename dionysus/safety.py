@@ -189,6 +189,24 @@ def _take(app, key: str, tool: str) -> list[str]:
     return made
 
 
+def take_dataset_snapshot(app, dataset: str, key: str, tool: str, what: str) -> str:
+    """A snapshot of one dataset through TrueNAS, before a process copies or deletes files in it — named
+    plexcache-<tool>-<library>-<what>-<time> — noted, so the app deletes it after life(), and logged. Its name; ValueError
+    when TrueNAS doesn't take it."""
+    title = (app.library_info(key) or {}).get("title") or key
+    stamp = "plexcache-" + (_slug(tool) + "-" if tool else "") + _slug(title) + "-" + _slug(what) + time.strftime("-%Y%m%d-%H%M")
+    try:
+        with app.truenas() as tn:
+            snap_call(app, tn, "create", [{"dataset": dataset, "name": stamp}])
+    except Exception as e:  # noqa: BLE001 — not connected, a key not allowed to make snapshots
+        raise ValueError(M("TrueNAS didn’t take a snapshot of {dataset}: {why}", dataset=dataset, why=str(e) or type(e).__name__)) from None
+    name = f"{dataset}@{stamp}"
+    taken(app).append({"name": name, "dataset": dataset, "at": time.time(), "library": str(key), "tool": tool})
+    app._save_json(SNAPS, taken(app))
+    app.activity.event("tools", M("snapshot taken before changing files: {names} (kept {days} days)", names=name, days=life(app) // 86400))
+    return name
+
+
 def errors(app) -> dict:
     """The last snapshot that couldn't be taken, per library: {"at", "text"} — shown until the next one is, or it's dismissed."""
     if getattr(app, "_snapshot_errors", None) is None:

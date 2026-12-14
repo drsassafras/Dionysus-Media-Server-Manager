@@ -154,6 +154,22 @@ class TrueNASClient:
                     out.append(str(alias["address"]))
         return out
 
+    def networks(self) -> list[str]:
+        """The networks the host's interfaces are on (interface.query: each address with its netmask, a prefix length),
+        as "address/prefix", IPv4 and IPv6; an address with no prefix said is left out."""
+        try:
+            rows = self.call("interface.query") or []
+        except TrueNASError:
+            return []
+        out: list[str] = []
+        for r in rows:
+            for alias in list(r.get("aliases") or []) + list(((r.get("state") or {}).get("aliases")) or []):
+                mask = alias.get("netmask")
+                if str(alias.get("type") or "").upper() in ("INET", "INET6") and alias.get("address") and isinstance(mask, int) \
+                        and not isinstance(mask, bool) and f"{alias['address']}/{mask}" not in out:
+                    out.append(f"{alias['address']}/{mask}")
+        return out
+
     def host_id(self) -> str:
         """TrueNAS's own id for this host (system.host_id): the same across reinstalls of the apps, so this server's identity."""
         try:

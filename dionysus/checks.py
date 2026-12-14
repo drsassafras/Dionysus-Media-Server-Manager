@@ -937,17 +937,15 @@ def optimizer_yaml(app) -> str:
 
 def _access_check(app) -> dict:
     """Who can use the web UI: a sign-in, and devices on the local network only (System → Access).
-    No sign-in is a note when only the local network gets in, and a warning when anything that can
-    reach it does."""
+    No sign-in is a note: without one, nothing from outside the local network is answered, whatever
+    Local network only says (server.py's _allowed)."""
     auth = getattr(app, "auth", None)
     lan = app.settings.get()["general"].get("lan_only", True)
     if auth is not None and auth.enabled:
         return item("pass", M("Sign-in required"),
                     M("Devices on your local network can use it after signing in.") if lan
                     else M("Any device that can reach it can use it after signing in."))
-    return item("info" if lan else "warn", M("No sign-in"),
-                M("Any device on your local network can change settings and run the optimizer.") if lan
-                else M("Any device that can reach it can change settings and run the optimizer."),
+    return item("info", M("No sign-in"), M("Any device on your local network can change settings and run the optimizer."),
                 howto.say("truenas.signin_yaml"))
 
 

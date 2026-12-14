@@ -1936,7 +1936,7 @@ class AppTests(unittest.TestCase):
         self.assertTrue(app.settings.section("general")["lan_only"])                  # on by default
         events = lambda: [e for e in app.activity.snapshot()["events"] if "refused" in json.dumps(e, default=str)]
         before = len(events())
-        with mock.patch.object(server, "local_address", lambda a: False):              # as if from the internet
+        with mock.patch.object(server, "local_address", lambda *_a: False):              # as if from the internet
             code, body = get("/api/state")
             self.assertEqual(code, 403)
             self.assertIn("local network", json.loads(body)["error"]["_t"])
@@ -1947,7 +1947,14 @@ class AppTests(unittest.TestCase):
             self.assertEqual(get("/healthz")[0], 200)                                  # the health check still answers
             self.assertEqual(len(events()), before + 1)                                # logged once, not per request
             app.settings.update({"general": {"lan_only": False}})
-            self.assertEqual(get("/api/state")[0], 200)
+            code, body = get("/api/state", {"Host": "nas.local:8642"})              # (off: plain HTTP from outside, still not;
+            # by a name that isn't this computer's own, which never crosses the network)
+            self.assertEqual(code, 403)
+            self.assertIn("over HTTPS only", json.loads(body)["error"]["_t"])
+            with mock.patch.dict(os.environ, {"DIONYSUS_URL": "https://dionysus.example.com", "DIONYSUS_TRUSTED_PROXY": "127.0.0.1"}):
+                code, body = get("/api/state", {"Host": "nas.local:8642", "X-Forwarded-Proto": "https"})   # (HTTPS, no sign-in: not from outside)
+                self.assertEqual(code, 403)
+                self.assertIn("Without a sign-in", json.loads(body)["error"]["_t"])
             app.settings.update({"general": {"lan_only": True}})
         # without a sign-in, a public name is refused (DNS rebinding); the IP address and local names are fine
         self.assertFalse(app.auth.enabled)
@@ -1957,8 +1964,8 @@ class AppTests(unittest.TestCase):
         from dionysus import checks
         access = lambda: (lambda a: (a["status"], en(a["title"]), en(a["detail"])))(checks._access_check(app))
         self.assertEqual(access(), ("info", "No sign-in", "Any device on your local network can change settings and run the optimizer."))
-        app.settings.update({"general": {"lan_only": False}})                     # open to anything: a warning
-        self.assertEqual(access(), ("warn", "No sign-in", "Any device that can reach it can change settings and run the optimizer."))
+        app.settings.update({"general": {"lan_only": False}})                     # (still the local network only: nothing from outside without a sign-in)
+        self.assertEqual(access(), ("info", "No sign-in", "Any device on your local network can change settings and run the optimizer."))
         with mock.patch.object(app, "auth", mock.Mock(enabled=True)):
             self.assertEqual(access(), ("pass", "Sign-in required", "Any device that can reach it can use it after signing in."))
             app.settings.update({"general": {"lan_only": True}})
@@ -6120,6 +6127,7 @@ class TrueNASWatchTests(unittest.TestCase):
         w("plugins/pool_/snapshot.py", "class PoolSnapshotService(CRUDService):\n\n    class Config:\n        namespace = 'pool.snapshot'\n\n"
           "    @api_method(A, B)\n    def do_create(self, data):\n        pass\n\n    async def do_delete(self, id_):\n        pass\n\n    def rollback(self, id_, options):\n        pass\n")
         w("plugins/pool_/pool.py", "class PoolService(CRUDService):\n    def do_update(self, id_, data):\n        pass\n")
+        w("plugins/snapshot.py", "class PeriodicSnapshotTaskService(CRUDService):\n\n    class Config:\n        namespace = 'pool.snapshottask'\n")
         w("plugins/pool_/dataset.py", "class PoolDatasetService(CRUDService):\n\n    class Config:\n        namespace = 'pool.dataset'\n")
         w("plugins/auth.py", "class AuthService(Service):\n\n    class Config:\n        cli_namespace = \"auth\"\n\n    async def login_with_api_key(self, app, key):\n        pass\n")
         w("plugins/system.py", "class SystemService(Service):\n    def version(self):\n        pass\n\n    def host_id(self):\n        pass\n\nclass Other:\n    def version2(self):\n        pass\n")
@@ -8125,6 +8133,8 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
   const out = { inputs: inputs(), links: links(), passkey: seen(p.document.getElementById("passkey-btn")), submit: seen(form().querySelector("button[type=submit]")),
     hints: hints(), help: help(), link: seen(asked) ? p.text(asked) : "", last: last ? last.id : "", label: label ? p.text(label) : "", focus: p.document.activeElement.id };
   out.ors = form().querySelectorAll(".or-split").filter(seen).length;
+  const at = p.document.getElementById("https-link");
+  out.at = seen(at) ? [p.text(at), at.getAttribute("href")] : [];
   out.required = form().querySelectorAll("input").filter((i) => seen(i) && i.required && i.id !== "u").map((i) => i.id);
   // nothing filled in: said, nothing sent
   if (out.inputs.length) { submit(); await settle(); out.empty = p.text(p.document.getElementById("err")); }
@@ -8221,6 +8231,20 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
             self.assertEqual((got["inputs"], got["passkey"], got["hints"]), (["p"], False, ["hint-passkeys"]))
             got = page({"passkeys": True})
             self.assertEqual((got["inputs"], got["hints"], got["help"]), ([], ["hint-none", "hint-passkeys"], ["help-temp"]))
+            # the https:// address the server names: linked where the password isn't taken (plain HTTP), or a passkey kept
+            # can't be used here; only an https:// address is ever a link
+            got = page({"password": True, "private": False, "temporary": True, "https": "https://truenas.starlit:8642"}, "plain")
+            self.assertEqual((got["hints"], got["at"]), (["hint-plain", "hint-https"], ["truenas.starlit:8642", "https://truenas.starlit:8642/"]))
+            got = page({"password": True, "passkeys": True, "https": "https://truenas.starlit:8643"})
+            self.assertEqual((got["hints"], got["at"]), (["hint-passkeys", "hint-https"], ["truenas.starlit:8643", "https://truenas.starlit:8643/"]))
+            got = page({"password": True, "https": "https://truenas.starlit:8643"})   # (over HTTPS, nothing it'd add)
+            self.assertEqual((got["hints"], got["at"]), ([], []))
+            for said in ("javascript:alert(1)", "http://truenas.starlit", "https://truenas.starlit/x"):
+                got = page({"password": True, "private": False, "temporary": True, "https": said}, "plain")
+                self.assertEqual((got["hints"], got["at"]), (["hint-plain"], []), said)
+            # from outside the local network, where the temporary password waits: it isn't offered, and that's said
+            got = page({"password": True, "away": True})
+            self.assertEqual((got["inputs"], got["hints"]), (["p"], ["hint-away"]))
             # a passkey this browser doesn't trust the page for: said, as nothing else signs in
             got = page({"passkey": True, "passkeys": True}, "untrusted")
             self.assertEqual((got["passkey"], got["hints"]), (False, ["hint-none", "hint-passkeys"]))
@@ -13852,8 +13876,14 @@ class MigrateTests(unittest.TestCase):
                 return props.get(name)
 
             def call(self, method, params=None):
+                if method == "pool.snapshottask.query":  # (the periodic snapshot tasks, read: one recursive task over the pool)
+                    return [{"dataset": "tank", "recursive": True, "exclude": []}]
+                if method.endswith(".snapshot.create"):  # (the snapshots taken first: before the copy, before the old copy goes)
+                    snaps.append(params[0])
+                    return None
                 calls.append((method, params))
-        calls, opt = [], {"prop": True, "since": 0.0}
+                return None
+        calls, opt, snaps = [], {"prop": True, "since": 0.0}, []
         self.enterContext(mock.patch.object(app, "truenas", TN))
         self.enterContext(mock.patch.object(app, "plex", lambda timeout=None: SimpleNamespace(library_count=lambda key: count["n"])))
         self.enterContext(mock.patch.object(app, "run_checks_async", lambda **kw: None))  # (Health is told when what's next changes: not this test's)
@@ -14106,6 +14136,13 @@ class MirrorMigrationTests(unittest.TestCase):
 
             def dataset_cache_props(self, name):
                 return props.get(name)
+
+            def call(self, method, params=None):  # (a snapshot taken before the copy and before the old copy goes: noted)
+                if method.endswith(".snapshot.create"):
+                    snaps.append(params[0])
+                return None
+        snaps: list = []
+        self.snaps = snaps
         self.enterContext(mock.patch.object(app, "truenas", TN))
         self.enterContext(mock.patch.object(app, "plex", lambda timeout=None: SimpleNamespace(library_count=lambda key: 12)))
 
@@ -14322,7 +14359,13 @@ class MirrorMigrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             mig.delete_old()
         mig.confirm("sync_seen")
+        self.assertEqual(self.snaps, [])
         self.assertEqual(mig.delete_old()["state"]["step"], "done")
+        # a snapshot of the dataset holding the old copy, taken just before it was deleted: its files can still be got back
+        (snap,) = self.snaps
+        self.assertEqual(snap["dataset"], "tank/media")
+        self.assertRegex(snap["name"], r"^plexcache-dataset-books-old-copy-\d{8}-\d{4}$")
+        self.assertEqual([x["what"] for x in mig.state["snapshots"]], ["old-copy"])
         with self.assertRaises(ValueError):
             mig.confirm("nonsense")
         # none found, a mirror watched: said by you
@@ -16052,11 +16095,16 @@ class LoginTests(unittest.TestCase):
             _, _, headers = self.req("POST", "/logout", {}, headers={"Cookie": cookie, **over})
             self.assertTrue(headers["Set-Cookie"].startswith("__Host-pc_session=;"), headers["Set-Cookie"])
             self.assertEqual(self.req("GET", "/api/state", headers={"Cookie": cookie, **over})[0], 401)
-        with mock.patch.dict(os.environ, {"DIONYSUS_URL": "https://dionysus.example.com"}):
+        with mock.patch.dict(os.environ, {"DIONYSUS_URL": "https://dionysus.example.com", "DIONYSUS_TRUSTED_PROXY": "127.0.0.1"}):
             _, _, headers = self.req("POST", "/login", login, headers={"Host": "dionysus.example.com"})
             self.assertTrue(headers["Set-Cookie"].startswith("__Host-pc_session="), headers["Set-Cookie"])
             _, _, headers = self.req("POST", "/login", login)   # (asked by another name: not the proxy's)
             self.assertTrue(headers["Set-Cookie"].startswith("pc_session="), headers["Set-Cookie"])
+        with mock.patch.dict(os.environ, {"DIONYSUS_URL": "https://dionysus.example.com"}):
+            # (the name alone, from anyone but the trusted proxy: not HTTPS — a proxy passing on plain http:// with the
+            # same Host would otherwise have the password taken over it: so it isn't)
+            status, _, headers = self.req("POST", "/login", login, headers={"Host": "dionysus.example.com"})
+            self.assertEqual((status, headers["Set-Cookie"]), (403, None))
 
     def test_every_answer_sends_the_standards_headers(self):
         """Every kind of answer the server gives is held to the shared standard (dionysus/secureheaders.py, the app's
@@ -16298,7 +16346,7 @@ class LoginTests(unittest.TestCase):
                      "If none of these works, set a temporary password in TrueNAS:"):
             self.assertIn(text.encode("utf-8"), body)
         self.assertNotIn(b"Forgot password", body)
-        for text in (b'id="proof"', b'id="hint-choose"', b'autocomplete="new-password"', b"DIONYSUS_TEMPORARY_PASSWORD", b'id="signin">{"code":false,"codes":"","lan":true,"passkey":false,"passkeys":false,"password":true,"private":true,"recovery":false,"temporary":false}'):
+        for text in (b'id="proof"', b'id="hint-choose"', b'autocomplete="new-password"', b"DIONYSUS_TEMPORARY_PASSWORD", b'id="signin">{"away":false,"code":false,"codes":"","https":"","lan":true,"passkey":false,"passkeys":false,"password":true,"private":true,"recovery":false,"temporary":false}'):
             self.assertIn(text, body)
         # (the example isn't on the page: typed, it's said under the form — AccountTests)
         self.assertNotIn(b"change-me", body)
@@ -16474,7 +16522,7 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(auth.state(), {"enabled": True, "signs": False, "password": False, "temporary": "waiting", "legacy": False, "totp": False, "recovery": "none", "codes": "",
                                         "stored": {"totp": False, "recovery": False, "passkeys": 0}, "passkeys": []})
         status, page, _ = ask("GET", "/")
-        self.assertIn(b'id="signin">{"code":false,"codes":"","lan":true,"passkey":false,"passkeys":false,"password":false,"private":true,"recovery":false,"temporary":true}', page)
+        self.assertIn(b'id="signin">{"away":false,"code":false,"codes":"","https":"","lan":true,"passkey":false,"passkeys":false,"password":false,"private":true,"recovery":false,"temporary":true}', page)
         self.assertEqual(ask("GET", "/api/state")[0], 401)
         # typed in the password field, it asks for a new password first: no session, and nothing used up
         status, answer, cookie = ask("POST", "/login", {"password": "one-time-only"})
@@ -16529,7 +16577,7 @@ class AccountTests(unittest.TestCase):
         auth = app.auth
         self.assertEqual(auth.temporary_state(), "waiting")
         _, page, _ = ask("GET", "/")
-        self.assertIn(b'id="signin">{"code":false,"codes":"","lan":true,"passkey":false,"passkeys":false,"password":true,"private":true,"recovery":false,"temporary":true}', page)
+        self.assertIn(b'id="signin">{"away":false,"code":false,"codes":"","https":"","lan":true,"passkey":false,"passkeys":false,"password":true,"private":true,"recovery":false,"temporary":true}', page)
         _, _, before = ask("POST", "/login", {"password": "the-first-password"})   # (a browser signed in meanwhile)
         self.assertEqual(ask("GET", "/api/state", Cookie=before)[0], 200)
         # left unused past the hour: no way in, though the line is still there
@@ -16556,6 +16604,64 @@ class AccountTests(unittest.TestCase):
         self.assertTrue(auth.check_password("the-second-password"))
         self.assertEqual(auth.temporary_state(), "used")
 
+    def test_where_a_request_comes_from_decides_what_signs_in(self):
+        """The local network: the NAS's own IPv6 networks count, other global addresses don't. A request through a
+        reverse proxy DIONYSUS_TRUSTED_PROXY doesn't name counts as from outside (who sent it can't be seen): over plain
+        HTTP it's refused, saying which address to trust. From outside over HTTPS (the trusted proxy's word) the
+        password signs in, the temporary password doesn't (answered as a wrong one, nothing used up), and the page says so; on the
+        local network it does. A plain HTTP page names the https:// address where the rest signs in."""
+        import ipaddress
+
+        import dionysus.server as servermod
+        own6 = lambda: [ipaddress.ip_network("2001:db8:1::/64")]
+        self.assertTrue(servermod.local_address("2001:db8:1::5", own6))
+        self.assertFalse(servermod.local_address("2001:db8:2::5", own6))
+        self.assertFalse(servermod.local_address("2001:db8:1::5"))
+        self.assertTrue(servermod.local_address("192.168.1.5", lambda: self.fail("asked for an IPv4 address")))
+        self.assertFalse(servermod.local_address("8.8.8.8", lambda: self.fail("asked for an IPv4 address")))
+        a = self.authmod
+        d = tempfile.mkdtemp(dir=TMP)
+        self.assertEqual(a.Auth(d).set_password("the-first-password"), "")
+        app, ask = self.served(lambda _d: a.Auth(d, temporary="one-time-only"))
+        auth, lan = app.auth, {"Host": "nas.local:8642"}
+        # a proxy it doesn't trust: refused over plain HTTP, the proxy's address said
+        status, page, _ = ask("GET", "/", **lan, **{"Forwarded": "for=192.168.1.20"})
+        self.assertEqual(status, 403)
+        self.assertIn(b"DIONYSUS_TRUSTED_PROXY", page)
+        self.assertIn(b"127.0.0.1", page)
+        status, answer, _ = ask("POST", "/login", {"password": "one-time-only"}, **lan, **{"X-Real-IP": "192.168.1.20"})
+        self.assertEqual(status, 403)
+        self.assertIn("DIONYSUS_TRUSTED_PROXY", en(answer["error"]))
+        self.assertEqual(auth.temporary_state(), "waiting")
+        with mock.patch.dict(os.environ, {"DIONYSUS_TRUSTED_PROXY": "127.0.0.1", "DIONYSUS_URL": "https://dionysus.example.com"}):
+            outside = {"Host": "dionysus.example.com", "X-Forwarded-For": "8.8.8.8"}
+            # its word that the browser came over plain HTTP, from outside, by another name than DIONYSUS_URL's: refused
+            status, page, _ = ask("GET", "/", **{**outside, "Host": "nas.example.com"}, **{"X-Forwarded-Proto": "http"})
+            self.assertEqual(status, 403)
+            self.assertIn(b"over HTTPS only", page)
+            app.settings.update({"general": {"lan_only": False}})   # (the proxy's own address is what that switch looks at)
+            try:
+                https = {**outside, "X-Forwarded-Proto": "https"}
+                _, page, _ = ask("GET", "/", **https)
+                self.assertIn(b'"away":true', page)
+                self.assertIn(b'"temporary":false', page)
+                status, answer, cookie = ask("POST", "/login", {"password": "one-time-only"}, **https)
+                self.assertEqual((status, cookie, en(answer["error"])), (401, "", "wrong password"))   # (as any wrong one: no oracle)
+                self.assertEqual(auth.temporary_state(), "waiting")
+                auth._fails.clear()
+                status, _, cookie = ask("POST", "/login", {"password": "the-first-password"}, **https)
+                self.assertEqual(status, 200)
+                self.assertTrue(cookie.startswith("__Host-pc_session="))
+                # the same proxy, for a device on the local network: the temporary password is offered
+                _, page, _ = ask("GET", "/", **{**https, "X-Forwarded-For": "192.168.1.20"})
+                self.assertIn(b'"away":false', page)
+                self.assertIn(b'"temporary":true', page)
+            finally:
+                app.settings.update({"general": {"lan_only": True}})
+            # a plain HTTP page on the local network names the https:// address where the password and passkeys work
+            _, page, _ = ask("GET", "/", **lan)
+            self.assertIn(b'"https":"https://dionysus.example.com"', page)
+
     def test_a_password_is_taken_only_where_it_cant_be_read_on_the_way(self):
         """Over plain HTTP from a device on the network: the password isn't taken (the form, Basic auth, the account's
         changes); the temporary password signs in, for a short visit, and chooses nothing — and from outside the local
@@ -16567,7 +16673,7 @@ class AccountTests(unittest.TestCase):
         app, ask = self.served(lambda _d: a.Auth(d, temporary="one-time-only"))
         auth, lan = app.auth, {"Host": "nas.local:8642"}
         _, page, _ = ask("GET", "/", **lan)
-        self.assertIn(b'id="signin">{"code":false,"codes":"","lan":true,"passkey":false,"passkeys":false,"password":true,"private":false,"recovery":false,"temporary":true}', page)
+        self.assertIn(b'id="signin">{"away":false,"code":false,"codes":"","https":"","lan":true,"passkey":false,"passkeys":false,"password":true,"private":false,"recovery":false,"temporary":true}', page)
         # the saved password isn't checked there: only a temporary one signs in, and anything else is a wrong guess
         auth._fails.clear()
         with mock.patch.object(auth, "check_password", side_effect=AssertionError("checked over plain HTTP")):
@@ -16580,13 +16686,16 @@ class AccountTests(unittest.TestCase):
         basic = "Basic " + base64.b64encode(b"me:the-first-password").decode()
         self.assertEqual(ask("GET", "/api/state", Authorization=basic, **lan)[0], 401)
         self.assertEqual(ask("GET", "/api/state", Authorization=basic)[0], 200)        # (this computer to itself)
-        # from outside the local network over plain HTTP, nothing signs in: refused before the temporary password is checked
+        # from outside the local network over plain HTTP, nothing is answered (no page, no sign-in): refused before the
+        # temporary password is checked
         import dionysus.server as servermod
         app.settings.update({"general": {"lan_only": False}})
         try:
-            with mock.patch.object(servermod, "local_address", lambda _a: False):       # as if from the internet
-                _, page, _ = ask("GET", "/", **lan)
-                self.assertIn(b'id="signin">{"code":false,"codes":"","lan":false,"passkey":false,"passkeys":false,"password":true,"private":false,"recovery":false,"temporary":true}', page)
+            with mock.patch.object(servermod, "local_address", lambda *_a: False):       # as if from the internet
+                status, page, _ = ask("GET", "/", **lan)
+                self.assertEqual(status, 403)
+                self.assertIn(b"over HTTPS only", page)
+                self.assertNotIn(b'id="signin"', page)
                 status, answer, cookie = ask("POST", "/login", {"password": "one-time-only"}, **lan)
                 self.assertEqual((status, cookie), (403, ""))
                 self.assertIn("local network", en(answer["error"]))
@@ -16702,7 +16811,7 @@ class ExamplePasswordTests(unittest.TestCase):
         import dionysus.server as servermod
         app.settings.update({"general": {"lan_only": False}})
         try:
-            with mock.patch.object(servermod, "local_address", lambda _a: False):   # (from outside: refused as anything is)
+            with mock.patch.object(servermod, "local_address", lambda *_a: False):   # (from outside: refused as anything is)
                 status, answer, _ = ask("POST", "/login", {"password": "change-me"}, Host="nas.local:8642")
                 self.assertEqual(status, 403)
                 self.assertIn("local network", en(answer["error"]))
@@ -17234,6 +17343,29 @@ class AuthenticatorTests(unittest.TestCase):
         self.assertEqual(ask("POST", "/login", {"code": self.code(auth)})[0], 200)
         self.assertEqual(auth._account["totp"]["plain_fails"], 3)
 
+    def test_codes_from_outside_the_local_network_count_apart(self):
+        """Wrong codes from outside the local network have a count of their own: a stranger on the internet who pauses or
+        stops codes stops only those typed from outside, and the local network's still sign in. A sign-in another way
+        clears both."""
+        a = self.authmod
+        d = tempfile.mkdtemp(dir=TMP)
+        auth = a.Auth(d)
+        self.assertEqual(auth.set_password("the-first-password"), "")
+        self.turned_on(auth)
+        self.assertEqual((auth.codes_where(True), auth.codes_where(False)), ("ok", "ok"))
+        for _ in range(a.CODE_FAILS):
+            auth.code_failed(True)
+        self.assertEqual((auth.codes_where(True), auth.codes_where(False), auth.codes_state), ("paused", "ok", "ok"))
+        for _ in range(a.CODE_FAILS):
+            auth.code_failed(True)
+        self.assertEqual((auth.codes_where(True), auth.codes_where(False)), ("stopped", "ok"))
+        auth.code_failed()
+        self.assertEqual(auth._account["totp"]["plain_fails"], 1)
+        self.assertEqual(a.Auth(d).codes_where(True), "stopped")   # (kept over a restart)
+        auth.codes_reset()
+        self.assertEqual((auth.codes_where(True), auth.codes_where(False), auth._account["totp"]["plain_fails"]), ("ok", "ok", 0))
+        self.assertNotIn("outside_paused_until", auth._account["totp"])
+
     def test_over_plain_http_a_code_alone_signs_in_a_few_tries_at_most(self):
         """From the local network over plain HTTP, a code (or recovery code) alone signs in for the visit; the saved
         password is never checked there; wrong ones count for every address together (CODE_FAILS pause them: the test
@@ -17247,7 +17379,7 @@ class AuthenticatorTests(unittest.TestCase):
         app, ask = self.served(lambda _d: a.Auth(d, temporary="one-time-only"))
         auth, lan = app.auth, {"Host": "nas.local:8642"}
         _, page, _ = ask("GET", "/", **lan)
-        self.assertIn(b'id="signin">{"code":true,"codes":"ok","lan":true,"passkey":false,"passkeys":false,"password":true,"private":false,"recovery":false,"temporary":true}', page)
+        self.assertIn(b'id="signin">{"away":false,"code":true,"codes":"ok","https":"","lan":true,"passkey":false,"passkeys":false,"password":true,"private":false,"recovery":false,"temporary":true}', page)
         with mock.patch.object(auth, "check_password", side_effect=AssertionError("checked over plain HTTP")):
             status, answer, cookie = ask("POST", "/login", {"password": "the-first-password"}, **lan)
         self.assertEqual((status, cookie), (403, ""))
@@ -17264,7 +17396,7 @@ class AuthenticatorTests(unittest.TestCase):
         # outside the local network: refused before anything is checked
         app.settings.update({"general": {"lan_only": False}})
         try:
-            with mock.patch.object(servermod, "local_address", lambda _a: False), \
+            with mock.patch.object(servermod, "local_address", lambda *_a: False), \
                     mock.patch.object(auth, "check_code", side_effect=AssertionError("checked from outside")):
                 self.assertEqual(ask("POST", "/login", {"password": self.code(auth, 1)}, **lan)[0], 403)
         finally:
@@ -29855,8 +29987,26 @@ class MigratingEdgeTests3(unittest.TestCase):
             mig.rename_old(from_pass=True)
         mig.state = {"step": "verify", "folder": "/m/A", "library": "1", "old_path": "/m/.A.plexcache-old", "child": "c"}
         with mock.patch.object(mig, "_not_while_optimizing"), mock.patch.object(mig, "refresh"), mock.patch.object(mig, "blocking", return_value=[]), \
-                mock.patch.object(mig, "_folder", return_value={"error": "in use"}), self.assertRaisesRegex(ValueError, "in use"):
+                mock.patch.object(mig, "_snapshot_first"), mock.patch.object(mig, "_folder", return_value={"error": "in use"}), self.assertRaisesRegex(ValueError, "in use"):
             mig.delete_old()
+        # a snapshot of the dataset that holds the folder comes first: none taken (TrueNAS refusing, or the dataset not known), nothing done
+        for state, why in (({"dataset": "tank/m"}, "a snapshot of tank/m is taken first, and TrueNAS didn’t take a snapshot of tank/m: not allowed"),
+                           ({}, "the dataset that holds the folder isn’t known")):
+            mig.state = dict({"step": "verify", "folder": "/m/A", "library": "1", "old_path": "/m/.A.plexcache-old", "child": "c"}, **state)
+            deleted = mock.Mock(return_value={})
+            with mock.patch.object(mig, "_not_while_optimizing"), mock.patch.object(mig, "refresh"), mock.patch.object(mig, "blocking", return_value=[]), \
+                    mock.patch.object(app, "truenas", side_effect=RuntimeError("not allowed")), mock.patch.object(mig, "_folder", deleted), \
+                    self.assertRaisesRegex(ValueError, why):
+                mig.delete_old()
+            deleted.assert_not_called()
+            self.assertEqual(mig.state["step"], "verify")
+            mig.state.update(step="create")
+            enq = mock.Mock()
+            with mock.patch.object(mig, "refresh"), mock.patch.object(mig, "blocking", return_value=[]), mock.patch.object(app, "truenas", side_effect=RuntimeError("not allowed")), \
+                    mock.patch.object(app.jobs, "enqueue", enq), self.assertRaisesRegex(ValueError, why):
+                mig.start_copy()
+            enq.assert_not_called()
+            self.assertEqual((mig.state["step"], mig.state.get("copying")), ("create", None))
         mig.state = None
 
     def test_a_comparison_that_did_not_run_stops_the_deletion_until_you_say(self):

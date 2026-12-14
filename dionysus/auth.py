@@ -47,8 +47,9 @@ it opens a step of its own (at least one way in set anew, and a new key kept), t
 it's you in a step as the password does. Turning the authenticator off or setting it up again leaves it, and so does
 deleting the password. Over plain HTTP from the local network a code alone signs in for the visit, as the temporary
 password does; the recovery key isn't taken there. Six figures are
-few to guess, so every address shares one count of wrong codes, wherever they're typed (and kept over a restart):
-CODE_FAILS of them pause codes everywhere for CODE_PAUSE_SECONDS; CODE_FAILS more after that stop them for good — until
+few to guess, so wrong codes are counted together (and kept over a restart): one count for the local network's
+addresses and another for everywhere else (``outside``), so a stranger on the internet can stop only the codes typed
+from outside it. CODE_FAILS of them pause that side's codes for CODE_PAUSE_SECONDS; CODE_FAILS more after that stop them for good — until
 a sign-in with the password or a passkey over HTTPS, or with the temporary password, which alone clears the count (a
 right code doesn't). The per-address lockout counts them as well. Basic auth takes the password, as the sign-in form does (with CODE_ALONE False and the
 authenticator on, it isn't taken: it would sign in with the password alone).
@@ -788,16 +789,24 @@ class Auth:
 
     @property
     def codes_state(self) -> str:
-        """How codes stand, by the wrong ones typed (from any address, anywhere) since the last sign-in with the password
-        or a passkey over HTTPS, or the temporary password: "ok"; "paused", CODE_FAILS of them, for CODE_PAUSE_SECONDS
-        from the last; "stopped", CODE_FAILS more after that, until such a sign-in ("" with the authenticator off)."""
+        """How codes typed on the local network stand (codes_where)."""
+        return self.codes_where(False)
+
+    # (where each side's count is kept in account.json's totp: the local network's, and outside it)
+    _CODE_COUNTS: ClassVar[dict[bool, tuple[str, str]]] = {False: ("plain_fails", "paused_until"), True: ("outside_fails", "outside_paused_until")}
+
+    def codes_where(self, outside: bool) -> str:
+        """How codes typed on the local network (``outside`` False) or from outside it stand, by the wrong ones typed on
+        that side since the last sign-in with the password or a passkey over HTTPS, or the temporary password: "ok";
+        "paused", CODE_FAILS of them, for CODE_PAUSE_SECONDS from the last; "stopped", CODE_FAILS more after that, until
+        such a sign-in ("" with the authenticator off)."""
         if not self.totp_on:
             return ""
-        kept = self._account["totp"]
-        fails = int(kept.get("plain_fails") or 0)
+        kept, (count, until) = self._account["totp"], self._CODE_COUNTS[bool(outside)]
+        fails = int(kept.get(count) or 0)
         if fails >= 2 * CODE_FAILS:
             return "stopped"
-        return "paused" if time.time() < float(kept.get("paused_until") or 0) else "ok"
+        return "paused" if time.time() < float(kept.get(until) or 0) else "ok"
 
     def totp_begin(self) -> str:
         """A new authenticator secret, waiting (TOTP_PENDING_SECONDS) for a code of it (totp_finish) to turn it on; ""
@@ -991,8 +1000,9 @@ class Auth:
             self._account["recovery"] = {"digest": new, "confirmed": True}
             totp = self._account.get("totp")
             if isinstance(totp, dict):
-                totp["plain_fails"] = 0
-                totp.pop("paused_until", None)
+                for count, until in self._CODE_COUNTS.values():
+                    totp[count] = 0
+                    totp.pop(until, None)
             if not self._save():
                 self._account = before
                 return "unsaved"
@@ -1044,8 +1054,9 @@ class Auth:
                 self._account.pop("recovery", None)
                 totp = self._account.get("totp")
                 if isinstance(totp, dict):
-                    totp["plain_fails"] = 0
-                    totp.pop("paused_until", None)
+                    for count, until in self._CODE_COUNTS.values():
+                        totp[count] = 0
+                        totp.pop(until, None)
                 self._save()   # (and if it can't be written, this run still won't take it again)
                 ok = True
         if not ok and wait:
@@ -1227,25 +1238,29 @@ class Auth:
                 return None
         return gone[0]
 
-    def code_failed(self) -> str:
-        """A wrong code: counted for every address together; the CODE_FAILS'th pauses codes (codes_state), and as many
-        more stop them. Its answer: what the count came to ("paused", "stopped", or "")."""
+    def code_failed(self, outside: bool = False) -> str:
+        """A wrong code: counted for every address on its side together (the local network's, or ``outside`` it); the
+        CODE_FAILS'th pauses that side's codes (codes_where), and as many more stop them. Its answer: what the count
+        came to ("paused", "stopped", or "")."""
         with self._state:
             if not self.totp_on:
                 return ""
-            kept = self._account["totp"]
-            fails = kept["plain_fails"] = int(kept.get("plain_fails") or 0) + 1
+            kept, (count, until) = self._account["totp"], self._CODE_COUNTS[bool(outside)]
+            fails = kept[count] = int(kept.get(count) or 0) + 1
             if fails == CODE_FAILS:
-                kept["paused_until"] = time.time() + CODE_PAUSE_SECONDS
+                kept[until] = time.time() + CODE_PAUSE_SECONDS
             self._save()
             return "paused" if fails == CODE_FAILS else "stopped" if fails == 2 * CODE_FAILS else ""
 
     def codes_reset(self) -> None:
-        """Signed in with the password or a passkey over HTTPS, or the temporary password: codes sign in again."""
+        """Signed in with the password or a passkey over HTTPS, or the temporary password: codes sign in again, on both
+        sides."""
         with self._state:
-            if self.totp_on and (self._account["totp"].get("plain_fails") or self._account["totp"].get("paused_until")):
-                self._account["totp"]["plain_fails"] = 0
-                self._account["totp"].pop("paused_until", None)
+            kept = self._account.get("totp") if self.totp_on else None
+            if kept and any(kept.get(k) for pair in self._CODE_COUNTS.values() for k in pair):
+                for count, until in self._CODE_COUNTS.values():
+                    kept[count] = 0
+                    kept.pop(until, None)
                 self._save()
 
     @property
@@ -1312,10 +1327,12 @@ class Auth:
             self._wrong()
         return bool(ok)
 
-    def check_temporary(self, password) -> bool:
-        """Whether ``password`` is the YAML's temporary one, still waiting to be used (compared in constant time)."""
+    def check_temporary(self, password, taken: bool = True) -> bool:
+        """Whether ``password`` is the YAML's temporary one, still waiting to be used (compared in constant time).
+        ``taken`` False (outside the local network, where it isn't): never, answered as a wrong one is — the same wait,
+        so neither the answer nor its time says it was the right one."""
         pw = password.encode() if isinstance(password, str) else b""
-        ok = bool(pw) and self.temporary_state() == "waiting" and hmac.compare_digest(pw, self._temporary.encode())
+        ok = bool(pw) and self.temporary_state() == "waiting" and hmac.compare_digest(pw, self._temporary.encode()) and taken
         if not ok:
             self._wrong()
         return bool(ok)

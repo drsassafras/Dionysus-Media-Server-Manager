@@ -929,6 +929,33 @@ class App:
         self._host_addresses = (time.time(), out)
         return out
 
+    def lan6_networks(self) -> list:
+        """The global IPv6 networks this NAS's own interfaces are on (TrueNAS's interface.query, through its key; kept an
+        hour): a device in one is on the local network, though its address is a global one (server.py's local_address).
+        Only a /48 or narrower counts; link-local and fc00::/7 are local already. None where TrueNAS isn't reached."""
+        cached = getattr(self, "_lan6_networks", None)
+        if cached and time.time() - cached[0] < 3600:
+            return cached[1]
+        found: list[str] = []
+        if self.settings.section("truenas").get("api_key"):
+            try:
+                with self.truenas() as tn:
+                    found = tn.networks()
+            except Exception:  # noqa: BLE001
+                found = []
+        out: list = []
+        for n in found:
+            try:
+                addr, _, prefix = n.partition("/")
+                net = ipaddress.ip_network(f"{addr.split('%')[0]}/{prefix}", strict=False)
+            except ValueError:
+                continue
+            if net.version == 6 and net.prefixlen >= 48 and not net.is_link_local and not net.subnet_of(ipaddress.ip_network("fc00::/7")) \
+                    and net not in out:
+                out.append(net)
+        self._lan6_networks = (time.time(), out)
+        return out
+
     def local_networks(self) -> list:
         """The networks a viewer is at home on: /24 around each of this NAS's LAN addresses (the host's interfaces, this app's own)."""
         out = list(self.syncthing.own_networks())

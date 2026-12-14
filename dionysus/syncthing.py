@@ -778,7 +778,7 @@ class Syncthing:
             got = self.client().file(folder, name)
         except SyncthingError as e:
             return "unknown" if e.code in ("state", "missing") else ""
-        local = got.get("local") if isinstance(got, dict) else None
+        local = got.get("local")
         if not isinstance(local, dict) or not local.get("name"):
             return "unknown"
         return "deleted" if local.get("deleted") else "there"

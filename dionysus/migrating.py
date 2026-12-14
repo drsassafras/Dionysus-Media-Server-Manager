@@ -49,7 +49,7 @@ import threading
 import time
 import urllib.error
 
-from . import howto, zfs, zfslog
+from . import howto, safety, zfs, zfslog
 from .i18n import M
 from .jobs import Job
 from .syncthing import SyncthingError, ignored_by
@@ -576,6 +576,9 @@ class Migration:
         check("compression", g == zfslog.GOOD, M("Compression {value}", value=props.get("compression")),
               "" if g == zfslog.GOOD else M("It should be ZSTD (levels 3 to 19): set it in TrueNAS before copying."))
         self._check_snapshots(st, check)
+        check("snapshot", True, M("A snapshot of {dataset} first", dataset=st.get("dataset") or "?"),
+              M("Taken through TrueNAS as the copy starts, so the folder as it is now can always be got back; the copy doesn’t start "
+                "without it. Kept {days} days.", days=safety.life(self.app) // 86400))
         st["owner"] = {"uid": f.get("uid"), "gid": f.get("gid"), "mode": f.get("mode")}
         st.setdefault("seen", time.time())  # (when it was first there: an optimizer started before can't see it)
         t = self._folder("probe", path=st["temp_folder"])
@@ -1081,7 +1084,7 @@ class Migration:
         inside = ((api or {}).get("path") or "").rstrip("/")
         inside = inside + "/" + rel if inside and rel else inside
         try:
-            host = zfs.host_path(folder) if folder else ""
+            host = (zfs.host_path(folder) or "") if folder else ""
         except Exception:  # noqa: BLE001 — not known: matched inside only
             host = ""
 
@@ -1168,22 +1171,22 @@ class Migration:
             return
         try:
             with self.app.truenas() as tn:
-                tasks = [t for t in tn.call("pool.snapshottask.query") or [] if isinstance(t, dict) and t.get("enabled", True)]
+                got = tn.call("pool.snapshottask.query")
         except Exception:  # noqa: BLE001 — no TrueNAS, no permission: not said
             return
+        if not isinstance(got, list):  # (no answer to go by: not said)
+            return
+        tasks = [t for t in got if isinstance(t, dict) and t.get("enabled", True)]
         if any(snapshots_cover(t, child) for t in tasks):
             return
         title = M("Periodic snapshots of {name}", name=child)
         flat = [t for t in tasks if child.startswith(str(t.get("dataset") or "").rstrip("/") + "/") and not t.get("recursive")]
         if flat:
             check("snapshots", False, title,
-                  M("The periodic snapshot task for {parent} isn’t recursive, so it leaves {name} out once it’s a dataset of its own: nothing would let you "
-                    "get its files back. In TrueNAS, Data Protection → Periodic Snapshot Tasks, make that task recursive, or add one for {name}.",
-                    parent=str(flat[0].get("dataset")), name=child), level="warn")
+                  howto.say("truenas.snapshots_not_recursive", parent=str(flat[0].get("dataset")), name=child), level="warn")
         else:
             check("snapshots", False, title,
-                  M("No periodic snapshot task in TrueNAS covers {name}: nothing would let you get its files back. In TrueNAS, Data Protection → "
-                    "Periodic Snapshot Tasks, add one for it, or make its parent’s recursive.", name=child), level="warn")
+                  howto.say("truenas.snapshots_none", name=child), level="warn")
 
     def _mirror_seen(self, library) -> dict | None:
         """A mirror of the library's files seen though not chosen on the Mirror page — a server of the account with the same
@@ -1518,6 +1521,7 @@ class Migration:
             self.refresh()
             if self.blocking():
                 raise ValueError("the checks above aren't all done")
+            self._snapshot_first(st, "before-copy")  # (the folder as it is now, before anything is done to it: or nothing starts)
         if st.get("old_path"):  # (pressed from a page drawn before: what's done, and what's next)
             raise ValueError(M("Already done: the old folder is set aside, so there’s nothing more to copy. What’s next is step 3, renaming the new dataset in TrueNAS, on [the Child Dataset page](/dataset#guide-now)."))
         with self.lock:
@@ -1608,6 +1612,7 @@ class Migration:
         if st.get("step") != "verify" or self.blocking():
             raise ValueError("verify first: every check must pass")
         if st.get("old_path"):  # (gone already: deleted by hand)
+            self._snapshot_first(st, "old-copy")  # (the dataset that holds the old copy, as it is: its files can still be got back after)
             r = self._folder("delete", path=st["old_path"])
             if r.get("error"):
                 raise ValueError(r["error"])
@@ -1622,6 +1627,23 @@ class Migration:
         self._save()
         self.app.activity.event("optimizer", M("{folder} is now the dataset {name}", folder=st["folder"], name=st["child"]))
         return self.snapshot()
+
+    def _snapshot_first(self, st: dict, what: str) -> str:
+        """A snapshot of the dataset that holds the folder (and, once it's set aside, the old copy), through TrueNAS, before the
+        copy starts and before the old copy is deleted: kept the backup days (safety), noted in the state. A ValueError, and
+        nothing done, when TrueNAS doesn't take it."""
+        dataset = str(st.get("dataset") or "")
+        if not dataset:
+            raise ValueError(M("Not done: the dataset that holds the folder isn’t known, so no snapshot of it can be taken first. Check again."))
+        try:
+            name = safety.take_dataset_snapshot(self.app, dataset, str(st.get("library") or ""), "dataset", what)
+        except ValueError as e:
+            raise ValueError(M("Not done: a snapshot of {dataset} is taken first, and {why}. The TrueNAS API key has to be allowed to make "
+                               "snapshots ([System → TrueNAS](/system#truenas)).", dataset=dataset, why=e.args[0] if e.args else str(e))) from None
+        with self.lock:
+            st.setdefault("snapshots", []).append({"name": name, "at": time.time(), "what": what})
+        self._save()
+        return name
 
     def snapshot(self) -> dict:
         """The migration as the page shows it: its state, its checks and whether it was cancelled."""
