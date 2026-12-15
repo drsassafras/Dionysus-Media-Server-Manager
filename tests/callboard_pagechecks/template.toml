@@ -4,7 +4,7 @@
 #     [templates.pagechecks.checks]   <check> = "why that check doesn't apply here"
 
 title = "Page checks"
-version = 38
+version = 39
 about = "How each page behaves for the person using it, drawn in Chromium by Playwright."
 folder = "tests/callboard_pagechecks"           # (where the copy goes in a project)
 files = ["pagechecks.js", "test_pagechecks.py", "template.toml"]
@@ -102,7 +102,7 @@ outside_files_kept = "No route that reads hands out a file from outside what the
 no_fetch_on_read = "No route that reads calls an address it's handed: every input that takes words is given a listener's address, and the listener hears nothing."
 no_open_redirect = "No route that reads sends the browser on to an address it's handed: every input that takes words is given another site's address (whole, as //host and as /\\host), and no answer redirects there (a 3xx's Location or a Refresh header)."
 no_command_on_read = "No route that reads hands what it's sent to a shell: each field that takes words is sent the words of a command, in every way that would end a command line and start another, and none runs."
-calls_limited = "A server holds how often one client asks one route: its page's own address, asked over and over (4 at a time, up to 1500 times), is answered 429 before the end."
+calls_limited = "A server holds how often one client asks one route: its page's own address, asked over and over (4 at a time), is answered 429 before it has been asked 1500 times and 60 more for each second the asking has taken (a busy machine that asks slowly is given its time, not judged on a count; one that can't ask faster than 60 a second for 90 seconds leaves the page unchecked, never passed)."
 asks_as_declared = "A page asks only what its server's table of routes declares: nothing its own requests sent is refused at the door, or reported by a door that only reports."
 
 no_script_urls = "No link, form, frame, embed or button on any page points at a javascript: or vbscript: address, nor at a data: one but a picture's."

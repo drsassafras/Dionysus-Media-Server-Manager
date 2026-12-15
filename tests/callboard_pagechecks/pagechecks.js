@@ -324,7 +324,9 @@ async function startServer(name, spec, root, guard = {}) {
 //                       table or its routes is declared, and one the plan says is meant ("exposed": {address: why})
 //                       is let be
 //   calls_limited       a server holds how often one client asks one route (anti-automation): the page's own address,
-//                       asked over and over (4 at a time, up to 1500 times), is answered 429 before the end.
+//                       asked over and over (4 at a time), is answered 429 before it's been asked 1500 times and 60
+//                       more for each second it's taken (a burst of 1500 at most, and 60 a second after: a busy
+//                       machine that can't ask as fast is given the time it takes, not judged on a count alone).
 //                       Asked last of the page's server, once for each server, as it leaves that address slowed
 //   no_jsonp            no JSON a page asked for is sent as script when it's asked with ?callback= (JSONP: any site
 //                       could load it as a script and read it)
@@ -1994,9 +1996,14 @@ async function run(plan, opts = {}) {
   };
   // Whether a server holds how often one client asks (once for each server, the last ask of its page: it leaves that
   // address slowed for a while): the page's own address asked over and over by this file's own requests, AT_ONCE at a
-  // time (a few: more than a server's waiting connections would only be left unanswered), up to FLOOD, until one is
-  // answered 429.
-  const flooded = new Set(), FLOOD = 1500, AT_ONCE = 4;
+  // time (a few: more than a server's waiting connections would only be left unanswered), until one is answered 429.
+  // A server's limit is a burst and so many more a second after, so what it lets through grows with the time the asking
+  // takes: it's said only once it has answered more than FLOOD and PACE for each second since the first ask — more than
+  // a burst of FLOOD and PACE a second could let by, however fast or slow this machine asks. (A count alone, on a busy
+  // machine asking slowly, gave a sound limit the time to let every one by.) Never longer than SPAN seconds: a machine
+  // that can't ask faster than PACE a second for that long can't tell, and that's said as the page not being checked,
+  // never as a pass or a finding.
+  const flooded = new Set(), FLOOD = 1500, PACE = 60, SPAN = 90, AT_ONCE = 4;
   const askFlood = async (job, servers, label) => {
     const s = servers[job.server];
     if (!s || flooded.has(s.name)) return;
@@ -2009,13 +2016,16 @@ async function run(plan, opts = {}) {
       req.on("error", () => ok(0));
     });
     try {
+      const began = Date.now(), took = () => (Date.now() - began) / 1000;
       let sent = 0, slowed = false;
-      while (sent < FLOOD && !slowed) {
+      while (!slowed && sent <= FLOOD + PACE * took() && took() < SPAN) {
         const got = await Promise.all(Array.from({ length: AT_ONCE }, ask));
         sent += got.length;
         slowed = got.includes(429);
       }
-      if (!slowed) say("calls_limited", `the server ${s.name}, asked GET ${where} ${sent} times over,`, label);
+      const secs = took();
+      if (!slowed && sent > FLOOD + PACE * secs) say("calls_limited", `the server ${s.name}, asked GET ${where} ${sent} times over in ${Math.ceil(secs)} seconds,`, label);
+      else if (!slowed) throw new Error(`calls_limited couldn't tell: the server ${s.name} was asked GET ${where} only ${(sent / secs).toFixed(0)} times a second (${sent} in ${Math.round(secs)} seconds), no faster than a server may let one client ask (${FLOOD} at once and ${PACE} a second after): the machine was too busy to ask faster`);
     } finally { agent.destroy(); }
   };
   // Whether a server takes its pages' reports (once for each server, with its first page's): a copy of the page is
