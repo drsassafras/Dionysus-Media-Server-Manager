@@ -9381,10 +9381,15 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         js = _read(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "dionysus", "web", "app.js"), encoding="utf-8")
         handler = js[js.index('function actToolChip('):js.index('function actToolHistory(')]
         self.assertIn('TOOL_OPEN[ck] = cur && cur.id === el.dataset.id ? null : { id: el.dataset.id', handler)  # (one per card: replaced, never added to)
-        shown = self._js_fn("pathsShown")
+        shown = self._js_fn("pathsShown") + "\n" + self._js_fn("mediaRoot")  # (shownPath: with mediaRoot)
         got = self._node(shown + "\nconsole.log(JSON.stringify([pathsShown(['/data/Movies/A (2004)/A (2004).mkv', '/data/Movies/A (2004).mkv']), pathsShown(['/data/Movies/A.mkv']),"
                          " pathsShown(['/d/M/A/x.mkv', '/d/M/A/y.mkv']), pathsShown(['/d/x.mkv', '/e/x.mkv'])]));")
         self.assertEqual(got, [["A (2004)/A (2004).mkv", "A (2004).mkv"], ["/data/Movies/A.mkv"], ["x.mkv", "y.mkv"], ["d/x.mkv", "e/x.mkv"]])
+        # the folder every library is in (/data) left out of a path on a card: it's on every file, so it tells nothing apart
+        got = self._node(shown + "\nconsole.log(JSON.stringify([mediaRoot(['/data/Movies', '/data/TV/']), mediaRoot(['/data/Movies']), mediaRoot(['/Movies', '/data/TV']),"
+                         " mediaRoot(['/mnt/a/Movies', '/mnt/b/TV']), mediaRoot([]), pathsShown(['/data/Movies/A.mkv'], '/data'), pathsShown(['/media/Movies/A.mkv'], '/data'),"
+                         " shownPath('/data/Movies/A.mkv', ''), shownPath('/database/A.mkv', '/data')]));")
+        self.assertEqual(got, ["/data", "/data", "", "/mnt", "", ["Movies/A.mkv"], ["/media/Movies/A.mkv"], "/data/Movies/A.mkv", "/database/A.mkv"])
         # Duplicate Versions with a mirror: Listed there too on the file kept; Record destroyed there in its place on the copy
         app, _tt = self._tools_library()
         st = copy.deepcopy(app.state())
@@ -18540,7 +18545,8 @@ class OwnHttpsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"DIONYSUS_HTTPS_NAMES": ""}), \
                 mock.patch.object(ownhttps, "network_domains", return_value=[]), \
                 mock.patch.object(ownhttps, "name_servers", return_value=["192.168.50.1"]), \
-                mock.patch.object(ownhttps.socket, "gethostbyaddr", side_effect=OSError("Unknown host")):
+                mock.patch.object(ownhttps.socket, "gethostbyaddr", side_effect=OSError("Unknown host")), \
+                mock.patch.object(ownhttps.Own, "look_up"):   # (the network's DNS asked here only, below: never the real one)
             own = ownhttps.Own(tmp)
             own.renew(["192.168.50.222"])
             with mock.patch.object(ownhttps, "ptr", return_value="nas.com"):
@@ -18555,7 +18561,8 @@ class OwnHttpsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"DIONYSUS_HTTPS_NAMES": ""}), \
                 mock.patch.object(ownhttps, "network_domains", return_value=["starlit"]), \
                 mock.patch.object(ownhttps, "ptr", return_value=None), \
-                mock.patch.object(ownhttps.socket, "gethostbyaddr", side_effect=OSError("Unknown host")):
+                mock.patch.object(ownhttps.socket, "gethostbyaddr", side_effect=OSError("Unknown host")), \
+                mock.patch.object(ownhttps.Own, "look_up"):   # (no lookup in the background, writing the folder as it goes)
             own = ownhttps.Own(tmp)
             own.renew(["192.168.50.222"])
             self.assertTrue(own.signs("anything.starlit"))   # (told by the container's own config: signed whole)
@@ -22968,7 +22975,7 @@ class WebCheckTests(unittest.TestCase):
         off = lambda v: (v[0] if isinstance(v, list) else v) in ("off", 0)
         self.assertEqual({r: v for r, v in config["rules"].items() if off(v)}, {}, "an ESLint rule turned off")
         config = settings["htmlvalidate"]
-        self.assertEqual(config["extends"], ["html-validate:standard"])
+        self.assertEqual(config["extends"], ["html-validate:recommended"])
         self.assertEqual({r: v for r, v in config["rules"].items() if off(v)}, {}, "an html-validate rule turned off")
         # every tool is the project's own install (dev/package.json's pin, which the dependency check moves and the
         # future track tries ahead), never one callboard fetched beside it
@@ -25445,7 +25452,7 @@ class ToolsTests(unittest.TestCase):
         assert other is not None
         puts = [(p, q) for p, q in other.puts]
         self.assertIn(("/library/sections/1/all", {"type": "1", "id": "101", "title.value": "Film One", "title.locked": "1"}), puts)
-        self.assertIn(("/library/sections/1/all", {"type": "1", "id": "101", "collection[0].tag.tag": "Best"}), puts)
+        self.assertIn(("/library/sections/1/all", {"type": "1", "id": "101", "collection[0].tag.tag": "Best", "collection.locked": "0"}), puts)
         self.assertIn(("/library/metadata/102/match", {"guid": "plex://movie/2", "name": "Film 2 (2012)"}), puts)
         assert other is not None
         self.assertEqual(other.posts, [("/library/metadata/103/posters", b"IMG")])
@@ -25469,7 +25476,7 @@ class ToolsTests(unittest.TestCase):
         assert other is not None
         puts = [(p, q) for p, q in other.puts]
         self.assertIn(("/library/sections/1/all", {"type": "1", "id": "101", "title.value": "Film 1", "title.locked": "0"}), puts)
-        self.assertIn(("/library/sections/1/all", {"type": "1", "id": "101", "collection[].tag.tag-": "Best"}), puts)
+        self.assertIn(("/library/sections/1/all", {"type": "1", "id": "101", "collection[].tag.tag-": "Best", "collection.locked": "0"}), puts)
         self.assertIn(("/library/metadata/102/match", {"guid": "plex://movie/other", "name": "Film 2 (2012)"}), puts)
         self.assertIn(("/library/metadata/103/poster", {"url": "upload://posters/old"}), puts)
         assert other is not None
@@ -25491,6 +25498,21 @@ class ToolsTests(unittest.TestCase):
         self.assertEqual(some(plexbackup.find(app, job["backup"]["plex"]["id"]))["server"], "here")
         self.assertEqual(revert_job(app, job["job"]), {"reverted": 1, "failed": 0})
         self.assertEqual(next(m for m in plex.cat["movies"] if m["key"] == "102")["guid"], "plex://movie/2")
+        # a card's arrow turns one item round: the same records compared the other way (the scan's flips), done in a run of
+        # its own on the other server, its records backed up there
+        sc = self._run(tool, tool.scan_async("1"))["scan"]
+        row = next(r for r in sc["rows"] if r["title"] == "Film 2 (2012)")
+        flip = sc["flips"][row["id"]]
+        self.assertEqual((flip["id"], flip["source"], flip["flipped"], flip["kinds"], flip["src_items"][0]["key"]), (row["id"], "this", True, ["match"], "102"))
+        self.assertEqual(tool.rows_for([row["id"]], {row["id"]: {"keep_key": "flip"}})[0]["source"], "this")
+        self.assertEqual([[r["source"] for r in g] for g in tool.runs([flip, row])], [["this"], ["mirror"]])
+        self.assertEqual((tool.plex_server("1", [flip]), tool.plex_server("1", [row])), ("mirror:" + app.mirrors.server_of("1"), "here"))
+        assert other is not None
+        other.puts = []
+        self._run(tool, tool.apply_async([row["id"]], {row["id"]: {"keep_key": "flip"}}))
+        self.assertTrue(any(p.endswith("/match") and q.get("guid") == "plex://movie/2" for p, q in other.puts), other.puts)
+        job = app.jobs.log.jobs()[0]
+        self.assertEqual((job["status"], some(plexbackup.find(app, job["backup"]["plex"]["id"]))["server"]), ("finished", "mirror:" + app.mirrors.server_of("1")))
 
 
 class _SideApp(App):
@@ -27257,21 +27279,23 @@ class SyncApplyTests(unittest.TestCase):
         out = syncapply.apply({"scan": ["/a", "/b"]}, ["missing"], e, log)
         self.assertEqual((out["scanned"], out["done"], logs[-1]), (["/a", "/b"], ["missing"], "Cabin’s Plex asked to scan 2 folders"))
         self.assertEqual(syncapply.apply({"shape": "split", "dst_items": [{"key": "1"}]}, ["edits"], e, log)["done"], [])  # (merging not asked)
-        row = {"src": {"key": "1", "fields": {"title": "A"}, "locked": ["title", "genre"], "values": {"year": ""}, "tags": {"genre": ["Drama"]}, "matched": False, "guid": "",
+        row = {"src": {"key": "1", "fields": {"title": "A"}, "locked": ["editionTitle", "title", "genre"], "values": {"year": ""}, "tags": {"genre": ["Drama"]}, "matched": False, "guid": "",
                        "art": ["art"], "art_path": "/art/1", "edition": "Cut", "collections": ["C"], "labels": []},
                "dst": {"key": "2", "fields": {"summary": "s", "year": "2000"}, "locked": ["summary", "year", "director"], "values": {"summary": "s", "year": "2000"},
                        "tags": {"director": ["X"]}, "guid": "plex://movie/2", "matched": True, "edition": "", "collections": [], "labels": ["kids"]}}
+        row["dst"]["locked"] = ["summary", "year", "director"]
         dst.images.side_effect = PlexError("no images")
         src.image.return_value = b"IMG"
         out = syncapply.apply(row, ["edits", "match", "art", "collections", "labels", "editions"], e, log)
         self.assertEqual(out["done"], ["edits", "match", "art", "collections", "labels", "editions"])
         self.assertEqual(dst.edit.call_args_list[0].args[3], {"title.value": "A", "title.locked": 1, "summary.value": "", "summary.locked": 0, "year.locked": 0})  # (edited only there: unlocked; a blank year not set)
+        self.assertEqual(dst.edit.call_args_list[1].args[3], {"editionTitle.locked": 1})  # (edited only on the winning side, its value the editions kind's)
         self.assertEqual([(c.args[3], c.args[4], c.kwargs) for c in dst.set_tags.call_args_list],
                          [("genre", ["Drama"], {"remove": [], "locked": True}), ("director", [], {"remove": ["X"], "locked": False}),
-                          ("collection", ["C"], {"remove": []}), ("label", [], {"remove": ["kids"]})])
+                          ("collection", ["C"], {"remove": [], "locked": False}), ("label", [], {"remove": ["kids"], "locked": False})])
         dst.unmatch.assert_called_once_with("2")
         dst.upload_image.assert_called_once_with("2", b"IMG", "arts")
-        self.assertEqual(dst.edit.call_args_list[1].args[3], {"editionTitle.value": "Cut", "editionTitle.locked": 1})
+        self.assertEqual(dst.edit.call_args_list[2].args[3], {"editionTitle.value": "Cut", "editionTitle.locked": 1})
         self.assertEqual((out["before"]["art"], out["after"]["editions"]), ({"art": ""}, "Cut"))
         self.assertIn("The background chosen by hand uploaded and chosen", logs)
         self.assertIn("Unmatched, as on the other side", logs)
@@ -27280,17 +27304,53 @@ class SyncApplyTests(unittest.TestCase):
         app.mirrors.client = lambda server, timeout=120: client
         syncapply.undo(app, out, "A", log)
         self.assertEqual(client.edit.call_args_list[0].args[3], {"title.value": "", "title.locked": 0, "summary.value": "s", "summary.locked": 1, "year.value": "2000", "year.locked": 1})
+        self.assertEqual(client.edit.call_args_list[1].args[3], {"editionTitle.locked": 0})
         self.assertEqual([(c.args[3], c.args[4], c.kwargs) for c in client.set_tags.call_args_list],
                          [("genre", [], {"remove": ["Drama"], "locked": False}), ("director", ["X"], {"remove": [], "locked": True}),
-                          ("collection", [], {"remove": ["C"]}), ("label", ["kids"], {"remove": []})])
+                          ("collection", [], {"remove": ["C"], "locked": False}), ("label", ["kids"], {"remove": [], "locked": False})])
         client.match.assert_called_once_with("2", "plex://movie/2", "A")
-        self.assertEqual(client.edit.call_args_list[1].args[3], {"editionTitle.value": "", "editionTitle.locked": 0})
+        self.assertEqual(client.edit.call_args_list[2].args[3], {"editionTitle.value": "", "editionTitle.locked": 0})
         self.assertIn("The background chosen before couldn’t be told: choose it in Plex", logs)
         self.assertEqual(logs[-1], "The edition put back")
         logs.clear()
         syncapply.undo(app, {"done": ["match", "grouping", "missing"], "before": {"match": {"guid": "", "matched": False}}, "after": {}, "dst_key": "2", "server": "mirror"}, "A", log)
         client.unmatch.assert_called_once_with("2")
         self.assertEqual(logs, ["The match put back", "The merge can’t be undone without the backup: split the item in Plex", "Nothing to put back for the scan: it only had Plex look at the folder"])
+
+    def test_edits_only_locked_on_one_side_are_brought_in_line(self):
+        """A field edited (locked) on one side only, whose value isn't an edited field's — a collection, a label, the
+        edition, a rating — is flagged as edited fields by the comparison. Applying makes the lock as on the winning side,
+        so the next scan finds nothing; before, nothing was done and the row failed "Nothing could be done" at every run.
+        Collections and the edition set by sync are locked as the winning side has them, so syncing them makes no new
+        difference either."""
+        from dionysus import sync as cmp
+        from dionysus import syncapply
+
+        def item(locked, edition="", collections=()):
+            return {"key": "1", "guid": "plex://movie/a", "matched": True, "fields": {}, "values": {}, "locked": list(locked), "tags": {},
+                    "art_locked": [], "collections": list(collections), "labels": [], "edition": edition, "files": ["a.mkv"]}
+
+        def differences(a, b):
+            found = []
+            cmp._compare_pair(a, b, {}, lambda kind, *_: found.append(kind))
+            return found
+
+        a = item(["collection", "rating"], edition="Extended", collections=["Pirates"])
+        b = item(["editionTitle"], edition="Extended", collections=["Pirates"])  # (the edition locked there by an earlier sync)
+        self.assertEqual(differences(a, b), ["edits", "edits", "edits"])
+        dst = mock.Mock()
+        logs = []
+        out = syncapply.apply({"src": a, "dst": b}, ["edits"], {"src": mock.Mock(), "dst": dst, "section": "9", "name": "Cabin", "server": "mirror"}, lambda m: logs.append(en(m)))
+        self.assertEqual(out["done"], ["edits"])
+        dst.edit.assert_called_once_with("9", 1, "1", {"collection.locked": 1, "editionTitle.locked": 0, "rating.locked": 1})
+        self.assertEqual(logs, ["Edited fields set as on the other side: collection, editionTitle, rating"])
+        self.assertEqual(differences(a, dict(b, locked=["collection", "rating"])), [])  # (as it is there now: nothing flagged again)
+        # an edition and collections synced from a side where they aren't edits: not locked there either
+        dst.reset_mock()
+        src = item([], edition="Extended", collections=["Pirates"])
+        syncapply.apply({"src": src, "dst": item([])}, ["collections", "editions"], {"src": mock.Mock(), "dst": dst, "section": "9", "name": "Cabin", "server": "mirror"}, lambda m: None)
+        self.assertEqual(dst.set_tags.call_args.kwargs["locked"], False)
+        self.assertEqual(dst.edit.call_args.args[3], {"editionTitle.value": "Extended", "editionTitle.locked": 0})
 
 
 class _RecordClient:
@@ -28668,8 +28728,13 @@ class AppEdgeTests2(unittest.TestCase):
         app._matches["plex://movie/abcdef123456"]["thumb"] = "/library/thumb"
         with self.assertRaisesRegex(OSError, "no poster"):
             app.match_info("plex://movie/abcdef123456", image=True)
-        with mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: _raise(_http_error(404, b""))), self.assertRaises(urllib.error.HTTPError):
-            app.match_info("plex://show/abcdef123457")
+        # an entry Plex has retired (404): said so, kept, no poster — any other error from the service still raised
+        with mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: _raise(_http_error(404, b""))):
+            self.assertEqual(app.match_info("plex://show/abcdef123457"), {"gone": True})
+            with self.assertRaisesRegex(OSError, "no poster"):
+                app.match_info("plex://show/abcdef123457", image=True)
+        with mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: _raise(_http_error(500, b""))), self.assertRaises(urllib.error.HTTPError):
+            app.match_info("plex://show/abcdef123458")
 
     def test_every_size_read_from_a_media_file_is_capped(self):
         """F-1-2026-047: no element size or tail length read from a media file is read into memory past MAX_ELEMENT: such a
@@ -29912,7 +29977,8 @@ class ToolEdgeTests3(unittest.TestCase):
             self.assertIn("switched off", en(sync.apply_row({"library": "1", "source": "this", "kinds": ["edits"]}, lambda m: None)["reason"]))
         with mock.patch.object(sync, "enabled", return_value=On(source="this")), mock.patch("dionysus.syncapply.ends", return_value={"name": "X", "server": "mirror"}), \
                 mock.patch("dionysus.syncapply.apply", return_value={"done": []}):
-            self.assertIn("Nothing could be done", en(sync.apply_row({"library": "1", "source": "this", "kinds": ["edits"]}, lambda m: None)["reason"]))
+            self.assertEqual(en(sync.apply_row({"library": "1", "source": "this", "kinds": ["edits"]}, lambda m: None)["reason"]),
+                             "Nothing needed changing for edited fields on X: it may already be in line, or the item has changed since the scan. Scan again to see it as it is now.")
         with mock.patch("dionysus.plexbackup.revert", return_value={"restored": 0, "failed": 1, "left": [M("x")]}), self.assertRaisesRegex(ValueError, "not put back"):
             sync.revert_row({"id": "r", "title": "A"}, {"done": ["edits"], "dst_key": "2"}, {"plex": {"id": "b"}}, lambda m: None)
         steps = []

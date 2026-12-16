@@ -1361,38 +1361,54 @@ class App:
     def match_info(self, guid: str, image: bool = False):
         """What a Plex match (plex://movie/…) is, from Plex's own metadata service, with this server's
         token: {"title", "year", "type", "summary", "url"} — ``url`` its public page (watch.plex.tv) when
-        Plex names one — or, ``image``, its poster's bytes. Kept in memory. None: not a plex:// match."""
+        Plex names one — or, ``image``, its poster's bytes. Kept in memory. None: not a plex:// match.
+        {"gone": True}: a plex:// match Plex's service has no entry for now (404: an entry it has since retired,
+        merged into another): the item still carries it, but there's nothing on Plex to look at or match to."""
         import re
-        import urllib.parse
+        import urllib.error
         import urllib.request
         m = re.fullmatch(r"plex://(movie|show|season|episode|artist|album|track)/([0-9a-f]{12,40})", guid or "")
         if not m:
             return None
         cache = self._matches
-        got = cache.get(guid)
+        got: dict | None = cache.get(guid)
         if got is None:
             req = urllib.request.Request("https://metadata.provider.plex.tv/library/metadata/" + m.group(2) + "?includeGuids=1")
             req.add_header("Accept", "application/json")
             req.add_unredirected_header("X-Plex-Token", self.settings.section("plex")["token"])
-            with _closing_errors(), urllib.request.urlopen(req, timeout=15) as resp:
-                md = ((json.loads(resp.read() or b"{}").get("MediaContainer") or {}).get("Metadata") or [{}])[0]
-            kind = md.get("type") or m.group(1)
-            slug = md.get("slug")
-            got: dict | None = {"title": md.get("title", ""), "year": md.get("year"), "type": kind, "summary": md.get("summary", ""),
-                   # (its public page as Plex names it; else built from its slug)
-                   "url": _https_only(md.get("publicPagesURL")) or (f"https://watch.plex.tv/{kind}/{urllib.parse.quote(slug)}" if slug and kind in ("movie", "show") else None)
-                   or self._public_page(md),
-                   "thumb": md.get("thumb") or ""}
+            try:
+                with _closing_errors(), urllib.request.urlopen(req, timeout=15) as resp:
+                    md = ((json.loads(resp.read() or b"{}").get("MediaContainer") or {}).get("Metadata") or [{}])[0]
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+                md = None
+            if not md:  # (no such entry: 404, or an answer with nothing in it)
+                got = {"gone": True, "thumb": ""}
+            else:
+                got = self._match_entry(md, m.group(1))
             cache[guid] = got
             while len(cache) > 500:
                 cache.pop(next(iter(cache)))
         if not image:
             return {k: v for k, v in got.items() if k != "thumb"}
-        if not got["thumb"].startswith("https://"):
+        thumb = str(got.get("thumb") or "")
+        if not thumb.startswith("https://"):
             raise OSError("no poster")
-        req = urllib.request.Request(got["thumb"])
+        req = urllib.request.Request(thumb)
         with _closing_errors(), urllib.request.urlopen(req, timeout=15) as resp:
             return resp.read(4 * 1024 * 1024)
+
+    def _match_entry(self, md: dict, kind: str) -> dict:
+        """An entry of Plex's metadata service, as match_info keeps it."""
+        import urllib.parse
+        kind = md.get("type") or kind
+        slug = md.get("slug")
+        return {"title": md.get("title", ""), "year": md.get("year"), "type": kind, "summary": md.get("summary", ""),
+                # (its public page as Plex names it; else built from its slug)
+                "url": _https_only(md.get("publicPagesURL")) or (f"https://watch.plex.tv/{kind}/{urllib.parse.quote(slug)}" if slug and kind in ("movie", "show") else None)
+                or self._public_page(md),
+                "thumb": md.get("thumb") or ""}
 
     @staticmethod
     def _public_page(md: dict) -> str:

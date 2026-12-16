@@ -185,7 +185,7 @@
         read = () => { const c = list[Number(f.value)]; return c ? c[0] : undefined; };
         f.addEventListener("change", () => changed(read(), true));
       } else if (s.kind === "number" || s.kind === "slider") {
-        f = el("input", Object.assign({type: s.kind === "slider" ? "range" : "number", min: s.min, max: s.max, step: s.step === undefined ? "any" : s.step, placeholder: ph}, common));
+        f = el("input", Object.assign({type: s.kind === "slider" ? "range" : "number", min: s.min, max: s.max, step: s.step === undefined ? "any" : s.step, placeholder: s.kind === "slider" ? null : ph}, common));   // (a slider has no placeholder: it shows the default itself)
         // (a slider says its value beside it, in its unit's place: a bar alone doesn't say where it is)
         f.__out = () => { if (f.__unit) f.__unit.textContent = s.kind === "slider" ? [f.value, s.unit].filter(Boolean).join(" ") : s.unit || ""; };
         write = (x) => { f.value = has(x) ? String(x) : s.kind === "slider" && has(dv()) ? String(dv()) : ""; f.__out(); };
@@ -211,7 +211,8 @@
         read = () => { const got = f.value.split(",").map(x => x.trim()).filter(Boolean); return got.length ? got : undefined; };
         f.addEventListener("input", () => changed(read()));
       } else if (s.kind === "secret") {
-        f = el("input", Object.assign({type: "password", autocomplete: "off", placeholder: stateOf(s.id, m).set ? t("set (type to replace it)") : t("not set")}, common));
+        f = el("input", Object.assign({type: "password", autocomplete: "new-password", placeholder: stateOf(s.id, m).set ? t("set (type to replace it)") : t("not set")}, common));
+        // (new-password: browsers ignore "off" on a password field and would fill in a saved sign-in password here)
         write = () => {};   // (a secret's value is never on the page)
         read = () => f.value === "" ? undefined : f.value;
         f.addEventListener("change", () => changed(read(), true));

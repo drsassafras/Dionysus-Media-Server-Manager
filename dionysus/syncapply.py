@@ -15,7 +15,7 @@ weren't locked), the match put back, the poster chosen before chosen again, coll
 """
 
 from .i18n import M
-from .plex import EDIT_FIELDS, PlexError
+from .plex import ART_FIELDS, EDIT_FIELDS, PlexError
 
 TYPE_NO = {"movie": 1, "show": 2, "season": 3, "episode": 4, "artist": 8, "album": 9, "track": 10}
 TAG_LOCKS = ("genre", "writer", "director", "producer", "country")  # tag fields an edit locks (collection and label have kinds of their own)
@@ -94,12 +94,19 @@ def apply(row: dict, kinds: list[str], e: dict, log) -> dict:
             elif f in dl:
                 dst_client.set_tags(section, type_no, key, f, [t for t in want if t not in have], remove=[t for t in have if t not in want], locked=False)
                 tags_done.append(f)
-        if values or tags_done:
+        # every other field edited on one side only (the comparison flags each: collection, label, editionTitle, a rating…):
+        # its value is another kind's, or none Plex lists, so only the edit itself (the lock) is made as on the winning side.
+        # Left alone, these were flagged again at every scan and could never be brought in line
+        locks = sorted((sl ^ dl) - set(EDIT_FIELDS) - set(TAG_LOCKS) - set(ART_FIELDS))
+        if locks:
+            dst_client.edit(section, type_no, key, {f"{f}.locked": 1 if f in sl else 0 for f in locks})
+        if values or tags_done or locks:
             out["before"]["edits"] = {"fields": dict(dst.get("values") or {}), "locked": sorted(dl), "tags": dict(dst.get("tags") or {})}
             changed = sorted({k.rsplit(".", 1)[0] for k in values})
-            out["after"]["edits"] = {"fields": {f: values.get(f + ".value", "") for f in changed}, "locked": sorted(sl), "tags": dict(src.get("tags") or {}), "tag_fields": tags_done}
+            out["after"]["edits"] = {"fields": {f: values.get(f + ".value", "") for f in changed}, "locked": sorted(sl), "tags": dict(src.get("tags") or {}), "tag_fields": tags_done,
+                                     "lock_fields": locks}
             out["done"].append("edits")
-            log(M("Edited fields set as on the other side: {fields}", fields=", ".join(changed + tags_done)))
+            log(M("Edited fields set as on the other side: {fields}", fields=", ".join(changed + tags_done + locks)))
     if "match" in kinds:
         out["before"]["match"] = {"guid": dst.get("guid"), "matched": dst.get("matched")}
         if src.get("matched") and src.get("guid"):
@@ -129,16 +136,26 @@ def apply(row: dict, kinds: list[str], e: dict, log) -> dict:
     for kind, field in (("collections", "collection"), ("labels", "label")):
         if kind in kinds:
             want, have = list(src.get(kind) or []), list(dst.get(kind) or [])
-            dst_client.set_tags(section, type_no, key, field, [t for t in want if t not in have], remove=[t for t in have if t not in want])
+            dst_client.set_tags(section, type_no, key, field, [t for t in want if t not in have], remove=[t for t in have if t not in want], locked=_locked(src, field))
             out["before"][kind], out["after"][kind] = have, want
+            out["before"][kind + "_locked"] = _locked(dst, field)
             out["done"].append(kind)
             log(M("Collections set: {names}", names=", ".join(want) or "—") if kind == "collections" else M("Labels set: {names}", names=", ".join(want) or "—"))
     if "editions" in kinds:
-        dst_client.edit(section, type_no, key, {"editionTitle.value": src.get("edition") or "", "editionTitle.locked": 1 if src.get("edition") else 0})
+        lock = _locked(src, "editionTitle")  # (as the winning side has it: an edition from the file's name isn't an edit there)
+        dst_client.edit(section, type_no, key, {"editionTitle.value": src.get("edition") or "", "editionTitle.locked": 1 if (bool(src.get("edition")) if lock is None else lock) else 0})
         out["before"]["editions"], out["after"]["editions"] = dst.get("edition") or "", src.get("edition") or ""
+        out["before"]["editions_locked"] = _locked(dst, "editionTitle")
         out["done"].append("editions")
         log(M("Edition set: {edition}", edition=src.get("edition") or "—"))
     return out
+
+
+def _locked(item: dict | None, field: str) -> bool | None:
+    """Whether a side has ``field`` edited (locked), or None where its record doesn't say (no "locked" list)."""
+    if not item or item.get("locked") is None:
+        return None
+    return field in item["locked"]
 
 
 def undo(app, outcome: dict, title: str, log) -> None:
@@ -157,6 +174,9 @@ def undo(app, outcome: dict, title: str, log) -> None:
                     values[f"{f}.locked"] = 1 if f in b["edits"]["locked"] else 0
             if values:
                 client.edit(section, type_no, key, values)
+            locks = after["edits"].get("lock_fields") or []
+            if locks:
+                client.edit(section, type_no, key, {f"{f}.locked": 1 if f in b["edits"]["locked"] else 0 for f in locks})
             for f in after["edits"].get("tag_fields") or []:
                 was, now = b["edits"]["tags"].get(f) or [], after["edits"]["tags"].get(f) or []
                 client.set_tags(section, type_no, key, f, was, remove=[t for t in now if t not in was], locked=f in b["edits"]["locked"])
@@ -176,10 +196,11 @@ def undo(app, outcome: dict, title: str, log) -> None:
         elif kind in ("collections", "labels") and kind in b:
             field = "collection" if kind == "collections" else "label"
             was, now = b[kind], after[kind]
-            client.set_tags(section, type_no, key, field, [t for t in was if t not in now], remove=[t for t in now if t not in was])
+            client.set_tags(section, type_no, key, field, [t for t in was if t not in now], remove=[t for t in now if t not in was], locked=b.get(kind + "_locked"))
             log(M("Collections put back") if kind == "collections" else M("Labels put back"))
         elif kind == "editions" and "editions" in b:
-            client.edit(section, type_no, key, {"editionTitle.value": b["editions"], "editionTitle.locked": 1 if b["editions"] else 0})
+            was_locked = b.get("editions_locked")
+            client.edit(section, type_no, key, {"editionTitle.value": b["editions"], "editionTitle.locked": 1 if (bool(b["editions"]) if was_locked is None else was_locked) else 0})
             log(M("The edition put back"))
         elif kind == "grouping":
             log(M("The merge can’t be undone without the backup: split the item in Plex"))

@@ -467,9 +467,9 @@ class Tool:
             ready = safety.readiness(self.app, key, self.needed_bytes(rows), keeps=bool(self.keeps), retained=self.retained_bytes(rows), tool=self.name)
             if not ready["ready"]:
                 raise ValueError(M("Not yet: {why}", why=safety.why_not(ready)))
-        item = self.app.jobs.enqueue("tool", {"tool": self.name, "library": key, "ids": [r["id"] for r in rows], "choices": choices or {}},
-                                     library=key, title=(self.app.library_info(key) or {}).get("title") or key, tool=self.name)
-        if item is None:
+        items = [self.app.jobs.enqueue("tool", {"tool": self.name, "library": key, "ids": [r["id"] for r in run], "choices": {r["id"]: (choices or {})[r["id"]] for r in run if r["id"] in (choices or {})}},
+                                       library=key, title=(self.app.library_info(key) or {}).get("title") or key, tool=self.name) for run in self.runs(rows)]
+        if not any(item is not None for item in items):
             return False
         with self.lock:
             self.running, self.error = True, None
@@ -492,7 +492,7 @@ class Tool:
             with self.lock:
                 if self.progress:
                     self.progress.update(done=i, row=row.get("title"), step=None, queued=False)
-            job.update(current=row.get("title"), done=i)
+            job.update(current=row.get("title"), current_file=self.row_file(row), done=i)  # (its row in the run's list: in hand, not waiting)
             try:
                 res = self.apply_row(row, log)
             except Exception as e:  # noqa: BLE001 — one row's failure, listed; the rest go on
@@ -517,7 +517,11 @@ class Tool:
         A change to a record not named here is backed up all the same, as it's made."""
         return []
 
-    def plex_server(self, library: str) -> str:
+    def runs(self, rows: list[dict]) -> list[list[dict]]:
+        """The rows as the runs they're done in: one (Sync Libraries: one for each server changed)."""
+        return [rows]
+
+    def plex_server(self, library: str, rows: list[dict] | None = None) -> str:
         """The server whose records the rows change, for their backup: "here", or "mirror" (Sync Libraries, this server
         the source)."""
         return "here"
@@ -703,7 +707,7 @@ class ToolJob(Job):
         records = contextlib.ExitStack()
         try:
             self.update(step=str(M("Backing up the Plex records")) if tool.plex_keys(rows) else None)
-            pb = records.enter_context(plexbackup.session(app, M("{tool} on {library}", tool=tool.title, library=self.state.get("title") or key), tool.plex_server(key), key,
+            pb = records.enter_context(plexbackup.session(app, M("{tool} on {library}", tool=tool.title, library=self.state.get("title") or key), tool.plex_server(key, rows), key,
                                                           self.state.get("id") or "", keys=tool.plex_keys(rows)))
         except ValueError as e:  # the records can't be read: nothing changes
             why = e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))

@@ -486,7 +486,7 @@ h2 .mode-ic{vertical-align:-3px}
 .fclegend i{display:inline-block;width:14px;height:2px;border-radius:2px}
 /* Tiles that open their detailed view */
 .rgo{cursor:pointer}.rgo:hover{border-color:var(--accent)}.rgo:focus-visible{border-color:var(--accent)}
-.rmore{color:var(--accent);font-weight:700}
+.rmore{color:var(--accent);font-weight:700}button.rmore{font:inherit;font-weight:700;background:none;border:0;padding:0;cursor:pointer}
 /* Skips served from cache, in detail */
 .srows{display:grid;grid-template-columns:120px minmax(0,1fr) 80px;align-items:center;gap:8px 12px;margin-top:8px}
 .srows .lname{padding:0}

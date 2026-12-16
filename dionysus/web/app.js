@@ -383,7 +383,7 @@ PCI18N.ready.then(function () {
     const c = h.counts;
     let out = top(T("Health"),
       H("Checks run on startup, every 6 hours, and whenever settings change. Last run {when}.", { when: ago(h.at) }),
-      '<button class="btn pri' + (ST.checking ? " spinning" : "") + '" data-act="recheck"' + (ST.checking ? " disabled" : "") + ">" + (ST.checking ? H("Checking…") : H("Re-run All Checks")) + "</button>");
+      '<button type="button" class="btn pri' + (ST.checking ? " spinning" : "") + '" data-act="recheck"' + (ST.checking ? " disabled" : "") + ">" + (ST.checking ? H("Checking…") : H("Re-run All Checks")) + "</button>");
     out += banner(h.summary, false);
     const hj = ST.job;
     if (hj && hj.running) {
@@ -513,7 +513,7 @@ PCI18N.ready.then(function () {
       // {APP} in a command is this app's own address (e.g. to download a script it serves).
       const cmd = it.fix_cmd ? it.fix_cmd.split("{APP}").join(location.origin) : "";
       out += '<div class="fix">' + links(it.fix);
-      if (cmd) out += '<div class="cmd"><code class="s-wspre">' + esc(cmd) + '</code><button class="btn" data-copy="' + esc(cmd) + '">' + H("Copy") + "</button>" +
+      if (cmd) out += '<div class="cmd"><code class="s-wspre">' + esc(cmd) + '</code><button type="button" class="btn" data-copy="' + esc(cmd) + '">' + H("Copy") + "</button>" +
         '<button class="btn' + (ST.checking ? " spinning" : "") + '" type="button" data-act="recheck"' + (ST.checking ? " disabled" : "") + ">" + (ST.checking ? H("Checking…") : H("Re-test")) + "</button></div>";
       out += "</div>";
     }
@@ -1000,7 +1000,7 @@ PCI18N.ready.then(function () {
         (p.paused ? badge("warn", T("Paused")) : badge("running", wu.phase === "scanning" ? T("Preparing") : T("Running"))) + " " +
         (p.total ? H("{done} of {total} files · {size} read", { done: p.done, total: p.total, size: fmtBytes(p.bytes) }) : H("Reading library list…")) +
         (p.paused ? '<div class="help s-m4-0-0">' + H("Paused: {why}.", { why: p.paused }) + "</div>" : "") +
-        '</div><button class="btn danger" data-act="warmup-stop">' + H("Stop") + '</button></div><div class="meter" role="progressbar" aria-label="' + esc(T("Progress")) + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><div data-css="width:' + pct + '%"></div></div></div>';
+        '</div><button type="button" class="btn danger" data-act="warmup-stop">' + H("Stop") + '</button></div><div class="meter" role="progressbar" aria-label="' + esc(T("Progress")) + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><div data-css="width:' + pct + '%"></div></div></div>';
     }
     return "";
   }
@@ -1575,7 +1575,7 @@ PCI18N.ready.then(function () {
   // A word for the shell, quoted so nothing in it (a folder named with $ or quotes) can run as a command
   function shq(v) { return "'" + String(v).replace(/'/g, "'\\''") + "'"; }
   function cmdBox(cmd) {
-    return '<div class="cmd"><code class="s-wspre">' + esc(cmd) + '</code><button class="btn" data-copy="' + esc(cmd) + '">' + H("Copy") + "</button></div>";
+    return '<div class="cmd"><code class="s-wspre">' + esc(cmd) + '</code><button type="button" class="btn" data-copy="' + esc(cmd) + '">' + H("Copy") + "</button></div>";
   }
   // A check's badge: done; a step to do; one that completes by itself (what it's doing: Waiting, Restarting, Reading…);
   // a warning (said, stopping nothing); an error (something wrong that stops the step: red)
@@ -2763,9 +2763,18 @@ PCI18N.ready.then(function () {
     a.dataset.peeked = "1";
     const g = a.dataset.guid;
     (MATCHES[g] = MATCHES[g] || api("/api/match?guid=" + encodeURIComponent(g))).then(function (m) {
-      if (m.url) a.href = m.url;
       const peek = document.createElement("span");
       peek.className = "sspeek";
+      if (m.gone) {
+        // an entry Plex has since retired (merged into another): nothing there to open or look at, said where it was
+        a.removeAttribute("href");
+        setHtml(peek, "<span><strong>" + H("Plex has no entry for this match any more") + '</strong><span class="det">' +
+          H("Plex has retired it, most likely merged into another entry. Use Fix Match on this item in Plex to match it again before syncing it.") + "</span></span>");
+        a.parentElement.classList.add("sspeekwrap");
+        a.parentElement.appendChild(peek);
+        return;
+      }
+      if (m.url) a.href = m.url;
       setHtml(peek, '<img src="/api/match?image=1&guid=' + encodeURIComponent(g) + '" alt="">' +
         "<span><strong>" + esc(m.title || g) + "</strong>" + (m.year ? " (" + esc(m.year) + ")" : "") + (m.summary ? '<span class="det">' + esc(m.summary.length > 300 ? m.summary.slice(0, 300) + "…" : m.summary) + "</span>" : "") + "</span>");
       a.parentElement.classList.add("sspeekwrap");
@@ -2899,16 +2908,21 @@ PCI18N.ready.then(function () {
     if (has("editions") && (x.edition || !isSource)) add("editions", T("Edition"), x.edition || "—");
     return lines;
   }
-  // a Plex match, as something to look at: its entry on Plex (plex://), IMDb, TMDB or TheTVDB — else as it is
-  function guidLink(g) {
+  // a Plex match, as something to look at: its entry on Plex (plex://), IMDb, TMDB or TheTVDB — else as it is.
+  // ``type``: the item's (movie, show, season, episode): TMDB numbers its films and its series apart, so the same
+  // number is a different page for each; an older agent's TV guid names the season and episode after the series
+  function guidLink(g, type) {
     let m, url = null, name = g;
     if ((m = /^plex:\/\/(movie|show|season|episode|artist|album|track)\/([0-9a-f]+)/i.exec(g))) {
       // (its public page, watch.plex.tv, once looked up: pointing at it shows what it is — matchPeek)
       url = "https://app.plex.tv/desktop/#!/provider/tv.plex.provider.discover/details?key=" + encodeURIComponent("/library/metadata/" + m[2]);
       return '<a class="ssguid" href="' + esc(url) + '" target="_blank" rel="noopener" data-guid="' + esc(g) + '">' + esc(g) + "</a>";
     } else if ((m = /(?:imdb):\/\/(tt\d+)/i.exec(g))) { url = "https://www.imdb.com/title/" + m[1] + "/"; name = "IMDb " + m[1]; }
-    else if ((m = /themoviedb:\/\/(\d+)/i.exec(g))) { url = "https://www.themoviedb.org/movie/" + m[1]; name = "TMDB " + m[1]; }
-    else if ((m = /thetvdb:\/\/(\d+)/i.exec(g))) { url = "https://thetvdb.com/?tab=series&id=" + m[1]; name = "TheTVDB " + m[1]; }
+    else if ((m = /(?:themoviedb|tmdb):\/\/(\d+)(?:\/(\d+)(?:\/(\d+))?)?/i.exec(g))) {
+      const tv = m[2] != null || ["show", "season", "episode"].indexOf(type || "") >= 0;
+      url = "https://www.themoviedb.org/" + (tv ? "tv/" : "movie/") + m[1] + (m[2] != null ? "/season/" + m[2] + (m[3] != null ? "/episode/" + m[3] : "") : "");
+      name = "TMDB " + m[1];
+    } else if ((m = /(?:thetvdb|tvdb):\/\/(\d+)/i.exec(g))) { url = "https://thetvdb.com/dereferrer/series/" + m[1]; name = "TheTVDB " + m[1]; }
     return url ? '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(name) + '</a> <span class="mono muted">' + esc(g) + "</span>" : '<span class="mono">' + esc(g) + "</span>";
   }
   function fieldValue(x, f) {
@@ -2955,7 +2969,7 @@ PCI18N.ready.then(function () {
       const mon = openId === "match";
       facts = '<button type="button" class="badge b-' + (x.matched ? "pass" : "warn") + " sschip" + (mon ? " on" : "") + '" aria-expanded="' + mon + '" ' + act + ' data-f="match">' + esc(x.matched ? T("Matched") : T("Unmatched")) + "</button>";
     }
-    if (openId === "match") shown = '<div class="ssval">' + (x.matched && x.guid ? guidLink(x.guid) : esc(T("Not matched"))) + "</div>";
+    if (openId === "match") shown = '<div class="ssval">' + (x.matched && x.guid ? guidLink(x.guid, x.type) : esc(T("Not matched"))) + "</div>";
     lines.forEach(function (l) {
       const on = l.id === openId;
       chipsHtml += '<button type="button" class="badge b-' + l.status + ' sschip' + (on ? " on" : "") + '" aria-expanded="' + on + '" ' + act + ' data-f="' + esc(l.id) + '">' + esc(l.label) + "</button>";
@@ -3422,7 +3436,7 @@ PCI18N.ready.then(function () {
           (ST.warmup.next_run ? H("Next run {when}", { when: fmtIso(ST.warmup.next_run) }) : timed ? "" : H("Every library warms up at boot only.")) +
           (used.indexOf("twice_weekly") >= 0 ? " " + H("Twice weekly: this day and three days later.") : "") +
           (used.indexOf("twice_monthly") >= 0 ? " " + H("Twice monthly: the 1st and 15th.") : "") + "</div></div>" +
-        '<div class="fld"><span class="lbl">' + H("Manual warm-up") + '</span><div class="acts s-mt0"><button class="btn" data-act="warmup-run"' + (ST.warmup.running ? " disabled" : "") +
+        '<div class="fld"><span class="lbl">' + H("Manual warm-up") + '</span><div class="acts s-mt0"><button type="button" class="btn" data-act="warmup-run"' + (ST.warmup.running ? " disabled" : "") +
         ">" + H("Run Now") + '</button></div><div class="help">' + (ST.warmup.last_run ? H("Last run {when}", { when: fmtIso(ST.warmup.last_run) }) : H("Hasn’t run yet")) + " · " +
         H("Full speed, every library with a warm-up.") + "</div></div>" +
         "</div>" + estimateHtml() + "</div>";
@@ -3943,7 +3957,7 @@ PCI18N.ready.then(function () {
   const PERIOD_NAMES = [["today", T("Today")], ["week", T("7 days")], ["month", T("30 days")], ["year", T("12 months")]];
   function periodSwitch() {
     return '<div class="seg" role="tablist" aria-label="' + H("Period") + '">' + PERIOD_NAMES.map(function (p) {
-      return '<button role="tab" aria-selected="' + (p[0] === actPeriod) + '" data-period="' + p[0] + '">' + p[1] + "</button>";
+      return '<button type="button" role="tab" aria-selected="' + (p[0] === actPeriod) + '" data-period="' + p[0] + '">' + p[1] + "</button>";
     }).join("") + "</div>";
   }
   const CHARTS = {
@@ -4030,7 +4044,7 @@ PCI18N.ready.then(function () {
     if (!CHARTS[chartMetric]) chartMetric = "skips";  // (e.g. "Next episodes", no longer shown)
     const c = CHARTS[chartMetric], data = (r.series || []).map(function (d) { return Object.assign({}, d, { label: barLabel(d, r.period) }); });
     const tabs = Object.keys(CHARTS).map(function (k) {
-      return '<button role="tab" aria-selected="' + (k === chartMetric) + '" data-chart="' + k + '">' + esc(CHARTS[k].name) + "</button>";
+      return '<button type="button" role="tab" aria-selected="' + (k === chartMetric) + '" data-chart="' + k + '">' + esc(CHARTS[k].name) + "</button>";
     }).join("");
     const totals = data.map(function (d) { return c.keys.reduce(function (t, k) { return t + (d[k[0]] || 0); }, 0); });
     let scaleTop = c.max || niceMax(Math.max.apply(null, totals.concat([0])));
@@ -4084,7 +4098,7 @@ PCI18N.ready.then(function () {
       // go: the detailed view this tile opens (a card further down the page): a click anywhere on it, or its › (the
       // button the keyboard reaches: the tile holds the ⓘ, and a button can't hold another)
       return '<div class="card tile rtile r-' + status + (goTo ? ' rgo" data-goto="' + goTo + '" title="' + esc(T("Show the details")) : "") + '"><div class="muted s-fs13">' + esc(title) + info(esc(why), title) + '</div><div class="big">' + big +
-        '</div><div class="muted s-fs13">' + sub + (goTo ? ' <span class="rmore" data-goto="' + goTo + '" role="button" tabindex="0" aria-label="' + esc(T("Show the details")) + '">›</span>' : "") + "</div></div>";
+        '</div><div class="muted s-fs13">' + sub + (goTo ? ' <button type="button" class="rmore" data-goto="' + goTo + '" aria-label="' + esc(T("Show the details")) + '">›</button>' : "") + "</div></div>";
     }
     out += '<div class="tiles rtiles">';
     // Weighted by how likely each one really came from cache: how long ago that part was cached,
@@ -4957,7 +4971,7 @@ PCI18N.ready.then(function () {
   function pageSystem() {
     const c = ST.connections || {}, testing = ST.testing;
     let out = top(T("System"), H("Connections and system-wide options. Stored in the app’s config folder, so they survive updates."),
-      '<button class="btn' + (testing ? " spinning" : "") + '" data-act="retest"' + (testing ? " disabled" : "") + ">" + (testing ? H("Testing…") : H("Re-test Settings")) + "</button>");
+      '<button type="button" class="btn' + (testing ? " spinning" : "") + '" data-act="retest"' + (testing ? " disabled" : "") + ">" + (testing ? H("Testing…") : H("Re-test Settings")) + "</button>");
     out += banner(settingsSummary(c.summary), testing);
     if (trustRefused(ST.https || {})) out += banner({ status: "warn", text: T("This browser doesn’t trust Dionysus’s certificate, so it warns before each visit and passkeys can’t be used here. How to fix it is in the Access card below, under Trusted HTTPS.") });
     out += '<div class="stack s-maxw980">';
@@ -5043,7 +5057,7 @@ PCI18N.ready.then(function () {
           pf.truenas == null && (ST.pending || ST.checking || testing)) + "</div>" +
         // not TrueNAS: the fields are there to see, greyed out, with the pitch
         (pf.truenas === false ? '<div class="note pitch">' + H("Not running on TrueNAS, so there’s no API to connect here. Upgrade your server to TrueNAS to supercharge it with caching: SSD speeds from regular HDDs!") + "</div>" : "") +
-        '<fieldset class="plain' + (pf.truenas === false ? " greyed" : "") + '"' + (pf.truenas === false ? " disabled" : "") + ">" +
+        '<fieldset class="plain' + (pf.truenas === false ? " greyed" : "") + '"' + (pf.truenas === false ? " disabled" : "") + '><legend class="sr-only">TrueNAS</legend>' +
         '<p class="hint">' + H("Read-only: checks cache devices and dataset settings.") + info(H("It’s also how the app sizes the L2ARC, pauses for scrubs and resilvers, and checks the optimizer’s service. It never changes anything."), "TrueNAS") + "</p>" +
         '<div class="lights">' + integrationLights("truenas", testing, { api: info(H("TrueNAS renames API methods between releases (<code>zfs.snapshot.*</code> became <code>pool.snapshot.*</code> in 25.04). This light checks every call Dionysus makes — signing in, the version, pools, disks, dataset settings, apps, updates, snapshots — against the list of methods this TrueNAS offers, and is green when each has a name there. " +
           "<strong>If it’s orange, please report it on GitHub</strong> with your TrueNAS version and the calls it names: the app then learns the new name, and the features that need it work again. A weekly check against the next TrueNAS release runs on GitHub too, so most renames are caught before they reach you."), T("API compatibility")) }) + certLight("truenas", "TrueNAS", testing) + "</div>" +
@@ -5071,7 +5085,7 @@ PCI18N.ready.then(function () {
         setRow("plex_token") +
         setRow("general_poll_seconds") + "</div>" +
         (String((S.plex || {}).url || "").toLowerCase().indexOf("https://") === 0 ? '<div class="s-mt12">' + setRow("plex_verify_tls") + "</div>" : "") +
-        '<div class="acts"><button class="btn' + (tokOk ? "" : " pri") + '" data-act="plex-signin">' + (tokOk ? H("Sign In Again") : H("Sign In with Plex")) + "</button>" +
+        '<div class="acts"><button type="button" class="btn' + (tokOk ? "" : " pri") + '" data-act="plex-signin">' + (tokOk ? H("Sign In Again") : H("Sign In with Plex")) + "</button>" +
         ((S.plex || {}).url || (S.plex || {}).token_set ? '<button class="btn" type="button" data-act="server-remove" data-server="plex" title="' + H("Takes this server, its key and its pinned certificate out of the settings. Nothing on the server changes.") + '">' + H("Remove {server}", { server: "Plex" }) + "</button>" : "") +
         '<span class="muted s-fs13">' + H("Why sign in?") + info(H("Plex only shares your libraries and what’s playing with apps that hold a token for your account, so this step is required. " +
         "“Sign In with Plex” opens plex.tv; once you approve “Dionysus”, Plex gives this app a token. It’s kept only in this app’s config folder and is used to read from your server — " +
@@ -5145,7 +5159,7 @@ PCI18N.ready.then(function () {
       const secs = Math.max(0, Math.round(m.next_retry - Date.now() / 1000));
       txt = secs ? H("Trying again in {n} s.", { n: secs }) : H("Trying again…");
     } else if (m.state === "connecting") txt = H("Connecting…");
-    return '<div class="acts"><button class="btn" data-act="mqtt-retry"' + (m.state === "connecting" ? " disabled" : "") + ">" +
+    return '<div class="acts"><button type="button" class="btn" data-act="mqtt-retry"' + (m.state === "connecting" ? " disabled" : "") + ">" +
       (m.state === "connected" ? H("Reconnect") : H("Reconnect Now")) + "</button>" +
       (txt ? '<span class="muted s-fs13">' + txt + "</span>" : "") + "</div>";
   }
@@ -5192,7 +5206,7 @@ PCI18N.ready.then(function () {
     const g = S.general, b = ST.benchmark, speeds = g.disk_speeds || {};
     const ds = (ST.zfs.datasets || []).filter(function (d) { return d.keys.length; });
     let out = '<section class="card" id="disk-speed"><div class="head"><h2>' + icon("speed") + H("Disk Speed") + '</h2><span class="s-flex1"></span>' +
-      '<button class="btn' + (b.running ? " spinning" : "") + '" data-act="benchmark"' + (b.running || !ds.length ? " disabled" : "") + ">" +
+      '<button type="button" class="btn' + (b.running ? " spinning" : "") + '" data-act="benchmark"' + (b.running || !ds.length ? " disabled" : "") + ">" +
       (b.running ? (b.progress ? H("Measuring {n} of {total}…", { n: b.progress.done + 1, total: b.progress.total }) : H("Measuring…")) : H("Benchmark Now")) + "</button></div>" +
       '<p class="hint">' + H("How fast each dataset reads when nothing is cached.") + info(H("The app uses it to tell a cache hit from a disk read " +
       "(a read at least 4× faster came from cache) — that’s how warm-up reports what was already cached — to time Now Playing Cache’s automatic start, and to work out how hard background " +
@@ -5495,7 +5509,7 @@ PCI18N.ready.then(function () {
     return out;
   }
   // ---- the tools that scan a library and do the rows you tick (tools/): Merge Duplicates, Duplicate Versions, Organize Folders…
-  const TOOL = { merge: { key: null, sel: {}, confirm: false, keep: {} }, versions: { key: null, sel: {}, confirm: false, keep: {} }, folders: { key: null, sel: {}, confirm: false }, unlink: { key: null, sel: {}, confirm: false }, sync: { key: null, sel: {}, confirm: false }, convert: { key: null, sel: {}, confirm: false },
+  const TOOL = { merge: { key: null, sel: {}, confirm: false, keep: {} }, versions: { key: null, sel: {}, confirm: false, keep: {} }, folders: { key: null, sel: {}, confirm: false }, unlink: { key: null, sel: {}, confirm: false }, sync: { key: null, sel: {}, confirm: false, keep: {} }, convert: { key: null, sel: {}, confirm: false },
     optimizer: { key: null, sel: {}, confirm: false, libOf: {} } };  // (the optimizer's: a file's ticks by its path, over its libraries)
   function toolState(name) { return ((ST.tools || {})[name]) || { results: [], extra: {} }; }
   // the library tabs: the ones the tool can work on
@@ -5523,11 +5537,13 @@ PCI18N.ready.then(function () {
     if ((t.error_at || 0) >= u.scanAt || (t.scan && String(t.scan.library) === String(u.key) && (t.scan.at || 0) >= u.scanAt)) { u.scanAt = 0; return false; }
     return Date.now() / 1000 - u.scanAt < 120;
   }
-  // what's running: the scan (how far, where the tool counts), or the rows being done (which one, which step)
-  function toolRun(t) {
+  // what's running: the scan (how far, where the tool counts), or the rows being done (which one, which step). ``counted``:
+  // the library's count isn't in yet, so its own box (countBox) already says how far the scan has got: one bar, not two
+  function toolRun(t, counted) {
     const pg = t.progress;
     if (!t.running || !pg) return "";
     if (pg.what === "scan") {
+      if (counted) return "";
       const spct = pg.total ? Math.round(100 * (pg.done || 0) / pg.total) : null;
       return '<div class="migprog"><div class="what">' + H("Scanning…") + '</div><div class="det">' + H("Reading the library from {server} (and its mirror’s, if it has one).") +
         (spct != null ? " " + H("{done} of {total} · {pct}%", { done: fmtNum(pg.done || 0), total: fmtNum(pg.total), pct: spct }) : "") + "</div>" +
@@ -5562,7 +5578,7 @@ PCI18N.ready.then(function () {
     const cards = sc ? toolCards(name, sc, spec) : null, read = sc && spec.read ? spec.read(sc) : null, units = spec.units || function () { return 1; };
     const sum = function (rows) { return rows.reduce(function (a, r) { return a + units(r); }, 0); };
     out += '<div class="stack">' + toolsNav(name) + '<section class="card">' + toolHead(name, T(spec.title), spec.help) +
-      toolTop({ tabs: tabs, options: toolOptions(name, t, sc, spec), scan: toolScanBar(name, t) + toolRun(t),
+      toolTop({ tabs: tabs, options: toolOptions(name, t, sc, spec), scan: toolScanBar(name, t) + toolRun(t, !ready),
         stats: sc && { last: toolScanning(name, t), read: read && read.n, readText: read && read.text, issues: cards.shown.length,
           passNow: read && read.n - sum(cards.rows), passAll: read && read.n - sum(sc.rows), extra: spec.extra ? spec.extra(sc) : [] } });
     if (!ready) out += countBox(cnt);  // (what it waits for — the mirror not read yet, say — or why it doesn't apply: countBox, as every page's)
@@ -5868,7 +5884,7 @@ PCI18N.ready.then(function () {
     const left = stack(c.left || []), right = stack(c.right || []);
     const sev = c.sev || rowSeverity(cmpStatuses(c));
     const tick = c.tick === false ? "" : toolCheck(c.tool, { id: c.id, title: c.title }, !sev.live || sev.blocked) + " ";
-    const files = pathsShown(c.files || []);
+    const files = pathsShown(c.files || [], libRoot());
     return '<div class="ssitem cmprow' + (sev.blocked ? " blocked" : "") + '" data-cmp="' + esc(c.tool) + '"><div class="sstop"><span class="what">' + tick + esc(c.title) + '</span><div class="sswarn">' +
       (c.checks && c.checks.length ? chips(c.tool, c.id, c.checks, c.id, true) : "") + "</div></div>" + left +
       (c.swap ? '<button type="button" class="ssarrow mgarrow" ' + c.swap + ' title="' + esc(c.swapTitle || "") + '">' + arrow + "</button>"
@@ -5883,15 +5899,35 @@ PCI18N.ready.then(function () {
       '<path d="M33 8c6-8 15-7 19-3-5 4-13 6-19 3z" fill="var(--leaf)"/>' +
       [[18, 22], [32, 22], [46, 22], [25, 36], [39, 36], [32, 50]].map(function (q) { return '<circle cx="' + q[0] + '" cy="' + q[1] + '" r="8" fill="var(--wine)"/>'; }).join("") + "</g></g></svg>";
   }
-  // @testable: pathsShown — a card's files as listed under it: one file, its whole path; several, their paths without the
-  // folders they all share (/data/Movies/ on each), so what tells them apart is what's shown
-  function pathsShown(paths) {
+  // @testable: pathsShown — a card's files as listed under it: one file, its path without the folder every library is in
+  // (``root``: mediaRoot's, /data); several, their paths without the folders they all share (/data/Movies/ on each), so
+  // what tells them apart is what's shown
+  function pathsShown(paths, root) {
     const parts = paths.map(function (p) { return String(p).split("/"); }); let k = 0;
-    if (parts.length < 2) return paths.map(String);
+    if (parts.length < 2) return paths.map(function (p) { return shownPath(p, root); });
     while (parts.every(function (ps) { return ps.length - 1 > k && ps[k] === parts[0][k]; })) k++;
     return parts.map(function (ps) { return ps.slice(k).join("/"); });
   }
   // @end
+  // @testable: mediaRoot — pure: the folder every library's folders are in (/data, from /data/Movies and /data/TV), which a
+  // path on a card leaves out: it's the same on every file, so it tells nothing apart. "" when they share none but /
+  function mediaRoot(locations) {
+    const dirs = locations.map(function (l) { return String(l).replace(/\/+$/, "").split("/").slice(0, -1); }).filter(function (d) { return d.length > 1; });
+    if (!dirs.length || dirs.length < locations.length) return "";
+    let k = 0;
+    while (dirs.every(function (d) { return d.length > k && d[k] === dirs[0][k]; })) k++;
+    return k > 1 ? dirs[0].slice(0, k).join("/") : "";
+  }
+  // a path as a card shows it: without ``root`` (mediaRoot's) in front
+  function shownPath(p, root) {
+    p = String(p);
+    return root && p.indexOf(root + "/") === 0 ? p.slice(root.length + 1) : p;
+  }
+  // @end
+  // the folder every library here is in (mediaRoot), from the libraries as read
+  function libRoot() {
+    return mediaRoot([].concat.apply([], ((ST.library || {}).libraries || []).map(function (l) { return l.locations || []; })));
+  }
   // a side's insides drawn by the tool's own code (two Plex records side by side: syncSide): its colours greyed,
   // so the only yellow or red on a card is a check's
   function cmpQuiet(html) { return String(html).replace(/\bb-(warn|fail)\b/g, "b-grey"); }
@@ -6055,7 +6091,8 @@ PCI18N.ready.then(function () {
   // pick, or the one chosen with the arrow (sent with Apply as keep_key)
   const SWAP_KEYS = {  // what the arrow goes round, per tool that has one: the keys of a row's sides, the tool's pick first
     merge: function (r) { return [r.keep.key].concat((r.others || []).map(function (o) { return o.key; })); },
-    versions: function (r) { return [r.keep.path].concat((r.extras || []).map(function (x) { return x.path; })); } };
+    versions: function (r) { return [r.keep.path].concat((r.extras || []).map(function (x) { return x.path; })); },
+    sync: function () { return ["", "flip"]; } };  // (the item synced the way the library's choice says, or the other way round)
   // what merging does to each file, on its chip: the kept record's own files stay, the others' come over as its versions
   function mergeFileKept(f, how) {
     return how === "gains" ? H("This file isn’t attached to this item yet: it will be transferred over, as a version of the record kept.") : H("This is the existing file of the record kept: it will be kept.");
@@ -6139,7 +6176,7 @@ PCI18N.ready.then(function () {
     const gone = all.filter(function (x) { return x !== keep; }), here = gone.filter(endsHere), there = gone.filter(endsThere);
     const side = function (f, k) {
       const kept = f === keep, onRecord = !f.unlisted;
-      /** @type {Row[]} */ const checks = [{ id: "path", pair: "file", status: "grey", label: T("File {n}", { n: k + 1 }), lines: ['<span class="mono">' + esc(f.path || f.name) + "</span>"],
+      /** @type {Row[]} */ const checks = [{ id: "path", pair: "file", status: "grey", label: T("File {n}", { n: k + 1 }), lines: ['<span class="mono">' + esc(shownPath(f.path || f.name, libRoot())) + "</span>"],
         text: kept ? H("This is the existing file: it will be kept, where it is.") : H("This copy will be set aside in the library’s trash folder, and deleted for good after the hold; it can be put back until then.") }];
       if (!kept && endsHere(f)) checks.push({ id: "ends", status: "fail", label: T("Record destroyed"), text: H("This is the only file of its Plex record here: deleting it would remove the record, with its metadata and watched state. Merge the records first, so it’s a version of the record kept.") });
       // the mirror, on every side, paired: Record destroyed there in place of Listed there too, where it would be
@@ -6213,11 +6250,11 @@ PCI18N.ready.then(function () {
           ? { id: "kind", issue: "loose", label: T("Loose file"), text: H("A film in the library folder itself rather than in a folder of its own: Plex matches it less reliably, and its subtitles and artwork have nowhere to belong. It’s moved into a folder named as Plex recommends; its sidecars (subtitles, artwork) go with it.") }
           : { id: "kind", issue: "rename", label: T("Rename folder"), text: H("The film’s folder isn’t named for its title and year; it’s renamed as Plex recommends, everything in it moving along.") };
         return { checks: [],
-          left: [{ kind: "drop", label: T("Original folder"), poster: r.poster, what: esc(r.title), lines: ['<span class="mono">' + esc(from) + "</span>"],
-            checks: /** @type {Row[]} */ ([issue]).concat(tags).concat(r.moves.map(function (m, k) { return { id: "f" + (k + 1), pair: "f" + (k + 1), status: "grey", label: T("File {n}", { n: k + 1 }), lines: ['<span class="mono">' + esc(m.from) + "</span>"],
+          left: [{ kind: "drop", label: T("Original folder"), poster: r.poster, what: esc(r.title), lines: ['<span class="mono">' + esc(shownPath(from, libRoot())) + "</span>"],
+            checks: /** @type {Row[]} */ ([issue]).concat(tags).concat(r.moves.map(function (m, k) { return { id: "f" + (k + 1), pair: "f" + (k + 1), status: "grey", label: T("File {n}", { n: k + 1 }), lines: ['<span class="mono">' + esc(shownPath(m.from, libRoot())) + "</span>"],
               text: H("This file is here now: it will be moved to the new folder with its dates — linked there first (the same file, nothing copied), then this path removed once Plex has the new one.") }; })) }],
-          right: [{ kind: "keep", label: T("Folder moved here"), poster: r.poster, what: esc(r.title), lines: ['<span class="mono">' + esc(r.folder + "/") + "</span>"],
-            checks: r.moves.map(function (m, k) { return { id: "f" + (k + 1), pair: "f" + (k + 1), status: "grey", label: T("File {n}", { n: k + 1 }), lines: ['<span class="mono">' + esc(m.to || r.folder + "/" + m.from.split("/").pop()) + "</span>"],
+          right: [{ kind: "keep", label: T("Folder moved here"), poster: r.poster, what: esc(r.title), lines: ['<span class="mono">' + esc(shownPath(r.folder + "/", libRoot())) + "</span>"],
+            checks: r.moves.map(function (m, k) { return { id: "f" + (k + 1), pair: "f" + (k + 1), status: "grey", label: T("File {n}", { n: k + 1 }), lines: ['<span class="mono">' + esc(shownPath(m.to || r.folder + "/" + m.from.split("/").pop(), libRoot())) + "</span>"],
               text: H("This file will be here after the move: the same file, under its new path, and Plex’s record of it kept (edits, poster and watched state).") }; }) }],
           files: r.moves.map(function (m) { return m.from; }) };
       },
@@ -6246,7 +6283,7 @@ PCI18N.ready.then(function () {
         const others = r.others || [], gone = removes ? others.filter(function (o) { return r.removable.indexOf(o.path) >= 0; }) : [];
         const files = [r.path].concat(others.map(function (o) { return o.path; })).concat(sym && r.target ? [r.target] : []), fidx = {};
         files.forEach(function (f, k) { fidx[f] = k + 1; });
-        const chip = function (path, text) { return { id: "f" + fidx[path], pair: "file", status: "grey", label: T("File {n}", { n: fidx[path] }), text: text, lines: ['<span class="mono">' + esc(path) + "</span>"] }; };
+        const chip = function (path, text) { return { id: "f" + fidx[path], pair: "file", status: "grey", label: T("File {n}", { n: fidx[path] }), text: text, lines: ['<span class="mono">' + esc(shownPath(path, libRoot())) + "</span>"] }; };
         const listed = function (o) { return o.listed ? { id: "l" + fidx[o.path], pair: "plex", status: "info", label: T("In {server}"), text: H("Another path to the same file that {server} lists as an item of its own: two records of one file. Made a file of its own, it’s a copy for Merge Duplicates.") }
           : { id: "l" + fidx[o.path], pair: "plex", status: "info", label: T("Not in {server}"), text: H("Another path to the same file that {server} doesn’t list: it looks like a file to you, not to {server}.") }; };
         const side = function (kind, label, path, checks) {
@@ -6304,17 +6341,23 @@ PCI18N.ready.then(function () {
     const mid = (((ST.plex2 || {}).pairs || {})[r.library] || {}).server || "";  // (the mirror's posters come through this app from its server)
     const srcs = r.src_items || [], dsts = r.dst_items || [], src = srcs[0] || r.src || {}, dst = dsts[0] || {};
     const act = 'data-act="sync-field" data-id="' + esc(r.id) + '"', openId = SYNC_FIELD && SYNC_FIELD.row === r.id ? SYNC_FIELD.id : null;
-    // the files, numbered over both sides (the winning side's first) by name; each side's path is its own server's
-    const fidx = {}, order = [], pathOf = {};
-    srcs.concat(dsts).forEach(function (x) {
-      (x.files || []).forEach(function (f, i) { if (!fidx[f]) { order.push(f); fidx[f] = order.length; pathOf[f] = (x.paths || [])[i] || f; } });
-    });
-    const filesOf = function (list) { return [].concat.apply([], list.map(function (x) { return x.files || []; })); };
-    const srcFiles = filesOf(srcs), dstFiles = filesOf(dsts);
+    // the files, numbered over both sides (the winning side's first) by their place in the library folder (rels, from the
+    // scan) — two files of one name in two folders are two files — else, from an older scan, by name; each side's path is
+    // its own server's, shown without the folder every library is in
+    const fidx = {}, order = [], pathOf = {}, root = libRoot();
     const base = function (p) { return String(p).split("/").pop(); };
-    const scanned = (r.scan_files || []).map(base), unknown = (r.unknown || []).map(base);
+    const byPlace = srcs.concat(dsts).every(function (x) { return (x.rels || []).length === (x.files || []).length && (x.rels || []).every(Boolean); });
+    const norm = function (p) { return String(p).normalize("NFC").toLowerCase(); };
+    const fkey = function (x, i) { return byPlace && x.rels ? x.rels[i] : x.files[i]; };
+    srcs.concat(dsts).forEach(function (x) {
+      (x.files || []).forEach(function (f, i) { const k = fkey(x, i); if (!fidx[k]) { order.push(k); fidx[k] = order.length; pathOf[k] = (x.paths || [])[i] || f; } });
+    });
+    const filesOf = function (list) { return [].concat.apply([], list.map(function (x) { return (x.files || []).map(function (f, i) { return fkey(x, i); }); })); };
+    const srcFiles = filesOf(srcs), dstFiles = filesOf(dsts);
+    const placed = function (list) { return list.map(function (f) { return byPlace ? norm(f) : base(f); }); };
+    const scanned = placed(r.scan_files || []), unknown = placed(r.unknown || []);
     const fileChip = function (x, f, i, text) {
-      return { id: "f" + fidx[f], pair: "f" + fidx[f], status: "grey", label: T("File {n}", { n: fidx[f] }), text: text, lines: ['<span class="mono">' + esc((x.paths || [])[i] || f) + "</span>"] };
+      return { id: "f" + fidx[f], pair: "f" + fidx[f], status: "grey", label: T("File {n}", { n: fidx[f] }), text: text, lines: ['<span class="mono">' + esc(shownPath((x.paths || [])[i] || f, root)) + "</span>"] };
     };
     const keepFile = function (f) {
       if (r.shape === "split") return H("An item of its own on {name} now: merged there into one item, as one of its versions.", { name: nm.dst });
@@ -6331,10 +6374,10 @@ PCI18N.ready.then(function () {
     // listed there at all, a side saying so; and as it will be: the winning side's item
     const left = dsts.length ? dsts.map(function (x) {
       return { kind: "drop", label: T("{name} now", { name: nm.dst }), body: syncSide(Object.assign({}, x, { files: [] }), src, mirrorWins ? "" : mid, false, kinds, act, openId, null, null, null, null, true),
-        checks: (x.files || []).map(function (f, i) { return fileChip(x, f, i, dropFile(f)); }) };
+        checks: (x.files || []).map(function (f, i) { return fileChip(x, fkey(x, i), i, dropFile(fkey(x, i))); }) };
     }) : [{ kind: "drop", label: T("{name} now", { name: nm.dst }), poster: "", noPoster: T("Not listed there"), what: '<span class="muted">' + H("Not listed on {name}", { name: nm.dst }) + "</span>", lines: [], checks: [] }];
     const right = [{ kind: "keep", label: T("{name} after syncing", { name: nm.dst }), body: syncSide(Object.assign({}, src, { files: [] }), dsts[0] || null, mirrorWins ? mid : "", true, kinds, act, openId, null, null, null, null, true),
-      checks: (src.files || []).map(function (f, i) { return fileChip(src, f, i, keepFile(f)); }) }];
+      checks: (src.files || []).map(function (f, i) { return fileChip(src, fkey(src, i), i, keepFile(fkey(src, i))); }) }];
     // the row's checks: each kind of difference, yellow while its option is on — then what's worth knowing first (grey)
     const both = function (a, b) { return [esc(nm.src) + ": " + a, esc(nm.dst) + ": " + b]; };
     const srcLocked = src.locked || [], dstLocked = dst.locked || [];
@@ -6352,7 +6395,7 @@ PCI18N.ready.then(function () {
         checks.push({ id: "k-grouping", issue: issue, label: T("Versions grouped"), text: H("One item on {src}, {n} items on {dst}: merged into one item there with Plex’s own Merge, every file a version.", { src: nm.src, dst: nm.dst, n: dsts.length }) });
       } else if (k === "match") {
         checks.push({ id: "k-match", issue: issue, label: T("Match"), text: H("Matched to another entry on {dst}, or unmatched there: matched as on {src}.", { src: nm.src, dst: nm.dst }),
-          lines: both(src.matched && src.guid ? guidLink(src.guid) : esc(T("Unmatched")), dst.matched && dst.guid ? guidLink(dst.guid) : esc(T("Unmatched"))) });
+          lines: both(src.matched && src.guid ? guidLink(src.guid, src.type) : esc(T("Unmatched")), dst.matched && dst.guid ? guidLink(dst.guid, dst.type) : esc(T("Unmatched"))) });
       } else if (k === "edits") {
         checks.push({ id: "k-edits", issue: issue, label: T("Edited fields"),
           text: (setNow.length ? H("Edited on {src}: set and locked the same on {dst}.", { src: nm.src, dst: nm.dst }) : "") + (setNow.length && undone.length ? " " : "") +
@@ -6391,7 +6434,17 @@ PCI18N.ready.then(function () {
         return out;
       },
       empty: H("Nothing to bring in line: the two servers have this library the same."),
-      card: function (r, sc) { return syncCard(r, sc); },
+      // each card's arrow turns its item round: synced the other way, the other side's edits winning for it alone (the
+      // scan's "flips": the same records compared the other way); the library's choice above is the way each starts
+      card: function (r, sc) {
+        const other = (sc.flips || {})[r.id], row = TOOL.sync.keep[r.id] === "flip" && other ? other : r, c = syncCard(row, sc);
+        if (other) {
+          const nm = syncNames({ names: sc.names, source: row.source === "mirror" ? "this" : "mirror" });
+          c.swap = 'data-act="tool-swap" data-tool="sync" data-id="' + esc(r.id) + '"';
+          c.swapTitle = T("Sync this item the other way: {name}’s edits win", { name: nm.src });
+        }
+        return c;
+      },
       confirm: function (n) { return P(n, "Bring {n} item on {name} in line? Its Plex records are changed to match the other side’s.", "Bring {n} items on {name} in line? Their Plex records are changed to match the other side’s.", { n: n, name: syncNames(sc0).dst }); },
       applies: function (sc) { return syncApplies(sc); } });
   }
@@ -6435,10 +6488,10 @@ PCI18N.ready.then(function () {
         if (r.skipped) checks.push({ id: "skip", status: "info", label: T("Left as it is"), text: H("Converting would lose something, so the file was left as it is last time: {why}. It isn’t tried again while it stays as it is — untick it, or leave it ticked to try once more.", { why: msg(r.skipped) }) });
         return { checks: checks,
           left: [{ kind: "drop", label: T("Original file deleted"), poster: r.poster, what: esc(r.title), lines: ['<span class="mono">' + esc(r.name) + "</span>"],
-            checks: [{ id: "file", pair: "file", status: "grey", label: T("File {n}", { n: 1 }), text: H("This is the original file: it will be deleted once {server} has the new MKV as a version of the same item."), lines: ['<span class="mono">' + esc(r.path) + "</span>"] },
+            checks: [{ id: "file", pair: "file", status: "grey", label: T("File {n}", { n: 1 }), text: H("This is the original file: it will be deleted once {server} has the new MKV as a version of the same item."), lines: ['<span class="mono">' + esc(shownPath(r.path, libRoot())) + "</span>"] },
               { id: "box", pair: "box", status: "grey", label: T(t[1]), text: H(t[2]) }, { id: "size", status: "grey", label: fmtBytes(r.size), text: H("Its size now: the MKV comes out about the same.") }] }],
           right: [{ kind: "keep", label: T("New MKV created"), poster: r.poster, what: esc(r.title), lines: ['<span class="mono">' + esc(mkv) + "</span>"],
-            checks: [{ id: "file", pair: "file", status: "grey", label: T("File {n}", { n: 2 }), text: H("This MKV will be written next to the original, and {server} adds it as a version of the same item: the item keeps its metadata and watched state."), lines: ['<span class="mono">' + esc(mkvPath) + "</span>"] },
+            checks: [{ id: "file", pair: "file", status: "grey", label: T("File {n}", { n: 2 }), text: H("This MKV will be written next to the original, and {server} adds it as a version of the same item: the item keeps its metadata and watched state."), lines: ['<span class="mono">' + esc(shownPath(mkvPath, libRoot())) + "</span>"] },
               { id: "box", pair: "box", status: "grey", label: "MKV", text: H("Every stream, chapter and subtitle kept, checked against the original, then optimized like any MKV.") }] }],
           files: [r.path, mkvPath] };
       },
