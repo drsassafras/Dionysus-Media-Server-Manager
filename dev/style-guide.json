@@ -1031,13 +1031,25 @@
    "sample": "24ac985fdd227ed4b69d0f9b27a8d22ee7203ab3b71b757d37641fa1974e0783",
    "looks": 1,
    "on": "review page"
+  },
+  {
+   "date": "2026-12-16",
+   "sample": "7f94bc16f26e26c5ab6461006b9e1148dea692fcbd06f448bc020c8a56939179",
+   "looks": 1,
+   "on": "review page"
+  },
+  {
+   "date": "2026-12-16",
+   "sample": "1eece4e423d167f0ed6c33516e5fdbe58f8de8b03f738a52858908828fef9f47",
+   "looks": 1,
+   "on": "review page"
   }
  ],
- "seal": "7e8b4b6914025f3202b44299bc7b15cf002c0dc2a569cb6df8a688063eede905",
+ "seal": "2d986605ef8b70790047719d9b1ed2dc27580d0ccfc0a43726486023439c4d9c",
  "files": {
   "dionysus/themes.py": "46fe4983ada985cc0d6969c9d871f987626c3f69",
   "dionysus/web/app.css": "d616f7fef782bbbf7389bfd0ab2c042dc3b52cfe",
-  "dionysus/web/app.js": "41f6b4e0aa7aea9b82182f1649cc2372dcf0e37d",
+  "dionysus/web/app.js": "70e67f1dd40c1f17bb3c95bb65cd6d3279fca8ef",
   "dionysus/web/apple-touch-icon.png": "5c81853ad26b960043b08ce08002ba01fc43e8c1",
   "dionysus/web/bubble.js": "38a96f6c245b5706eaf3f5f353ab06d74c2c5dd2",
   "dionysus/web/decor.js": "8466db8e331955c098bf7199ed659b073de53042",
@@ -2061,6 +2073,7 @@
   "sized trust.html | <img class=\"logo-light\" src=\"/static/theatre-light.svg\">": "width:50;height:50",
   "svg <button type=\"button\" class=\"signout\" title=\"…\" aria-label=\"…\"><svg viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" aria-hidden=\"true\"><path fill=\"currentColor\" d=\"M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z\"/></svg></button>": "",
   "svg <circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M2 12h20\"/><path d=\"M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z\"/>": "",
+  "svg <circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 16V8m-4 4 4-4 4 4\"/>": "",
   "svg <circle cx=\"18\" cy=\"18\" r=\"3\"/><circle cx=\"6\" cy=\"6\" r=\"3\"/><path d=\"M13 6h3a2 2 0 0 1 2 2v7M11 18H8a2 2 0 0 1-2-2V9\"/>": "",
   "svg <circle cx=\"18\" cy=\"18\" r=\"3\"/><circle cx=\"6\" cy=\"6\" r=\"3\"/><path d=\"M6 21V9a9 9 0 0 0 9 9\"/>": "",
   "svg <circle cx=\"…\" cy=\"…\" r=\"…\" data-css=\"stroke:…;fill:…\" stroke-width=\"2\"><title>…</title></circle>": "",
@@ -2095,6 +2108,7 @@
   "svg <path d=\"M4 4h4v16H4zM10 4h4v16h-4z\"/><path d=\"m16 5 3.8-1 3 15.6-3.8 1z\"/>": "",
   "svg <path d=\"M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5zM7 8v3h10V8zm0 6v2h4v-2z\"/>": "",
   "svg <path d=\"M6 12V3l7-1.5v9\"/><circle cx=\"4.5\" cy=\"12\" r=\"1.8\"/><circle cx=\"11.5\" cy=\"10.5\" r=\"1.8\"/><path d=\"M6 5.5l7-1.5\"/>": "",
+  "svg <path d=\"M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1M16 3h1a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0-2 2v5a2 2 0 0 1-2 2h-1\"/>": "",
   "svg <path d=\"m12 14 4-4\"/><path d=\"M3.34 19a10 10 0 1 1 17.32 0\"/>": "",
   "svg <path d=\"m16 3 4 4-4 4M20 7H4M8 21l-4-4 4-4M4 17h16\"/>": "",
   "svg <path d=\"m18.84 12.25 1.72-1.71a5 5 0 0 0-7.07-7.07l-1.72 1.71M5.17 11.75l-1.71 1.71a5 5 0 0 0 7.07 7.07l1.71-1.71M8 2v3M2 8h3M16 19v3M19 16h3\"/>": "",
