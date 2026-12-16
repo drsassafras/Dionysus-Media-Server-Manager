@@ -1025,13 +1025,19 @@
    "sample": "916eb001e390c16078c44a44629ea5b17d28fc8f1418837552479f9fb9e39fc1",
    "looks": 1,
    "on": "review page"
+  },
+  {
+   "date": "2026-12-16",
+   "sample": "24ac985fdd227ed4b69d0f9b27a8d22ee7203ab3b71b757d37641fa1974e0783",
+   "looks": 1,
+   "on": "review page"
   }
  ],
- "seal": "e250a46bb53c05278ec95425c1f9335ac11a7630454b306e4c92e48a647bcc1b",
+ "seal": "7e8b4b6914025f3202b44299bc7b15cf002c0dc2a569cb6df8a688063eede905",
  "files": {
   "dionysus/themes.py": "46fe4983ada985cc0d6969c9d871f987626c3f69",
-  "dionysus/web/app.css": "9b400a664f63742b02568c93e7c1a87f56418177",
-  "dionysus/web/app.js": "dcbd4860d51a3ddd166fffffa430d9202963eb1f",
+  "dionysus/web/app.css": "d616f7fef782bbbf7389bfd0ab2c042dc3b52cfe",
+  "dionysus/web/app.js": "41f6b4e0aa7aea9b82182f1649cc2372dcf0e37d",
   "dionysus/web/apple-touch-icon.png": "5c81853ad26b960043b08ce08002ba01fc43e8c1",
   "dionysus/web/bubble.js": "38a96f6c245b5706eaf3f5f353ab06d74c2c5dd2",
   "dionysus/web/decor.js": "8466db8e331955c098bf7199ed659b073de53042",
@@ -1973,6 +1979,7 @@
   "css button.howto-v:hover": "color:var(--accent)",
   "css button.mgarrow": "background:none;border:1px solid var(--line);border-radius:8px;padding:6px 8px;cursor:pointer;font:inherit;color:var(--muted)",
   "css button.mgarrow:hover": "border-color:var(--accent);color:var(--accent)",
+  "css button.rmore": "font:inherit;font-weight:700;background:none;border:0;padding:0;cursor:pointer",
   "css details": "margin-top:14px;font-size:14px",
   "css fieldset.greyed": "opacity:.5;filter:grayscale(1)",
   "css fieldset.greyed *": "cursor:not-allowed",

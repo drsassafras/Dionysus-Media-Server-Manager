@@ -131,6 +131,8 @@ class FakePlex:
         self.posts: list[tuple[str, bytes]] = []   # (each POST: its path and body)
         self.changed_at = "1"                      # (the libraries' contentChangedAt: a test moves it on)
         self.on_scan: Callable[[str], object] | None = None   # (a test's Plex "finding" files where a scan was asked for)
+        self.agents: dict[str, str] = {}           # (a library's agent, by its key: Plex's own unless a test names an older one)
+        self.found: dict[str, list[dict]] = {}     # (what Fix Match's search finds, by the title asked for: [{"guid", "name", "year", "score"}])
         root = cat["root"]
         self.libraries = [
             ("1", "Movies", "movie", os.path.join(root, "Movies")),
@@ -309,7 +311,8 @@ class FakePlex:
             return "<MediaContainer>" + "".join(f'<Setting id="{k}" type="text" value="{v}"/>' for k, v in self.prefs.items()) + "</MediaContainer>"
         if u.path == "/library/sections":
             dirs = "".join(
-                f'<Directory key="{k}" title="{t}" type="{ty}" contentChangedAt="{self.changed_at}">'
+                f'<Directory key="{k}" title="{t}" type="{ty}" contentChangedAt="{self.changed_at}" language="en-US"'
+                f' agent="{self.agents.get(k) or {"movie": "tv.plex.agents.movie", "show": "tv.plex.agents.series"}.get(ty, "tv.plex.agents.music")}">'
                 + "".join(f'<Location id="{k}{i}" path={quoteattr(p)}/>' for i, p in enumerate(loc.split("|")))
                 + "</Directory>"
                 for k, t, ty, loc in self.libraries
@@ -340,6 +343,10 @@ class FakePlex:
             size = int(headers.get("X-Plex-Container-Size", 10 ** 9))
             page = items[start:start + size]
             return f'<MediaContainer size="{len(page)}" totalSize="{len(items)}" offset="{start}">{"".join(page)}</MediaContainer>'
+        if re.fullmatch(r"/library/metadata/(\d+)/matches", u.path):  # Fix Match's search: what a test says it finds for the title asked
+            return "<MediaContainer>" + "".join(
+                f'<SearchResult guid={quoteattr(r["guid"])} name={quoteattr(r.get("name", ""))} year="{r.get("year", "")}" score="{r.get("score", 90)}"/>'
+                for r in self.found.get(q.get("title", [""])[0], [])) + "</MediaContainer>"
         m_item = re.fullmatch(r"/library/metadata/(\d+)", u.path)
         if m_item:  # an item's own page: the record with its files' streams
             key = m_item.group(1)

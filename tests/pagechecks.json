@@ -167,6 +167,24 @@
   },
   {
    "server": "showcase",
+   "path": "/agents",
+   "label": "/agents",
+   "scheme": "light",
+   "storage": {
+    "pc-theme": "{\"theme\": \"classic\", \"mode\": \"light\"}"
+   }
+  },
+  {
+   "server": "showcase",
+   "path": "/declared",
+   "label": "/declared",
+   "scheme": "light",
+   "storage": {
+    "pc-theme": "{\"theme\": \"classic\", \"mode\": \"light\"}"
+   }
+  },
+  {
+   "server": "showcase",
    "path": "/filechecks",
    "label": "/filechecks",
    "scheme": "light",

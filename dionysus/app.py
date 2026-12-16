@@ -68,7 +68,9 @@ from .restserver import RestServer
 from .scheduler import TIMED, due, next_run
 from .sync import Sync
 from .syncthing import Syncthing
+from .tools.agents import UpgradeAgents
 from .tools.convert import ConvertToMkv
+from .tools.declared import MatchDeclared
 from .tools.folders import OrganizeFolders
 from .tools.merge import MergeDuplicates
 from .tools.sync import SyncLibraries
@@ -323,7 +325,7 @@ class App:
         self.mirror_health = MirrorHealth(self)  # Tools → Mirror Checks: the two sites' files and Plexes compared (mirrorhealth.py)
         self.syncthing = Syncthing(self)  # System → Syncthing: the folder sync on this server, read through its API (syncthing.py)
         self.libdata = libdata.Gatherer(self)  # the library data layer: records and files, gathered once, read by every check and tool
-        self.tools = {t.name: t for t in (MergeDuplicates(self), DuplicateVersions(self), OrganizeFolders(self), UnlinkFiles(self), ConvertToMkv(self), SyncLibraries(self))}  # the Tools pages
+        self.tools = {t.name: t for t in (MergeDuplicates(self), DuplicateVersions(self), OrganizeFolders(self), UnlinkFiles(self), ConvertToMkv(self), UpgradeAgents(self), MatchDeclared(self), SyncLibraries(self))}  # the Tools pages
         from .tools import ToolJob
         self.jobs.register("tool", lambda args, saved: ToolJob(self, args, saved))  # a tool's Apply: the backup, then the rows (Processes)
         self.health_counts: dict[str, dict] = {}  # library -> {"file": n, "plex": n, "ignored": n, "items": n, "stamp"}: Library Health's counts for the cards
@@ -649,7 +651,8 @@ class App:
         info = self.library_info(key) or {}
         if not info.get("kind") or info.get("excluded"):
             return
-        lib = Library(str(info["key"]), info.get("title") or "", info.get("type") or "", info.get("kind"), list(info.get("locations") or []), str(info.get("changed") or ""))
+        lib = Library(str(info["key"]), info.get("title") or "", info.get("type") or "", info.get("kind"), list(info.get("locations") or []), str(info.get("changed") or ""),
+                      agent=str(info.get("agent") or ""), language=str(info.get("language") or ""))
         lf = self.media_server(timeout=120).library_files(lib)
         with self.lock:
             self.files = [f for f in self.files if str(f.library_key) != str(key)] + lf
@@ -670,7 +673,7 @@ class App:
             excluded = set(self.settings.section("general")["excluded_libraries"])
             files, lib_info = [], []
             for lib in libs:
-                info: dict = {"key": lib.key, "title": lib.title, "type": lib.type, "kind": lib.kind, "changed": lib.changed,
+                info: dict = {"key": lib.key, "title": lib.title, "type": lib.type, "kind": lib.kind, "changed": lib.changed, "agent": lib.agent, "language": lib.language,
                         "locations": lib.locations, "excluded": lib.key in excluded or lib.title in excluded, "count": 0}
                 if lib.kind and not info["excluded"]:
                     lf = client.library_files(lib)
@@ -1358,12 +1361,14 @@ class App:
                 self._thumbs.pop(next(iter(self._thumbs)))
         return data
 
-    def match_info(self, guid: str, image: bool = False):
+    def match_info(self, guid: str, image: bool = False, ids: bool = False):
         """What a Plex match (plex://movie/…) is, from Plex's own metadata service, with this server's
         token: {"title", "year", "type", "summary", "url"} — ``url`` its public page (watch.plex.tv) when
         Plex names one — or, ``image``, its poster's bytes. Kept in memory. None: not a plex:// match.
         {"gone": True}: a plex:// match Plex's service has no entry for now (404: an entry it has since retired,
-        merged into another): the item still carries it, but there's nothing on Plex to look at or match to."""
+        merged into another): the item still carries it, but there's nothing on Plex to look at or match to.
+        ``ids``: with "ids" too — the entry's ids at the sites as Plex lists them (["imdb://tt0111161", "tmdb://278"]):
+        what tells an older agent's match is the same film (Upgrade Agents)."""
         import re
         import urllib.error
         import urllib.request
@@ -1391,7 +1396,7 @@ class App:
             while len(cache) > 500:
                 cache.pop(next(iter(cache)))
         if not image:
-            return {k: v for k, v in got.items() if k != "thumb"}
+            return {k: v for k, v in got.items() if k != "thumb" and (ids or k != "ids")}
         thumb = str(got.get("thumb") or "")
         if not thumb.startswith("https://"):
             raise OSError("no poster")
@@ -1408,6 +1413,7 @@ class App:
                 # (its public page as Plex names it; else built from its slug)
                 "url": _https_only(md.get("publicPagesURL")) or (f"https://watch.plex.tv/{kind}/{urllib.parse.quote(slug)}" if slug and kind in ("movie", "show") else None)
                 or self._public_page(md),
+                "ids": [str(g.get("id")) for g in md.get("Guid") or [] if g.get("id")],
                 "thumb": md.get("thumb") or ""}
 
     @staticmethod

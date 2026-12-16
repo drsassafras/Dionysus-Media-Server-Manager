@@ -2674,6 +2674,26 @@ def _new_app(**settings):
     return app
 
 
+OLD_FILM_ENTRY = {"guid": "plex://movie/5d776b59ad5437001f79c6f8", "title": "Old Film", "year": 2001, "type": "movie", "summary": "An old film.", "url": "", "ids": ["imdb://tt0000301"]}
+
+
+def named_film(app, plex, rootd, key="1"):
+    """The tests' Named Film: its file's name declares an IMDb id, and it's matched to an entry of another — Match Declared
+    Ids' row, looked up as if done (the one entry Plex lists under the id declared), so it can be ticked."""
+    path = os.path.join(rootd, "Named Film (2002) {imdb-tt0000302}.mkv")   # (an MKV: no other tool's row, so each tool's own rows stay as their tests count them)
+    fakes.make_mkv(path, 1024 * 1024)
+    guid = "plex://movie/5d776b59ad5437001f79c302"
+    plex.cat["movies"].append({"path": path, "size": 1, "kbps": 1, "key": "302", "title": "Named Film", "year": 2002, "guid": guid, "guids": ["imdb://tt0000999"], "duration": 6100000})
+    app.tools["declared"].found.setdefault(key, {})["302"] = {"guid": guid, "want": "imdb://tt0000302", "at": time.time(), "hold": "", "why": "",
+        "to": {"guid": "plex://movie/5d776b59ad5437001f79c3ff", "title": "Named Film", "year": 2002, "type": "movie", "summary": "A named film.", "url": "", "ids": ["imdb://tt0000302"]}}
+
+
+def old_film_found(app, key="1", rk="301", **over):
+    """Upgrade Agents' lookup of the tests' Old Film (matched by an older agent, by its IMDb id) as if done: the one entry
+    Plex lists under that id — so its row can be ticked, as the standard tests of every tool's page need of a row."""
+    app.tools["agents"].found.setdefault(key, {})[rk] = dict({"guid": "com.plexapp.agents.imdb://tt0000301?lang=en", "want": "imdb://tt0000301", "at": time.time(), "hold": "", "why": "", "to": dict(OLD_FILM_ENTRY)}, **over)
+
+
 def evaluated(app, *keys, timeout=60):
     """Every count of the libraries (``keys``, or every one) worked out as the evaluator's thread would in time: the
     files inspected, every unit brought (its data read first) — for a test of a page's drawing with its numbers in. The
@@ -7404,7 +7424,9 @@ class DataLayerTests(unittest.TestCase):
         avi = os.path.join(rootd, "Old Film (2001).avi")
         with open(avi, "wb") as fh:
             fh.write(b"x" * 100)
-        plex.cat["movies"].append({"path": avi, "size": 100, "kbps": 1, "key": "301", "title": "Old Film", "year": 2001, "guid": "plex://movie/301", "duration": 5400000})
+        plex.cat["movies"].append({"path": avi, "size": 100, "kbps": 1, "key": "301", "title": "Old Film", "year": 2001, "guid": "com.plexapp.agents.imdb://tt0000301?lang=en", "duration": 5400000})  # (matched by an older agent: Upgrade Agents' row)
+        old_film_found(app)
+        named_film(app, plex, rootd)
         app.scan_library()
         data = app.libdata.gather("1", wait=True, refresh=True)
         for name, tool in app.tools.items():
@@ -7522,7 +7544,7 @@ class DataLayerTests(unittest.TestCase):
         got = libhealth.library_health(app, "1")
         chips = {r["id"] for it in got["items"] for r in it["results"]}
         self.assertIn("tool_merge", chips)
-        self.assertEqual([c["id"] for c in got["checks"]["tools"]], ["tool_merge", "tool_versions", "tool_folders", "tool_unlink", "tool_convert", "tool_sync"])
+        self.assertEqual([c["id"] for c in got["checks"]["tools"]], ["tool_merge", "tool_versions", "tool_folders", "tool_unlink", "tool_convert", "tool_agents", "tool_declared", "tool_sync"])
         self.assertEqual(got["counts"]["tool_merge"], 2)                                             # (both records of the pair carry the chip)
         self.assertTrue(got["stats"]["items"] and got["stats"]["clean_pct"] is not None)
         # (the other libraries settle: one whose gathering began before the listing changed reads its records once more)
@@ -9027,7 +9049,9 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         avi = os.path.join(rootd, "Old Film (2001).avi")
         with open(avi, "wb") as fh:
             fh.write(b"x" * 100)
-        plex.cat["movies"].append({"path": avi, "size": 100, "kbps": 1, "key": "301", "title": "Old Film", "year": 2001, "guid": "plex://movie/301", "duration": 5400000})
+        plex.cat["movies"].append({"path": avi, "size": 100, "kbps": 1, "key": "301", "title": "Old Film", "year": 2001, "guid": "com.plexapp.agents.imdb://tt0000301?lang=en", "duration": 5400000})  # (matched by an older agent: Upgrade Agents' row)
+        old_film_found(app)
+        named_film(app, plex, rootd)
         app.scan_library()
         for tool in app.tools.values():
             tt._run(tool, tool.scan_async("1"))
@@ -9155,7 +9179,9 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         avi = os.path.join(rootd, "Old Film (2001).avi")
         with open(avi, "wb") as fh:
             fh.write(b"x" * 100)
-        plex.cat["movies"].append({"path": avi, "size": 100, "kbps": 1, "key": "301", "title": "Old Film", "year": 2001, "guid": "plex://movie/301", "duration": 5400000})
+        plex.cat["movies"].append({"path": avi, "size": 100, "kbps": 1, "key": "301", "title": "Old Film", "year": 2001, "guid": "com.plexapp.agents.imdb://tt0000301?lang=en", "duration": 5400000})  # (matched by an older agent: Upgrade Agents' row)
+        old_film_found(app)
+        named_film(app, plex, rootd)
         app.scan_library()
         for _name, tool in app.tools.items():
             tt._run(tool, tool.scan_async("1"))
@@ -9206,7 +9232,8 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         labels = {"merge": ("Metadata kept", "Metadata lost", True), "versions": ("This file kept", "This file deleted", True),
                   "folders": ("Folder moved here", "Original folder", False), "convert": ("New MKV created", "Original file deleted", False),
                   "unlink": ("File kept", "This hardlink deleted|Hardlink replaced with file|Symlink replaced with file", False),
-                  "sync": ("Starlit after syncing", "Starlit now", False)}
+                  "sync": ("Starlit after syncing", "Starlit now", False), "agents": ("With Plex’s own agent", "Its match now", False),
+                  "declared": ("As its name declares", "Its match now", False)}
         self.assertEqual(set(labels), set(app.tools))
         for name, (keep, drop, turns) in labels.items():
             with self.subTest(page=name):
@@ -9926,7 +9953,9 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         avi = os.path.join(rootd, "Old Film (2001).avi")
         with open(avi, "wb") as fh:
             fh.write(b"x" * 100)
-        plex.cat["movies"].append({"path": avi, "size": 100, "kbps": 1, "key": "301", "title": "Old Film", "year": 2001, "guid": "plex://movie/301", "duration": 5400000})
+        plex.cat["movies"].append({"path": avi, "size": 100, "kbps": 1, "key": "301", "title": "Old Film", "year": 2001, "guid": "com.plexapp.agents.imdb://tt0000301?lang=en", "duration": 5400000})  # (matched by an older agent: Upgrade Agents' row)
+        old_film_found(app)
+        named_film(app, plex, rootd)
         app.scan_library()
         for tool in app.tools.values():
             tt._run(tool, tool.scan_async("1"))
@@ -24249,6 +24278,209 @@ class ToolsTests(unittest.TestCase):
             time.sleep(0.05)
         raise AssertionError("the tool didn't finish")
 
+    def test_upgrade_agents(self):
+        """Upgrade Agents: a title still matched by an older agent is a row, by the id its old match names it by, in a
+        library whose agent is Plex's own. What it becomes is looked up in the background — Plex's search asked for the id,
+        then the name, and only an entry Plex lists under that very id taken — and until it's sure the row is held: not
+        looked up, none under its id, several, the year apart. Applied, the record is matched to the entry, and a field
+        you edited that the match changed is put back; Revert gives it its old match back from the backup."""
+        from dionysus.tools import agents as ag
+        from dionysus.tools import revert_job
+        self.assertEqual(ag.old_match("com.plexapp.agents.imdb://tt0111161?lang=en"), ("imdb", "tt0111161"))
+        self.assertEqual(ag.old_match("com.plexapp.agents.themoviedb://603?lang=en"), ("tmdb", "603"))
+        self.assertEqual(ag.old_match("com.plexapp.agents.thetvdb://70522?lang=en"), ("tvdb", "70522"))
+        for guid in ("plex://movie/5d776b59ad5437001f79c6f8", "local://12", "com.plexapp.agents.none://12?lang=xn", ""):
+            self.assertIsNone(ag.old_match(guid), guid)
+        one = {"guid": "plex://movie/a", "year": 2001}
+        self.assertEqual(ag.judge("2001", [one], 1), {"hold": "", "to": one})
+        self.assertEqual(ag.judge("2002", [one], 1)["hold"], "")                                      # (a year either way: the sites disagree by one)
+        self.assertEqual(ag.judge("", [one], 1)["hold"], "")                                          # (no year on the record: nothing to differ)
+        self.assertEqual(ag.judge("2004", [one], 1), {"hold": "year", "to": one})
+        self.assertEqual(ag.judge("2001", [one, one], 2), {"hold": "many", "to": None})
+        self.assertEqual(ag.judge("2001", [], 3), {"hold": "ids", "to": None})                        # (entries found, none under its id: no guess)
+        self.assertEqual(ag.judge("2001", [], 0), {"hold": "none", "to": None})
+        # what you edited, put back where the match changed it: a locked field, a locked tag field, a poster chosen
+        calls: list = []
+
+        class Client:
+            def edit(self, *a):
+                calls.append(("edit", *a))
+
+            def set_tags(self, *a, **k):
+                calls.append(("tags", *a, k))
+
+            def images(self, rk, many):
+                return [{"id": "theirs", "selected": True}, {"id": "mine", "selected": False}]
+
+            def set_image(self, *a):
+                calls.append(("image", *a))
+        before = {"type": "movie", "fields": {"title": "Mine", "year": ""}, "locked": ["title", "year", "genre"], "tags": {"genre": ["Drama"]}}
+        after = {"values": {"title": "Theirs"}, "locked": [], "tags": {"genre": ["Drama", "Crime"]}}
+        self.assertEqual(ag.keep_edits(Client(), "1", "7", before, after, {"thumb": "mine"}), ["title", "genre", "thumb"])
+        self.assertEqual(calls, [("edit", "1", 1, "7", {"title.value": "Mine", "title.locked": 1}), ("tags", "1", 1, "7", "genre", [], {"remove": ["Crime"], "locked": True}),
+                                 ("image", "7", "mine", "poster")])
+        del calls[:]
+        same = {"values": {"title": "Mine"}, "locked": ["title", "year", "genre"], "tags": {"genre": ["Drama"]}}
+        self.assertEqual((ag.keep_edits(Client(), "1", "7", before, same, {"thumb": "theirs"}), calls), ([], []))   # (nothing changed: nothing touched)
+        # the rows: each title on an older agent's match, held until it's looked up
+        app, plex, _client, _cat, _ = self._app()
+        app.run_checks_async = lambda *a, **k: None
+        app.settings.update({"general": {"backup": "snapshot"}})                                      # (the records are backed up before a match)
+        tool = app.tools["agents"]
+        old1, old2 = "com.plexapp.agents.imdb://tt0000101?lang=en", "com.plexapp.agents.themoviedb://202?lang=en"
+        m1, m2 = plex.cat["movies"][1], plex.cat["movies"][2]
+        m1.update(guid=old1, title="My Film", locked=["title"])
+        m2.update(guid=old2)
+        app.scan_library()
+        self.assertEqual((some(app.library_info("1"))["agent"], some(app.library_info("1"))["language"]), ("tv.plex.agents.movie", "en-US"))
+        self.assertIsNone(tool.not_applicable("1"))
+        snap = self._run(tool, tool.scan_async("1"))
+        rows = {r["rk"]: r for r in snap["scan"]["rows"]}
+        self.assertEqual(sorted(rows), [m1["key"], m2["key"]])
+        self.assertEqual([(r["site"], r["old_id"], r["issues"], r["hold"], r["blocked"], r["stopped"], r["to"]) for r in (rows[m1["key"]], rows[m2["key"]])],
+                         [("imdb", "tt0000101", ["imdb"], "looking", True, True, None), ("tmdb", "202", ["tmdb"], "looking", True, True, None)])
+        self.assertTrue(tool.waiting())
+        self.assertFalse(tool.apply_async(["rec:" + m1["key"]]))                                      # (held: Apply leaves it)
+        self.assertEqual(en(jsonable(tool.apply_row(rows[m1["key"]], lambda *_: None)["reason"])), "Nothing sure was found to match it to: scan again.")
+        # looked up: the first by its id; the second found by name only, under another id — no guess is taken
+        entry, guess = "plex://movie/5d776b59ad5437001f79c6f8", "plex://movie/5d776b59ad5437001f79c6f9"
+        plex.found = {"imdb-tt0000101": [{"guid": entry, "name": "Film 1", "year": m1["year"]}], m2.get("title", "Movie"): [{"guid": guess, "name": "Film 2", "year": m2["year"]}]}
+        info = {entry: {"title": "Film 1", "year": m1["year"], "type": "movie", "summary": "s" * 500, "url": "https://watch.plex.tv/movie/film-1", "ids": ["imdb://tt0000101", "tmdb://11"]},
+                guess: {"title": "Film 2", "year": m2["year"], "type": "movie", "summary": "", "url": "", "ids": ["tmdb://999"]}}
+        with mock.patch.object(app, "match_info", lambda guid, image=False, ids=False: info.get(guid)), mock.patch.object(ag, "LOOK_PACE", 0):
+            tool.tick()
+        self.assertFalse(tool.waiting())
+        asked = [r for r in plex.requests if "/matches" in r]
+        self.assertTrue(any(f"/library/metadata/{m1['key']}/matches" in r and "title=imdb-tt0000101" in r and "agent=tv.plex.agents.movie" in r and "language=en-US" in r for r in asked), asked)
+        self.assertTrue(any("title=tmdb-202" in r for r in asked), asked)                             # (its id first, then its name)
+        rows = {r["rk"]: r for r in tool.snapshot()["scan"]["rows"]}
+        r1, r2 = rows[m1["key"]], rows[m2["key"]]
+        self.assertEqual((r1["hold"], r1["blocked"], r1["stopped"], r1["to"]["guid"], r1["to"]["title"], len(r1["to"]["summary"])), ("", False, False, entry, "Film 1", 400))
+        self.assertEqual((r2["hold"], r2["blocked"], r2["to"]), ("ids", True, None))
+        self.assertEqual(sorted(some(app._load_json(ag.FOUND))["1"]), [m1["key"], m2["key"]])           # (kept: not asked again at every start)
+        # Plex away: said on the row, and tried again later
+        with mock.patch.object(tool, "look", side_effect=OSError("away")), mock.patch.object(ag, "LOOK_PACE", 0), mock.patch.object(ag, "FOUND_DAYS", -1):
+            tool.tick()
+        rows = {r["rk"]: r for r in tool.snapshot()["scan"]["rows"]}
+        self.assertEqual((rows[m1["key"]]["hold"], rows[m1["key"]]["why"], rows[m1["key"]]["blocked"]), ("error", "away", True))
+        self.assertFalse(tool.waiting())                                                              # (a failed one waits RETRY seconds)
+        with mock.patch.object(app, "match_info", lambda guid, image=False, ids=False: info.get(guid)), mock.patch.object(ag, "LOOK_PACE", 0), mock.patch.object(ag, "RETRY", -1):
+            tool.tick()
+        # applied: matched to the entry — and the title you edited, which the match overwrote and unlocked, put back
+        put = plex.put
+
+        def putting(path):
+            ok = put(path)
+            if f"/library/metadata/{m1['key']}/match" in path and "plex%3A" in path:
+                m1.update(title="Film 1", locked=[])
+            return ok
+        plex.put = putting
+        with mock.patch.object(ag, "SETTLE_POLL", 0):
+            self._run(tool, tool.apply_async(["rec:" + m1["key"], "rec:" + m2["key"]]))
+        self.assertEqual((m1["guid"], m1["title"], m1["locked"]), (entry, "My Film", ["title"]))
+        self.assertEqual(m2["guid"], old2)                                                            # (held: left on its old match)
+        job = app.jobs.log.jobs()[0]
+        self.assertEqual((job["status"], job["backup"]["kind"], job["backup"]["plex"]["records"], job["revertable"]), ("finished", "records", 1, True))
+        done = next(e for e in app.jobs.log.entries() if e.get("job") == job["job"] and e.get("type") == "file")
+        self.assertEqual((done["result"], done["outcome"]["kept"], done["outcome"]["guid"]), ("done", ["title"], entry))
+        self.assertEqual({k: en(jsonable(v)) if not isinstance(v, int) else v for k, v in done["history"].items()}, {"old": "Plex Movie (Legacy)", "to": "Film 1", "kept": 1})
+        self.assertEqual([r["rk"] for r in tool.snapshot()["scan"]["rows"]], [m2["key"]])              # (scanned again: the matched one is no row)
+        # Revert: its old match back from the backup, the title still yours
+        self.assertEqual(revert_job(app, job["job"]), {"reverted": 1, "failed": 0})
+        self.assertEqual((m1["guid"], m1["title"], m1["locked"]), (old1, "My Film", ["title"]))
+        # a library whose agent isn't Plex's own yet: not this tool's, and said why
+        some(app.library_info("1"))["agent"] = "com.plexapp.agents.imdb"
+        self.assertEqual(en(jsonable(tool.not_applicable("1"))), "This library’s agent isn’t Plex Movie yet: set it in Plex first (the library’s Edit → Advanced → Agent). Its older titles are then matched again here, one by one.")
+        self.assertFalse(tool.waiting())
+
+    def test_match_declared_ids(self):
+        """Match Declared Ids: a title whose folder or file name declares an id ({imdb-tt…}, {tmdb-…}, {tvdb-…}) that its
+        match isn't — no match, or an entry of another id at the same site — is a row, matched to the id declared: to the
+        one entry Plex's own agent lists under it, or, where it has none, with the older agent of that site, by the id
+        itself. Files that declare two ids hold it; nothing is renamed. Upgrade Agents holds a title whose name declares
+        another id than its old match's. Revert puts each back."""
+        from dionysus.tools import agents as ag
+        from dionysus.tools import declared as dc
+        from dionysus.tools import revert_job
+        self.assertEqual(ag.declared_ids({"files": [("/m/The Thing (1982) {imdb-tt0084787}/The Thing {TMDB-1091}.mkv", 1), ("/m/x {imdb-tt1}.mkv", 1)]}), {"imdb": {"tt0084787", "tt1"}, "tmdb": {"1091"}})
+        self.assertEqual(ag.declared_ids({"files": [("/m/Plain (1982) {edition-Cut}.mkv", 1)]}), {})
+        self.assertEqual(ag.known_ids({"matched": True, "guid": "plex://movie/a", "guids": ["imdb://tt1", "tmdb://2"]}), {"imdb": "tt1", "tmdb": "2"})
+        self.assertEqual(ag.known_ids({"matched": True, "guid": "com.plexapp.agents.imdb://tt9?lang=en"}), {"imdb": "tt9"})
+        self.assertEqual(ag.known_ids({"matched": False, "guid": "local://1", "guids": ["imdb://tt1"]}), {})
+        self.assertTrue(ag.same_match("com.plexapp.agents.imdb://tt9?lang=fr", "com.plexapp.agents.imdb://tt9?lang=en"))
+        self.assertFalse(ag.same_match("local://1", "com.plexapp.agents.imdb://tt9?lang=en"))
+        self.assertTrue(ag.same_match("plex://movie/a", "plex://movie/a"))
+        self.assertEqual(dc.legacy_guid("movie", "imdb", "tt9", "en-US"), "com.plexapp.agents.imdb://tt9?lang=en")
+        self.assertEqual(dc.legacy_guid("show", "tvdb", "70522", ""), "com.plexapp.agents.thetvdb://70522?lang=en")
+        self.assertEqual((dc.legacy_guid("show", "imdb", "tt9"), dc.legacy_guid("movie", "tvdb", "5")), ("", ""))   # (no older agent matches these by that id)
+        f = [("/m/A {imdb-tt1}.mkv", 1)]
+        self.assertEqual(dc.differs({"type": "movie", "matched": False, "files": f}), {"site": "imdb", "id": "tt1", "issue": "unmatched", "has": "", "clash": False})
+        self.assertEqual(some(dc.differs({"type": "movie", "matched": True, "guid": "plex://movie/a", "guids": ["imdb://tt2"], "files": f}))["issue"], "differs")
+        self.assertIsNone(dc.differs({"type": "movie", "matched": True, "guid": "plex://movie/a", "guids": ["imdb://tt1"], "files": f}))      # (matched by it)
+        self.assertIsNone(dc.differs({"type": "movie", "matched": True, "guid": "plex://movie/a", "guids": ["tmdb://2"], "files": f}))        # (nothing to compare)
+        self.assertTrue(some(dc.differs({"type": "movie", "matched": False, "files": [*f, ("/m/A {imdb-tt3}.mkv", 1)]}))["clash"])
+        # the rows
+        app, plex, _client, _cat, _ = self._app()
+        app.run_checks_async = lambda *a, **k: None
+        app.settings.update({"general": {"backup": "snapshot"}})
+        rootd = os.path.dirname(plex.cat["movies"][1]["path"])
+        films = {}
+        for n, (name, guid, guids) in enumerate((("Lost Film (2003) {imdb-tt0000401}", "local://401", []), ("Wrong Film (2004) {tmdb-6}", "plex://movie/5d776b59ad5437001f79c402", ["tmdb://5"]),
+                                                 ("Right Film (2005) {imdb-tt0000403}", "plex://movie/5d776b59ad5437001f79c403", ["imdb://tt0000403"]),
+                                                 ("Older Film (2006) {imdb-tt0000408}", "com.plexapp.agents.imdb://tt0000404?lang=en", []))):
+            path = os.path.join(rootd, name + ".mkv")
+            with open(path, "wb") as fh:
+                fh.write(b"z" * (140 + n))
+            key = str(401 + n)
+            films[key] = {"path": path, "size": 140 + n, "kbps": 1, "key": key, "title": name.split(" (")[0], "year": 2003 + n, "guid": guid, "guids": guids, "duration": 7000000 + n * 100000}
+            plex.cat["movies"].append(films[key])
+        app.scan_library()
+        # Upgrade Agents holds the one whose name declares another id than its old match's, and doesn't look it up
+        old = {r["rk"]: r for r in self._run(app.tools["agents"], app.tools["agents"].scan_async("1"))["scan"]["rows"]}
+        self.assertEqual((old["404"]["declared"], old["404"]["hold"], old["404"]["blocked"]), ("tt0000408", "declared", True))
+        self.assertFalse(app.tools["agents"].waiting())
+        tool = app.tools["declared"]
+        self.assertIsNone(tool.not_applicable("1"))
+        snap = self._run(tool, tool.scan_async("1"))
+        rows = {r["rk"]: r for r in snap["scan"]["rows"]}
+        self.assertEqual({k: (r["site"], r["old_id"], r["issues"], r["has"], r["hold"], r["blocked"]) for k, r in rows.items()},
+                         {"401": ("imdb", "tt0000401", ["unmatched"], "", "looking", True), "402": ("tmdb", "6", ["differs"], "5", "looking", True),
+                          "404": ("imdb", "tt0000408", ["differs"], "tt0000404", "looking", True)})
+        # looked up: Plex's own agent has an entry under the TMDB id, none under the IMDb ids — those go to the older agent
+        entry = "plex://movie/5d776b59ad5437001f79c4ff"
+        plex.found = {"tmdb-6": [{"guid": entry, "name": "Wrong Film", "year": 2004}]}
+        info = {entry: {"title": "Wrong Film", "year": 2004, "type": "movie", "summary": "The right one.", "url": "", "ids": ["tmdb://6"]}}
+        with mock.patch.object(app, "match_info", lambda guid, image=False, ids=False: info.get(guid)), mock.patch.object(ag, "LOOK_PACE", 0):
+            tool.tick()
+        rows = {r["rk"]: r for r in tool.snapshot()["scan"]["rows"]}
+        self.assertEqual((rows["402"]["hold"], rows["402"]["to"]["guid"], rows["402"]["to"].get("legacy")), ("", entry, None))
+        self.assertEqual((rows["401"]["hold"], rows["401"]["blocked"], rows["401"]["to"]["guid"], rows["401"]["to"]["legacy"], rows["401"]["to"]["url"]),
+                         ("", False, "com.plexapp.agents.imdb://tt0000401?lang=en", "imdb", "https://www.imdb.com/title/tt0000401/"))
+        self.assertEqual(sorted(some(app._load_json("declared-found.json"))["1"]), ["401", "402", "404"])
+        self.assertIsNone(app._load_json(ag.FOUND))                                                   # (each tool keeps its own lookups)
+        with mock.patch.object(ag, "SETTLE_POLL", 0):
+            self._run(tool, tool.apply_async(["rec:401", "rec:402"]))
+        self.assertEqual((films["401"]["guid"], films["402"]["guid"]), ("com.plexapp.agents.imdb://tt0000401?lang=en", entry))
+        self.assertTrue(all("{" in os.path.basename(m["path"]) and os.path.exists(m["path"]) for m in films.values()))   # (nothing renamed)
+        job = app.jobs.log.jobs()[0]
+        self.assertEqual((job["status"], job["backup"]["plex"]["records"], job["revertable"]), ("finished", 2, True))
+        done = {e["history"]["old"]: e for e in app.jobs.log.entries() if e.get("job") == job["job"] and e.get("type") == "file"}
+        self.assertEqual(sorted(done), ["IMDb tt0000401", "TMDB 6"])
+        self.assertEqual({r["result"] for r in done.values()}, {"done"})
+        films["402"]["guids"] = ["tmdb://6"]                                                          # (as Plex lists the entry's ids, once matched)
+        self.assertEqual([r["rk"] for r in self._run(tool, tool.scan_async("1"))["scan"]["rows"]], ["404"])   # (matched by the id declared: no row)
+        # a match Plex doesn't take (the server has no such agent any more): failed, said so
+        put = plex.put
+        plex.put = lambda path: True if "/match" in path else put(path)
+        with mock.patch.object(ag, "SETTLE_POLL", 0), mock.patch.object(ag, "SETTLE_WAIT", 0):
+            tool.tick()
+            got = tool.apply_row(next(r for r in tool.snapshot()["scan"]["rows"] if r["rk"] == "404"), lambda *_: None)
+        self.assertEqual((got["result"], films["404"]["guid"]), ("failed", "com.plexapp.agents.imdb://tt0000404?lang=en"))
+        plex.put = put
+        # Revert: each as it was — the one with no match unmatched again
+        self.assertEqual(revert_job(app, job["job"]), {"reverted": 2, "failed": 0})
+        self.assertEqual((films["401"]["guid"], films["402"]["guid"]), ("local://401", "plex://movie/5d776b59ad5437001f79c402"))
+
     def test_convert_to_mkv(self):
         """Convert to MKV, a tool like the others: the scan lists the files of the kinds ticked (MP4 off by default),
         with why one was left as it is last time; Apply is a process — the backup first, then each file converted by the
@@ -25387,7 +25619,7 @@ class ToolsTests(unittest.TestCase):
         self.assertTrue(got["started"])
         self._run(app.tools["merge"], True)
         st = json.loads(_fetch(base + "/api/state", timeout=10))
-        self.assertEqual(sorted(st["tools"]), ["convert", "folders", "merge", "sync", "unlink", "versions"])
+        self.assertEqual(sorted(st["tools"]), ["agents", "convert", "declared", "folders", "merge", "sync", "unlink", "versions"])
         self.assertEqual((st["tools"]["merge"]["scan"]["library"], st["trash"]["items"], st["trash"]["hold_days"]), ("1", [], 30))  # (the hold: the backup length)
         with self.assertRaises(urllib.error.HTTPError) as cm:
             post("/api/tools/nothing", {"action": "scan", "library": "1"})

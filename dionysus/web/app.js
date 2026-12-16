@@ -2991,6 +2991,8 @@ PCI18N.ready.then(function () {
     function sidePoster() {   // its border says where the poster's from: chosen by hand (green), the match's (grey), unmatched (yellow)
       const pcls = (x.art || []).length ? " p-hand" : x.matched ? " p-match" : " p-warn";
       const ptip = (x.art || []).length ? T("Poster chosen by hand") : x.matched ? T("Poster from its match") : T("Unmatched: the poster isn’t from a match");
+      // (``entry``: a side that is an entry of Plex's own, not yet a record here — its poster as Plex's metadata service has it)
+      if (x.entry) return '<img class="ssposter' + pcls + '" title="' + esc(ptip) + '" src="/api/match?image=1&guid=' + encodeURIComponent(x.entry) + '" alt="" loading="lazy">';
       const img = x.thumb ? '<img class="ssposter' + pcls + '" title="' + esc(ptip) + '" src="/api/poster?path=' + encodeURIComponent(x.thumb) + (server ? "&server=" + encodeURIComponent(server) : "") + '" alt="" loading="lazy">' : '<div class="ssposter none' + pcls + '" title="' + esc(ptip) + '"></div>';
       return img;
     }
@@ -5397,7 +5399,7 @@ PCI18N.ready.then(function () {
 
   // --------------------------------------------------------------- render
   const PAGES = { health: pageHealth, caching: pageCaching, ssd: pageSsd, library: pageLibrary, tools: pageTools, optimizer: pageOptimizer, convert: pageConvert, dataset: pageDataset,
-    merge: pageMerge, versions: pageVersions, folders: pageFolders, unlink: pageUnlink, sync: pageSync, filechecks: pageFilechecks, plexchecks: pagePlexchecks, mirrorchecks: pageMirrorchecks,
+    merge: pageMerge, agents: pageAgents, declared: pageDeclared, versions: pageVersions, folders: pageFolders, unlink: pageUnlink, sync: pageSync, filechecks: pageFilechecks, plexchecks: pagePlexchecks, mirrorchecks: pageMirrorchecks,
     processes: pageProcesses, mirrors: pageMirrors, activity: pageActivity, system: pageSystem };
   // The tools, under the Tools entry in the menu — each one's definition: its page, its name, the short name the menu and
   // the tabs use, the shorter name its card on the Tools page uses (card, where there is one), its icon (its drawing,
@@ -5405,6 +5407,23 @@ PCI18N.ready.then(function () {
   // text on the Tools page, and the description its page opens with. The icon is
   // shown wherever the tool is named — its card, the Tools menu, its page's heading, its jobs on Processes and Health —
   // from here and nowhere else (test_tool_icons_come_from_their_definitions).
+  const DECLARED_HELP = N("A folder or file name can declare which title it is — “The Thing (1982) {imdb-tt0084787}”, {tmdb-…}, {tvdb-…} — and Plex matches by it when it reads the name. This finds the titles where that didn’t happen: a title with no match, or one matched to an entry of another id at the same site. Each is matched to the id its name declares, one title at a time.<br><br>To what: the one entry Plex’s own agent lists under that id. Plex’s own agent doesn’t have an entry for everything — a title on IMDb that TMDB never took up, say. Such a title is matched with the older agent of that site instead, by the id itself: Plex Movie (Legacy) for a film’s IMDb id, The Movie Database (Legacy) for a TMDB id, TheTVDB (Legacy) for a show’s TheTVDB id. That needs the server to still have that agent; if Plex doesn’t take the match, it’s said as failed and the record is left as it was. A title matched this way shows on Upgrade Agents as held, with no Plex entry: ignore it there.<br><br>What you edited stays, as on Upgrade Agents, the records are backed up first, and Revert puts each back as it was. Nothing is renamed, ever: the name is what says which title it is. Only this server’s records: no file is touched.");
+  function pageDeclared() {
+    return toolPage({ name: "declared", title: "Match Declared Ids", types: ["movie", "show"],
+      help: DECLARED_HELP,
+      stale: function (sc) { return sc.rows.some(function (r) { return !r.now || !r.site; }); },
+      read: function (sc) { return sc.records == null ? null : { n: sc.records, text: P(sc.records, "{n} record read", "{n} records read", { n: fmtNum(sc.records) }) }; },
+      empty: H("Every title whose name declares an id is matched by it."),
+      card: function (r) { return agentsCard(r, "declared"); },
+      confirm: function (n) { return P(n, "Match {n} title to the id its name declares? Its match and metadata become the entry’s; what you edited stays.", "Match {n} titles to the ids their names declare? Their matches and metadata become the entries’; what you edited stays.", { n: n }); },
+      applies: function (sc) {
+        const m = sc.mirror;
+        return { warn: false,
+          does: H("Each ticked title is matched to the entry shown for it, with Plex’s own Fix Match; its record is then read back, and what you edited put back where the match changed it."),
+          changes: H("Only this server’s Plex records. No file is touched or renamed, so the folder sync carries nothing.") +
+            (m ? " " + H("{name}’s Plex keeps its own matches: run Match Declared Ids there too, or let <a href=\"/sync\" data-nav>Sync Libraries</a> carry the matches across.", { name: m.name }) : "") };
+      } });
+  }
   const TOOLS = [
     { page: "optimizer", name: N("Optimizer"), icon: '<path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8 19 13M17.8 6.2 19 5M12.2 6.2 11 5M3 21l9-9"/>',
       blurb: N("Rewrites media files so they suit caching: the dataset’s record size and compression, and MKV files laid out with their metadata at the end.") },
@@ -5414,6 +5433,10 @@ PCI18N.ready.then(function () {
       blurb: N("Turns a library folder into a dataset of its own, at the same path, with the record size that suits it.") },
     { page: "merge", name: N("Merge Duplicates"), icon: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
       blurb: N("Finds the same film on several Plex records and makes them versions of one, keeping its edits, poster and watched state. No file is touched.") },
+    { page: "agents", name: N("Upgrade Agents"), icon: '<circle cx="12" cy="12" r="9"/><path d="M12 16V8m-4 4 4-4 4 4"/>',
+      blurb: N("Finds the titles still matched by one of Plex’s older agents and matches them again with Plex’s own, by the same id, one by one — keeping what you edited. No file is touched.") },
+    { page: "declared", name: N("Match Declared Ids"), icon: '<path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1M16 3h1a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0-2 2v5a2 2 0 0 1-2 2h-1"/>',
+      blurb: N("Finds the titles whose folder or file name declares an id — {imdb-tt…}, {tmdb-…}, {tvdb-…} — that Plex didn’t match by it, and matches each to that id: with an older agent where Plex’s own has no entry. Nothing is renamed.") },
     { page: "versions", name: N("Duplicate Versions"), icon: '<rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16V4a2 2 0 0 1 2-2h12"/>',
       blurb: N("Where one Plex item holds the same file twice, removes the extra copy — the file and Plex’s part — after a hold.") },
     { page: "folders", name: N("Organize Folders"), icon: '<path d="M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.7.9l.8 1.2a2 2 0 0 0 1.7.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1"/><path d="M2 13h10m-3-3 3 3-3 3"/>',
@@ -5429,7 +5452,7 @@ PCI18N.ready.then(function () {
     { page: "mirrorchecks", name: N("Mirror Checks"), icon: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7M11 18H8a2 2 0 0 1-2-2V9"/>',
       blurb: N("Compares the two sites of a mirror: the files on each one’s disk, and what each Plex lists. Finds what the folder sync or a Plex scan missed, and has Plex look again.") }];
   function toolOf(name) { return TOOLS.filter(function (t) { return t.page === name; })[0]; }
-  const TOOL_PAGES = { optimizer: 1, convert: 1, dataset: 1, merge: 1, versions: 1, folders: 1, unlink: 1, sync: 1, filechecks: 1, plexchecks: 1, mirrorchecks: 1 };
+  const TOOL_PAGES = { optimizer: 1, convert: 1, dataset: 1, merge: 1, agents: 1, declared: 1, versions: 1, folders: 1, unlink: 1, sync: 1, filechecks: 1, plexchecks: 1, mirrorchecks: 1 };
   function toolsNav(current) {
     return '<div class="lctl s-mb14"><div class="seg small" role="tablist" aria-label="' + H("Tools") + '">' +
       '<a role="tab" href="/tools" data-nav aria-selected="' + (current === "tools") + '">' + H("All tools") + "</a>" +
@@ -5509,7 +5532,7 @@ PCI18N.ready.then(function () {
     return out;
   }
   // ---- the tools that scan a library and do the rows you tick (tools/): Merge Duplicates, Duplicate Versions, Organize Folders…
-  const TOOL = { merge: { key: null, sel: {}, confirm: false, keep: {} }, versions: { key: null, sel: {}, confirm: false, keep: {} }, folders: { key: null, sel: {}, confirm: false }, unlink: { key: null, sel: {}, confirm: false }, sync: { key: null, sel: {}, confirm: false, keep: {} }, convert: { key: null, sel: {}, confirm: false },
+  const TOOL = { merge: { key: null, sel: {}, confirm: false, keep: {} }, versions: { key: null, sel: {}, confirm: false, keep: {} }, folders: { key: null, sel: {}, confirm: false }, unlink: { key: null, sel: {}, confirm: false }, sync: { key: null, sel: {}, confirm: false, keep: {} }, convert: { key: null, sel: {}, confirm: false }, agents: { key: null, sel: {}, confirm: false }, declared: { key: null, sel: {}, confirm: false },
     optimizer: { key: null, sel: {}, confirm: false, libOf: {} } };  // (the optimizer's: a file's ticks by its path, over its libraries)
   function toolState(name) { return ((ST.tools || {})[name]) || { results: [], extra: {} }; }
   // the library tabs: the ones the tool can work on
@@ -5963,7 +5986,7 @@ PCI18N.ready.then(function () {
   // Before files change: two lights — room for what's written, and a recent snapshot (or a backup you made) — both
   // green (or grey) before Apply opens. The tools that change files (peers.py FILE_TOOLS) and what each writes.
   // the tools that change only Plex's records (no files): their Apply backs the records up first, per the Backup preference
-  const PLEX_TOOLS = { merge: true, sync: true };
+  const PLEX_TOOLS = { merge: true, sync: true, agents: true, declared: true };
   // Before an Apply that changes Plex's records (Merge Duplicates, Sync Libraries): what's backed up first — the records,
   // or none where you back up yourself (plexbackup.py, ST.plex_backup) — as one line, for the box above the Apply button
   function plexBackupText() { const pb = ST.plex_backup || {}; return pb.text ? links(msg(pb.text)) : ""; }
@@ -6122,6 +6145,81 @@ PCI18N.ready.then(function () {
     all.forEach(function (x) { (x.files || []).forEach(function (f, i) { pathOf[f] = (x.paths || [])[i] || f; }); });
     return { checks: checks, left: [side(all[0])], right: all.slice(1).map(side), files: files.map(function (f) { return pathOf[f] || f; }),
       swap: 'data-act="tool-swap" data-tool="merge" data-id="' + esc(r.id) + '"', swapTitle: T("Keep the other record’s metadata instead") };
+  }
+  // ---- Upgrade Agents (tools/agents.py): a title still matched by one of Plex's older agents, beside the entry of Plex's
+  // own agent it becomes — found by the id its old match names it by, never by its name. The record as it is on the left,
+  // as it will be on the right (its match and description the entry's; what you edited stays, put back if the match
+  // changes it); a row whose entry isn't sure — not looked up yet, none or several found, none under its id, the year
+  // apart — is held (red), as the server holds it (Tool.mark_stops)
+  let AGENTS_FIELD = null;  // the one chip opened: {row, id}
+  const AGENT_NAMES = { imdb: N("Plex Movie (Legacy)"), tmdb: N("The Movie Database (Legacy)"), tvdb: N("TheTVDB (Legacy)") };
+  const AGENT_SITES = { imdb: "IMDb", tmdb: "TMDB", tvdb: "TheTVDB" };
+  const AGENT_HOLDS = {
+    looking: { label: N("Not looked up yet"), text: N("What this title becomes with Plex’s own agent is still being looked up: a search and an entry read per title, in the background. It can be ticked once that’s in.") },
+    none: { label: N("No Plex entry found"), text: N("Plex’s own agent found nothing for this title, by its id or by its name: it stays on its old match, which keeps working. If you know the entry, match it by hand in Plex (Fix Match); else ignore it on Plex Checks, and it’s no longer counted.") },
+    ids: { label: N("No Plex entry under its id"), text: N("Plex’s own agent found entries by this title’s name, but none that Plex lists under the id its old match names it by — so none is surely the same title, and it isn’t matched to a guess. It stays on its old match, which keeps working. If one of them is right, match it by hand in Plex (Fix Match); else ignore it on Plex Checks.") },
+    many: { label: N("Several Plex entries"), text: N("Plex lists more than one entry under this title’s id, so which one it should become can’t be told. It stays on its old match; match it by hand in Plex (Fix Match) to the right one.") },
+    year: { label: N("Year differs"), text: N("The entry Plex lists under this title’s id is of another year than the record, by more than one: it may be another release or another work. It stays on its old match; if the entry is right, match it by hand in Plex (Fix Match).") },
+    declared: { label: N("Its name declares another id"), text: N("This title’s folder or file name declares another id of the same site than its old match names it by, so matching it again by the old id would keep a match its name says is wrong. <a href=\"/declared\" data-nav>Match Declared Ids</a> matches it to the id declared.") },
+    error: { label: N("Couldn’t be looked up"), text: N("Plex, or Plex’s metadata service, couldn’t be asked what this title becomes. It’s tried again in a few minutes.") } };
+  // Match Declared Ids (tools/declared.py): the same card, of a title whose name declares an id its match isn't — what
+  // holds one said in its own words (no old match stands behind it)
+  const DECLARED_HOLDS = {
+    looking: { label: N("Not looked up yet"), text: N("What the id this title’s name declares is matched to is still being looked up: a search and an entry read per title, in the background. It can be ticked once that’s in.") },
+    none: { label: N("Nothing to match it by"), text: N("Plex’s own agent has no entry under the id declared, and no older agent matches this kind of title by that site’s id (a film by its IMDb or TMDB id, a show by its TheTVDB or TMDB id). It’s left as it is: match it by hand in Plex (Fix Match), or ignore it on Plex Checks.") },
+    many: { label: N("Several Plex entries"), text: N("Plex lists more than one entry under the id declared, so which one it should become can’t be told. It’s left as it is; match it by hand in Plex (Fix Match) to the right one.") },
+    year: { label: N("Year differs"), text: N("The entry Plex lists under the id declared is of another year than the record, by more than one: the id in the name may be mistyped. It’s left as it is; if the entry is right, match it by hand in Plex (Fix Match).") },
+    clash: { label: N("Its files declare two ids"), text: N("This title’s files declare different ids of the same site in their names, so which one it is can’t be told. It’s left as it is: nothing is renamed here.") },
+    error: { label: N("Couldn’t be looked up"), text: N("Plex, or Plex’s metadata service, couldn’t be asked what this title becomes. It’s tried again in a few minutes.") } };
+  DECLARED_HOLDS.ids = DECLARED_HOLDS.none;
+  function agentsCard(r, tool) {
+    const named = tool === "declared", toLabel = named ? T("As its name declares") : T("With Plex’s own agent");
+    const act = 'data-act="agents-field" data-tool="' + (tool || "agents") + '" data-id="' + esc(r.id) + '"', openId = AGENTS_FIELD && AGENTS_FIELD.row === r.id ? AGENTS_FIELD.id : null;
+    const kinds = ["match", "edits"], now = Object.assign({}, r.now, { files: [] }), to = r.to, locked = r.now.locked || [], art = r.now.art || [];
+    const site = AGENT_SITES[r.site] || r.site, agent = AGENT_NAMES[r.site] ? T(AGENT_NAMES[r.site]) : r.site;
+    /** @type {Row[]} */ const checks = [!named ? { id: "old", issue: r.site, label: T("Old agent"),
+      text: H("Matched by {agent}, which names it by its {site} id, {id}. Plex no longer updates such a match, a plain Refresh Metadata keeps it, and no other server’s match equals it.", { agent: agent, site: site, id: r.old_id }) }
+      : r.issues[0] === "unmatched" ? { id: "named", issue: "unmatched", label: T("No match"),
+        text: H("Its name declares the {site} id {id}, but Plex matched it to nothing.", { site: site, id: r.old_id }) }
+      : { id: "named", issue: "differs", label: T("Other id matched"),
+        text: H("Its name declares the {site} id {id}, but it’s matched to an entry whose {site} id is {has}: Plex matched it by its name, to another title.", { site: site, id: r.old_id, has: r.has }) }];
+    const holds = named ? DECLARED_HOLDS : AGENT_HOLDS, hold = r.hold ? holds[r.hold] || holds.error : null;
+    // (what holds it is said only on a row with something to do: its agent's switch on — as every block, cmpBlocks)
+    if (hold && toolLive(tool || "agents", r.library, r)) checks.push({ id: "hold", status: "fail", label: T(hold.label), text: H(hold.text) + (r.hold === "error" && r.why ? '<div class="det">' + esc(msg(r.why)) + "</div>" : "") });
+    if (to && (locked.length || art.length)) checks.push({ id: "kept", status: "info", label: T("Your edits kept"),
+      text: H("What you edited on this title stays: the fields Plex has locked, and a poster or background you chose. Once matched, the record is read back, and any of them the match changed is put back as it was.") });
+    if (to && to.legacy) checks.push({ id: "legacy", status: "info", label: T("Older agent"),
+      text: H("Plex’s own agent has no entry under this id, so the title is matched with {agent} instead, by the id itself. If this server no longer has that agent, Plex won’t take the match: it’s then said as failed, and the record left as it was.", { agent: agent }) });
+    // as it will be: the entry's match, title, year and description — but a field you edited stays yours, its poster too
+    const mine = function (f) { return locked.indexOf(f) >= 0; };
+    const after = to ? Object.assign({}, now, { guid: to.guid, matched: true, type: to.type || now.type, year: mine("year") ? now.year : to.year,
+      label: mine("title") ? now.label : to.title || now.label, summary_text: mine("summary") || to.legacy ? now.summary_text : to.summary || "", entry: art.length || to.legacy ? "" : to.guid }) : null;
+    // its files, numbered on both sides as on every card (grey: nothing happens to them)
+    const root = libRoot(), files = (r.now.paths || []).map(function (f, k) {
+      return { id: "f" + (k + 1), pair: "f" + (k + 1), status: "grey", label: T("File {n}", { n: k + 1 }), text: H("The file isn’t touched: only its Plex record’s match changes."), lines: ['<span class="mono">' + esc(shownPath(f, root)) + "</span>"] };
+    });
+    return { checks: checks,
+      left: [{ rk: r.rk, kind: "drop", label: T("Its match now"), body: syncSide(now, null, "", false, kinds, act, openId, null, null, null, null, true), checks: files }],
+      right: [after ? { kind: "keep", label: toLabel, body: syncSide(after, null, "", true, kinds, act, openId, null, null, null, null, true), checks: files }
+        : { kind: "keep", label: toLabel, poster: "", noPoster: T("No entry to show"), what: '<span class="muted">' + (r.hold === "looking" ? H("Being looked up…") : H("No entry it surely is")) + "</span>", lines: [], checks: [] }],
+      files: r.now.paths || [] };
+  }
+  const AGENTS_HELP = N("Plex’s own agents — Plex Movie and Plex TV Series — have replaced the older ones: Plex Movie (Legacy), The Movie Database (Legacy) and TheTVDB (Legacy) get no more fixes, and TheTVDB no longer updates Plex. Setting a library’s agent to Plex’s own changes only what’s added after: every title matched before keeps its old match, and a plain Refresh Metadata keeps it too. This finds those titles and matches each again with Plex’s own agent, as Fix Match does in Plex, one title at a time.<br><br>A title is never matched by its name. Its old match names it by an id — IMDb’s, TMDB’s or TheTVDB’s — and it’s offered only the one entry that Plex itself lists under that same id, of the same year (a year either way). Plex’s own agent doesn’t have an entry for everything the older agents could match: with none under its id, several, or the year apart, the title is held — red, with why — and stays on its old match, which keeps working. Match such a title by hand in Plex, or ignore it on Plex Checks.<br><br>What you edited stays: once a title is matched, its record is read back, and a field you locked, a tag field, or a poster or background you chose that the match changed is put back as it was. The records are backed up first, and Revert puts each back with its old match. Only in a library whose agent is already Plex’s own, and only this server’s records: no file is touched.");
+  function pageAgents() {
+    return toolPage({ name: "agents", title: "Upgrade Agents", types: ["movie", "show"],
+      help: AGENTS_HELP + "<br><br>" + H("Why: a title on an old match is one Plex has stopped looking after, and one that matches nothing else — a better file that replaces it can come in as a new, unwatched item, and the same title on a mirror or another media server is told by ids only Plex’s own agent lists for it."),
+      stale: function (sc) { return sc.rows.some(function (r) { return !r.now || !r.site; }); },
+      read: function (sc) { return sc.records == null ? null : { n: sc.records, text: P(sc.records, "{n} record read", "{n} records read", { n: fmtNum(sc.records) }) }; },
+      empty: H("Every title is matched by Plex’s own agent, or not matched at all."),
+      card: function (r) { return agentsCard(r); },
+      confirm: function (n) { return P(n, "Match {n} title again with Plex’s own agent? Its match and metadata become the entry’s; what you edited stays.", "Match {n} titles again with Plex’s own agent? Their matches and metadata become the entries’; what you edited stays.", { n: n }); },
+      applies: function (sc) {
+        const m = sc.mirror;
+        return { warn: false,
+          does: H("Each ticked title is matched to the entry shown for it, with Plex’s own Fix Match; its record is then read back, and what you edited put back where the match changed it."),
+          changes: H("Only this server’s Plex records. No file is touched, so the folder sync carries nothing.") +
+            (m ? " " + H("{name}’s Plex keeps its own matches: run Upgrade Agents there too, or let <a href=\"/sync\" data-nav>Sync Libraries</a> carry the matches across.", { name: m.name }) : "") };
+      } });
   }
   const MERGE_HELP = N("Plex can hold the same film on two records — one added before the other was matched, a second copy in another folder — each with its own poster, edits and watched state. Plex’s own Merge turns them into versions of one record, keeping the record’s metadata; this finds them for you. Records are the same film when they hold the very same file (a link or a copy in another folder: the same size and running time), whatever each is matched to; or when they share a match or, unmatched, when their files are named for the same title and year — and their running times agree (4% or 30 seconds, whichever is more: a different frame rate or cut of the credits; two films that merely share a title and year differ by more), and they’re the same edition (a Director’s Cut and the theatrical cut are two records on purpose), unless their files are the very same file. The record kept is the one with the most edited fields, then the most files, then the oldest. No file is touched, so a mirror isn’t affected.");
   function pageMerge() {
@@ -6987,6 +7085,7 @@ PCI18N.ready.then(function () {
     "tool-swap": actToolSwap,
     "merge-field": actMergeField,
     "sync-field": actSyncField,
+    "agents-field": actAgentsField,
     "tool-switch": actToolSwitch,
     "tool-switch-revert": actToolSwitch,
     "tool-sel": actToolSel,
@@ -7165,6 +7264,9 @@ PCI18N.ready.then(function () {
   function actMergeField(el) {
     MERGE_FIELD = MERGE_FIELD && MERGE_FIELD.row === el.dataset.id && MERGE_FIELD.id === el.dataset.f ? null : { row: el.dataset.id, id: el.dataset.f }; delete TOOL_OPEN["merge:" + el.dataset.id]; renderStill();
   }
+  function actAgentsField(el) {
+    AGENTS_FIELD = AGENTS_FIELD && AGENTS_FIELD.row === el.dataset.id && AGENTS_FIELD.id === el.dataset.f ? null : { row: el.dataset.id, id: el.dataset.f }; delete TOOL_OPEN[(el.dataset.tool || "agents") + ":" + el.dataset.id]; renderStill();
+  }
   function actSyncField(el) {
     SYNC_FIELD = SYNC_FIELD && SYNC_FIELD.row === el.dataset.id && SYNC_FIELD.id === el.dataset.f ? null : { row: el.dataset.id, id: el.dataset.f }; delete TOOL_OPEN["sync:" + el.dataset.id]; renderStill();
   }
@@ -7260,6 +7362,7 @@ PCI18N.ready.then(function () {
     TOOL_OPEN[ck] = cur && cur.id === el.dataset.id ? null : { id: el.dataset.id, pair: el.dataset.pair || "", group: el.dataset.group };
     if (MERGE_FIELD && MERGE_FIELD.row === el.dataset.card) MERGE_FIELD = null;
     if (SYNC_FIELD && SYNC_FIELD.row === el.dataset.card) SYNC_FIELD = null;
+    if (AGENTS_FIELD && AGENTS_FIELD.row === el.dataset.card) AGENTS_FIELD = null;
     renderStill();
   }
   function actToolHistory(el) {

@@ -53,7 +53,7 @@ CALLS_OF = {
     SCAN: ("scan", "empty_trash", "item_files"),
     RECORDS: ("library_items", "item_detail", "items_titled", "library_count"),
     VERSIONS: ("merge", "split"),
-    EDITS: ("edit", "set_tags", "match", "unmatch", "images", "set_image", "upload_image"),
+    EDITS: ("edit", "set_tags", "match", "matches", "unmatch", "images", "set_image", "upload_image"),
     POSTERS: ("image", "thumb"),
     PREFS: ("prefs", "set_pref"),
     MIRRORS: (),   # (not a call on the server: its account's list of servers — plex.servers, plex2.Mirrors)
@@ -118,6 +118,9 @@ class Library:
     kind: str | None
     locations: list[str] = field(default_factory=list)
     changed: str = ""  # the server's stamp of the last change to the library's content (Plex: contentChangedAt, else updatedAt): the data layer reads again when it moves
+    # (the two below by name only: what's built on a Library — a mirror's, plex2.Mirror — adds its own after ``changed``)
+    agent: str = field(default="", kw_only=True)     # what the server matches the library's new items with, as it names it (Plex: "tv.plex.agents.movie"; an older one "com.plexapp.agents.imdb")
+    language: str = field(default="", kw_only=True)  # the language the library's metadata is asked for in ("en-US"), where the server has one per library
 
 
 @dataclass
@@ -279,6 +282,11 @@ class MediaServer:
 
     def match(self, rating_key: str, guid: str, name: str = "") -> None:
         """A record matched to an online entry."""
+        raise self._unsupported(EDITS)
+
+    def matches(self, rating_key: str, title: str, year: str = "", agent: str = "", language: str = "") -> list[dict]:
+        """What a record could be matched to, as the server's own search for a match finds it (``agent``: asked of that
+        one of its agents): [{"guid", "title", "year", "score"}], the best first. Nothing changes."""
         raise self._unsupported(EDITS)
 
     def unmatch(self, rating_key: str) -> None:

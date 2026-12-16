@@ -287,6 +287,17 @@ class PlexClient(MediaServer):
         self._changing("match", [rating_key])
         self._request(f"/library/metadata/{rating_key}/match", {"guid": guid, "name": name}, method="PUT")
 
+    def matches(self, rating_key: str, title: str, year: str = "", agent: str = "", language: str = "") -> list[dict]:
+        """What Plex's Fix Match finds for an item, searched for by hand (``title``: a name, or an id at one of the sites
+        as the new agents take it — "imdb-tt0111161", "tmdb-603", "tvdb-70522"; ``agent``: which of its agents is asked,
+        "tv.plex.agents.movie"): [{"guid" (plex://movie/…), "title", "year", "score"}], the best first. Asks only."""
+        params = {"manual": 1, "title": title}
+        for name, value in (("year", year), ("agent", agent), ("language", language)):
+            if value:
+                params[name] = value
+        root = self.get(f"/library/metadata/{rating_key}/matches", params)
+        return [{"guid": r.get("guid", ""), "title": r.get("name", ""), "year": r.get("year", ""), "score": _int(r.get("score"))} for r in root.findall("SearchResult") if r.get("guid")]
+
     def unmatch(self, rating_key: str) -> None:
         """An item's match removed."""
         self._changing("unmatch", [rating_key])
@@ -445,6 +456,8 @@ class PlexClient(MediaServer):
                     kind=KIND_BY_LIBRARY_TYPE.get(d.get("type", "")),
                     locations=[loc.get("path", "") for loc in d.findall("Location") if loc.get("path")],
                     changed=d.get("contentChangedAt") or d.get("updatedAt") or "",
+                    agent=d.get("agent", ""),
+                    language=d.get("language", ""),
                 )
             )
         return libs

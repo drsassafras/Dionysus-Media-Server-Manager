@@ -45,7 +45,7 @@ from .plex import PlexError, check_pin, create_pin
 log = logging.getLogger("dionysus")
 WEB_DIR = os.path.join(os.path.dirname(__file__), "web")
 SETTINGSLIB_DIR = os.path.join(os.path.dirname(__file__), "settingslib")   # (the settings library's drawer, settings.js, is served from here)
-PAGES = {"/", "/health", "/caching", "/ssd", "/library", "/tools", "/optimizer", "/convert", "/dataset", "/merge", "/versions", "/folders", "/unlink", "/filechecks", "/plexchecks", "/mirrorchecks", "/processes", "/sync", "/mirrors", "/activity", "/system", "/features", "/settings", "/mirror"}  # the last three: links from before (0.15; Mirror Checks, once Mirror Health)
+PAGES = {"/", "/health", "/caching", "/ssd", "/library", "/tools", "/optimizer", "/convert", "/dataset", "/merge", "/agents", "/declared", "/versions", "/folders", "/unlink", "/filechecks", "/plexchecks", "/mirrorchecks", "/processes", "/sync", "/mirrors", "/activity", "/system", "/features", "/settings", "/mirror"}  # the last three: links from before (0.15; Mirror Checks, once Mirror Health)
 MAX_BODY = 1024 * 1024
 # Everything that can be asked of this server, declared (routes: MyStandards' library, the app's copy; routes.json: each
 # route, its inputs with their kinds and limits, what it changes). The door in front of the handler holds every request
