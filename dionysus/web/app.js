@@ -263,7 +263,7 @@ PCI18N.ready.then(function () {
     return r && r.each && r.each.length ? r.each.map(function (x) {
       const st = x.status || "warn", advice = x.advice || [];
       return '<div class="lightrow"><span class="light l-' + esc(st) + '" data-each aria-hidden="true"></span><div class="grow"><div class="det">' + (BRANDS[x.via] ? brand(x.via) : icon(VIA_ICONS[x.via] || "globe")) + "<strong>" + esc(x.service) + "</strong> · <code>" + esc(x.url) + "</code> — " + links(msg(x.why)) +
-        (advice.length ? details("reach-" + x.url, H("What to Check"), '<ul class="s-m8-0-0_pl20">' + advice.map(function (a) { return "<li>" + links(msg(a)) + "</li>"; }).join("") + "</ul>", st !== "ok") : "") + "</div></div></div>";
+        (advice.length ? details("reach-" + x.url, H("What to Check"), '<ul class="s-m8-0-0-pl20">' + advice.map(function (a) { return "<li>" + links(msg(a)) + "</li>"; }).join("") + "</ul>", st !== "ok") : "") + "</div></div></div>";
     }).join("") : "";
   }
   function banner(sum, testing) {
@@ -318,7 +318,7 @@ PCI18N.ready.then(function () {
       if (!w || !h) continue;
       const r = Math.min(parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0, h / 2, w / 2);
       const edge = 2 * (w + h) - 8 * r + 2 * Math.PI * r, tail = edge / 2, period = edge / COMET_SPEED;
-      let svg = '<svg class="comet" aria-hidden="true" width="' + w + '" height="' + h + '" data-css="--P:' + edge.toFixed(2) + 'px;--period:' + period.toFixed(3) + 's">';
+      let svg = '<svg class="comet" aria-hidden="true" width="' + w + '" height="' + h + '" data-css="--path-len:' + edge.toFixed(2) + 'px;--period:' + period.toFixed(3) + 's">';
       // the head: a round dot (the shortest dash, its round caps). The tail begins at the back of the dot, a radius behind
       // the head's front, narrower than the dot so the dot reads as a ball; each dash longer than the last and a little
       // thinner, the last nothing. --front is how far behind the comet's front a dash begins. The strokes lie on one
@@ -784,7 +784,7 @@ PCI18N.ready.then(function () {
       cls = { fits: ["pass", T("Fits")], tight: ["warn", T("Tight fit")], reduced: ["warn", T("Too big — seconds reduced automatically")],
         insufficient: ["fail", T("Doesn’t fit even at minimum seconds")], none: ["fail", T("No L2ARC found")] }[p.status];
     }
-    let out = '<div class="est"><div class="s-dflex_wrap_jcsb_gap8_aib"><div class="s-fw600">' + esc(head) + "</div>" + badge(cls[0], cls[1]) + "</div>";
+    let out = '<div class="est"><div class="s-dflex-wrap-jcsb-gap8-aib"><div class="s-fw600">' + esc(head) + "</div>" + badge(cls[0], cls[1]) + "</div>";
     out += '<div class="bar" role="img" aria-label="' + H("L2ARC space estimate") + '">' +
       '<div data-css="width:' + pct(used.movie) + '%;background:var(--c-movie)"></div><div data-css="width:' + pct(used.tv) + '%;background:var(--c-tv)"></div>' +
       '<div data-css="width:' + pct(used.audio) + '%;background:var(--c-audio)"></div>' +
@@ -794,7 +794,7 @@ PCI18N.ready.then(function () {
       '<span><i class="s-bgc-res"></i>' + H("System buffer {n} GB", { n: S.warmup.reserve_gb }) + "</span>" +
       (l2 != null ? "<span>" + H("Unused {size}", { size: fmtBytes(Math.max(0, l2 - need)) }) + "</span>" : "") + "</div>";
     if (p.status === "reduced" || p.status === "insufficient") {
-      out += '<div class="help muted s-fs13_mt6">' + H("Will use: {list}", { list: p.libraries.map(function (r) { return T("{kind} {n} s", { kind: r.name, n: r.sec }); }) }) + "</div>";
+      out += '<div class="help muted s-fs13-mt6">' + H("Will use: {list}", { list: p.libraries.map(function (r) { return T("{kind} {n} s", { kind: r.name, n: r.sec }); }) }) + "</div>";
     }
     out += "</div>";
     return out;
@@ -897,10 +897,10 @@ PCI18N.ready.then(function () {
         : T("For the Lead-in Cache, add an L2ARC of at least {size}.", { size: fmtBytes(need) });
     }
     const titles = rows.reduce(function (a, r) { return a + r.count; }, 0);
-    const body = (head ? '<p class="s-fw600_m12-0-8">' + esc(head) + "</p>" : "") + table +
-      '<p class="muted s-fs13_m8-0-0">' + PH(titles, "From {n} title.", "From {n} titles.") +
+    const body = (head ? '<p class="s-fw600-m12-0-8">' + esc(head) + "</p>" : "") + table +
+      '<p class="muted s-fs13-m8-0-0">' + PH(titles, "From {n} title.", "From {n} titles.") +
       (tot.missing ? " " + H("Libraries whose dataset’s record size couldn’t be checked aren’t counted in Your minimum or Your library.") : "") + "</p>" +
-      '<p class="s-m8-0-0_fw600" data-esthead>' + estHead() + "</p>";
+      '<p class="s-m8-0-0-fw600" data-esthead>' + estHead() + "</p>";
     if (standalone) return '<div class="sizing">' + body + "</div>";
     return '<div class="sizing">' + details("l2-sizing", H("L2ARC sizing"), body) + "</div>";
   }
@@ -972,14 +972,14 @@ PCI18N.ready.then(function () {
     const w = S.warmup, rate = ST.l2arc_rate;
     const manual = !w.pacing_auto || !rate;
     return '<div class="s-mt12">' + setRow("warmup_pacing_auto") + "</div>" +
-      (manual ? '<div class="grid s-maxw520_mt4">' +
+      (manual ? '<div class="grid s-maxw520-mt4">' +
         setRow("warmup_pacing_percent") + "</div>" : "");
   }
   function l2arcSettingsCard() {
     const q = ST.l2arc_queue || {};
     const wp = ST.warmup.running && ST.warmup.progress && ST.warmup.progress.paused;
     const queue = q.waiting || q.reading ?
-      '<div class="note s-bgguide-bg_bcguide-line_cink">' +
+      '<div class="note s-bgguide-bg-bcguide-line-cink">' +
         (q.paused ? badge("warn", T("Paused")) : badge("running", T("Reading"))) + " " +
         H("Prefetch’s L2ARC-only queue: {n} waiting", { n: fmtNum(q.waiting || 0) }) +
         (q.reading ? " · " + H("now: {title}", { title: q.reading }) : "") +
@@ -996,7 +996,7 @@ PCI18N.ready.then(function () {
       setRow("warmup_pause_buffering") +
       setRow("warmup_pause_preload") +
       setRow("warmup_pause_scrub") +
-      '<div class="grid s-mt8_maxw520">' +
+      '<div class="grid s-mt8-maxw520">' +
       setRow("warmup_pause_disk_busy") +
       "</div>" + cooldownFields("l2arc") + "</section>";
   }
@@ -1006,7 +1006,7 @@ PCI18N.ready.then(function () {
     if (wu.running) {
       const p = wu.progress || { done: 0, total: 0, bytes: 0 };
       const pct = p.total ? Math.round(p.done / p.total * 100) : 0;
-      return '<div class="note s-bgguide-bg_bcguide-line_cink"><div class="s-dflex_wrap_gap10_aic_jcsb"><div>' +
+      return '<div class="note s-bgguide-bg-bcguide-line-cink"><div class="s-dflex-wrap-gap10-aic-jcsb"><div>' +
         (p.paused ? badge("warn", T("Paused")) : badge("running", wu.phase === "scanning" ? T("Preparing") : T("Running"))) + " " +
         (p.total ? H("{done} of {total} files · {size} read", { done: p.done, total: p.total, size: fmtBytes(p.bytes) }) : H("Reading library list…")) +
         (p.paused ? '<div class="help s-m4-0-0">' + H("Paused: {why}.", { why: p.paused }) + "</div>" : "") +
@@ -1501,7 +1501,7 @@ PCI18N.ready.then(function () {
     const gate = q || runs ? { ready: true, html: "" } : readinessPanel(key, "largest", "optimizer", "", 0);
     let out = gate.html + applyBox({ does: H("Each ticked file is written again in its place: its metadata laid out and its tags and cover art as chosen above (MKV files), in the dataset’s record size and compression. {server} sees the same files."),
       changes: H("The ticked files in this library’s folders. Plex records are left as they are.") }, gate);
-    out += '<div class="row s-aic_gap12_wrap_mt10">' +
+    out += '<div class="row s-aic-gap12-wrap-mt10">' +
       '<label class="det"><input type="checkbox" data-act="opt-all" data-key="' + esc(key) + '"' + (all ? " checked" : "") + "> " + H("All {n} (every page)", { n: fmtNum(can.length) }) + "</label>" +
       (can.length > pageIds.length ? '<label class="det"><input type="checkbox" data-act="opt-page" data-key="' + esc(key) + '"' + (pageAll ? " checked" : "") + "> " + H("This page") + "</label>" : "");
     if (q || runs) return out + badge("info", q ? T("Queued") : T("Running")) + "</div>";
@@ -3216,9 +3216,9 @@ PCI18N.ready.then(function () {
       // the tools of the check page's section of the Tools page (TOOL_GROUPS: File Checks the Media File Tools', Plex Checks
       // the Media Server Tools'), each one line as a check is: what it does, what it has found to do here (its page's count,
       // red as its tab is: toolBad), and Open to fix it there
-      // (a tool whose rows are a check's findings — libhealth.CHECKS' "tool": Unlink Files, Linked file's — is that check's
-      // row, with Open under it: not a line of its own as well)
-      const ofChecks = all.map(function (c) { return c.tool; });
+      // (a tool whose rows are all a check's findings — libhealth.CHECKS' "tool", "tool_rows" null: Unlink Files, Linked
+      // file's — is that check's row, with Open under it: not a line of its own as well)
+      const ofChecks = all.filter(function (c) { return c.tool_rows === null; }).map(function (c) { return c.tool; });  // (a tool only part of whose rows are a check's keeps its line)
       const tools = TOOLS.filter(function (t) { return t.group === CHECK_TOOLS[cat] && t.part === "fixes" && ofChecks.indexOf(t.page) < 0; }).map(function (t) {
         return optionRow({ help: esc(T(t.blurb)), title: T(t.card || t.name), label: icon(t.page) + esc(T(t.short || t.name)), chip: countChip(countOf(t.page, key), toolBad(t.page, key)),
           more: openTool(t.page) });
@@ -3235,7 +3235,7 @@ PCI18N.ready.then(function () {
         const busy = fixBusy(key, c.id) || scanBusy(key, [c.id]);
         if (LH_FIX_CONFIRM === key + ":" + c.id && !busy) {
           return '<div class="det">' + esc(msg(c.fix)) + (plexBackupText() ? " " + plexBackupText() : "") + "</div>" +
-            '<div class="row s-aic_gap12_wrap_mt10">' + askFirst(H("Fix {check} on all {n} items?", { check: msg(c.name), n: fmtNum(n) }),
+            '<div class="row s-aic-gap12-wrap-mt10">' + askFirst(H("Fix {check} on all {n} items?", { check: msg(c.name), n: fmtNum(n) }),
               'data-act="lh-fix-all-yes" data-key="' + esc(key) + '" data-check="' + esc(c.id) + '"', 'data-act="lh-fix-all-no"') + "</div>";
         }
         return '<div class="det"><button class="btn sm" type="button" data-act="lh-fix-all" data-key="' + esc(key) + '" data-check="' + esc(c.id) + '"' +
@@ -3447,7 +3447,7 @@ PCI18N.ready.then(function () {
     out += '<section class="card"><h2>' + H("L2ARC on Your Media Pools") + "</h2>" +
       (rows ? '<div class="tbl-wrap"><table class="tbl mid"><thead><tr><th scope="col">' + H("Pool") + '</th><th scope="col">' + H("Cache devices") + '</th><th scope="col">' + H("Size") + "</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
         : '<p class="muted">' + (ST.pending || ST.checking ? H("Checking the pools…") : ST.l2arc === "unknown" ? H("Couldn’t check the pools yet. <a href=\"/system\" data-nav>Connect TrueNAS in System</a> to see them.") : H("No media pools found yet.")) + "</p>") +
-      (arc && arc.l2_present ? '<p class="muted s-fs13_m10-0-0">' + H("L2ARC (SSD cache): {used} of {total} filled", { used: fmtBytes(arc.l2_asize), total: fmtBytes(ST.zfs.l2_total || arc.l2_size || 0) }) + "</p>" : "") +
+      (arc && arc.l2_present ? '<p class="muted s-fs13-m10-0-0">' + H("L2ARC (SSD cache): {used} of {total} filled", { used: fmtBytes(arc.l2_asize), total: fmtBytes(ST.zfs.l2_total || arc.l2_size || 0) }) + "</p>" : "") +
       (ST.l2arc === "absent" && !c.no_l2arc && !ST.pending ? '<div class="note">' + howtoH("truenas.add_l2arc_vdev") + "</div>" : "") +
       '<div class="s-mt14">' + setRow("general_no_l2arc") + "</div>" +
       "</section>";
@@ -3698,7 +3698,7 @@ PCI18N.ready.then(function () {
       return '<div class="' + cls + '" data-css="flex:' + flex + ' 1 0" title="' + esc(tip) + '"><span>' + topH + "</span><span>" + bottom + "</span></div>";
     };
     const side = function (hit, miss, left, flex) {
-      const n = hit + miss, cls = "fhalf" + (left ? " L" : " R"), fl = ' data-css="flex:' + flex + ' 1 0"';
+      const n = hit + miss, cls = "fhalf" + (left ? " at-left" : " at-right"), fl = ' data-css="flex:' + flex + ' 1 0"';
       if (!n) return '<div class="' + cls + '"' + fl + '><div class="fbar"><div class="fempty">' + H("No reads") + "</div></div></div>";
       const hp = Math.round(100 * hit / n); let bar = "";
       if (hit) bar += seg("fhit", hp, hp + "%", PH(hit, "{n} hit", "{n} hits"), T("{pct}% hit · {n} of {total} reads", { pct: hp, n: fmtNum(hit), total: fmtNum(n) }));
@@ -3715,17 +3715,17 @@ PCI18N.ready.then(function () {
       return o;
     };
     const age = ageShort(fine[idx]), mid = lastsFirst ? 24 : 0;  // (the rows' middles vary; the headings just mark left, middle and right)
-    const out = '<div></div><div class="fband fheads' + (lastsFirst ? " ends" : "") + '"><div class="fhead L" data-css="flex:' + (100 - mid) / 2 + ' 1 0"><strong>' + H("Fresh cache") + '</strong><div class="help">' + H("Cached {age} ago or less", { age: age }) + "</div></div>" +
-      (lastsFirst ? '<div class="fhead M" data-css="flex:' + mid + ' 1 0"><strong>' + H("Virgin cache") + '</strong><div class="help">' + H("Not in the log before") + "</div></div>" : "") +
-      '<div class="fhead R" data-css="flex:' + (100 - mid) / 2 + ' 1 0"><strong>' + H("Stale cache") + '</strong><div class="help">' + H("Cached more than {age} ago", { age: age }) + "</div></div></div>";
+    const out = '<div></div><div class="fband fheads' + (lastsFirst ? " ends" : "") + '"><div class="fhead at-left" data-css="flex:' + (100 - mid) / 2 + ' 1 0"><strong>' + H("Fresh cache") + '</strong><div class="help">' + H("Cached {age} ago or less", { age: age }) + "</div></div>" +
+      (lastsFirst ? '<div class="fhead at-mid" data-css="flex:' + mid + ' 1 0"><strong>' + H("Virgin cache") + '</strong><div class="help">' + H("Not in the log before") + "</div></div>" : "") +
+      '<div class="fhead at-right" data-css="flex:' + (100 - mid) / 2 + ' 1 0"><strong>' + H("Stale cache") + '</strong><div class="help">' + H("Cached more than {age} ago", { age: age }) + "</div></div></div>";
     return out + /** @type {Row[]} */ ([all]).concat(libs).map(function (l) {
       const o = split(l), half = (100 - o.mid) / 2;
       const name = '<div class="lname' + (l.all ? " all" : "") + '">' + (l.all ? "" : libIcon(l.key)) + esc(l.name) + "</div>";
       // Nothing to show is worth knowing too: say why instead of leaving the library out
       if (!l.all && !(o.n + l.first[0] + l.first[1])) {
         const why = lastsNone(l, H("No reads"));
-        return name + '<div class="fband"><div class="fhalf L s-flex1-1-0"><div class="fbar"><div class="fempty">' + why + "</div></div></div>" +
-          '<div class="fhalf R s-flex1-1-0"><div class="fbar"><div class="fempty">' + why + "</div></div></div></div>";
+        return name + '<div class="fband"><div class="fhalf at-left s-flex1-1-0"><div class="fbar"><div class="fempty">' + why + "</div></div></div>" +
+          '<div class="fhalf at-right s-flex1-1-0"><div class="fbar"><div class="fempty">' + why + "</div></div></div></div>";
       }
       const pct = o.n ? Math.round(100 * o.first / o.n) : 0;
       const midHtml = !o.mid ? "" : '<div class="fmid" data-css="flex:' + o.mid + ' 1 0"><div class="fbar">' +
@@ -3920,7 +3920,7 @@ PCI18N.ready.then(function () {
     const segBtn = function (attr, val, cur, label) { return '<button role="tab" type="button" aria-selected="' + (val === cur) + '" ' + attr + '="' + val + '">' + label + "</button>"; };
     const sug = (route.suggest ? H("Suggested cooldown: up to {age} (fully cached age, last 7 days)", { age: ageShort(route.suggest) }) : noSuggestion(route)) +
       (route.auto ? " · " + H("Automatic uses up to {age} now", { age: ageShort(route.auto) }) : "");
-    let out = '<section class="card s-mb20" id="lasts"><div class="s-dflex_wrap_jcsb_gap10_aib"><h2>' + H("How Long Cached Data Lasts") + "</h2>" +
+    let out = '<section class="card s-mb20" id="lasts"><div class="s-dflex-wrap-jcsb-gap10-aib"><h2>' + H("How Long Cached Data Lasts") + "</h2>" +
       guideBtn("lasts") + "</div>" +
       '<div class="muted s-fs13">' + H("Since {when}", { when: fmtTime(sv.since) }) + ' · <button class="link" type="button" data-act="lasts-reset">' + H("Start again") + "</button>" +
       ' · <a class="link" href="/api/cachelog/export" download>' + H("Export log") + "</a></div>" +
@@ -3994,7 +3994,7 @@ PCI18N.ready.then(function () {
         const bytes = nextJobs.reduce(function (t, j) { return t + (j.read || 0); }, 0);
         const now = nextJobs.filter(function (j) { return j.state === "reading" && !j.paused; })[0];
         const held = nextJobs.filter(function (j) { return j.paused; })[0];
-        out += '<div class="muted s-fs13">' + H("Prefetch") + '</div><div class="s-dflex_gap10_aic_m4-0-8_wrap">' +
+        out += '<div class="muted s-fs13">' + H("Prefetch") + '</div><div class="s-dflex-gap10-aic-m4-0-8-wrap">' +
           badge(doneN === nextJobs.length ? "done" : "running", doneN === nextJobs.length ? T("Done") : T("Reading")) + "<span>" +
           PH(nextJobs.length, "{done} of {n} track ready · {size}", "{done} of {n} tracks ready · {size}", { done: doneN, size: fmtBytes(bytes) }) +
           (now ? " · " + H("now: {title}", { title: now.target }) : "") +
@@ -4009,7 +4009,7 @@ PCI18N.ready.then(function () {
           (j.state === "done" ? T("{size} loaded", { size: fmtBytes(j.read) }) + of + " " + ago(j.finished) :
           (j.state === "waiting" ? fmtBytes(j.length) + of + (j.delay ? " · " + T("starts {n} s after playback began", { n: j.delay }) : "") : fmtBytes(j.length)));
         if (j.paused) amt += " · " + T("paused: {why}", { why: msg(j.paused) });
-        out += '<div class="muted s-fs13">' + esc(feat) + '</div><div class="s-dflex_gap10_aic_m4-0-8_wrap">' +
+        out += '<div class="muted s-fs13">' + esc(feat) + '</div><div class="s-dflex-gap10-aic-m4-0-8-wrap">' +
           (j.paused ? badge("warn", T("Paused")) : badge(j.state, label)) + "<span>" + esc(j.target) + " · " + esc(amt) + "</span></div>";
       });
       out += "</div></div>";
@@ -4017,7 +4017,7 @@ PCI18N.ready.then(function () {
     out += "</section>";
 
     // runs
-    out += '<section class="card s-mb20"><div class="s-dflex_wrap_jcsb_gap10_aib"><h2>' + H("Warm-up Runs") + info(H("“L2ARC grew” compares cache size before and after each run. ZFS fills the L2ARC gradually, so it can lag a little. " +
+    out += '<section class="card s-mb20"><div class="s-dflex-wrap-jcsb-gap10-aib"><h2>' + H("Warm-up Runs") + info(H("“L2ARC grew” compares cache size before and after each run. ZFS fills the L2ARC gradually, so it can lag a little. " +
       "If it stays near zero and “Already cached” stays low on repeat runs, reads aren’t landing in the L2ARC — Health will flag it."), T("warm-up runs")) + '</h2><span class="muted s-fs13">' +
       (isOn("warmup") ? (ST.warmup.next_run ? H("Next run {when}", { when: fmtIso(ST.warmup.next_run) }) : H("No timed runs")) : H("No library has a warm-up")) + "</span></div>" + warmupStatus();
     if (!a.runs.length) out += '<p class="muted">' + H("No runs yet.") + "</p>";
@@ -4042,7 +4042,7 @@ PCI18N.ready.then(function () {
     out += coverageCard();
 
     // events
-    out += '<section class="card"><div class="s-dflex_jcsb_gap10_wrap_aic"><h2>' + H("Recent Events") + '</h2></div><div class="log s-mt12" tabindex="0" role="log" aria-label="' + esc(T("Recent Events")) + '">';
+    out += '<section class="card"><div class="s-dflex-jcsb-gap10-wrap-aic"><h2>' + H("Recent Events") + '</h2></div><div class="log s-mt12" tabindex="0" role="log" aria-label="' + esc(T("Recent Events")) + '">';
     if (!a.events.length) out += '<div class="muted">' + H("Nothing yet.") + "</div>";
     a.events.forEach(function (e) {
       const t = new Date(e.t * 1000).toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -4246,7 +4246,7 @@ PCI18N.ready.then(function () {
     }
     function meter(label, used, limit) {
       const pct = limit ? Math.min(100, used / limit * 100) : 0;
-      return '<div class="s-m6-0-12"><div class="s-dflex_jcsb_fs13"><span>' + esc(label) + '</span><span class="muted">' +
+      return '<div class="s-m6-0-12"><div class="s-dflex-jcsb-fs13"><span>' + esc(label) + '</span><span class="muted">' +
         H("{used} of {limit}", { used: fmtBytes(used), limit: fmtBytes(limit) }) + '</span></div><div class="meter usage"><div data-css="width:' + pct.toFixed(1) + '%"></div></div></div>';
     }
     out += '<div class="cols2 s-mb20"><section class="card"><h2>' + H("RAM Limits") + '</h2><p class="hint">' + H("In use right now, by streams that are playing.") + "</p>" +
@@ -4255,9 +4255,9 @@ PCI18N.ready.then(function () {
     out += '<section class="card"><h2>' + H("Disks While People Watched") + '</h2><p class="hint">' + H("How busy the media pool’s disks were during streams.") + "</p>";
     if (r.disk.avg == null) out += '<p class="muted s-m0">' + H("Measured during streams; nothing yet.") + "</p>";
     else out += '<div class="big s-fs28">' + H("{n}% <small class=\"muted s-fs14\">average</small>", { n: r.disk.avg }) + '</div><div class="meter usage"><div data-css="width:' + r.disk.avg + '%"></div></div>' +
-      '<div class="muted s-fs13_mt6">' + PH(r.disk.streams, "Peak {peak}% · over {n} stream", "Peak {peak}% · over {n} streams", { peak: r.disk.peak }) + "</div>";
+      '<div class="muted s-fs13-mt6">' + PH(r.disk.streams, "Peak {peak}% · over {n} stream", "Peak {peak}% · over {n} streams", { peak: r.disk.peak }) + "</div>";
     if (z.l2_total && arc) {
-      out += '<div class="muted s-fs13_mt12">' + H("L2ARC (SSD cache): {used} of {total} filled", { used: fmtBytes(arc.l2_asize), total: fmtBytes(z.l2_total) }) + "</div>";
+      out += '<div class="muted s-fs13-mt12">' + H("L2ARC (SSD cache): {used} of {total} filled", { used: fmtBytes(arc.l2_asize), total: fmtBytes(z.l2_total) }) + "</div>";
     }
     out += "</section></div>";
     return out;
@@ -4377,7 +4377,7 @@ PCI18N.ready.then(function () {
   }
   function peerCard() {
     const pe = ST.peer || {}, ps = S.peer || {}, own = pe.own || {}, peerLinks = Object.keys(pe.links || {}).map(function (k) { return pe.links[k]; });
-    let out = '<section class="card' + (integrationMark("peer", own.name || T("This Dionysus")) ? " hasfp" : "") + '" id="peer">' + integrationMark("peer", own.name || T("This Dionysus")) + "<h2>" + icon("mirror") + H("Mirror Dionysus") + ' <span class="muted s-fw400_fs14">· ' + H("optional") + "</span></h2>" +
+    let out = '<section class="card' + (integrationMark("peer", own.name || T("This Dionysus")) ? " hasfp" : "") + '" id="peer">' + integrationMark("peer", own.name || T("This Dionysus")) + "<h2>" + icon("mirror") + H("Mirror Dionysus") + ' <span class="muted s-fw400-fs14">· ' + H("optional") + "</span></h2>" +
       '<p class="hint">' + H("The Dionysus at the site of each server your libraries are mirrored by, if there is one. The two talk directly, over your network or a VPN, so Mirror Checks can compare both sites’ files.") +
       info(H("They find each other from the mirror’s Plex addresses, and pair by themselves when it’s safe: each writes a public key into the synced .plexcache folder, and a pairing is taken only from the mirror’s address, with the key the folder carried. " +
         "Every request after that is signed with a key the two work out from those, which never leaves either side. What they ask each other only reads: how each side is, and a library’s list of files.<br><br>" +
@@ -4408,7 +4408,7 @@ PCI18N.ready.then(function () {
   }
   function syncthingCard() {
     const sy = ST.syncthing || {}, lt = sy.lights || {}, testing = !!sy.busy || !!ST.testing;  // (asked again with the other connections; the lights: integrationLights)
-    const out = '<section class="card' + (integrationMark("syncthing", "Syncthing") ? " hasfp" : "") + '" id="syncthing">' + integrationMark("syncthing", "Syncthing") + "<h2>" + brand("syncthing") + 'Syncthing <span class="muted s-fw400_fs14">· ' + H("optional") + "</span></h2>" +
+    const out = '<section class="card' + (integrationMark("syncthing", "Syncthing") ? " hasfp" : "") + '" id="syncthing">' + integrationMark("syncthing", "Syncthing") + "<h2>" + brand("syncthing") + 'Syncthing <span class="muted s-fw400-fs14">· ' + H("optional") + "</span></h2>" +
       '<p class="hint">' + H("The folder sync between the sites of a mirror, read through its API on this server. Mirror Checks then see that it runs, has a folder over each mirrored library, watches for changes and sends the smallest files first; Convert Folder to Child Dataset pauses the folder and adds its ignore patterns itself.") +
       info(H("Asked every couple of minutes: its folders and their settings, which devices they’re shared with and whether each is connected, and what’s still on its way. The only things it’s ever asked to change are a folder’s pause, Watch for Changes, its pull order and its ignore patterns — each from a button here, never by itself. The key is kept with the settings and never shown again.<br><br>" +
         "<strong>Smallest First</strong> matters: the markers and claims in the hidden .plexcache folder are small files about big ones. Sent first, the other site knows a file is being optimized before it arrives; sent after, both sites can optimize the same file."), "Syncthing") + "</p>" +
@@ -4420,7 +4420,7 @@ PCI18N.ready.then(function () {
       '<div class="grid">' + setRow("syncthing_url") +
       setRow("syncthing_api_key") + "</div>" +
       details("stkey", H("How to find the API key"),
-        "<ol class=\"s-m8-0-0_pl20\"><li>" + howtoH("syncthing.key_open_settings") + "</li>" +
+        "<ol class=\"s-m8-0-0-pl20\"><li>" + howtoH("syncthing.key_open_settings") + "</li>" +
         "<li>" + howtoH("syncthing.key_copy") + "</li>" +
         "<li>" + H("Paste it above.") + "</li></ol>",
         !!(S.syncthing || {}).url && !(lt.key && lt.key.status === "ok")) +
@@ -4461,7 +4461,7 @@ PCI18N.ready.then(function () {
     if (!servers.length) return '<div class="lights">' + light("off", T("No mirror yet"), T("Choose a library’s mirror below: its server is reached from then on.")) + "</div>";
     let out = "";
     servers.forEach(function (sv) {
-      out += '<div class="det s-dflex_aic_gap8_m6-0-2">' + identicon(sv.id, "sm") + "<strong>" + esc(sv.name) + "</strong><span class=\"muted\" title=\"" + esc(sv.id) + "\">" + esc(String(sv.id).slice(0, 7).toUpperCase()) + "</span></div>";  // (its identity: Plex's machine identifier, as its own Plex card shows it there)
+      out += '<div class="det s-dflex-aic-gap8-m6-0-2">' + identicon(sv.id, "sm") + "<strong>" + esc(sv.name) + "</strong><span class=\"muted\" title=\"" + esc(sv.id) + "\">" + esc(String(sv.id).slice(0, 7).toUpperCase()) + "</span></div>";  // (its identity: Plex's machine identifier, as its own Plex card shows it there)
       // (reached through Plex's relay only — a Plex-run proxy, slow, limited and apt to drop: said, with the way out)
       const relayHint = T("Only Plex’s relay reaches {name} from here: slow, limited, and it drops. Give this NAS a direct way to it — Remote Access on in its Plex settings, a VPN between the sites, or enter an address this NAS can reach, below.", { name: sv.name });
       if (!sv.reached) out += light("fail", T("{name} isn’t reached", { name: sv.name }), T("None of its addresses answered from here. Choose its library again, or enter an address this NAS can reach, below."));
@@ -5111,7 +5111,7 @@ PCI18N.ready.then(function () {
     Object.keys(S.servers || {}).forEach(function (sid, i) {
       const sv = S.servers[sid], row = rows[sid] || {}, product = SERVER_KINDS[sv.kind] || sv.kind, name = sv.name || row.name || product;
       out += foldCard('<section class="card' + (integrationMark("server", name, row.identity || null) ? " hasfp" : "") + (i ? '" id="server-' + esc(sid) + '">' : '" id="server">') + integrationMark("server", name, row.identity || null) +
-        "<h2>" + brand(sv.kind) + esc(name) + (name !== product ? ' <span class="muted s-fw400_fs14">· ' + esc(product) + "</span>" : "") + '</h2><p class="hint">' + H("Used to list your libraries and see what’s playing.") +
+        "<h2>" + brand(sv.kind) + esc(name) + (name !== product ? ' <span class="muted s-fw400-fs14">· ' + esc(product) + "</span>" : "") + '</h2><p class="hint">' + H("Used to list your libraries and see what’s playing.") +
         info(H("Everything that caches works with this server as it does with the first Plex. The tools and checks built on Plex’s own records work on the first Plex only."), name) + "</p>" +
         '<div class="lights">' + integrationLights("server", testing, { api: info(H("This light tries every read the app makes of {server} — the server, its libraries, a library’s items, an item, what’s playing — and is green when each one answers. <strong>If it’s orange, please report it on GitHub</strong> with the server’s version and the calls it names.", { server: product }), T("API compatibility")) }, null, row.lights || {}) +
         certLight("server:" + sid, name, testing, { tls: row.tls, url: sv.url }) + "</div>" +
@@ -5165,7 +5165,7 @@ PCI18N.ready.then(function () {
     }
     function truenasCard() {   // the TrueNAS API: read-only, for cache devices and dataset settings
       const pf = ST.platform || {};
-      out += foldCard('<section class="card' + (integrationMark("truenas", "TrueNAS") ? " hasfp" : "") + '" id="truenas">' + integrationMark("truenas", "TrueNAS") + "<h2>" + brand("truenas") + 'TrueNAS <span class="muted s-fw400_fs14">· ' + H("optional, recommended") + "</span></h2>" +
+      out += foldCard('<section class="card' + (integrationMark("truenas", "TrueNAS") ? " hasfp" : "") + '" id="truenas">' + integrationMark("truenas", "TrueNAS") + "<h2>" + brand("truenas") + 'TrueNAS <span class="muted s-fw400-fs14">· ' + H("optional, recommended") + "</span></h2>" +
         // where this is running: TrueNAS for certain (the API, or the host's version file), or another Linux host
         '<div class="lights">' + light(pf.truenas ? "ok" : pf.truenas === false ? "off" : "warn", T("Platform"), esc(msg(pf.label || "")) +
           (pf.truenas === null || pf.truenas === undefined ? " · " + esc(T("Connect the API, or mount the host’s /etc/version at /host/etc/version in the app’s YAML, to be sure")) : pf.how === "kernel" ? " · " + esc(T("told by the kernel; the API would add the version")) : ""),
@@ -5181,7 +5181,7 @@ PCI18N.ready.then(function () {
         setRow("truenas_api_key") + "</div>" +
         '<div class="s-mt12">' + setRow("truenas_verify_tls") + setRow("truenas_keep_atime") + "</div>" +
         details("apikey", H("How to create an API key"),
-          "<ol class=\"s-m8-0-0_pl20\"><li>" + howtoH("truenas.api_key_open") + "</li>" +
+          "<ol class=\"s-m8-0-0-pl20\"><li>" + howtoH("truenas.api_key_open") + "</li>" +
           "<li>" + howtoH("truenas.api_key_add") + "</li>" +
           "<li>" + howtoH("truenas.api_key_copy") + "</li></ol>",
           !(c.truenas_key && c.truenas_key.status === "ok")) +
@@ -5280,7 +5280,7 @@ PCI18N.ready.then(function () {
   }
   function mqttCard() {
     const M = S.mqtt, on = M.enabled;
-    let out = '<section class="card" id="mqtt"><h2>' + brand("mqtt") + 'MQTT · ' + brand("homeassistant") + 'Home Assistant · ' + brand("nodered") + 'Node-RED · ' + brand("openhab") + 'openHAB <span class="muted s-fw400_fs14">· ' + H("and more · optional") + "</span></h2>" +
+    let out = '<section class="card" id="mqtt"><h2>' + brand("mqtt") + 'MQTT · ' + brand("homeassistant") + 'Home Assistant · ' + brand("nodered") + 'Node-RED · ' + brand("openhab") + 'openHAB <span class="muted s-fw400-fs14">· ' + H("and more · optional") + "</span></h2>" +
       '<p class="hint">' + H("Publishes status and lots of metrics, and takes commands to switch features and run jobs.") +
       info(H("MQTT is a common way for home automation and monitoring tools to share data, through a <strong>broker</strong> that everything connects to. " +
         "Dionysus publishes everything as one JSON message on <code>{base}/state</code> (every {n} s, and straight away after a change), " +
@@ -6089,7 +6089,7 @@ PCI18N.ready.then(function () {
   // Scan, Scan Again or Scanning…, and when the last scan was. o: {attrs (its data-act and the rest), disabled, scanning, at,
   // more (html after it on its row: the optimizer's)}
   function scanButton(o) {
-    return '<div class="row s-aic_gap12_wrap"><button class="btn" type="button" ' + o.attrs + (o.disabled ? " disabled" : "") + ">" + (o.scanning ? H("Scanning…") : o.at ? H("Scan Again") : H("Scan")) + "</button>" +
+    return '<div class="row s-aic-gap12-wrap"><button class="btn" type="button" ' + o.attrs + (o.disabled ? " disabled" : "") + ">" + (o.scanning ? H("Scanning…") : o.at ? H("Scan Again") : H("Scan")) + "</button>" +
       (o.at && !o.scanning ? '<span class="det">' + H("Scanned {when}", { when: ago(o.at) }) + "</span>" : "") + (o.more || "") + "</div>";
   }
   // A chip: a badge in its check's colour that opens what it says (aria-expanded; ``on``: open). o: {status, label (text),
@@ -6230,7 +6230,7 @@ PCI18N.ready.then(function () {
     }
     out += applyBox(box, FILE_TOOLS[name] || PLEX_TOOLS[name] ? gate : null);  // (right before Apply)
     const pageIds = u.pageCan || [], pageAll = pageIds.length && pageIds.every(function (id) { return u.sel[id]; });
-    out += '<div class="row s-aic_gap12_wrap_mt10"><label class="det"><input type="checkbox" data-act="tool-all" data-tool="' + name + '"' + (all ? " checked" : "") + "> " +
+    out += '<div class="row s-aic-gap12-wrap-mt10"><label class="det"><input type="checkbox" data-act="tool-all" data-tool="' + name + '"' + (all ? " checked" : "") + "> " +
       (rows.length > pageIds.length ? H("All {n} (every page)", { n: fmtNum(rows.length) }) : H("All")) + "</label>" +
       (rows.length > pageIds.length ? '<label class="det"><input type="checkbox" data-act="tool-pagesel" data-tool="' + name + '"' + (pageAll ? " checked" : "") + "> " + H("This page") + "</label>" : "");
     if (!gate.ready) u.confirm = false;

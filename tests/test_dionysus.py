@@ -3772,7 +3772,7 @@ class ThemeTests(unittest.TestCase):
         fallback = dict(re.findall(r"--([a-z0-9-]+):(#[0-9A-Fa-f]{3,6})", css[:css.index("}")]))
         classic = themes.built_in("classic")["light"]["colors"]
         self.assertGreater(len(fallback), 30)
-        self.assertEqual({k: v for k, v in classic.items() if k in fallback}, fallback)
+        self.assertEqual({k: themes._short_hex(v) for k, v in classic.items() if k in fallback}, fallback)   # (each written shortest: Stylelint's Standard)
         built: list[dict] = themes.BUILT_IN   # (each theme a table of its own: its colours, fonts and decorations)
         self.assertEqual([t["id"] for t in built], ["classic", "dionysus"])
         for t in built:
@@ -22652,7 +22652,7 @@ class IntegrationStandardTests(unittest.TestCase):
             row = row[row.index("Plex can’t be reached at"):]
             row = row[:row.index("</section>")]
             self.assertRegex(row, r'<div class="lightrow"><span class="light l-warn" data-each aria-hidden="true"></span><div class="grow"><div class="det"><svg class="ico pic"[^>]*>.*?</svg><strong>Home network</strong> · <code>http://127\.0\.0\.1:1</code> — ')
-            self.assertRegex(row, r'<details data-key="reach-http://127\.0\.0\.1:1"[^>]* open><summary>What to Check</summary><ul class="s-m8-0-0_pl20"><li>')
+            self.assertRegex(row, r'<details data-key="reach-http://127\.0\.0\.1:1"[^>]* open><summary>What to Check</summary><ul class="s-m8-0-0-pl20"><li>')
         PLEX.prefs["customConnections"] = PLEX.url + ",http://127.0.0.1:1"
         with mock.patch.object(_PC, "identity", lambda self: {"machine_id": "someone-else", "version": "1", "ms": 1}):
             self.assertEqual(en(light()["text"]), f"A custom access URL isn’t this server’s: {PLEX.url}, http://127.0.0.1:1")
@@ -23629,7 +23629,9 @@ class WebCheckTests(unittest.TestCase):
         settings = self._settings()
         config = settings["stylelint"]
         rules = config["rules"]
-        self.assertEqual(config["extends"], ["stylelint-config-recommended"])
+        self.assertEqual(config["extends"], ["stylelint-config-standard"])   # (Recommended's checks, and Standard's conventions)
+        # (media queries as min-width/max-width: the range form, (width <= 900px), is Safari 16.4's, newer than the targets)
+        self.assertEqual(rules.get("media-feature-range-notation"), "prefix")
         self.assertEqual({r: v for r, v in rules.items() if v in (None, False)}, {}, "a Stylelint rule turned off")
         for rule in ("property-no-vendor-prefix", "value-no-vendor-prefix", "selector-no-vendor-prefix",
                      "media-feature-name-no-vendor-prefix", "at-rule-no-vendor-prefix"):
@@ -23678,7 +23680,7 @@ class WebCheckTests(unittest.TestCase):
     def test_css_is_checked_as_written_and_as_the_targets_get_it(self):
         """The CSS's two checks (callboard tool webcheck, with dev/package.json's settings): as written, Stylelint's own (a
         prefix written by hand is found), and as the oldest targets get it, after postcss-preset-env: a newer feature it
-        rewrites for them passes (nesting, the media range syntax, lab and oklch colours), one it can't is found, at the
+        rewrites for them passes (nesting, lab and oklch colours), one it can't is found, at the
         line it's written on (container queries)."""
         with tempfile.TemporaryDirectory() as made:
             d = os.path.realpath(made)
@@ -23686,7 +23688,7 @@ class WebCheckTests(unittest.TestCase):
                 fh.write('[config]\nversion = 2\n\n[integrations.dhtml]\ntitle = "DHTML"\nkind = "checks"\ncmd = "callboard tool webcheck"\n\n'
                          f'[dhtml]\npackage = {json.dumps(os.path.join(ROOT, "dev"))}\n\n[dhtml.dev]\nerrors = "fail"\nwarnings = "fail"\ninformation = "info"\n')
             with open(os.path.join(d, "ok.css"), "w", encoding="utf-8") as fh:
-                fh.write(".a {\n  color: oklch(60% 0.15 30);\n  & .b { margin: 0; }\n}\n@media (width >= 600px) {\n  .c { color: lab(50% 20 30); }\n}\n")
+                fh.write(".a {\n  color: oklch(60% 0.15 30deg);\n  & .b { margin: 0; }\n}\n\n@media (min-width: 600px) {\n  .c { color: lab(50% 20 30); }\n}\n")
             got = self._webcheck(cwd=d)
             self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
             self.assertIn("0 Stylelint findings", got.stdout)

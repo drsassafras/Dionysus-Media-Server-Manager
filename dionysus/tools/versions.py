@@ -14,7 +14,7 @@ from typing import Any, ClassVar
 
 from ..i18n import M
 from ..libdata import same_bytes
-from ..libhealth import _same_file
+from ..libhealth import same_file_groups
 from ..mediaserver import RECORDS, SCAN, MediaServerError
 from ..paging import sort_key
 from . import MAX_ROWS, Tool
@@ -85,22 +85,7 @@ class DuplicateVersions(Tool):
                 local, root = f["local"], f.get("root") or ""
                 infos.append({"path": f["path"], "local": local, "size": f["size"], "duration": f.get("duration") or 0, "ino": f["ino"], "dev": f["dev"],
                               "mtime": f["mtime"], "root": root, "sub": bool(root) and "/" in local[len(root) + 1:]})
-            # clusters of the same file (union-find over the pairs)
-            parent = list(range(len(infos)))
-
-            def find(i, parent=parent):
-                while parent[i] != i:
-                    parent[i] = parent[parent[i]]
-                    i = parent[i]
-                return i
-            for a in range(len(infos)):
-                for b in range(a + 1, len(infos)):
-                    if _same_file(infos[a], infos[b]):
-                        parent[find(a)] = find(b)
-            clusters: dict[int, list] = {}
-            for a, x in enumerate(infos):
-                clusters.setdefault(find(a), []).append(x)
-            for n, cluster in enumerate(c for c in clusters.values() if len(c) > 1):
+            for n, cluster in enumerate(same_file_groups(infos)):  # (the check's finder: The same file twice on one item finds the same copies)
                 cluster.sort(key=lambda x: (not x["sub"], -x["mtime"]))  # (stable: the first listed wins a tie)
                 keep, extras = cluster[0], cluster[1:]
                 rows.append({"id": f"{rk}:{n}", "library": str(library), "rk": rk, "title": group[0].get("title") or os.path.basename(keep["path"]),

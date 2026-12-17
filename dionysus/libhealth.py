@@ -81,15 +81,15 @@ CHECKS: dict[str, list[dict]] = {
          "help": M("A video’s audio track in a format most {server} clients can’t play as it is — Dolby TrueHD, DTS-HD Master Audio, DTS, Apple Lossless, PCM — where a FLAC version would play everywhere at about the same size or less. What {server} does with such a track: unless the client (or a receiver behind it, with passthrough on) decodes the format, {server} transcodes the audio to AAC or AC-3, lossy, at a bitrate cut to fit the stream’s quality setting — so a lossless track that can’t be played is heard lossy, and your bandwidth and the server’s CPU go on the transcode. FLAC is decoded by every current {server} client, so a FLAC track direct plays. Named here: TrueHD (FLAC comes out about the same size), DTS-HD MA (a tenth smaller), Apple Lossless (the same), PCM (half), and DTS (a stereo track shrinks; a 5.1 track at 1.5 Mbps grows to about twice — said per track from the bitrate {server} read). Dolby Atmos and DTS:X tracks are left alone: their object metadata doesn’t survive, and they’re what a receiver setup is for. What’s lost otherwise: a legacy receiver that decodes DTS or TrueHD itself gets PCM from the player instead, which some setups can’t pass through.")},
         {"id": "audio_compressible", "name": M("Audio Safely Compressed"), "applies": ALL,
          "help": M("Audio that FLAC would hold — the very same sound, bit for bit — in less space. <strong>PCM</strong> (WAV, AIFF, a raw PCM track, a Blu-ray rip’s LPCM): not compressed at all; FLAC (.flac, and inside an MKV), Apple Lossless or WavPack hold it in about half the space, and every player and {server} read them. <strong>DTS-HD Master Audio</strong>, in a video: FLAC comes out a tenth or so smaller, and every {server} client plays it directly, where DTS-HD is transcoded by many — a phone, a browser, a TV app — and at a lower bitrate the same stream fits a limited upload for remote viewers, which can be the difference between a transcode and a direct stream. <strong>DTS</strong> (the lossy core, and DTS-HD High Resolution) is judged per track, from the bitrate {server} read against what FLAC would need for its channels and bit depth: a 1.5 Mbps stereo track shrinks to about 0.9 Mbps and is flagged; a 5.1 track at the same bitrate would grow to about twice and isn’t. What FLAC wouldn’t shrink isn’t flagged: Dolby TrueHD comes out about the same size; the other lossy tracks — AC-3, E-AC-3, AAC, MP3 — would get bigger, since FLAC keeps every bit of what the lossy decoder gives, which is more than the track held. Dolby Atmos and DTS:X tracks are left alone too: their object metadata doesn’t survive re-encoding, and the app takes a 7.1 DTS-HD or TrueHD track, or one named for them, to carry it. What’s lost in re-encoding: a legacy receiver that decodes DTS itself gets PCM from the player instead, which some setups can’t pass through; modern hardware doesn’t mind.")},
-        {"id": "linked_file", "name": M("Linked file"), "applies": ALL, "tool": "unlink",
+        {"id": "linked_file", "name": M("Linked file"), "applies": ALL, "tool": "unlink", "tool_rows": None,
          "help": M("A media file that’s a link: a hard link (one file under two paths) or a symlink. Syncthing can’t carry a hard link — the other site gets two whole copies, which drift apart once either changes — and carries a symlink as a link, which dangles there when its target isn’t in the synced folder. Plex lists only one of two paths to the same bytes. The Unlink Files tool makes each a file of its own.")},
-        {"id": "duplicate_versions", "name": M("The same file twice on one item"), "applies": ALL,
+        {"id": "duplicate_versions", "name": M("The same file twice on one item"), "applies": ALL, "tool": "versions", "tool_rows": ("versions",),
          "help": M("Two versions on one Plex item that are the same file: the same size and running time, and the same bytes at both ends — not another bitrate of the film. A hard link or symlink counts as a second path to one file, and is said so.")},
         {"id": "duplicate_items", "name": M("The same file on different items"), "applies": ALL,
          "help": M("The same file under two Plex items — the same size and running time, and the same bytes at both ends: a copy or link that slipped in, a file in a subfolder and one in the root, say.")},
     ],
     "plex": [
-        {"id": "versions_named_differently", "name": M("Dissimilar file naming"), "applies": VIDEO,
+        {"id": "versions_named_differently", "name": M("Dissimilar file naming"), "applies": VIDEO, "tool": "split", "tool_rows": ("named",),
          "help": M("Several files on one Plex item (versions) whose file names carry different titles or years: a version added to the wrong item, most likely. A film’s record is split apart with [Split Apart](/split), which shows first which file becomes which record.")},
         {"id": "versions_differ_in_length", "name": M("Different length versions"), "applies": ALL,
          "help": M("Several files on one Plex item (versions) whose running times differ by more than a little — {leeway}% or {secs} seconds, whichever is more: two cuts of the same film can differ a little; two films do by far more.", leeway=LEEWAY_PCT, secs=LEEWAY_SECS)},
@@ -455,6 +455,27 @@ def linked_files(files: list) -> list[dict]:
     return out
 
 
+def same_file_groups(files: list) -> list[list]:
+    """The files of one item that are the same file (_same_file: a link to one file, or a copy with the same bytes at both
+    ends), each group of two or more in the order given: the one finder of them, for The same file twice on one item and
+    Duplicate Versions (its rows), so the two can't disagree."""
+    parent = list(range(len(files)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for a in range(len(files)):
+        for b in range(a + 1, len(files)):
+            if _same_file(files[a], files[b]):
+                parent[find(a)] = find(b)
+    groups: dict[int, list] = {}
+    for a, x in enumerate(files):
+        groups.setdefault(find(a), []).append(x)
+    return [g for g in groups.values() if len(g) > 1]
+
+
 def duplicate_checks(groups: dict, on: dict) -> dict:
     """The duplicate checks over a library: ``groups`` {item key: [{"path", "size", "duration", "ino",
     "local"}]} → {item key: [results]}. Within an item: files that are the same file (linked, when they
@@ -463,13 +484,13 @@ def duplicate_checks(groups: dict, on: dict) -> dict:
     out: dict[str, list] = {}
     if on.get("duplicate_versions"):
         for k, files in groups.items():
-            for i, a in enumerate(files):
-                for b in files[i + 1:]:
-                    if _same_file(a, b):
-                        linked = a.get("ino") and a.get("ino") == b.get("ino")
-                        out.setdefault(k, []).append({"id": "duplicate_versions", "category": "file", "status": "warn",
-                                                      "text": M("{a} and {b} are the same file ({how}).", a=os.path.basename(a["path"]), b=os.path.basename(b["path"]),
-                                                                how=M("a link to one file") if linked else M("two copies"))})
+            for same in same_file_groups(files):
+                a = same[0]
+                for b in same[1:]:
+                    linked = a.get("ino") and a.get("ino") == b.get("ino")
+                    out.setdefault(k, []).append({"id": "duplicate_versions", "category": "file", "status": "warn",
+                                                  "text": M("{a} and {b} are the same file ({how}).", a=os.path.basename(a["path"]), b=os.path.basename(b["path"]),
+                                                            how=M("a link to one file") if linked else M("two copies"))})
     if on.get("linked_file"):
         for k, files in groups.items():
             for got in linked_files(files):
@@ -566,11 +587,16 @@ def _fix_action(app, key: str, results: list) -> None:
             r["action"] = {"label": M("Fix"), "tip": (check_of(r["id"]) or {}).get("fix"), "fix": True}
 
 
-def _tool_link(app, results: list) -> None:
+def _tool_for(app, check: dict, kind: str | None):
+    """The tool that puts a check's findings right (CHECKS' "tool"), where it works on the library's kind; else None."""
+    t = (getattr(app, "tools", None) or {}).get(check.get("tool") or "")
+    return t if t is not None and (not kind or kind in t.applies) else None
+
+
+def _tool_link(app, results: list, kind: str | None) -> None:
     """The tool to open under each chip whose check is a tool's (CHECKS' "tool": Linked file's Unlink Files), where it's put right."""
-    tools = getattr(app, "tools", None) or {}
     for r in results:
-        t = tools.get((check_of(r["id"]) or {}).get("tool") or "")
+        t = _tool_for(app, check_of(r["id"]) or {}, kind)
         if t is not None and not r.get("link"):
             r.update(link=t.page, link_name=t.title)
 
@@ -709,18 +735,28 @@ def base_health(app, key: str) -> dict:
     # chip, with the tool to open under it, so the one finding isn't said twice
     tool_checks, tool_flags = [], {}
     chosen = (app.settings.get().get("library_health") or {}).get("checks") or {}
-    by_check = {c["tool"] for cs in CHECKS.values() for c in cs if c.get("tool")}
+    # (a check's "tool_rows": the issues of the tool's rows that are that check's findings — None, every row — the rest of
+    # the tool's rows still its own chip: Duplicate Versions' copies Plex doesn't list, which no check finds)
+    by_check: dict[str, set | None] = {}
+    for cs in CHECKS.values():
+        for c in cs:
+            if c.get("tool"):
+                by_check[c["tool"]] = None if c.get("tool_rows") is None else set(c["tool_rows"])
     for name, tool in (getattr(app, "tools", None) or {}).items():
         if kind and kind not in tool.applies:
             continue
-        if name in by_check:  # (its analysis worked out here all the same, as every tool's is, so its count comes in with the checks')
+        if name in by_check and by_check[name] is None:  # (its analysis worked out here all the same, as every tool's is, so its count comes in with the checks')
             with contextlib.suppress(Exception):
                 tool.flags(data)
             continue
         tid = "tool_" + name
         tool_checks.append({"id": tid, "name": tool.title, "help": tool.flag_help, "applies": tool.applies, "link": tool.page, "on": chosen.get(tid, True)})
         try:
-            tool_flags[tid] = (tool, tool.flags(data))
+            fl = tool.flags(data)
+            if name in by_check:  # (its rows that are a check's findings left to that check's chip)
+                taken = by_check[name] or set()
+                fl = {rk: kept for rk, rows in fl.items() if (kept := [r for r in rows if not set(r.get("issues") or ()) & taken])}
+            tool_flags[tid] = (tool, fl)
         except Exception as e:  # noqa: BLE001 — a tool's scan refusing this library (the wrong kind): no chips from it
             tool_flags[tid] = (tool, {})
             tool_checks[-1]["error"] = str(e)
@@ -757,7 +793,7 @@ def base_health(app, key: str) -> dict:
         known[str(rk)] = (group[0].get("title") or os.path.basename(group[0]["path"]), group[0].get("poster") or "", [os.path.basename(f["path"]) for f in group])
         if results:
             _fix_action(app, key, results)
-            _tool_link(app, results)
+            _tool_link(app, results, kind)
             muted = set(quiet.get(rk) or [])
             for r in results:
                 r["ignored"] = r["id"] in muted  # (greyed out, not counted: ignored on this item)
@@ -768,7 +804,9 @@ def base_health(app, key: str) -> dict:
     _sort(items)
     langs = sorted(languages | {lang, DEFAULT_LANGUAGE}, key=lambda c: (language_name(c) or c).lower())
     # (a check's fix only where the library's server can do it: Fix all on the check, Fix under its findings' chips)
-    checks_out = {cat: [dict(c, on=on_all[c["id"]], **({"fix": None} if c.get("fix") and not can_fix(app, key, c["id"]) else {})) for c in cs if not kind or kind in c.get("applies", ALL)]
+    # (and its tool to open, where the tool works on this kind of library)
+    checks_out = {cat: [dict(c, on=on_all[c["id"]], **({"fix": None} if c.get("fix") and not can_fix(app, key, c["id"]) else {}),
+                             **({"tool": None} if c.get("tool") and _tool_for(app, c, kind) is None else {})) for c in cs if not kind or kind in c.get("applies", ALL)]
                   for cat, cs in CHECKS.items()}
     checks_out["tools"] = tool_checks
     # a folder of this library on its way to a dataset of its own (migrating.py): said at the top of the view

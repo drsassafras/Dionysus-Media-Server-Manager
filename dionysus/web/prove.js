@@ -85,7 +85,7 @@
   // with a large OR between them, then the code it shows. o: {secret, uri, ids, code (its value)}.
   function setup(o) {
     return '<div class="acts"><a class="btn" href="' + esc(o.uri) + '">' + H("Launch the app") + "</a></div>" +
-      '<div class="help muted s-fs13_mt6">' + H("Opens your authenticator app on this device (Apple’s Passwords on a Mac, iPhone or iPad).") + "</div>" +
+      '<div class="help muted s-fs13-mt6">' + H("Opens your authenticator app on this device (Apple’s Passwords on a Mac, iPhone or iPad).") + "</div>" +
       '<p class="or-split">' + H("or") + "</p>" +
       '<p class="way-h">' + H("Enter it manually") + "</p>" +
       '<div class="cmd"><code>' + esc(String(o.secret).replace(/(.{4})(?=.)/g, "$1 ")) + '</code><button class="btn" type="button" data-copy="' + esc(o.secret) + '">' + H("Copy") + "</button></div>" +

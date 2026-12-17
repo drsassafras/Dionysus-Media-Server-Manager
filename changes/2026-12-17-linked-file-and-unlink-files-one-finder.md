@@ -1,4 +1,4 @@
 +++
 type = "change"
-summary = "Linked file and Unlink Files find links one way: the check's chip opens the tool"
+summary = "Linked file, Same file twice and Dissimilar naming share their tools' finders and open them"
 +++

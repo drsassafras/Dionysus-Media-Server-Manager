@@ -301,13 +301,20 @@ def resolve(themes_settings: dict | None) -> dict:
     return {"theme": theme if theme in ids else DEFAULT, "mode": s.get("mode") if s.get("mode") in MODES else DEFAULT_MODE}
 
 
+def _short_hex(v: str) -> str:
+    """A colour as CSS writes it shortest: #RRGGBB whose pairs repeat as #RGB (Stylelint's color-hex-length), else as it is."""
+    if len(v) == 7 and v[0] == "#" and v[1] == v[2] and v[3] == v[4] and v[5] == v[6]:
+        return "#" + v[1] + v[3] + v[5]
+    return v
+
+
 def css(themes_settings: dict | None) -> str:
     """Every theme's colours and fonts as CSS, each look under :root[data-theme="<id>"][data-mode="light" | "dark"]
     (theme.js sets both on <html>)."""
     out = ["/* Dionysus themes (dionysus/themes.py): the page shows the one named by <html data-theme data-mode> */"]
     for t in everything((themes_settings or {}).get("custom")):
         for mode in ("light", "dark"):
-            props = [f"--{k}:{v}" for k, v in t[mode]["colors"].items()]
+            props = [f"--{k}:{_short_hex(v)}" for k, v in t[mode]["colors"].items()]
             props += [f"--sans:{_FONT_STACK[t['fonts']['text']]}", f"--head:{_FONT_STACK[t['fonts']['headings']]}",
                       f"--spots-a:{t['decor']['spots'] / 100:g}", f"color-scheme:{mode}"]
             out.append(f':root[data-theme="{t["id"]}"][data-mode="{mode}"]{{{";".join(props)}}}')
