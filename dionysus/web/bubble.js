@@ -52,11 +52,12 @@
   // in — the app's setHtml; by default through the page's one Trusted Types policy, PCI18N.html)
   let words = function (v) { return typeof v === "object" ? esc(PCI18N.msg(v)) : v; };
   let set = function (el, html) { el.innerHTML = PCI18N.html(html); };
-  const pop = document.createElement("div"); let popFor = null, popPinned = false;
+  // (the page's own, where it has one — written in it, so a control that names it as written names something — else made)
+  const pop = document.getElementById("infopop") || document.createElement("div"); let popFor = null, popPinned = false;
   pop.id = "infopop"; pop.className = "infopop"; pop.setAttribute("role", "tooltip"); pop.hidden = true;
   const topLayer = typeof pop.showPopover === "function"; let popUp = false;
   if (topLayer) pop.setAttribute("popover", "manual");
-  document.body.appendChild(pop);
+  if (!pop.parentNode) document.body.appendChild(pop);
   function said(id) { const h = INFO[id]; return paras(h && typeof h === "object" ? words(h) : h); }
   function show(btn, pinned) {
     if (popFor && popFor !== btn.dataset.info) document.querySelectorAll('[data-info][aria-expanded="true"]').forEach(function (b) { b.setAttribute("aria-expanded", "false"); });

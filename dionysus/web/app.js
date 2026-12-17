@@ -6882,7 +6882,8 @@ PCI18N.ready.then(function () {
     el.classList.toggle("warn", tone === "warn" || (!busy && !failNow && c.s === "done" && !!c.n));
     el.classList.toggle("fail", failNow);
     const why = busy || c.s === "failed" ? countWhy(c) : "";
-    if (why) { el.setAttribute("title", why); el.setAttribute("aria-label", why); } else { el.removeAttribute("title"); el.removeAttribute("aria-label"); }
+    // (what it is while it says why — a spinning … or a ! — is a sign, named by why: a plain span can't carry a name)
+    if (why) { el.setAttribute("title", why); el.setAttribute("role", "img"); el.setAttribute("aria-label", why); } else { el.removeAttribute("title"); el.removeAttribute("role"); el.removeAttribute("aria-label"); }
   }
   // a redraw that leaves the page where it is: what opens or closes under a click doesn't move what's on the screen
   // — and the button clicked stays where it was under the pointer: what opens or shuts above it, or beside it (a chip's

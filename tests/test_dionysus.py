@@ -23567,7 +23567,12 @@ class WebBuildTests(unittest.TestCase):
             self.addCleanup(pages.doCleanups)
             for page in PageStructureTests.PAGES_DRAWN:
                 with self.subTest(page=page):
-                    self.assertEqual(pages._render(state, page, web=d), pages._render(state, page))
+                    built, src = pages._render(state, page, web=d), pages._render(state, page)
+                    # (the whole page's body the same but for the spacing the build takes out between its tags; its head is
+                    # the file's, built as the pages are above)
+                    body = lambda got: words(some(re.search(r"<body[^>]*>([\s\S]*)</body>", got.pop("page"))).group(1))
+                    self.assertEqual(body(built), body(src))
+                    self.assertEqual(built, src)
         # the image ships the built copies, made from the same files
         docker = _read(os.path.join(ROOT, "Dockerfile"), encoding="utf-8")
         self.assertIn("RUN for f in dionysus/web/*.css dionysus/web/*.js dionysus/web/*.html; do node dev/web.js build \"$f\" \"$f\" || exit 1; done", docker)
@@ -23641,7 +23646,9 @@ class WebCheckTests(unittest.TestCase):
         off = lambda v: (v[0] if isinstance(v, list) else v) in ("off", 0)
         self.assertEqual({r: v for r, v in config["rules"].items() if off(v)}, {}, "an ESLint rule turned off")
         config = settings["htmlvalidate"]
-        self.assertEqual(config["extends"], ["html-validate:recommended"])
+        self.assertEqual(config["extends"], ["html-validate:recommended", "html-validate:document"])   # (and what only a whole page can be held to)
+        # (Subresource Integrity where a file comes from elsewhere: the app's own, from its own server, have no third party between)
+        self.assertEqual(config["rules"].get("require-sri"), ["error", {"target": "crossorigin"}])
         self.assertEqual({r: v for r, v in config["rules"].items() if off(v)}, {}, "an html-validate rule turned off")
         # every tool is the project's own install (dev/package.json's pin, which the dependency check moves and the
         # future track tries ahead), never one callboard fetched beside it
@@ -23664,6 +23671,8 @@ class WebCheckTests(unittest.TestCase):
             self.assertEqual([f["as"] for f in plan["files"]], ["/theme.js", *[f"/{p} (checking)" for p in drawn], *[f"/{p} (checked)" for p in drawn]])
             for f in plan["files"]:
                 self.assertGreater(os.path.getsize(f["path"]), 100, f["as"])
+                if f["as"] != "/theme.js":   # (each page the whole document, as html-validate:document reads it)
+                    self.assertTrue(_read(f["path"], encoding="utf-8").startswith("<!doctype html>"), f["as"])
         a11y = plan["a11y"]
         pages = re.findall(r"([a-z]+):\s*page[A-Z]", some(re.search(r"const PAGES = \{([\s\S]*?)\};", _read(os.path.join(ROOT, "dionysus", "web", "app.js"), encoding="utf-8"))).group(1))
         self.assertGreaterEqual(len(pages), 20)

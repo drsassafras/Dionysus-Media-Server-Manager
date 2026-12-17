@@ -7,6 +7,8 @@
 // sign-in page (login.html, with i18n.js, bubble.js and login.js: what's drawn is its body). With state._bubbles, the answer also
 // has "bubbles": every control that opens help clicked in turn, and what it showed — each ⓘ (.info) its bubble (an
 // .infopop), each link or button with aria-controls what it names — {"opener", "shown" (drawn, saying something), "text"}.
+// "page" is the whole document as drawn: the page's own head, its body as the scripts left it (the bubbles they add
+// included) and its scripts, for the checks that read a page whole (callboard's html-validate:document, tests/webplan.py).
 "use strict";
 require("../dev/cli.js").front(process.argv.slice(2), "node tests/render.js", "A page of the web UI drawn in node, from the /api/state answer given on stdin (for the tests: PageStructureTests).",
   ["node tests/render.js [<page>] < state.json     # the page (health, with none given) as JSON on stdout",
@@ -79,12 +81,14 @@ function draw(state, pageName, web) {
     if (process.env.RENDER_DEBUG) console.error("render.js: locale " + (w.PCI18N && w.PCI18N.locale) + ", main drawn: " + !!($("main") && $("main").innerHTML));
     const bubbles = state._bubbles ? openBubbles(p) : undefined;
     const main = login ? p.document.body.innerHTML : $("main") ? $("main").innerHTML : "";
+    const open = /<body[^>]*>/i.exec(html), scripts = html.slice(html.indexOf("<script", open.index));
+    const whole = html.slice(0, open.index + open[0].length) + "\n" + p.document.body.innerHTML + "\n" + scripts;
     const text = main.replace(/<style[\s\S]*?<\/style>/g, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, " ").trim();
     const mc = $("count-tools"), ts = $("toolsub");  // (the count beside Tools in the menu, and the tools under it)
     const menu = mc ? { html: mc.innerHTML, hidden: !!mc.hidden, cls: mc.className.split(/\s+/).filter(Boolean), title: mc.getAttribute("title"), sub: ts && !ts.hidden ? ts.innerHTML : "" } : null;
     p.close();
     if (bubbles && p.errors.length) return no(p.errors[0]);   // (a click that threw)
-    ok({ html: main, text, title: p.document.title, info: w.PCINFO || {}, blocks: w.PCBLOCKS || {}, menu, bubbles, sent });
+    ok({ html: main, page: whole, text, title: p.document.title, info: w.PCINFO || {}, blocks: w.PCBLOCKS || {}, menu, bubbles, sent });
   }, 300));
 }
 

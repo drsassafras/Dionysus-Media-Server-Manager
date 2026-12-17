@@ -6,7 +6,8 @@ check (callboard tool webcheck) runs first and reads as JSON.
 
 "files": what the app makes, written into that folder for ESLint and html-validate to read — the script the server
 makes (/theme.js) and every page as the app draws it (tests/render.js: PageStructureTests.PAGES_DRAWN), before the
-first checks have run and after. "a11y": the pages axe-core draws — every page of the app (app.js's PAGES) on the two
+first checks have run and after, each the whole document (its head, its body as drawn, its scripts: what
+html-validate:document holds a page to). "a11y": the pages axe-core draws — every page of the app (app.js's PAGES) on the two
 demos (tests/demo.py: the showcase, mostly set up well, and the one with problems to show), in each look (Classic and
 Dionysus, light and dark), each waited for until its title is drawn and its decorations painted (decor.js paints on
 the next frames).
@@ -63,7 +64,7 @@ def made(out: str) -> list[dict]:
             for page in suite.PageStructureTests.PAGES_DRAWN:
                 files.append({"path": os.path.join(out, f"{page}-{when}.html"), "as": f"/{page} ({when})"})
                 with open(files[-1]["path"], "w", encoding="utf-8") as fh:
-                    fh.write(pages._render(state, page)["html"])
+                    fh.write(pages._render(state, page)["page"])
         return files
     finally:
         pages.doCleanups()   # (what was drawn ahead and not asked for: let go)

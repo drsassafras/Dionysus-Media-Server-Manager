@@ -1103,13 +1103,19 @@
    "sample": "150f6656c08ea0f9e08fece02328124d8611b0a8fed5d91d716d9ccf3f69ff79",
    "looks": 1,
    "on": "review page"
+  },
+  {
+   "date": "2026-12-17",
+   "files": "kept again",
+   "looks": 0,
+   "on": "no look changed"
   }
  ],
- "seal": "511d6f8a36d427402bc712d122b3ce5f9ddb1e3870ebb62532f9b6fef4ba7e46",
+ "seal": "604be98611da4143207becd015ef5e41a293afd60d9308ab9d00f660fe86030f",
  "files": {
   "dionysus/themes.py": "3f960ca6813285c0be2d8a0f3f2a5d43d8995cb8",
   "dionysus/web/app.css": "3eb89ef948382692732205ccbae585bbbf33a59f",
-  "dionysus/web/app.js": "e28f4063f2a20adb196ca5656671952864e0b28b",
+  "dionysus/web/app.js": "2b91efad6100d94d59134a5a917fd926997ff8fe",
   "dionysus/web/apple-touch-icon.png": "5c81853ad26b960043b08ce08002ba01fc43e8c1",
   "dionysus/web/bubble.js": "38a96f6c245b5706eaf3f5f353ab06d74c2c5dd2",
   "dionysus/web/decor.js": "8466db8e331955c098bf7199ed659b073de53042",
