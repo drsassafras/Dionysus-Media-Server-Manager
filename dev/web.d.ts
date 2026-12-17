@@ -31,3 +31,6 @@ interface Document { getElementById(elementId: string): Field | null; }
 
 // A row of a card or a table: its fields as each caller fills them
 type Row = Record<string, any>;
+// What /api/state answers, and the settings it carries (dionysus/server.py): read field by field as each page needs them
+type State = Record<string, any>;
+type Settings = Record<string, any>;

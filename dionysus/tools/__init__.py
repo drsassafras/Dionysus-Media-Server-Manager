@@ -251,7 +251,10 @@ class Tool:
                 item = {"files": [f[0] if isinstance(f, (list, tuple)) else f for f in rec.get("files") or []], "durations": list(rec.get("durations") or [])}
                 for c in libhealth.plex_checks(item, on):
                     if c["id"] in self.blocking_checks:
-                        row["blocks"].append({"key": rk, "id": c["id"], "title": rec.get("label") or rec.get("title") or "", "text": c["text"]})
+                        # (what the finding says it would come to once put right — Dissimilar file versions: the films its
+                        # files are named for — for the card's "To fix it")
+                        row["blocks"].append({"key": rk, "id": c["id"], "title": rec.get("label") or rec.get("title") or "", "text": c["text"],
+                                              **({"parts": c["parts"]} if c.get("parts") else {})})
 
     def mark_blocks(self) -> None:
         """The last scan's rows marked as they stand now (mark_stops), for the page and Apply."""
@@ -285,6 +288,7 @@ class Tool:
         chosen = libhealth.enabled(self.app.settings.get())
         quiet = libhealth.ignored(self.app).get(str(key)) or {}
         found = self.source_blocks(key) if self.blocking_sources else {}
+        fixable: dict[str, bool] = {}
         n = 0
         with self.lock:
             for r in rows:
@@ -295,6 +299,8 @@ class Tool:
                     ([{"key": rk, "id": MERGE_FIRST, "title": r.get("title") or "", "text": "", "source": "merge"}] if rk and rk in merging else [])
                 for x in r["blocks"]:
                     x["on"] = x["id"] == MERGE_FIRST or bool(chosen.get(x["id"]))
+                    # (a check that can be put right here — its Fix, libhealth.CHECKS' "fix" — gets it on the red chip too, the same route)
+                    x["fix"] = fixable.setdefault(x["id"], libhealth.can_fix(self.app, str(key), x["id"]))
                     x["ignored"] = x["id"] in (quiet.get(str(x["key"])) or [])
                 r["held"] = any(x["on"] and not x["ignored"] for x in r["blocks"])
                 r["stopped"] = bool(r.get("blocked") or r["held"])
@@ -492,7 +498,7 @@ class Tool:
             with self.lock:
                 if self.progress:
                     self.progress.update(done=i, row=row.get("title"), step=None, queued=False)
-            job.update(current=row.get("title"), current_file=self.row_file(row), done=i)  # (its row in the run's list: in hand, not waiting)
+            job.update(current=row.get("title"), current_file=self.row_file(row), current_id=row["id"], done=i)  # (its row in the run's list and its card: in hand, not waiting)
             try:
                 res = self.apply_row(row, log)
             except Exception as e:  # noqa: BLE001 — one row's failure, listed; the rest go on
@@ -502,11 +508,16 @@ class Tool:
                 if res.get("result") == "done" and self.scan_result:
                     self.scan_result["rows"] = [r for r in self.scan_result["rows"] if r["id"] != row["id"]]
             outcome = {k: v for k, v in res.items() if k not in ("result", "reason")}
-            job.log(type="file", file=self.row_file(row), title=row.get("title"), poster=row.get("poster") or "", result="done" if res.get("result") == "done" else "failed",
+            job.log(type="file", file=self.row_file(row), title=row.get("title"), poster=self.row_poster(row), result="done" if res.get("result") == "done" else "failed",
                     reason=res.get("reason"), row=row, outcome=outcome, history=self.history_row(row, outcome))
             job.file_done(int(row.get("size") or 0), "optimized" if res.get("result") == "done" else "failed",
                           error=(row.get("title") or row["id"], str(res.get("reason") or "")) if res.get("result") != "done" else None)
             self.save()
+
+    def row_poster(self, row: dict) -> str:
+        """A row's poster, for its run's list: the row's own, else its record's as its card draws it (a record tool's
+        side: Upgrade Agents' and Match Declared Ids' ``now``, Merge Duplicates' ``keep``), else ""."""
+        return str(row.get("poster") or (row.get("now") or {}).get("thumb") or (row.get("keep") or {}).get("thumb") or "")
 
     def row_file(self, row: dict) -> str:
         """The path a row is about, for the job log (a record tool: its title)."""
@@ -685,7 +696,8 @@ class ToolJob(Job):
             return
         rows = tool.rows_for(self._args.get("ids") or [], self._args.get("choices") or {})
         self.update(total=len(rows), todo_bytes=sum(int(r.get("size") or 0) for r in rows), phase="backup")
-        self.log(type="plan", files=[tool.row_file(r) for r in rows])
+        self.log(type="plan", files=[tool.row_file(r) for r in rows],  # (and each one's title and poster: the list shows them before it's tried)
+                 about={tool.row_file(r): {"title": r.get("title") or "", "poster": tool.row_poster(r)} for r in rows})
         # a tool that changes files: the backup the preference says (a snapshot, its copies, yours); one that changes only
         # Plex's records: the backup of those records — and either way, any record a row changes is backed up first
         bp = safety.plan(app, key, keeps=bool(tool.keeps), tool=tool.name) if tool.name in peers.FILE_TOOLS else plexbackup.plan(app)

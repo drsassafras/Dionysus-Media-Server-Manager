@@ -178,11 +178,13 @@ class JobLog:
                 j["counts"] = dict(j["counts"], **{k: counts.get(k, 0) for k in ("optimized", "rewritten", "skipped", "failed")})
         for j in by.values():  # every file it set out to do (tried or not)
             j["planned"] = len(j.pop("_planned", set()) | set(files.get(j["job"], {})))
-        for j in by.values():  # a tool's run: whether Revert is on (its backup still there, nothing reverted yet)
-            if j["kind"] == "tool":
+        for j in by.values():  # a tool's run, or a fix's: whether Revert is on (its backup still there, nothing reverted yet)
+            if j["kind"] in ("tool", "fix"):
                 bk = next((ev.get("backup") for ev in j["events"] if ev.get("event") == "backup"), None)
                 j["backup"] = bk
-                j["revertable"] = bool(bk and j["status"] in ("finished", "cancelled") and not j.get("reverted") and j["files"] > j["failed"]
+                # (a fix said to be still empty changed the record all the same — unlocked it — so it can be put back too)
+                changed = j["files"] > j["failed"] or (j["kind"] == "fix" and j["files"] > 0 and bool((bk or {}).get("plex")))
+                j["revertable"] = bool(bk and j["status"] in ("finished", "cancelled") and not j.get("reverted") and changed
                                        and (not bk.get("until") or bk["until"] > time.time()))
         # a job that ended without trying a single file (cancelled straight away, or nothing to do): not shown — but a
         # tool's run that stopped at the backup is: its reason is what you need to see
@@ -196,7 +198,7 @@ class JobLog:
         every = self.entries()
         disk = self._disk(every)
         latest: dict[str, dict] = {}  # a retry's entry replaces the failure, in its place
-        planned: dict[str, None] = {}
+        planned: dict[str, dict] = {}  # (each with what the plan says of it: its title and poster)
         for e in every:
             if e.get("job") != job:
                 continue
@@ -206,9 +208,10 @@ class JobLog:
                     continue
                 latest[e["file"]] = e  # (a dict keeps the first one's place)
             elif e.get("type") == "plan":
-                planned.update(dict.fromkeys(e.get("files") or []))
+                about = e.get("about") or {}
+                planned.update({p: {k: v for k, v in (about.get(p) or {}).items() if v} for p in e.get("files") or []})
         rows = [dict(e, disk_after=disk.get((job, e.get("file")))) for e in latest.values()]
-        rows += [{"type": "file", "job": job, "file": p, "result": "pending"} for p in planned if p not in latest]
+        rows += [{**a, "type": "file", "job": job, "file": p, "result": "pending"} for p, a in planned.items() if p not in latest]
         failed = sum(e.get("result") == "failed" for e in rows)
         if fill:
             fill(rows)

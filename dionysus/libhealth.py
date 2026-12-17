@@ -22,6 +22,11 @@ data looks bad before anything would be copied.
   findings put on their items here — a file Plex doesn't list, or one only at the other site, an item of its own — with
   what the page says above them (notes), a scan of its own (Scan Again: scan()), and an action on a finding (Scan
   Folder: act()).
+
+* **Fixes**: a check that can be put right safely says so here ("fix": what Fix does; "fix_requires": what it needs of the
+  media server), its fixer in checkfix.py. Its findings get Fix under their chip (the finding's action, as Scan Folder is:
+  act()) and the check Fix all N (fix_all()), each a process that backs the records up first and can be reverted. The
+  checks that can't be put right safely only explain.
 """
 
 import os
@@ -30,6 +35,7 @@ import re
 from . import howto
 from .i18n import M
 from .languages import language_label, language_name
+from .mediaserver import EDITS, RECORDS, VERSIONS
 from .plex import EDIT_FIELDS, TAG_FIELDS
 
 LEEWAY_PCT, LEEWAY_SECS = 3, 120  # how far versions' running times may differ before they're flagged
@@ -82,11 +88,16 @@ CHECKS: dict[str, list[dict]] = {
     ],
     "plex": [
         {"id": "versions_named_differently", "name": M("Dissimilar file naming"), "applies": VIDEO,
-         "help": M("Several files on one Plex item (versions) whose file names carry different titles or years: a version added to the wrong item, most likely.")},
+         "help": M("Several files on one Plex item (versions) whose file names carry different titles or years: a version added to the wrong item, most likely."),
+         # (Split Apart: one record at a time, asked first — never all at once: a film named in two languages is flagged too)
+         "fix": M("Splits the record apart (Plex’s Split Apart): each of its files a record of its own, matched afresh by Plex, then read back to see each is on a record and none holds another film’s. The record is backed up first; Revert on the [Processes page](/processes) joins them again."),
+         "fix_requires": (RECORDS, VERSIONS), "fix_kinds": ("movie",), "fix_all": False},
         {"id": "versions_differ_in_length", "name": M("Different length versions"), "applies": ALL,
          "help": M("Several files on one Plex item (versions) whose running times differ by more than a little — {leeway}% or {secs} seconds, whichever is more: two cuts of the same film can differ a little; two films do by far more.", leeway=LEEWAY_PCT, secs=LEEWAY_SECS)},
         {"id": "locked_empty", "name": M("Empty field locked"), "applies": ALL,
-         "help": M("A field you edited (Plex locks it) that holds nothing — so Plex’s agents can’t fill it in either. Read from each item’s own page.")},
+         "help": M("A field you edited (Plex locks it) that holds nothing — so Plex’s agents can’t fill it in either. Read from each item’s own page."),
+         "fix": M("Unlocks the empty fields and refreshes the item, so Plex’s agent fills them in, then reads it back: a field the agent has nothing for is said to be still empty. The item is backed up first; Revert on the [Processes page](/processes) puts it back."),
+         "fix_requires": (RECORDS, EDITS)},
     ],
     # Mirror Checks' (mirrorhealth.py: one per kind of finding, "mirror_<kind>"), found in the background and kept
     "mirror": [
@@ -401,7 +412,8 @@ def plex_checks(item: dict, on: dict) -> list[dict]:
         if len(titles) > 1 or len(years) > 1:
             out.append({"id": "versions_named_differently", "category": "plex", "status": "warn",
                         "text": M("{n} versions, named for different titles or years: {names}.", n=len(files),
-                                  names="; ".join(sorted(f"{t} ({y})" if y else t for t, y in named)))})
+                                  names="; ".join(sorted(f"{t} ({y})" if y else t for t, y in named))),
+                        "parts": split_parts([f if isinstance(f, str) else f[0] for f in files])})
     durations = [d for d in item.get("durations") or [] if d]
     if on.get("versions_differ_in_length") and len(files) > 1 and len(durations) > 1:
         lo, hi = min(durations), max(durations)
@@ -415,6 +427,19 @@ def plex_checks(item: dict, on: dict) -> list[dict]:
             out.append({"id": "locked_empty", "category": "plex", "status": "warn",
                         "text": M("Locked, with nothing in it: {fields}.", fields=", ".join(empty))})
     return out
+
+
+def split_parts(files: list[str]) -> list[dict]:
+    """What a record's files come to split apart, by what each is named for (file_title_year): [{"name": "Nabucco (2009)",
+    "files": [file names]}] — a record for each film, once those of one film are joined again (each file a record of its
+    own until then). Said with Dissimilar file versions, so its Fix can say what it ends up as before it's pressed."""
+    out: dict[tuple, dict] = {}
+    for f in files:
+        base = os.path.basename(f)
+        m = _TITLE.match(os.path.splitext(base)[0])
+        name = f"{m.group('title').strip(' ._-')} ({m.group('year')})" if m else os.path.splitext(base)[0]
+        out.setdefault(file_title_year(f), {"name": name, "files": []})["files"].append(base)
+    return list(out.values())
 
 
 def _same_file(a: dict, b: dict) -> bool:
@@ -514,8 +539,81 @@ def scan(app, key: str, cat: str) -> bool:
     return src.check_async(str(key))
 
 
+def check_of(check: str) -> dict | None:
+    """A check of CHECKS by its id."""
+    return next((c for cs in CHECKS.values() for c in cs if c["id"] == check), None)
+
+
+def check_name(check: str):
+    """A check's name (M), by its id; the id itself for one not known."""
+    return (check_of(check) or {}).get("name") or check
+
+
+def can_fix(app, key: str, check: str) -> bool:
+    """Whether a check's findings can be fixed in library ``key``: the check has a fix, for a library of its kind
+    ("fix_kinds": Split Apart, films only — Plex splits a show's unreliably), and the library's server can do it."""
+    c = check_of(check)
+    kinds = (c or {}).get("fix_kinds")
+    if kinds and (app.library_info(str(key)) or {}).get("kind") not in kinds:
+        return False
+    if not c or not c.get("fix"):
+        return False
+    return not app.server_lacks(c.get("fix_requires") or (), library=str(key))
+
+
+def _fix_action(app, key: str, results: list) -> None:
+    """Fix under each chip whose check has one (CHECKS' "fix"), as a finding's action is: what Fix does its tip."""
+    fixable: dict[str, bool] = {}
+    for r in results:
+        if r["id"] not in fixable:
+            fixable[r["id"]] = can_fix(app, key, r["id"])
+        if fixable[r["id"]]:
+            r["action"] = {"label": M("Fix"), "tip": (check_of(r["id"]) or {}).get("fix"), "fix": True}
+
+
+def fixes(app) -> dict:
+    """The checks with a fix, for the state: {id: {"name", "fix"}} — the Processes page names a fix's run by its check."""
+    return {c["id"]: {"name": c["name"], "fix": c["fix"], "page": PAGES.get(cat, "")} for cat, cs in CHECKS.items() for c in cs if c.get("fix")}
+
+
+def _fix(app, key: str, check: str, items: list[dict]):
+    from . import checkfix
+    c = check_of(check)
+    if not c or not c.get("fix") or check not in checkfix.FIXERS:
+        raise ValueError(M("That finding has nothing to do."))
+    lacks = app.server_lacks(c.get("fix_requires") or (), library=str(key))
+    if lacks:
+        raise ValueError(lacks)
+    if not items:
+        raise ValueError(M("Nothing to fix: check again."))
+    if not checkfix.start(app, str(key), check, items):
+        return M("Already fixing: see the [Processes page](/processes).")
+    return M("Fixing {check} on {n} items: follow it on the [Processes page](/processes), where Revert puts them back.", one="Fixing {check} on {label}: follow it on the [Processes page](/processes), where Revert puts it back.",
+             n=len(items), check=c["name"], label=items[0]["label"])
+
+
+def _findings(app, key: str, check: str, item: str | None = None) -> list[dict]:
+    """The items with a live finding of ``check`` in library ``key`` (not ignored) — one, or every one: [{"key", "label"}]."""
+    out = []
+    for it in (app.library_health(str(key)) or {}).get("items") or []:
+        if (item is None or str(it["key"]) == str(item)) and any(r["id"] == check and not r.get("ignored") for r in it["results"]):
+            out.append({"key": str(it["key"]), "label": it.get("label") or str(it["key"])})
+    return out
+
+
+def fix_all(app, key: str, check: str):
+    """Fix all N on a check: every live finding of it in the library fixed, as one process. What was done (M). Not a check
+    whose fix is one item at a time ("fix_all": False — Split Apart)."""
+    if (check_of(check) or {}).get("fix_all") is False:
+        raise ValueError(M("{check} is put right one item at a time: use Fix under each finding.", check=check_name(check)))
+    return _fix(app, key, check, _findings(app, key, check))
+
+
 def act(app, key: str, item: str, check: str):
-    """A finding's action (its button, under its chip): done by the source whose check it is. What was done (M)."""
+    """A finding's action (its button, under its chip): Fix, for a check that has one (CHECKS' "fix"); else done by the
+    source whose check it is (Scan Folder). What was done (M)."""
+    if (check_of(check) or {}).get("fix"):
+        return _fix(app, key, check, _findings(app, key, check, item))
     cat = next((c for c, cs in CHECKS.items() if any(x["id"] == check for x in cs)), None)
     src = _source(app, cat) if cat else None
     if src is None:
@@ -650,6 +748,7 @@ def base_health(app, key: str) -> dict:
                                 "text": M("{n} things {tool} would do about it", one="{tool} has something to do about it", n=len(rows), tool=tool.title), "lines": tool.flag_lines(rows)})
         known[str(rk)] = (group[0].get("title") or os.path.basename(group[0]["path"]), group[0].get("poster") or "", [os.path.basename(f["path"]) for f in group])
         if results:
+            _fix_action(app, key, results)
             muted = set(quiet.get(rk) or [])
             for r in results:
                 r["ignored"] = r["id"] in muted  # (greyed out, not counted: ignored on this item)
@@ -659,7 +758,9 @@ def base_health(app, key: str) -> dict:
             items.append({"key": rk, "label": label, "poster": poster, "files": names, "results": results, "live": sum(1 for r in results if not r["ignored"])})
     _sort(items)
     langs = sorted(languages | {lang, DEFAULT_LANGUAGE}, key=lambda c: (language_name(c) or c).lower())
-    checks_out = {cat: [dict(c, on=on_all[c["id"]]) for c in cs if not kind or kind in c.get("applies", ALL)] for cat, cs in CHECKS.items()}
+    # (a check's fix only where the library's server can do it: Fix all on the check, Fix under its findings' chips)
+    checks_out = {cat: [dict(c, on=on_all[c["id"]], **({"fix": None} if c.get("fix") and not can_fix(app, key, c["id"]) else {})) for c in cs if not kind or kind in c.get("applies", ALL)]
+                  for cat, cs in CHECKS.items()}
     checks_out["tools"] = tool_checks
     # a folder of this library on its way to a dataset of its own (migrating.py): said at the top of the view
     mig = (getattr(app, "migration", None) and app.migration.state) or {}
@@ -685,7 +786,7 @@ def with_sources(app, key: str, base: dict) -> dict:
         if src is None:
             continue
         try:
-            got, notes[cat], unchecked[cat] = src.findings(key), src.notes(key), src.unchecked(key)
+            got, notes[cat], unchecked[cat] = src.findings(key), _unique_notes(src.notes(key)), src.unchecked(key)
         except Exception as e:  # noqa: BLE001 — said above its findings
             got, notes[cat], unchecked[cat] = [], [{"status": "warn", "text": M("{why}", why=str(e))}], []
         for f in got:
@@ -722,6 +823,18 @@ def with_sources(app, key: str, base: dict) -> dict:
     out.update(counts=counts, notes=notes, unchecked=unchecked, items=items[:2000], total=len(items), checked=checked,
                stats={"items": checked, "flagged": flagged, "clean": checked - flagged, "multi": multi,
                       "clean_pct": round(100 * (checked - flagged) / checked) if checked else None})
+    return out
+
+
+def _unique_notes(notes: list) -> list:
+    """A source's notes, each line once: the same status and text said twice (two of its parts finding the same thing)
+    is shown once, in the place it first came."""
+    seen, out = set(), []
+    for n in notes or []:
+        k = (n.get("status"), str(n.get("text")))
+        if k not in seen:
+            seen.add(k)
+            out.append(n)
     return out
 
 

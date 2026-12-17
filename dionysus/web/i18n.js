@@ -339,7 +339,8 @@
     const b = e.target.closest && e.target.closest("[data-howto-pick]");
     if (b) { e.preventDefault(); howtoMenu(b); return; }
     document.querySelectorAll(".howto-pick .langmenu").forEach(function (m) {
-      if (!m.parentNode.contains(e.target)) { m.remove(); const pb = m.parentNode.querySelector("[data-howto-pick]"); if (pb) pb.setAttribute("aria-expanded", "false"); }
+      const host = /** @type {ParentNode & Node} */ (m.parentNode);   // (the menu is drawn inside its picker)
+      if (!host.contains(e.target)) { m.remove(); const pb = host.querySelector("[data-howto-pick]"); if (pb) pb.setAttribute("aria-expanded", "false"); }
     });
   });
   // Someone's own version of a software the app can't read, kept in this browser ("": back to the newest)
@@ -392,7 +393,7 @@
       '</ul><p class="langnote">' + esc(T("Languages in progress are partly translated, with AI, and may contain mistakes.")) +
       ' <a href="' + REPO + '/issues" target="_blank" rel="noopener">' + esc(T("Suggest a fix")) + "</a></p></div>";
     wrap.innerHTML = trusted(html);
-    const btn = wrap.querySelector(".langbtn"), menu = wrap.querySelector(".langmenu");
+    const btn = /** @type {Field} */ (wrap.querySelector(".langbtn")), menu = /** @type {Field} */ (wrap.querySelector(".langmenu"));   // (both just drawn, above)
     function open(show) {
       menu.hidden = !show;
       btn.setAttribute("aria-expanded", show ? "true" : "false");

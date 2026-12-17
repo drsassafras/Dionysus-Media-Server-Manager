@@ -1158,8 +1158,9 @@ class Syncthing:
         if not self.wanted():
             return [{"status": "info", "text": M("Syncthing isn’t connected: whether it runs, covers this library and sends the small files first is checked once it is ([System → Syncthing](/system#syncthing)).")}]
         st, out = dict(self.status), []
-        for e in (st.get("libraries") or {}).get(str(key)) or []:
-            f = next((r for r in st.get("folders") or [] if r["id"] == e["folder"]), None)
+        # (each folder once: a library whose locations sit in the same folder has an entry for each, the folder's count one)
+        for fid in dict.fromkeys(e["folder"] for e in (st.get("libraries") or {}).get(str(key)) or []):
+            f = next((r for r in st.get("folders") or [] if r["id"] == fid), None)
             if f and f.get("need_files"):
                 from .i18n import size_text
                 out.append({"status": "info", "text": M("Syncthing: {n} files still to come here into “{label}” ({size}).", one="Syncthing: {n} file still to come here into “{label}” ({size}).",

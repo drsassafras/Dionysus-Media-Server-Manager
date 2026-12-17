@@ -649,6 +649,7 @@ h2 .mode-ic{vertical-align:-3px}
 .ssbody{display:flex;gap:10px;align-items:flex-start}
 .ssposter{flex:none;width:48px;height:72px;border-radius:4px;object-fit:cover;background:var(--line2)}
 .ssposter.none{border:1px dashed var(--line)}
+.noimg{display:flex;align-items:center;justify-content:center;text-align:center;font-size:10px;line-height:1.2;color:var(--ink)}
 .ssinfo{min-width:0}
 .ssarrow{align-self:center;font-size:26px;color:var(--muted);padding:0 4px}
 .note.warn{background:var(--guide-bg);border-color:var(--guide-line)}
@@ -771,6 +772,7 @@ h2 .mode-ic{vertical-align:-3px}
 .toolsub a.subnav{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:6px;color:var(--side-ink);text-decoration:none;font-size:13px;opacity:.85}
 .toolsub a.subnav:hover{background:#2A302D;color:#fff;opacity:1}
 .toolsub a.subnav.on{background:#2F3833;color:#fff;font-weight:600;opacity:1}
+.toolsub .grp{padding:8px 10px 2px;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--side-ink);opacity:.75}
 .shell.collapsed .toolsub{display:none}
 .toolsub[hidden]{display:none}  /* (its display would show it: off a tool page, gone) */
 /* Library Health's checks: the ⓘ before the checkbox, where the eye lands first */

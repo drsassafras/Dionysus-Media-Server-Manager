@@ -8,8 +8,9 @@ PCI18N.ready.then(function () {
 
   const T = PCI18N.T, H = PCI18N.H, P = PCI18N.P, PH = PCI18N.PH, N = PCI18N.N, msg = PCI18N.msg, howto = PCI18N.howto, howtoH = PCI18N.howtoH;
   const LOCALE = PCI18N.locale;
-  let ST = null;            // last /api/state
-  let S = null;             // settings (local copy, updated optimistically)
+  // (ST and S: null until the first /api/state answers; no page is drawn before it, and what runs sooner asks "if (ST)")
+  let ST = /** @type {State} */ (/** @type {unknown} */ (null));            // last /api/state
+  let S = /** @type {Settings} */ (/** @type {unknown} */ (null));          // settings (local copy, updated optimistically)
   let page = "health";
   const guides = { nowplaying: false, leadin: false, wholefile: false, lasts: false };
   // System → Media Servers: whether the kinds to add are shown, and whether the first Plex's card is (asked for there,
@@ -19,7 +20,10 @@ PCI18N.ready.then(function () {
   const openDetails = {};  // which <details> boxes are open, so re-renders keep them open
   const mapPending = {};   // library folder -> time its mapping was saved (shows "Checking…")
   const otherOpen = {};    // library folders where "Other path…" was chosen
-  const main = document.getElementById("main");
+  const main = sole("#main");
+  // an element the page always has (index.html's, or one just drawn): found, or an error that names it
+  /** @param {string} sel @param {ParentNode} [root] @returns {Field} */
+  function sole(sel, root) { const el = (root || document).querySelector(sel); if (!el) throw new Error("the page has no " + sel); return el; }
   const GB = 1e9;
   const KIND_NAME = { movie: T("Movies"), tv: T("TV"), audio: T("Audio") };
   // ------------------------------------------------------------ caching mode
@@ -225,7 +229,7 @@ PCI18N.ready.then(function () {
   // `long`: an error — shown long enough to read, and kept while the pointer is over it
   let toastTimer = 0;  // (the toast showing: its time to go)
   function toast(text, long) {
-    const t = document.getElementById("toast");
+    const t = sole("#toast");
     // a place it names is a link there ([System → Plex](/system#plex): links()), so the toast is kept as an error's is, to be pressed
     const html = links(text);
     if (html.indexOf(" data-nav>") >= 0) long = true;
@@ -345,7 +349,7 @@ PCI18N.ready.then(function () {
   const STATUS_TEXT = { pass: T("Pass"), warn: T("Warning"), fail: T("Fail"), info: T("Info") };
 
   // --------------------------------------------------------------- saving
-  let pending = {}, saveTimer = null;
+  let pending = {}, saveTimer = /** @type {number|undefined} */ (undefined);
   function setLocal(sec, key, val) { S[sec][key] = val; }
   function queueSave(sec, key, val, now) {
     setLocal(sec, key, val);
@@ -358,7 +362,7 @@ PCI18N.ready.then(function () {
     const body = pending; pending = {};
     if (!Object.keys(body).length) return Promise.resolve();
     return api("/api/settings", body).then(function (r) {
-      S = r.settings; if (ST) ST.settings = S;
+      S = r.settings; if (ST) ST.settings = S; saved();
       if (r.moved && r.moved.length) toast(T("Saved. {services}: the saved sign-in only went to the old address, so sign in or enter the key again for the new one", { services: r.moved.join(", ") }), true);
       else toast(T("Saved"));
       return load();
@@ -618,10 +622,11 @@ PCI18N.ready.then(function () {
   // settingslib) by its id: its row — the ⓘ and its info (what it does, when to use it, its configuration), its label
   // and summary, its field, the ↺ — the same wherever it's put. A page puts setRow(id) where a setting goes, and render()
   // fills each in (fillRows); a change is saved at once (saveSetting), to where settings.toml says it's kept.
-  let CATALOG = null, DRAW = null;
+  // (null until the catalog is fetched, before any page draws a setting)
+  let CATALOG = /** @type {SettingsCatalog} */ (/** @type {unknown} */ (null)), DRAW = /** @type {SettingsDrawer} */ (/** @type {unknown} */ (null));
   const SWITCHES = { nowplaying: "nowplaying_enabled" };   // (the switches drawn in a card's heading, by their card)
 
-  function savedAt(id) { return CATALOG.settings[id].saved_says.key.split("."); }
+  function savedAt(id) { const said = CATALOG.settings[id].saved_says; if (!said) throw new Error(id + " isn't saved anywhere"); return said.key.split("."); }
   // a setting that's one for each member of a set (an added media server's: settings.toml's servers set): the member it's
   // drawn for ("" for a setting in no set), and what's saved for that member — S.servers[member]
   function memberOf(member) { return Array.isArray(member) ? String(member[0] || "") : member ? String(member) : ""; }
@@ -638,7 +643,7 @@ PCI18N.ready.then(function () {
       body[p[0]] = {}; body[p[0]][m] = {}; body[p[0]][m][k] = mv;
       if (S[p[0]][m] && CATALOG.settings[id].kind !== "secret") S[p[0]][m][k] = mv;
       return api("/api/settings", body).then(function (r) {
-        S = r.settings; if (ST) ST.settings = S;
+        S = r.settings; if (ST) ST.settings = S; saved();
         toast(T("Saved"));
         return Promise.all([load(), loadCatalog()]);
       }).catch(function (e) { load(); throw e; });
@@ -648,7 +653,7 @@ PCI18N.ready.then(function () {
     body[p[0]][p[1]] = v === undefined ? "" : v;
     setLocal(p[0], p[1], body[p[0]][p[1]]);
     return api("/api/settings", body).then(function (r) {
-      S = r.settings; if (ST) ST.settings = S;
+      S = r.settings; if (ST) ST.settings = S; saved();
       toast(T("Saved"));
       return Promise.all([load(), loadCatalog()]);
     }).catch(function (e) { load(); throw e; });
@@ -739,7 +744,7 @@ PCI18N.ready.then(function () {
   }
   function fillRows(root) {
     root.querySelectorAll("[data-setrow]").forEach(function (slot) {
-      const m = slot.getAttribute("data-setmember"), known = !m || (CATALOG && CATALOG.states[slot.getAttribute("data-setrow") + "|" + m]);   // (a server added a moment ago: drawn once the catalog has it)
+      const m = slot.getAttribute("data-setmember"), known = !m || (CATALOG && (CATALOG.states || {})[slot.getAttribute("data-setrow") + "|" + m]);   // (a server added a moment ago: drawn once the catalog has it)
       const r = DRAW && known && (m ? DRAW.draw(slot.getAttribute("data-setrow"), m) : DRAW.draw(slot.getAttribute("data-setrow")));
       if (r) slot.replaceWith(r); else slot.remove();
     });
@@ -921,7 +926,7 @@ PCI18N.ready.then(function () {
   }
   document.addEventListener("click", /** @param {On<MouseEvent>} e */ function (e) {
     const a = e.target.closest && e.target.closest("[data-libkey]");
-    if (a) { LIB.key = a.dataset.libkey; LIB.view = a.dataset.libview || "caching"; LIB.data = null; LIB.at = 0; }
+    if (a) { LIB.key = /** @type {string} */ (a.dataset.libkey); LIB.view = a.dataset.libview || "caching"; LIB.data = null; LIB.at = 0; }
   }, true);
   document.addEventListener("input", /** @param {On<Event>} e */ function (e) {
     const el = e.target;
@@ -1135,7 +1140,7 @@ PCI18N.ready.then(function () {
     return '<div class="fld">' + setRow(id) + '<div class="ramlines" data-lines="' + sec + "." + key + '">' + ramLines(sec, key) + "</div></div>";
   }
   function refreshRamLines() {
-    main.querySelectorAll("[data-lines]").forEach(function (el) { const p = el.dataset.lines.split("."); setHtml(el, ramLines(p[0], p[1])); });
+    main.querySelectorAll("[data-lines]").forEach(function (el) { const p = /** @type {string} */ (el.dataset.lines).split("."); setHtml(el, ramLines(p[0], p[1])); });
   }
   function arcCard() {
     return '<section class="card" id="arc"><h2>' + H("Cache Settings") + "</h2>" +
@@ -1269,6 +1274,7 @@ PCI18N.ready.then(function () {
   function jobTitle(job) {
     const lib = jobLibrary(job); let t;
     if (job.kind === "tool") t = T("{tool} in {library} Library", { tool: toolTitle(job.tool), library: lib });
+    else if (job.kind === "fix") t = T("Fixing {check} in {library} Library", { check: fixName(job.mode), library: lib });
     else if (job.kind === "copy") t = T("Converting {library} Folder to a Child Dataset", { library: lib });
     else if (job.kind === "discovered") t = T("Found Optimized Elsewhere in {library} Library", { library: lib });
     else if (job.mode === "covers") t = T("Syncing Cover Art in {library} Library", { library: lib });
@@ -1286,8 +1292,7 @@ PCI18N.ready.then(function () {
   }
   // Plex's poster for a file or what plays, small (through this app: /api/poster); all the same size
   function posterImg(path) {
-    return path ? '<img class="poster" loading="lazy" alt="" src="/api/poster?path=' + encodeURIComponent(path) + '" data-hide-broken>'
-      : '<span class="poster" aria-hidden="true"></span>';
+    return imgOrNone(path ? "/api/poster?path=" + encodeURIComponent(path) : "", "poster");
   }
   // The files a job couldn't do: how many, and a link to them (and why) in its file history, failed first
   function jobFailures(job) {
@@ -2006,7 +2011,7 @@ PCI18N.ready.then(function () {
   // ------------------------------------------------------------ processes
   // Every file job (jobs.py, joblog.py): the one running now, with its controls, and the log — each
   // job with its resume points and pauses, and its files. The log is fetched on its own.
-  let PROC = null, procAt = 0, procOpen = null; const procFiles = {}, procOffset = {}, procSort = {}, procChart = {};  // procChart: "job|file" -> its chart shown
+  let PROC = /** @type {Row|null} */ (null), procAt = 0, procOpen = null; const procFiles = {}, procOffset = {}, procSort = {}, procChart = {};  // procChart: "job|file" -> its chart shown
   function procFetch(force) {
     if (!force && PROC && Date.now() - procAt < 10000) return;
     procAt = Date.now();
@@ -2020,9 +2025,25 @@ PCI18N.ready.then(function () {
     if (sig !== retrySig && page === "processes") procFetch(true);
     retrySig = sig;
   }
+  // A run ending: the runs and the open list again straight away, so its card, its counts and its files all say it ended
+  // (not the step it was on when last fetched)
+  let runningJob = "";
+  function jobEnded(st) {
+    const j = st.job, now = j && (j.running || j.waiting) ? j.id : "";
+    if (runningJob && runningJob !== now) procFetch(true);
+    runningJob = now;
+  }
+  // The item in hand moving on: the open list of its run fetched again at once, so the one just done says so (not
+  // Waiting until the next round) and the one now in hand is the one marked
+  let inHandSig = "";
+  function itemMoved(st) {
+    const j = st.job, sig = j && j.running ? j.id + "|" + (j.current_id != null ? j.current_id : j.current_file || "") : "";
+    if (inHandSig && sig !== inHandSig && j && procOpen === j.id) procFilesFetch(procOpen, procOffset[procOpen] || 0);
+    inHandSig = sig;
+  }
   function procFilesFetch(id, offset) {
     api("/api/processes/files?job=" + encodeURIComponent(id) + "&offset=" + (offset || 0) + "&limit=" + perPage() + (procSort[id] ? "&sort=" + encodeURIComponent(procSort[id]) : "")).then(function (d) {
-      procFiles[id] = d; procOffset[id] = offset || 0; if (page === "processes") render();
+      procFiles[id] = d; procOffset[id] = offset || 0; if ((page === "processes" || TOOL_PAGES[page]) && !editing()) render();
     });
   }
   // The pages of a long list, each a span of what it holds ("A–Be"): the one open is plain text, the others open on a click.
@@ -2133,7 +2154,7 @@ PCI18N.ready.then(function () {
   // (toolHistory), the one running first with its progress — the one card everywhere, so the ways back travel with it.
   function runCard(j) {
     const titleJob = { kind: j.kind, mode: j.mode, library: j.library, title: j.title, tool: j.tool, resumes: j.events.filter(function (e) { return e.event === "resumed"; }).length };
-    const live = ST.job && ST.job.id === j.job ? ST.job : null, now = live && (live.running || live.waiting);
+    const live = ST.job && ST.job.id === j.job ? ST.job : null, now = live && (live.running || live.waiting) && j.status === "running";
     const status = runStatus();
     const c = j.counts || {}, bk = j.backup || (live && live.backup) || null;
     const progress = runProgress();
@@ -2144,10 +2165,10 @@ PCI18N.ready.then(function () {
         : H("{start} → {end} · {files} files logged", { start: fmtWhen(j.started), end: j.ended ? fmtWhen(j.ended) : T("now"), files: fmtNum(j.files) })) +
       (j.status === "running" && !now ? " · " + H("Stopped without finishing (the app was stopped or restarted)") : "") +
       (j.kind === "discovered" ? " · " + H("Brought here optimized differently (by Syncthing from another NAS, say): their history carries on") : "") +
-      (j.status !== "running" && j.kind === "tool" ? " · " + H("{done} done, {failed} failed", { done: fmtNum(Math.max(0, (j.files || 0) - (j.failed || 0))), failed: fmtNum(j.failed || 0) }) : "") +
-      (j.status !== "running" && j.kind !== "copy" && j.kind !== "discovered" && j.kind !== "tool" ? " · " + H("{optimized} optimized, {rewritten} written again, {skipped} skipped, {failed} failed",
+      (j.status !== "running" && changesRun(j) ? " · " + H("{done} done, {failed} failed", { done: fmtNum(Math.max(0, (j.files || 0) - (j.failed || 0))), failed: fmtNum(j.failed || 0) }) : "") +
+      (j.status !== "running" && j.kind !== "copy" && j.kind !== "discovered" && !changesRun(j) ? " · " + H("{optimized} optimized, {rewritten} written again, {skipped} skipped, {failed} failed",
         { optimized: c.optimized || 0, rewritten: c.rewritten || 0, skipped: c.skipped || 0, failed: c.failed || 0 }) : "") + "</div>" +
-      progress + (j.kind === "tool" ? backupLine : "") + failedWhy +
+      progress + (changesRun(j) ? backupLine : "") + failedWhy +
       (j.revertable ? undoButtons(j.job, j.backup) : "") +
       procTally(j.tally) +
       (j.events.length > 2 ? '<ul class="help">' + j.events.map(procEvent).join("") + "</ul>" :
@@ -2180,6 +2201,16 @@ PCI18N.ready.then(function () {
       return badged;
     }
   }
+  // The item a run has in hand, said one way everywhere it shows — its run's list (toolFilesTable, the optimizer's),
+  // every tool's card (toolCards) and every check page's item: Processing (the optimizer's word: Optimizing), or Paused
+  // while the run is, whatever the log or the last scan has for it yet. ``job``: the run (ST.job), running
+  function inHandBadge(job, word) { return badge("info", job.paused || job.paused_by ? T("Paused") : word || T("Processing")); }
+  // The run that has row or item ``id`` in hand (the job's current_id: Tool.run_rows', a check's Fix's), when ``mine(job)``
+  // says the run is this page's (its tool, its library) — else null
+  function runInHand(mine, id) {
+    const j = ST.job;
+    return j && j.running && j.current_id != null && String(j.current_id) === String(id) && mine(j) ? j : null;
+  }
   // A tool's run, file by file: the common columns — poster, the item as Plex names it, when, the result as a badge — then the
   // tool's own (its `history`, sent as the columns), each value as logged (a number, a size, a text)
   function toolFilesTable(id, d) {
@@ -2188,6 +2219,8 @@ PCI18N.ready.then(function () {
       waiting: badge("info", T("Waiting")), "not done": badge("info", T("Not done")), cancelled: badge("warn", T("Cancelled")), pending: badge("info", T("Waiting")) };
     // the general rule for every run: the item in hand says Processing — or Paused while the run is — whatever the log has for it yet
     const live = ST.job && ST.job.id === id && ST.job.running ? ST.job : null;
+    const run = ((PROC || {}).jobs || []).filter(function (j) { return j.job === id; })[0];
+    if (!live || (run && run.status !== "running")) res.pending = res.waiting = badge("info", T("Not done"));
     const inHand = function (f) { return live && live.current && (live.current === f.label || live.current === f.title || live.current_file === f.file); };
     const cell = function (cid, v) {
       if (v == null || v === "") return "—";
@@ -2201,7 +2234,7 @@ PCI18N.ready.then(function () {
       const h = f.history || {};
       out += "<tr><td>" + posterImg(f.poster) + '</td><td class="s-minw240">' + fileTitle(f.label || f.title, f.file) +
         (f.reason && (f.result === "failed" || f.result === "revert_failed") ? '<div class="det bad">' + esc(sentence(f.reason)) + "</div>" : "") +
-        (f.at ? '<div class="det muted">' + esc(fmtWhen(f.reverted_at || f.at)) + "</div>" : "") + "</td><td>" + (inHand(f) ? badge("info", live.paused || live.paused_by ? T("Paused") : T("Processing")) : res[f.result] || esc(f.result || "")) + "</td>" +
+        (f.at ? '<div class="det muted">' + esc(fmtWhen(f.reverted_at || f.at)) + "</div>" : "") + "</td><td>" + (inHand(f) ? inHandBadge(live) : res[f.result] || esc(f.result || "")) + "</td>" +
         cols.map(function (c) { return "<td>" + cell(c.id, h[c.id]) + "</td>"; }).join("") + "</tr>";
     });
     return out + "</tbody></table></div>";
@@ -2246,11 +2279,31 @@ PCI18N.ready.then(function () {
     if (t.posters_saved) bits.push(T("posters compressed: {size} saved", { size: fmtBytesShort(t.posters_saved) }));
     return '<div class="det tally">' + esc(bits.join(" · ")) + "</div>";
   }
-  // A poster that can't be fetched (Plex unreachable, no such poster) is hidden, not shown broken. One
-  // listener for the page: the page's security policy forbids inline handlers (onerror="…").
+  // An item's picture (a poster, a match's image), drawn one way everywhere: with no source, or one that couldn't be
+  // fetched (Plex unreachable, no such poster: BROKEN_IMG, noted by the listener below), its place is the empty box
+  // (noImage) — never a broken image. ``cls``: its class ("poster", "ssposter …"); ``tip``: its title
+  const BROKEN_IMG = {};
+  function imgOrNone(src, cls, tip) {
+    if (!src || BROKEN_IMG[src]) return noImage(cls, tip);
+    return '<img class="' + cls + '"' + (tip ? ' title="' + esc(tip) + '"' : "") + ' src="' + esc(src) + '" alt="" loading="lazy" data-img>';
+  }
+  function noImage(cls, tip) {
+    const t = tip ? ' title="' + esc(tip) + '"' : "";
+    return cls === "poster" ? '<span class="poster noimg"' + t + ">" + H("No image") + "</span>" : '<div class="' + esc(cls.replace(/^ssposter\b/, "ssposter none")) + ' noimg"' + t + ">" + H("No image") + "</div>";
+  }
+  // One listener for the page (its security policy forbids inline handlers, onerror="…"): a picture that fails becomes
+  // its empty box at once, and stays so on every redraw; one marked data-hide-broken (the run's big poster) is hidden
   document.addEventListener("error", /** @param {On<Event>} e */ function (e) {
     const t = e.target;
-    if (t && t.tagName === "IMG" && t.hasAttribute("data-hide-broken")) t.style.visibility = "hidden";
+    if (!(t instanceof HTMLImageElement)) return;
+    if (t.hasAttribute("data-img")) {
+      BROKEN_IMG[t.getAttribute("src") || ""] = 1;
+      const box = document.createElement(t.classList.contains("poster") ? "span" : "div");
+      box.className = (t.classList.contains("poster") ? "poster" : String(t.className).replace(/^ssposter\b/, "ssposter none")) + " noimg";
+      if (t.title) box.title = t.title;
+      box.textContent = T("No image");
+      t.replaceWith(box);
+    } else if (t.hasAttribute("data-hide-broken")) t.style.visibility = "hidden";
   }, true);
   // A library's icon, like Plex's own (film, TV, music, photos), by its key or its name; nothing if it's not a library
   const LIB_ICONS = {
@@ -2275,7 +2328,7 @@ PCI18N.ready.then(function () {
     const d = procFiles[id];
     if (!d) return '<p class="muted">' + H("Loading…") + "</p>";
     if (!d.files.length) return '<p class="muted">' + H("No files logged.") + "</p>";
-    if (d.kind === "tool") return toolFilesTable(id, d);
+    if (changesRun(d)) return toolFilesTable(id, d);
     // a header sorts by its column (Result: failed at the top; Size: most smaller first, then the biggest); again, back to the order done
     const th = function (key, label) {
       const on = procSort[id] === key || (!procSort[id] && key === "file");
@@ -2307,7 +2360,7 @@ PCI18N.ready.then(function () {
       let res = resultBadge();
       let tried = f.result !== "waiting" && f.result !== "not done" && f.result !== "cancelled";  // not tried yet: just the first line (the file as it is)
       if (now) {
-        res = badge("info", T("Optimizing"));
+        res = inHandBadge(job, T("Optimizing"));
         tried = false;
         if (job.file_pct != null) retry = '<div class="meter thin" role="progressbar" aria-label="' + esc(T("Progress")) + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' +
           Math.round(job.file_pct) + '" aria-label="' + esc(T("This file")) + '"><div data-css="width:' + Math.min(100, job.file_pct) + '%"></div></div>';
@@ -2396,7 +2449,7 @@ PCI18N.ready.then(function () {
   // video and 60% of a block of video; at its end, every block holding metadata. Every block the
   // same size, filled in proportion with what's in it. Layouts come from Read the Files (filemap.py);
   // a file opened shows its blocks larger: click one for what's in it and how ZFS might store it.
-  const LIB = { key: null, data: null, at: 0, offset: 0, q: "", open: null, detail: {}, est: {}, block: {}, hold: { inspect: {} }, finishedSeen: {}, rev: null, view: "health", health: {}, healthOffset: 0 };
+  const LIB = { key: /** @type {string|null} */ (null), data: /** @type {Row|null} */ (null), at: 0, offset: 0, q: "", open: null, detail: {}, est: {}, block: {}, hold: { inspect: {} }, finishedSeen: {}, rev: null, view: "health", health: {}, healthOffset: 0 };
   const PART_NAMES = { header: N("Matroska header"), segment: N("Segment start"), seekhead: N("Table of contents"), info: N("File info"), tracks: N("Track list"), chapters: N("Chapters"),
     attachments: N("Attachments list"), tags: N("Tags"), index: N("Index"), padding: N("Padding"), checksum: N("Checksum"), video: N("Video"),
     other: N("Other"), image: N("Cover art"), font: N("Fonts"), attachment: N("Attachment"), empty: N("Unused"), head: N("File header"),
@@ -2751,7 +2804,7 @@ PCI18N.ready.then(function () {
       if (over > 0) em.style.transform = "translateX(calc(-100% + " + Math.ceil(over) + "px))";
     });
   }
-  let fitTimer = null;
+  let fitTimer = /** @type {number|undefined} */ (undefined);
   window.addEventListener("resize", function () { clearTimeout(fitTimer); fitTimer = setTimeout(function () { fitBars(); }, 80); });
   // charts drawn later (a file's details, a job's before and after, opened on a click) are fitted as they appear
   // A Plex match pointed at: what it is (title, year, poster, description), looked up once; its link
@@ -2761,7 +2814,7 @@ PCI18N.ready.then(function () {
     const a = ev.target.closest && ev.target.closest("a.ssguid");
     if (!a || a.dataset.peeked) return;
     a.dataset.peeked = "1";
-    const g = a.dataset.guid;
+    const g = /** @type {string} */ (a.dataset.guid), wrap = /** @type {HTMLElement} */ (a.parentElement);   // (drawn with its guid, in its line)
     (MATCHES[g] = MATCHES[g] || api("/api/match?guid=" + encodeURIComponent(g))).then(function (m) {
       const peek = document.createElement("span");
       peek.className = "sspeek";
@@ -2770,15 +2823,15 @@ PCI18N.ready.then(function () {
         a.removeAttribute("href");
         setHtml(peek, "<span><strong>" + H("Plex has no entry for this match any more") + '</strong><span class="det">' +
           H("Plex has retired it, most likely merged into another entry. Use Fix Match on this item in Plex to match it again before syncing it.") + "</span></span>");
-        a.parentElement.classList.add("sspeekwrap");
-        a.parentElement.appendChild(peek);
+        wrap.classList.add("sspeekwrap");
+        wrap.appendChild(peek);
         return;
       }
       if (m.url) a.href = m.url;
-      setHtml(peek, '<img src="/api/match?image=1&guid=' + encodeURIComponent(g) + '" alt="">' +
+      setHtml(peek, '<img src="/api/match?image=1&guid=' + encodeURIComponent(g) + '" alt="" data-hide-broken>' +
         "<span><strong>" + esc(m.title || g) + "</strong>" + (m.year ? " (" + esc(m.year) + ")" : "") + (m.summary ? '<span class="det">' + esc(m.summary.length > 300 ? m.summary.slice(0, 300) + "…" : m.summary) + "</span>" : "") + "</span>");
-      a.parentElement.classList.add("sspeekwrap");
-      a.parentElement.appendChild(peek);
+      wrap.classList.add("sspeekwrap");
+      wrap.appendChild(peek);
     }).catch(function () { delete MATCHES[g]; delete a.dataset.peeked; });
   });
   let fitPending = false;
@@ -2912,7 +2965,7 @@ PCI18N.ready.then(function () {
   // ``type``: the item's (movie, show, season, episode): TMDB numbers its films and its series apart, so the same
   // number is a different page for each; an older agent's TV guid names the season and episode after the series
   function guidLink(g, type) {
-    let m, url = null, name = g;
+    let m, url = /** @type {string|null} */ (null), name = g;
     if ((m = /^plex:\/\/(movie|show|season|episode|artist|album|track)\/([0-9a-f]+)/i.exec(g))) {
       // (its public page, watch.plex.tv, once looked up: pointing at it shows what it is — matchPeek)
       url = "https://app.plex.tv/desktop/#!/provider/tv.plex.provider.discover/details?key=" + encodeURIComponent("/library/metadata/" + m[2]);
@@ -2992,9 +3045,8 @@ PCI18N.ready.then(function () {
       const pcls = (x.art || []).length ? " p-hand" : x.matched ? " p-match" : " p-warn";
       const ptip = (x.art || []).length ? T("Poster chosen by hand") : x.matched ? T("Poster from its match") : T("Unmatched: the poster isn’t from a match");
       // (``entry``: a side that is an entry of Plex's own, not yet a record here — its poster as Plex's metadata service has it)
-      if (x.entry) return '<img class="ssposter' + pcls + '" title="' + esc(ptip) + '" src="/api/match?image=1&guid=' + encodeURIComponent(x.entry) + '" alt="" loading="lazy">';
-      const img = x.thumb ? '<img class="ssposter' + pcls + '" title="' + esc(ptip) + '" src="/api/poster?path=' + encodeURIComponent(x.thumb) + (server ? "&server=" + encodeURIComponent(server) : "") + '" alt="" loading="lazy">' : '<div class="ssposter none' + pcls + '" title="' + esc(ptip) + '"></div>';
-      return img;
+      if (x.entry) return imgOrNone("/api/match?image=1&guid=" + encodeURIComponent(x.entry), "ssposter" + pcls, ptip);
+      return imgOrNone(x.thumb ? "/api/poster?path=" + encodeURIComponent(x.thumb) + (server ? "&server=" + encodeURIComponent(server) : "") : "", "ssposter" + pcls, ptip);
     }
   }
   const CHIP_SLOT = "\u0001chips\u0001", SHOWN_SLOT = "\u0001shown\u0001";
@@ -3040,6 +3092,15 @@ PCI18N.ready.then(function () {
     }
     return "";
   }
+  // Why a check's Fix can't be pressed now in library ``key``: a fix of it there is running or queued (checkfix.FixJob) — else ""
+  function fixBusy(key, check) {
+    const mine = function (kind, a) { return kind === "fix" && String(a.library) === String(key) && a.check === check; };
+    const j = ST.job;
+    if ((j && (j.running || j.waiting) && mine(j.kind, { library: j.library, check: j.mode })) || (ST.queue || []).some(function (q) { return mine(q.kind, q.args || {}); }))
+      return T("Being fixed now: its run is under way.");
+    return "";
+  }
+  let LH_FIX_CONFIRM = /** @type {string|null} */ (null);  // "library:check" whose Fix all waits for a yes
   function busyAttr(why, tip) { return why ? ' disabled title="' + esc(why) + '"' : tip ? ' title="' + tip + '"' : ""; }
   function lhScanBar(only, key) {
     const sc = (ST.health_scans || {})[only];
@@ -3054,7 +3115,8 @@ PCI18N.ready.then(function () {
   // top (toolTop: what was found on their right, the checks as options under them, Scan for a category that scans); without,
   // the Library page's Health view
   function libHealthView(only, tabs) {
-    const key = LIB.key; let d = LIB.health[key]; const scanBar = only ? lhScanBar(only, key) : "", head = only ? toolTop({ tabs: tabs, scan: scanBar }) : "";
+    // (key: the library shown, chosen before its view is drawn)
+    const key = /** @type {string} */ (LIB.key); let d = LIB.health[key]; const scanBar = only ? lhScanBar(only, key) : "", head = only ? toolTop({ tabs: tabs, scan: scanBar }) : "";
     // the page's count for the library (countOf: a check page's, or the Library page's own): until it's done, what was found
     // isn't counted — no stats, no counts by the checks, and on a check page the placeholder in place of the items, or, with
     // a partial count (the files still being inspected), above the items found so far
@@ -3135,6 +3197,7 @@ PCI18N.ready.then(function () {
         const help = richText(msg(c.help)) + (c.link ? '<p><a href="' + esc(c.link) + '" target="_blank" rel="noopener">' + H("The research behind it ↗") + "</a></p>" : "");
         return '<div class="chk lhchk optrow' + (sub ? " lhsub" : "") + '">' + info(help, msg(c.name)) + '<label><input type="checkbox" data-lhcheck="' + c.id + '"' + (c.on ? " checked" : "") + ">" + esc(msg(c.name)) + "</label>" + rv +
           (!ready && !again ? "" : sub ? (c.on && n ? badge("warn", fmtNum(n), again) : "") : c.on ? (notRun[c.id] ? statChip("fail", fmtNum(n), T("Not checked: {why}", { why: msg(notRun[c.id].why) })) : n ? badge("warn", fmtNum(n), again) : badge("pass", "0", again)) : "") +
+          (ready && c.fix && c.fix_all !== false && c.on && n ? fixAll(c, n) : "") +
           (c.id === "subtitles_language" ? '<div class="lhlang"><span>' + H("Language") + "</span>" + langSel +
             (d.language !== ((ST.library_health_defaults || {}).subtitle_language || "en") ? ' <button type="button" class="revert" data-lhlang-revert title="' + H("Back to the default ({value})", { value: "English" }) + '">↺</button>' : "") + "</div>" : "") +
           (c.id === "audio_low_bitrate" && c.on ? '<div class="lhlang"><span>' + H("Quality level") + "</span>" + qualSel +
@@ -3146,6 +3209,19 @@ PCI18N.ready.then(function () {
         return row(c) + (c.on ? all.filter(function (o) { return o.of === c.id; }).map(row).join("") : "");
       });
       return optionGrid(rows.map(function (r) { return '<div class="optcell">' + r + "</div>"; }));
+      // a check that can be put right (libhealth.CHECKS' "fix"): Fix all N on it, asked first as a tool's Apply is — what Fix
+      // does and the backup it makes, then Yes, Do It or Cancel — the same route as each finding's Fix under its chip
+      function fixAll(c, n) {
+        const busy = fixBusy(key, c.id) || scanBusy(key, [c.id]);
+        if (LH_FIX_CONFIRM === key + ":" + c.id && !busy) {
+          return '<div class="det">' + esc(msg(c.fix)) + (plexBackupText() ? " " + plexBackupText() : "") + "</div>" +
+            '<div class="row s-aic_gap12_wrap_mt10"><span>' + H("Fix {check} on all {n} items?", { check: msg(c.name), n: fmtNum(n) }) + "</span>" +
+            '<button class="btn pri" type="button" data-act="lh-fix-all-yes" data-key="' + esc(key) + '" data-check="' + esc(c.id) + '">' + H("Yes, Do It") + "</button>" +
+            '<button class="btn" type="button" data-act="lh-fix-all-no">' + H("Cancel") + "</button></div>";
+        }
+        return '<div class="det"><button class="btn sm" type="button" data-act="lh-fix-all" data-key="' + esc(key) + '" data-check="' + esc(c.id) + '"' +
+          busyAttr(busy, esc(msg(c.fix))) + ">" + H("Fix All {n}", { n: fmtNum(n) }) + "</button></div>";
+      }
     }).join("");
     if (only) {
       checkPageTop();
@@ -3163,7 +3239,7 @@ PCI18N.ready.then(function () {
     // issue on the right; a chip opened shows what the check found (the file concerned, when the item has several)
     out += '<div class="sshdr lhhdr"><div>' + H("Item") + "</div><div></div><div>" + H("Flagged") + "</div></div>";
     out += shownItems.map(function (it, i) {
-      const poster = it.poster ? '<img class="ssposter" src="/api/poster?path=' + encodeURIComponent(it.poster) + '" alt="" loading="lazy">' : '<div class="ssposter none"></div>';
+      const poster = imgOrNone(it.poster ? "/api/poster?path=" + encodeURIComponent(it.poster) : "", "ssposter");
       // one chip per check (an item flagged by the same check several times — nine files alike — says ×9), its findings under it
       let chipsHtml = "", shown = ""; const live = []; let muted = 0; const byCheck = {}, order = [];
       it.results.forEach(function (r) {
@@ -3182,16 +3258,19 @@ PCI18N.ready.then(function () {
             (x.lines || []).map(function (l) { return '<div class="det">' + links(msg(l)) + "</div>"; }).join("") +
             (x.link ? '<div class="det"><a href="' + esc(x.link) + '" data-nav>' + H("Open {tool}", { tool: name ? msg(name) : r.id }) + "</a></div>" : "") + "</div>";
         });
-        // what can be done about it (Mirror Checks' Scan Folder), once under the chip, and when it was last asked for
+        // what can be done about it (Mirror Checks' Scan Folder, a check's Fix), once under the chip, and when it was last asked for
         const ra = r.action;
         if (on && ra && !r.ignored) shown += '<div class="det"><button class="btn sm" type="button" data-act="lh-action" data-key="' + esc(key) + '" data-item="' + esc(it.key) + '" data-check="' + esc(r.id) + '"' +
-          busyAttr(scanBusy(key, [r.id]), ra.tip ? esc(msg(ra.tip)) : "") + ">" + esc(msg(ra.label)) + "</button>" + (ra.done_at ? " " + H("Asked {when}", { when: ago(ra.done_at) }) : "") + "</div>";
+          busyAttr(scanBusy(key, [r.id]) || (ra.fix ? fixBusy(key, r.id) : ""), ra.tip ? esc(msg(ra.tip)) : "") + ">" + esc(msg(ra.label)) + "</button>" + (ra.done_at ? " " + H("Asked {when}", { when: ago(ra.done_at) }) : "") + "</div>";
       });
       // ignored: the item's issues as they are now greyed out and kept so (a new kind of issue still warns); brought back on request
       const ignTip = H("Greys out this item’s issues as they are now, for good. A new kind of issue on it still shows as a warning."), backTip = H("Shows this item’s ignored issues as warnings again.");
       const acts = (live.length ? '<button class="btn sm" type="button" data-act="lh-ignore" data-key="' + esc(key) + '" data-item="' + esc(it.key) + '" data-ids="' + esc(live.join(",")) + '"' + busyAttr(scanBusy(key, live), ignTip) + ">" + H("Ignore") + "</button> " : "") +
         (muted ? '<button class="btn sm" type="button" data-act="lh-restore" data-key="' + esc(key) + '" data-item="' + esc(it.key) + '"' + busyAttr(scanBusy(key, it.results.filter(function (r) { return r.ignored; }).map(function (r) { return r.id; })), backTip) + ">" + H("Bring Back") + "</button>" : "");
       if (!it.results.length) chipsHtml = badge("pass", T("Nothing flagged"));
+      // the item a check's Fix has in hand (checkfix.FixJob's current_id): said on it, as a tool's row is
+      const hand = runInHand(function (j) { return j.kind === "fix" && String(j.library) === String(key); }, it.key);
+      if (hand) chipsHtml = inHandBadge(hand) + chipsHtml;
       const rid = recordId(key, it.key);
       return '<div class="ssitem lhitem' + (live.length ? "" : " lhquiet") + (REVEAL && REVEAL.id === rid ? " revealed" : "") + '" id="' + esc(rid) + '"><div class="sscard"><div class="ssbody">' + poster + '<div class="ssinfo"><div class="what">' + esc(it.label) + '</div><div class="lhacts">' + acts + "</div></div></div></div>" +
         '<div class="ssarrow"></div><div class="lhflags"><div class="sschips">' + chipsHtml + "</div>" + shown + "</div></div>";
@@ -3291,7 +3370,7 @@ PCI18N.ready.then(function () {
     const d = LIB.data && LIB.data.library === LIB.key ? LIB.data : null;
     // while inspecting (or waiting to): a progress bar
     if (job) {
-      inspectBar();
+      inspectBar(job);
     }
     // the legend with the search after it (taking the room the legend's last line leaves), kept at the
     // top of the window while the files scroll under it, with the table's column names
@@ -3318,14 +3397,15 @@ PCI18N.ready.then(function () {
     out += "</tbody></table></div>";
     out += pager(d, d.offset, perPage(), 'data-act="lib-page"');
     return out + "</section></div>";
-    function inspectBar() {   // while inspecting (or waiting to): a progress bar
-      const pct = job.total ? Math.round(100 * (job.done || 0) / job.total) : 0;
+    /** @param {Row} at */
+    function inspectBar(at) {   // while inspecting (or waiting to): a progress bar
+      const pct = at.total ? Math.round(100 * (at.done || 0) / at.total) : 0;
       out += '<div class="linspect"><div class="meter" role="progressbar" aria-label="' + esc(T("Progress")) + '" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><div data-css="width:' + pct + '%"></div></div>' +
-        '<div class="det">' + (job.paused ? H("Inspecting paused: {done} of {total} files", { done: fmtNum(job.done || 0), total: fmtNum(job.total || 0) })
-          : H("Inspecting files: {done} of {total}", { done: fmtNum(job.done || 0), total: fmtNum(job.total || 0) })) + "</div></div>";
+        '<div class="det">' + (at.paused ? H("Inspecting paused: {done} of {total} files", { done: fmtNum(at.done || 0), total: fmtNum(at.total || 0) })
+          : H("Inspecting files: {done} of {total}", { done: fmtNum(at.done || 0), total: fmtNum(at.total || 0) })) + "</div></div>";
     }
   }
-  let libTyping = null;
+  let libTyping = /** @type {number|undefined} */ (undefined);
   document.addEventListener("input", /** @param {On<Event>} e */ function (e) {
     if (!e.target || e.target.id !== "lib-q") return;
     clearTimeout(libTyping);
@@ -3568,7 +3648,7 @@ PCI18N.ready.then(function () {
         (d ? '<path d="' + d + '"/>' : "") + "</svg>" + dots +
         (d ? "" : '<span class="lnone">' + (lib.all ? H("No history yet") : lastsNone(lib, H("No history yet"))) + "</span>") + "</div>" +
         '<div class="lsub"></div>' + pts.map(function (q) {
-          const cls = !q.n ? " muted" : q.n < LASTS_FEW ? " muted" : q.pct >= 95 ? " ok" : q.pct < 70 ? " bad" : "";
+          const cls = !q.n ? " muted" : q.n < LASTS_FEW ? " muted" : (q.pct || 0) >= 95 ? " ok" : (q.pct || 0) < 70 ? " bad" : "";   // (a pct is there wherever there's an n)
           return '<div class="lpct' + cls + '">' + (q.n ? q.pct + "%" : "—") + "</div>";
         }).join("") +
         '<div class="lsub lsamp">' + H("Samples") + "</div>" + pts.map(function (q) {
@@ -3656,10 +3736,10 @@ PCI18N.ready.then(function () {
     if (!route) return;
     if (idx == null) idx = lastsStaleIndex(sv.fine, route);
     lastsStale[lastsTier] = idx;
-    main.querySelector("#lasts-stale-val").textContent = ageShort(sv.fine[idx]);
+    sole("#lasts-stale-val", main).textContent = ageShort(sv.fine[idx]);
     setHtml(main.querySelector("#lasts-fresh"), lastsFreshRows(route, sv.fine, idx));
-    main.querySelector("#lasts-first-key").hidden = !lastsFirst;
-    const b = main.querySelector("[data-lasts-first]");
+    sole("#lasts-first-key", main).hidden = !lastsFirst;
+    const b = sole("[data-lasts-first]", main);
     b.setAttribute("aria-expanded", String(lastsFirst));
     b.textContent = lastsFirst ? T("Hide virgin cache") : T("Show virgin cache");
   }
@@ -3691,7 +3771,7 @@ PCI18N.ready.then(function () {
       svg += '<line class="fcgrid" x1="' + L + '" x2="' + (W - R) + '" y1="' + Y(t[0]) + '" y2="' + Y(t[0]) + '"/><text class="fctick" x="' + (L - 8) + '" y="' + (Y(t[0]) + 4) + '" text-anchor="end">' + t[1] + "</text>";
     });
     d.days.forEach(function (t, i) {
-      const at = new Date(t * 1000); let label = null;
+      const at = new Date(t * 1000); let label = /** @type {string|null} */ (null);
       if (lastsRange === "30d") { if (i % 7 === (n - 1) % 7) label = at.toLocaleDateString(LOCALE, { month: "short", day: "numeric" }); }
       else if (lastsRange === "7d") { if (at.getHours() === 0) label = at.toLocaleDateString(LOCALE, { weekday: "short", day: "numeric" }); }
       else if (at.getHours() % 3 === 0) label = at.toLocaleTimeString(LOCALE, { hour: "numeric" });
@@ -3728,7 +3808,7 @@ PCI18N.ready.then(function () {
 
   // ---- Library cached over time (coverage.py): each hour, the share of a library cached within
   // the last hour, 24 hours, 7 days, 30 days and 6 months. Fetched on its own (it's big), every few minutes.
-  let COV = null, covAt = 0, covLib = "*", covMode = "bands", covBy = 0, covRange = 1000, covHover = null;
+  let COV = /** @type {Row|null} */ (null), covAt = 0, covLib = "*", covMode = "bands", covBy = 0, covRange = 1000, covHover = /** @type {number|null} */ (null);
   try { covMode = localStorage.getItem("pc-cov-mode") || "bands"; covBy = Number(localStorage.getItem("pc-cov-by") || 0); } catch { /* storage unavailable */ }
   const COV_NAMES = [N("1 hour"), N("24 hours"), N("7 days"), N("30 days"), N("6 months")];
   function covFetch() {
@@ -4216,7 +4296,11 @@ PCI18N.ready.then(function () {
     return d ? '<svg class="ico pic" viewBox="0 0 24 24" aria-hidden="true">' + d + "</svg>" : "";
   }
   // the icon of a file job: the tool's, the dataset's for a conversion, the optimizer's otherwise
-  function jobIcon(job) { return icon(job.kind === "tool" ? job.tool : job.kind === "copy" ? "dataset" : "optimizer"); }
+  function jobIcon(job) { return icon(job.kind === "tool" ? job.tool : job.kind === "fix" ? ((ST.health_fixes || {})[job.mode] || {}).page : job.kind === "copy" ? "dataset" : "optimizer"); }
+  // a check with a fix, by its id: its name (a fix's run is named for it: libhealth.fixes, the state's health_fixes)
+  function fixName(id) { const f = (ST.health_fixes || {})[id]; return f ? msg(f.name) : id || ""; }
+  // a run that changes things a row or an item at a time, with a backup first and Revert after: a tool's Apply, a check's Fix
+  function changesRun(j) { return j.kind === "tool" || j.kind === "fix"; }
   // A Dionysus's fingerprint (of its own key: one per server, the same wherever it's shown) as a picture, Syncthing's way: a
   // 5×5 grid mirrored left to right, its cells read off the fingerprint's bits, in the text's colour — known at a glance
   // before the code is read. Sizes: "" (large, with the code), "md" (beside a line), "sm" (before a name).
@@ -4491,7 +4575,7 @@ PCI18N.ready.then(function () {
         } else if (st.state === "none") status = "";
         else {  // not decided: what looking found for it (the list says the state) — nothing said of a library not looked at yet
           const seen = f ? esc(f.name) + ": " + esc(f.their_title) + ' <span class="muted">' + esc(T("{found} of {of} files there", { found: fmtNum(f.found), of: fmtNum(f.of) })) + "</span>" : "";
-          status = rate >= 90 ? badge("pass", T("Looks like a mirror")) + " " + seen : rate >= 20 ? badge("warn", T("Partly the same")) + " " + seen
+          status = rate != null && rate >= 90 ? badge("pass", T("Looks like a mirror")) + " " + seen : rate != null && rate >= 20 ? badge("warn", T("Partly the same")) + " " + seen
             : '<span class="muted">' + (sy.running ? H("Looking…") : (sy.compared || []).indexOf(key) >= 0 ? H("Nothing found that looks like one") : H("Not looked for yet")) + "</span>";
         }
         return "<tr><td>" + libIcon(key) + esc(l.title) + "</td><td>" + sel + "</td><td>" + status + "</td></tr>";
@@ -4597,7 +4681,7 @@ PCI18N.ready.then(function () {
   // warning, which the trust page's probe can't tell from trusted. true, false, or null where it can't tell (no service
   // workers here, as in Brave with some Shields settings; a refusal worded some other way): never trusted then — the
   // trust page's probe can't tell trusted from gone on past a warning. undefined: not asked yet.
-  let trustSeen, trustAsking = false, trustPolicy = null, trustSteps = false;
+  let trustSeen, trustAsking = false, trustPolicy = /** @type {{createScriptURL(s: string): any}|null} */ (null), trustSteps = false;
   // The authority this browser last showed it trusts (its fingerprint, kept in this browser each time the test passes:
   // TRUSTED_CA, as login.js keeps it): where it isn't the one Dionysus has now, a new authority was made since, and this
   // browser trusts the old one only (caChanged). RESTART: a browser that stays open can keep its last answer, even once
@@ -4835,7 +4919,7 @@ PCI18N.ready.then(function () {
   // characters, the key not shown (Back shows it again; a few wrong and the server says to look again), which keeps it in
   // the old one's place. Cancel, or leaving the page, keeps the old one (RKEY: {key, back (the typing-back page)}, held
   // still under the page's refresh while it's up).
-  let RKEY = null;
+  let RKEY = /** @type {{key: string, back: boolean}|null} */ (null);
   function recoveryForm(au, tls) {
     let out = '<fieldset class="sub"><legend>' + H("Recovery Key") + "</legend>";
     if (RKEY && RKEY.back) {
@@ -4867,7 +4951,7 @@ PCI18N.ready.then(function () {
   // manually, then the code it shows, which Turn Authenticator On takes to turn it on. Cancel forgets it (TOTP: the setup
   // {secret, uri} while it's on the page: the card is held still under the page's refresh). The recovery key isn't part
   // of it: it has a box of its own (recoveryForm).
-  let TOTP = null;
+  let TOTP = /** @type {{secret: string, uri: string}|null} */ (null);
   function totpForm(au, tls) {
     let out = '<fieldset class="sub"><legend>' + H("Authenticator") + "</legend>";
     if (TOTP) {
@@ -5425,34 +5509,39 @@ PCI18N.ready.then(function () {
       } });
   }
   const TOOLS = [
-    { page: "optimizer", name: N("Optimizer"), icon: '<path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8 19 13M17.8 6.2 19 5M12.2 6.2 11 5M3 21l9-9"/>',
-      blurb: N("Rewrites media files so they suit caching: the dataset’s record size and compression, and MKV files laid out with their metadata at the end.") },
-    { page: "convert", name: N("Convert to MKV"), icon: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 16h4M17 8h4M17 16h4M7 12h10"/>',
-      blurb: N("Converts other containers (AVI, MPEG-TS, VOB…) to MKV when nothing in them would be lost — backed up first, revertable after — and sees the new file into {server} on every server before the original goes.") },
-    { page: "dataset", name: N("Convert Folder to Child Dataset"), short: N("Child Dataset"), card: N("Folder to Child Dataset"), icon: '<path fill="currentColor" stroke="none" d="M6 8C5.72 8 5.48 7.9 5.29 7.71C5.1 7.52 5 7.28 5 7C5 6.72 5.1 6.48 5.29 6.29C5.48 6.1 5.72 6 6 6H18C18.28 6 18.52 6.1 18.71 6.29C18.9 6.48 19 6.72 19 7C19 7.28 18.9 7.52 18.71 7.71C18.52 7.9 18.28 8 18 8H6ZM8 5C7.72 5 7.48 4.9 7.29 4.71C7.1 4.52 7 4.28 7 4C7 3.72 7.1 3.48 7.29 3.29C7.48 3.1 7.72 3 8 3H16C16.28 3 16.52 3.1 16.71 3.29C16.9 3.48 17 3.72 17 4C17 4.28 16.9 4.52 16.71 4.71C16.52 4.9 16.28 5 16 5H8ZM3 9L5 21H19L21 9H3ZM14.71 15.1C14.52 15.29 14.28 15.39 14 15.39H10C9.72 15.39 9.48 15.29 9.29 15.1C9.1 14.91 9 14.67 9 14.39C9 14.11 9.1 13.87 9.29 13.68C9.48 13.49 9.72 13.39 10 13.39H14C14.28 13.39 14.52 13.49 14.71 13.68C14.9 13.87 15 14.11 15 14.39C15 14.67 14.9 14.91 14.71 15.1Z"/>',
-      blurb: N("Turns a library folder into a dataset of its own, at the same path, with the record size that suits it.") },
-    { page: "merge", name: N("Merge Duplicates"), icon: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
-      blurb: N("Finds the same film on several Plex records and makes them versions of one, keeping its edits, poster and watched state. No file is touched.") },
-    { page: "agents", name: N("Upgrade Agents"), icon: '<circle cx="12" cy="12" r="9"/><path d="M12 16V8m-4 4 4-4 4 4"/>',
-      blurb: N("Finds the titles still matched by one of Plex’s older agents and matches them again with Plex’s own, by the same id, one by one — keeping what you edited. No file is touched.") },
-    { page: "declared", name: N("Match Declared Ids"), icon: '<path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1M16 3h1a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0-2 2v5a2 2 0 0 1-2 2h-1"/>',
-      blurb: N("Finds the titles whose folder or file name declares an id — {imdb-tt…}, {tmdb-…}, {tvdb-…} — that Plex didn’t match by it, and matches each to that id: with an older agent where Plex’s own has no entry. Nothing is renamed.") },
-    { page: "versions", name: N("Duplicate Versions"), icon: '<rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16V4a2 2 0 0 1 2-2h12"/>',
-      blurb: N("Where one Plex item holds the same file twice, removes the extra copy — the file and Plex’s part — after a hold.") },
-    { page: "folders", name: N("Organize Folders"), icon: '<path d="M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.7.9l.8 1.2a2 2 0 0 0 1.7.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1"/><path d="M2 13h10m-3-3 3 3-3 3"/>',
-      blurb: N("Moves loose files into a folder of their own, and renames folders to Title (Year) {edition}, without Plex losing anything.") },
-    { page: "unlink", name: N("Unlink Files"), icon: '<path d="m18.84 12.25 1.72-1.71a5 5 0 0 0-7.07-7.07l-1.72 1.71M5.17 11.75l-1.71 1.71a5 5 0 0 0 7.07 7.07l1.71-1.71M8 2v3M2 8h3M16 19v3M19 16h3"/>',
-      blurb: N("Replaces hard links and symlinks with files of their own — the same bytes — so synced folders match everywhere and the duplicate tools can tidy them safely.") },
-    { page: "sync", name: N("Sync Libraries"), icon: '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16M16 16h5v5"/>',
-      blurb: N("Makes a library on its mirror the same as here, or here the same as there — the files it doesn’t list, versions, matches, edited fields, posters, collections and editions — one way, from the side whose edits win.") },
     { page: "filechecks", name: N("File Checks"), icon: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 15l2 2 4-4"/>',
-      blurb: N("What’s in each file, as inspected: its tracks — audio, subtitles, their languages and codecs — checked against what a good file has. Each check can be turned off.") },
+      blurb: N("What’s in each file, as inspected: its tracks — audio, subtitles, their languages and codecs — checked against what a good file has. Each check can be turned off."), group: "files" },
+    { page: "optimizer", name: N("Optimizer"), icon: '<path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8 19 13M17.8 6.2 19 5M12.2 6.2 11 5M3 21l9-9"/>',
+      blurb: N("Rewrites media files so they suit caching: the dataset’s record size and compression, and MKV files laid out with their metadata at the end."), group: "files" },
+    { page: "convert", name: N("Convert to MKV"), icon: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 16h4M17 8h4M17 16h4M7 12h10"/>',
+      blurb: N("Converts other containers (AVI, MPEG-TS, VOB…) to MKV when nothing in them would be lost — backed up first, revertable after — and sees the new file into {server} on every server before the original goes."), group: "files" },
+    { page: "dataset", name: N("Convert Folder to Child Dataset"), short: N("Child Dataset"), card: N("Folder to Child Dataset"), icon: '<path fill="currentColor" stroke="none" d="M6 8C5.72 8 5.48 7.9 5.29 7.71C5.1 7.52 5 7.28 5 7C5 6.72 5.1 6.48 5.29 6.29C5.48 6.1 5.72 6 6 6H18C18.28 6 18.52 6.1 18.71 6.29C18.9 6.48 19 6.72 19 7C19 7.28 18.9 7.52 18.71 7.71C18.52 7.9 18.28 8 18 8H6ZM8 5C7.72 5 7.48 4.9 7.29 4.71C7.1 4.52 7 4.28 7 4C7 3.72 7.1 3.48 7.29 3.29C7.48 3.1 7.72 3 8 3H16C16.28 3 16.52 3.1 16.71 3.29C16.9 3.48 17 3.72 17 4C17 4.28 16.9 4.52 16.71 4.71C16.52 4.9 16.28 5 16 5H8ZM3 9L5 21H19L21 9H3ZM14.71 15.1C14.52 15.29 14.28 15.39 14 15.39H10C9.72 15.39 9.48 15.29 9.29 15.1C9.1 14.91 9 14.67 9 14.39C9 14.11 9.1 13.87 9.29 13.68C9.48 13.49 9.72 13.39 10 13.39H14C14.28 13.39 14.52 13.49 14.71 13.68C14.9 13.87 15 14.11 15 14.39C15 14.67 14.9 14.91 14.71 15.1Z"/>',
+      blurb: N("Turns a library folder into a dataset of its own, at the same path, with the record size that suits it."), group: "files" },
+    { page: "versions", name: N("Duplicate Versions"), icon: '<rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16V4a2 2 0 0 1 2-2h12"/>',
+      blurb: N("Where one Plex item holds the same file twice, removes the extra copy — the file and Plex’s part — after a hold."), group: "files" },
+    { page: "folders", name: N("Organize Folders"), icon: '<path d="M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.7.9l.8 1.2a2 2 0 0 0 1.7.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1"/><path d="M2 13h10m-3-3 3 3-3 3"/>',
+      blurb: N("Moves loose files into a folder of their own, and renames folders to Title (Year) {edition}, without Plex losing anything."), group: "files" },
+    { page: "unlink", name: N("Unlink Files"), icon: '<path d="m18.84 12.25 1.72-1.71a5 5 0 0 0-7.07-7.07l-1.72 1.71M5.17 11.75l-1.71 1.71a5 5 0 0 0 7.07 7.07l1.71-1.71M8 2v3M2 8h3M16 19v3M19 16h3"/>',
+      blurb: N("Replaces hard links and symlinks with files of their own — the same bytes — so synced folders match everywhere and the duplicate tools can tidy them safely."), group: "files" },
     { page: "plexchecks", name: N("Plex Checks"), icon: '<path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/>',
-      blurb: N("How Plex has each item: its versions, their names and lengths, the fields you locked. Each check can be turned off.") },
+      blurb: N("How Plex has each item: its versions, their names and lengths, the fields you locked. Each check can be turned off."), group: "server" },
     { page: "mirrorchecks", name: N("Mirror Checks"), icon: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7M11 18H8a2 2 0 0 1-2-2V9"/>',
-      blurb: N("Compares the two sites of a mirror: the files on each one’s disk, and what each Plex lists. Finds what the folder sync or a Plex scan missed, and has Plex look again.") }];
+      blurb: N("Compares the two sites of a mirror: the files on each one’s disk, and what each Plex lists. Finds what the folder sync or a Plex scan missed, and has Plex look again."), group: "server" },
+    { page: "merge", name: N("Merge Duplicates"), icon: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
+      blurb: N("Finds the same film on several Plex records and makes them versions of one, keeping its edits, poster and watched state. No file is touched."), group: "server" },
+    { page: "agents", name: N("Upgrade Agents"), icon: '<circle cx="12" cy="12" r="9"/><path d="M12 16V8m-4 4 4-4 4 4"/>',
+      blurb: N("Finds the titles still matched by one of Plex’s older agents and matches them again with Plex’s own, by the same id, one by one — keeping what you edited. No file is touched."), group: "server" },
+    { page: "declared", name: N("Match Declared Ids"), icon: '<path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1M16 3h1a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0-2 2v5a2 2 0 0 1-2 2h-1"/>',
+      blurb: N("Finds the titles whose folder or file name declares an id — {imdb-tt…}, {tmdb-…}, {tvdb-…} — that Plex didn’t match by it, and matches each to that id: with an older agent where Plex’s own has no entry. Nothing is renamed."), group: "server" },
+    { page: "sync", name: N("Sync Libraries"), icon: '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16M16 16h5v5"/>',
+      blurb: N("Makes a library on its mirror the same as here, or here the same as there — the files it doesn’t list, versions, matches, edited fields, posters, collections and editions — one way, from the side whose edits win."), group: "server" }];
   function toolOf(name) { return TOOLS.filter(function (t) { return t.page === name; })[0]; }
   const TOOL_PAGES = { optimizer: 1, convert: 1, dataset: 1, merge: 1, agents: 1, declared: 1, versions: 1, folders: 1, unlink: 1, sync: 1, filechecks: 1, plexchecks: 1, mirrorchecks: 1 };
+  // the Tools page and the menu's tools in two groups (a tool's group: its definition's), each with its checks first:
+  // what works on the files and datasets, then what works on the media server's records and libraries
+  const TOOL_GROUPS = [{ id: "files", name: N("File Tools and Checks"), menu: N("Files") },
+    { id: "server", name: N("Media Server Tools and Checks"), menu: N("Media Server") }];
+  function groupTools(g) { return TOOLS.filter(function (t) { return t.group === g.id; }); }
   function toolsNav(current) {
     return '<div class="lctl s-mb14"><div class="seg small" role="tablist" aria-label="' + H("Tools") + '">' +
       '<a role="tab" href="/tools" data-nav aria-selected="' + (current === "tools") + '">' + H("All tools") + "</a>" +
@@ -5525,15 +5614,17 @@ PCI18N.ready.then(function () {
   }
   function pageTools() {
     let out = top(T("Tools"), H("What Dionysus can do to your library beyond caching it. Each tool has a page of its own; none changes anything until you ask it to. The number on a card is what the tool has found to do, across your libraries."), "");
-    out += '<div class="stack">' + toolsNav("tools") + '<div class="grid">' + TOOLS.map(function (t) {
-      return '<section class="card toolcard"><h2><a href="/' + t.page + '" data-nav>' + icon(t.page) + esc(T(t.card || t.name)) + "</a>" +
-        countChip(countOf(t.page), toolBad(t.page)) + "</h2><p>" + esc(T(t.blurb)) + "</p></section>";
-    }).join("") + "</div></div>";
+    out += '<div class="stack">' + toolsNav("tools") + TOOL_GROUPS.map(function (g) {
+      return "<section><h2>" + esc(T(g.name)) + '</h2><div class="grid s-mt8">' + groupTools(g).map(function (t) {
+        return '<section class="card toolcard"><h2><a href="/' + t.page + '" data-nav>' + icon(t.page) + esc(T(t.card || t.name)) + "</a>" +
+          countChip(countOf(t.page), toolBad(t.page)) + "</h2><p>" + esc(T(t.blurb)) + "</p></section>";
+      }).join("") + "</div></section>";
+    }).join("") + "</div>";
     return out;
   }
   // ---- the tools that scan a library and do the rows you tick (tools/): Merge Duplicates, Duplicate Versions, Organize Folders…
-  const TOOL = { merge: { key: null, sel: {}, confirm: false, keep: {} }, versions: { key: null, sel: {}, confirm: false, keep: {} }, folders: { key: null, sel: {}, confirm: false }, unlink: { key: null, sel: {}, confirm: false }, sync: { key: null, sel: {}, confirm: false, keep: {} }, convert: { key: null, sel: {}, confirm: false }, agents: { key: null, sel: {}, confirm: false }, declared: { key: null, sel: {}, confirm: false },
-    optimizer: { key: null, sel: {}, confirm: false, libOf: {} } };  // (the optimizer's: a file's ticks by its path, over its libraries)
+  const TOOL = /** @type {Record<string, Row>} */ ({ merge: { key: null, sel: {}, confirm: false, keep: {} }, versions: { key: null, sel: {}, confirm: false, keep: {} }, folders: { key: null, sel: {}, confirm: false }, unlink: { key: null, sel: {}, confirm: false }, sync: { key: null, sel: {}, confirm: false, keep: {} }, convert: { key: null, sel: {}, confirm: false }, agents: { key: null, sel: {}, confirm: false }, declared: { key: null, sel: {}, confirm: false },
+    optimizer: { key: null, sel: {}, confirm: false, libOf: {} } });  // (the optimizer's: a file's ticks by its path, over its libraries)
   function toolState(name) { return ((ST.tools || {})[name]) || { results: [], extra: {} }; }
   // the library tabs: the ones the tool can work on
   function toolLibs(name, types) {
@@ -5602,10 +5693,10 @@ PCI18N.ready.then(function () {
     const sum = function (rows) { return rows.reduce(function (a, r) { return a + units(r); }, 0); };
     out += '<div class="stack">' + toolsNav(name) + '<section class="card">' + toolHead(name, T(spec.title), spec.help) +
       toolTop({ tabs: tabs, options: toolOptions(name, t, sc, spec), scan: toolScanBar(name, t) + toolRun(t, !ready),
-        stats: sc && { last: toolScanning(name, t), read: read && read.n, readText: read && read.text, issues: cards.shown.length,
+        stats: sc && cards && { last: toolScanning(name, t), read: read && read.n, readText: read && read.text, issues: cards.shown.length,
           passNow: read && read.n - sum(cards.rows), passAll: read && read.n - sum(sc.rows), extra: spec.extra ? spec.extra(sc) : [] } });
     if (!ready) out += countBox(cnt);  // (what it waits for — the mirror not read yet, say — or why it doesn't apply: countBox, as every page's)
-    else if (sc) {
+    else if (sc && cards) {   // (cards: the scan's, there wherever it is)
       if (!sc.rows.length) out += '<p class="muted toolempty">' + badge("pass", T("Nothing found")) + " " + spec.empty + "</p>";
       else if (!cards.shown.length) out += '<p class="muted toolempty">' + badge("info", T("Nothing to do")) + " " + H("What was found is about an issue switched off above.") + "</p>";
       else {
@@ -5651,6 +5742,8 @@ PCI18N.ready.then(function () {
       cmpBlocks(name, sc.library, r, c);
       c.sev = rowSeverity(cmpStatuses(c));
       if (!c.sev.shown) { hidden++; return; }
+      const hand = runInHand(function (j) { return j.kind === "tool" && j.tool === name; }, r.id);  // (its Apply at it now)
+      if (hand) c.inHand = inHandBadge(hand);
       rows.push(r);
       if (c.sev.live && !c.sev.blocked) { todo.push(c); can.push(r); } else stopped.push(c);
     });
@@ -5747,6 +5840,13 @@ PCI18N.ready.then(function () {
         merge: N("Merging would join another record to one that may hold a file of a different film: the film’s metadata over the wrong file, put back only by splitting the record apart again."),
         sync: N("Its files pair it with an item on the other side: with one of them another film’s, syncing could bring the wrong item in line, and carry the wrong grouping across.") },
       fix: N("If these are different titles: split the record apart in Plex (its menu: Split Apart), then scan again."),
+      // (put right here where the check's Fix can — the block's "fix": a film's record, libhealth.can_fix — by the same route
+        // as the Fix under its chip on Plex Checks; else in Plex, by fix above)
+      fixHere: {
+        text: N("If these are different titles: Split Apart makes each of its files a record of its own, and Plex matches each afresh. The record is backed up first, and Revert on the <a href=\"/processes\" data-nav>Processes page</a> joins them again."),
+        parts: N("Each film then has a record of its own, {n} in all, once the files of one film are joined again (Merge Duplicates offers it, if Plex doesn’t):"),
+        label: N("Split Apart"), tip: N("Splits this record apart now, as a process: backed up first, then read back, with Revert after."),
+        ask: N("Split {title} into a record for each of its files?"), yes: N("Yes, Split Apart") },
       ok: N("If the files are right — one film named in two languages, say — ignore it."),
       ignored: N("Its files are named dissimilarly, but that’s ignored: they’re taken as right.") },
     // Mirror Checks' findings on an item's files (mirrorhealth.BLOCKS: they aren't the same at the two sites, so the items
@@ -5789,11 +5889,34 @@ PCI18N.ready.then(function () {
         btn("lh-restore", H("Bring Back"), H("Stops this row again until it’s put right or ignored.")) :
       "<strong>" + H("Why it’s stopped:") + "</strong> " + bt.found(x) + " " + H("Found by {page}.", { page: "\u0001" }).replace("\u0001", where) +
       "<br><br><strong>" + H("What could go wrong:") + "</strong> " + risk +
-      "<br><br><strong>" + H("To fix it:") + "</strong> " + H(bt.fix) +
+      "<br><br><strong>" + H("To fix it:") + "</strong> " + blockFix(name, key, x, bt) +
       "<br><br><strong>" + H("Or ignore it:") + "</strong> " + H(bt.ok) + " " + H("The row can then go ahead; it shows as ignored on {page} too.", { page: "\u0001" }).replace("\u0001", where) +
         btn("lh-ignore", H("Ignore"), H("Lets this row go ahead as it is. It can be brought back."));
     BLOCKS_SAID[name + ":" + x.id + (x.ignored ? ":ignored" : "")] = out;
     return out;
+  }
+  // How a block is put right (its "To fix it"): the words for doing it elsewhere (bt.fix), or — where its check's Fix can put
+  // it right here (the block's "fix": libhealth.can_fix) — what the fix does, what it ends up as, and its button, which asks
+  // first (FIX_CONFIRM: the block waiting for a yes) and runs the check's Fix (the same route as Fix under its chip on the
+  // check's page: a process on the Processes page, backed up first, with Revert)
+  let FIX_CONFIRM = null;
+  function blockFix(name, key, x, bt) {
+    const f = x.fix && bt.fixHere;
+    if (!f) return H(bt.fix);
+    const id = name + ":" + key + ":" + x.key + ":" + x.id, parts = x.parts || [];
+    const busy = fixBusy(key, x.id) || scanBusy(key, [x.id]);
+    const data = ' data-key="' + esc(key) + '" data-item="' + esc(x.key) + '" data-check="' + esc(x.id) + '"';
+    let out = H(f.text);
+    if (parts.length) {
+      out += "<br><br>" + H(f.parts, { n: fmtNum(parts.length) }) + " " + parts.map(function (p) {
+        return H("{name} ({files})", { name: p.name, files: P(p.files.length, "{n} file", "{n} files", { n: fmtNum(p.files.length) }) });
+      }).join("; ") + ".";
+    }
+    if (FIX_CONFIRM === id) {
+      return out + '<div class="det">' + H(f.ask, { title: x.title || "" }) + " " + '<button class="btn sm" type="button" data-act="block-fix-yes"' + data + busyAttr(busy, "") + ">" + H(f.yes) + "</button> " +
+        '<button class="link" type="button" data-act="block-fix-no">' + H("Cancel") + "</button></div>";
+    }
+    return out + '<div class="det"><button class="btn sm" type="button" data-act="block-fix"' + data + ' data-confirm="' + esc(id) + '"' + busyAttr(busy, H(f.tip)) + ">" + H(f.label) + "</button></div>";
   }
   // a row's blocks as red chips (grey once ignored) on the side of their record
   function recordBlocks(name, key, r) {
@@ -5876,7 +5999,7 @@ PCI18N.ready.then(function () {
   // (red: what stops it; grey: worth knowing) and its files, numbered. Above: the tick, the item's name, its checks.
   // What's inside a side is fact, never a colour of its own: only the checks (chips, boxes) carry one, so a yellow or red
   // is always one that counts (rowSeverity), and a card's insides are greyed of any other.
-  // c: {tool, id, title, sev (rowSeverity), tick (false: none — the optimizer's), checks: [chip items],
+  // c: {tool, id, title, sev (rowSeverity), tick (false: none — the optimizer's), inHand (html: its run at it now, inHandBadge), checks: [chip items],
   //     left: [side], right: [side] (one, or several stacked), swap: null | 'data-act=…' (the arrow's button), swapTitle,
   //     notes: [{status: "fail" | "info", html, cls?}], files: [paths, numbered as the File n chips]}
   // side: {kind: "keep" | "drop", label, body (html: a card of the tool's own drawing) — or poster, what (html), lines: [html]
@@ -5890,7 +6013,7 @@ PCI18N.ready.then(function () {
       // none, under it)
       const parts = sd.body != null && sd.checks && sd.checks.length ? chipParts(c.tool, c.id + "/s" + n, sd.checks, c.id) : { buttons: "", shown: "" }; let own = "";
       let inner = sd.body != null ? cmpQuiet(sd.body) : '<div class="sscard"><div class="ssbody">' +
-        (sd.poster ? '<img class="ssposter" src="/api/poster?path=' + encodeURIComponent(sd.poster) + '" alt="" loading="lazy">' : '<div class="ssposter none"' + (sd.noPoster ? ' title="' + esc(sd.noPoster) + '"' : "") + "></div>") +
+        imgOrNone(sd.poster ? "/api/poster?path=" + encodeURIComponent(sd.poster) : "", "ssposter", sd.poster ? "" : sd.noPoster) +
         '<div class="ssinfo"><div class="what">' + (sd.what || "") + "</div>" + (sd.lines || []).map(function (l) { return '<div class="det">' + cmpQuiet(l) + "</div>"; }).join("") +
         (sd.checks && sd.checks.length ? chips(c.tool, c.id + "/s" + n, sd.checks, c.id) : "") + "</div></div></div>";
       if (sd.body != null) {
@@ -5908,7 +6031,7 @@ PCI18N.ready.then(function () {
     const sev = c.sev || rowSeverity(cmpStatuses(c));
     const tick = c.tick === false ? "" : toolCheck(c.tool, { id: c.id, title: c.title }, !sev.live || sev.blocked) + " ";
     const files = pathsShown(c.files || [], libRoot());
-    return '<div class="ssitem cmprow' + (sev.blocked ? " blocked" : "") + '" data-cmp="' + esc(c.tool) + '"><div class="sstop"><span class="what">' + tick + esc(c.title) + '</span><div class="sswarn">' +
+    return '<div class="ssitem cmprow' + (sev.blocked ? " blocked" : "") + '" data-cmp="' + esc(c.tool) + '"><div class="sstop"><span class="what">' + tick + esc(c.title) + '</span><div class="sswarn">' + (c.inHand || "") +
       (c.checks && c.checks.length ? chips(c.tool, c.id, c.checks, c.id, true) : "") + "</div></div>" + left +
       (c.swap ? '<button type="button" class="ssarrow mgarrow" ' + c.swap + ' title="' + esc(c.swapTitle || "") + '">' + arrow + "</button>"
         : '<span class="ssarrow mgarrow fixed" aria-hidden="true">' + arrow + "</span>") + right +
@@ -6107,7 +6230,7 @@ PCI18N.ready.then(function () {
     const sc = t.scan;
     return sc && String(sc.library) === String(TOOL[name].key) ? sc : null;
   }
-  let MERGE_FIELD = null;  // the one chip opened: {row, id}
+  let MERGE_FIELD = /** @type {{row: string|undefined, id: string|undefined}|null} */ (null);  // the one chip opened: {row, id}
   // the records of one film side by side, on the comparison card: the one kept and the ones folded into it, as Sync
   // Libraries shows two servers' records — the poster, the fields each has, its files. The folded records' edits are lost.
   // The records keep their places (the tool's pick on the left); the frame and the arrow say which is kept — the tool's
@@ -6151,7 +6274,7 @@ PCI18N.ready.then(function () {
   // as it will be on the right (its match and description the entry's; what you edited stays, put back if the match
   // changes it); a row whose entry isn't sure — not looked up yet, none or several found, none under its id, the year
   // apart — is held (red), as the server holds it (Tool.mark_stops)
-  let AGENTS_FIELD = null;  // the one chip opened: {row, id}
+  let AGENTS_FIELD = /** @type {{row: string|undefined, id: string|undefined}|null} */ (null);  // the one chip opened: {row, id}
   const AGENT_NAMES = { imdb: N("Plex Movie (Legacy)"), tmdb: N("The Movie Database (Legacy)"), tvdb: N("TheTVDB (Legacy)") };
   const AGENT_SITES = { imdb: "IMDb", tmdb: "TMDB", tvdb: "TheTVDB" };
   const AGENT_HOLDS = {
@@ -6427,7 +6550,7 @@ PCI18N.ready.then(function () {
   // arrow fixed. Each side is a Plex record as syncSide draws it: the fields that differ a chip each, opening to the value
   // with the other side's beside it. Its files are chips of their own (File n, the same file opening on both sides); the
   // row's checks name each kind of difference — its option's issue — and what's worth knowing before it's applied.
-  let SYNC_FIELD = null;  // the one field chip opened: {row, id}
+  let SYNC_FIELD = /** @type {{row: string|undefined, id: string|undefined}|null} */ (null);  // the one field chip opened: {row, id}
   const SYNC_ISSUE = { missing: "scan", grouping: "grouping", match: "matches", edits: "edits", art: "art", collections: "collections", labels: "collections", editions: "editions" };
   const SYNC_HELP = N("Makes a library on this server and on its mirror the same, one way: from the side whose edits win to the other, through the other’s Plex. A file the other side’s Plex doesn’t list has its folder scanned there; versions that are one item on the winning side and several on the other are merged into one there; then the match, the fields you edited (set and locked as on the winning side — a field edited only on the other side is unlocked and given the winning side’s value), posters and backgrounds chosen by hand, collections and labels, and a film’s edition are set as on the winning side. Watched state and ratings aren’t: Plex’s own sync carries them (the <a href=\"/mirrors\" data-nav>Mirror page</a>).<br><br>Items are paired across the two servers by their files’ place in the library folder, so another title or another match doesn’t lose the pair. Nothing is deleted on either side: a file or an item only on the other side stays. What this can’t bring in line — several items on the winning side that are one on the other, files grouped another way on each side, a file that isn’t on the other site’s disk — is on <a href=\"/mirrorchecks\" data-nav>Mirror Checks</a>.<br><br>Nothing changes until you press Apply. The records it will change are backed up first, per the Backup preference, and Revert on the run puts them back.");
   function syncNames(sc) {  // {src, dst}: the side whose edits win, and the side brought in line
@@ -6609,19 +6732,19 @@ PCI18N.ready.then(function () {
   // The side menu folds down to its icons (remembered in this browser); folded, each item's
   // name shows on hover instead.
   function setSideCollapsed(on) {
-    const shell = document.querySelector(".shell"), btn = document.getElementById("sidetoggle");
+    const shell = sole(".shell"), btn = sole("#sidetoggle");
     shell.classList.toggle("collapsed", on);
     btn.setAttribute("aria-expanded", String(!on));
     const label = on ? T("Expand menu") : T("Collapse menu");
     btn.title = label;
-    btn.querySelector(".lbl").textContent = label;
+    sole(".lbl", btn).textContent = label;
     document.querySelectorAll(".side .nav").forEach(function (a) {
-      if (on) a.title = a.querySelector(".lbl").textContent; else a.removeAttribute("title");
+      if (on) a.title = sole(".lbl", a).textContent; else a.removeAttribute("title");
     });
   }
   // (the header's Update now: the page's one click handler runs it, action's updates-apply, as System's Update Now)
-  document.getElementById("sidetoggle").addEventListener("click", function () {
-    const on = !document.querySelector(".shell").classList.contains("collapsed");
+  sole("#sidetoggle").addEventListener("click", function () {
+    const on = !sole(".shell").classList.contains("collapsed");
     setSideCollapsed(on);
     try { localStorage.setItem("pc-side", on ? "collapsed" : "open"); } catch { /* storage unavailable */ }
   });
@@ -6719,10 +6842,19 @@ PCI18N.ready.then(function () {
     // back in place of the one drawn now)
     const heldCard = refresh && accessHeld() ? main.querySelector("#access") : null;
     const heldAt = heldCard ? { parent: heldCard.parentNode, next: heldCard.nextSibling } : null;
+    // (a setting's field being typed in, drawn anew, keeps the focus and where the cursor was: its value is the drawer's draft)
+    const typing = /** @type {Field | null} */ (document.activeElement), typingKey = typing && main.contains(typing) ? typing.getAttribute("data-set-field") : null;
+    let caret = null;
+    try { caret = typingKey && typing ? [typing.selectionStart, typing.selectionEnd] : null; } catch { /* (a number field has no cursor to read) */ }
     setHtml(main, PAGES[page]());
     const fresh = heldCard && main.querySelector("#access");
     if (fresh) fresh.replaceWith(heldCard);
     fillRows(main);
+    const refocus = typingKey && !main.contains(typing) ? /** @type {Field | null} */ (Array.prototype.find.call(main.querySelectorAll("[data-set-field]"), function (/** @type {Element} */ f) { return f.getAttribute("data-set-field") === typingKey; }) || null) : null;
+    if (refocus) {
+      refocus.focus({ preventScroll: true });
+      try { if (caret && caret[0] !== null) refocus.setSelectionRange(caret[0], caret[1]); } catch { /* (a number field has none to put back) */ }
+    }
     fitBars();
     fitPosters();
     reattachInfo();
@@ -6732,8 +6864,9 @@ PCI18N.ready.then(function () {
     const again = held && held.again();
     if (again) window.scrollBy(0, again.getBoundingClientRect().top - held.at);
     if (keep && again && Math.abs(again.getBoundingClientRect().top - held.at) > 1) {  // (couldn't be kept still: as it was, for now)
-      if (fresh && heldAt) heldAt.parent.insertBefore(heldCard, heldAt.next);   // (the held card back in the page as it was)
+      if (fresh && heldAt && heldAt.parent) heldAt.parent.insertBefore(heldCard, heldAt.next);   // (the held card back in the page as it was)
       main.replaceChildren.apply(main, keep);
+      if (refocus && typing && main.contains(typing)) typing.focus({ preventScroll: true });   // (the field typed in is back: so is its focus)
       window.scrollTo(window.scrollX, y);
       reattachInfo();
       if (window.PCDECOR) window.PCDECOR.paint(main);
@@ -6754,10 +6887,12 @@ PCI18N.ready.then(function () {
         if (sub.hidden !== !onTools) sub.hidden = !onTools;
         if (onTools && sub.dataset.for !== page) {
           sub.dataset.for = page;
-          setHtml(sub, TOOLS.map(function (t) { return '<a class="subnav' + (page === t.page ? " on" : "") + '" href="/' + t.page + '" data-nav' + (page === t.page ? ' aria-current="page"' : "") + ">" + icon(t.page) + esc(T(t.short || t.name)) + "</a>"; }).join(""));
+          setHtml(sub, TOOL_GROUPS.map(function (g) {
+            return '<div class="grp">' + esc(T(g.menu)) + "</div>" + groupTools(g).map(function (t) { return '<a class="subnav' + (page === t.page ? " on" : "") + '" href="/' + t.page + '" data-nav' + (page === t.page ? ' aria-current="page"' : "") + ">" + icon(t.page) + esc(T(t.short || t.name)) + "</a>"; }).join("");
+          }).join(""));
         }
       }
-      const dot = document.getElementById("dot-health");
+      const dot = sole("#dot-health");
       const c = ST.health ? ST.health.counts : null;
       dot.className = "dot " + (!c ? "" : c.fail ? "fail" : c.warn ? "warn" : "ok");
       menuCount(document.getElementById("count-tools"), countOf("tools"), TOOLS.some(function (t) { return toolBad(t.page); }));
@@ -6790,10 +6925,10 @@ PCI18N.ready.then(function () {
           setHtml(who, '<button type="button" class="signout" title="' + H("Sign Out") + '" aria-label="' + H("Sign Out") + '">' +
             '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/></svg></button>');
           who.className = "whobox";
-          who.querySelector("button").addEventListener("click", function () { api("/logout", {}).then(function () { location.reload(); }); });
+          sole("button", who).addEventListener("click", function () { api("/logout", {}).then(function () { location.reload(); }); });
           bar.appendChild(who);
         }
-        document.querySelector(".shell").appendChild(bar);
+        sole(".shell").appendChild(bar);
       }
     }
   }
@@ -6811,7 +6946,7 @@ PCI18N.ready.then(function () {
   function recordId(lib, rk) { return "rec-" + String(lib).replace(/[^\w]/g, "_") + "-" + String(rk).replace(/[^\w]/g, "_"); }
   function recordLink(pageName, lib, rk) { return "/" + pageName + "#" + recordId(lib, rk); }
   // @end
-  let REVEAL = null;  // the record a link asked for: {lib, rk, id}, until it's been scrolled to
+  let REVEAL = /** @type {{lib: string, rk: string, id: string}|null} */ (null);  // the record a link asked for: {lib, rk, id}, until it's been scrolled to
   function reveal(hash) {
     const m = /^rec-(\w+?)-(\w+)$/.exec(hash || "");
     if (!m) return false;
@@ -6860,18 +6995,25 @@ PCI18N.ready.then(function () {
   }
   // (the page's own refresh asks only once the last answer is in: a slow server's answers aren't stacked up, each drawn
   // in turn once they all come in — but one that never comes doesn't stop it: after LOAD_WAIT it asks again)
-  let loadAsked = 0, loadNo = 0;
+  let loadAsked = 0, loadNo = 0, loadFloor = 0;
   const LOAD_WAIT = 30000;
+  // (an answer is drawn only if it's newer than the last one drawn and than the last save: answers can come back out of
+  // order on a busy server, and one asked before a save would put back what was there before it — what was just typed)
+  function saved() { loadFloor = loadNo + 1; }
   function load() {
     const no = ++loadNo;
     loadAsked = Date.now();
     return api("/api/state" + focusQuery()).finally(function () { if (no === loadNo) loadAsked = 0; }).then(function (st) {
+      if (no < loadFloor) return;
+      loadFloor = no;
       // A new version of the web UI (after an update or devtools): reload so this tab runs it.
       // Unsaved changes are sent first; the next refresh reloads.
       if (build && st.build && st.build !== build && !Object.keys(pending).length) { location.reload(); return; }
       build = build || st.build;
       ST = st;
       retriesChanged(st);
+      jobEnded(st);
+      itemMoved(st);
       if (!Object.keys(pending).length) S = st.settings;
       if (!editing() && !selecting() && !interacting()) render(true);
       lookIfDue();
@@ -6891,7 +7033,7 @@ PCI18N.ready.then(function () {
       (toolOf(page) || { name: page }).name);
     render();
     window.scrollTo(0, 0);
-    main.focus({ preventScroll: true });
+    if (!editing()) main.focus({ preventScroll: true });   // (a field being typed in keeps the focus)
     lookIfDue();
   }
   // The Mirror page open: a look for mirrors by itself (sync.py discover, which also compares each mirror chosen) — when
@@ -6914,8 +7056,8 @@ PCI18N.ready.then(function () {
     const wrap = hit && hit.closest(".chartwrap");
     document.querySelectorAll(".chart-tip").forEach(function (t) { if (!wrap || !wrap.contains(t)) t.hidden = true; });
     if (!wrap) return;
-    const tip = wrap.querySelector(".chart-tip"), box = wrap.getBoundingClientRect(), r = hit.getBoundingClientRect();
-    tip.textContent = hit.dataset.tip;
+    const tip = sole(".chart-tip", wrap), box = wrap.getBoundingClientRect(), r = hit.getBoundingClientRect();
+    tip.textContent = /** @type {string} */ (hit.dataset.tip);
     tip.hidden = false;
     const left = r.left - box.left + r.width / 2 - tip.offsetWidth / 2;
     tip.style.left = Math.max(0, Math.min(box.width - tip.offsetWidth, left)) + "px";
@@ -6956,10 +7098,10 @@ PCI18N.ready.then(function () {
       return;
     }
     const sl = e.target.closest("[data-skips-lib]");
-    if (sl) { skipsLib = sl.dataset.skipsLib; render(); return; }
+    if (sl) { skipsLib = /** @type {string} */ (sl.dataset.skipsLib); render(); return; }
     const lr = e.target.closest("[data-lasts-range]");
     if (lr) {
-      lastsRange = lr.dataset.lastsRange;
+      lastsRange = /** @type {string} */ (lr.dataset.lastsRange);
       try { localStorage.setItem("pc-lasts-range", lastsRange); } catch { /* storage unavailable */ }
       render();
       return;
@@ -6973,14 +7115,14 @@ PCI18N.ready.then(function () {
     }
     const lb = e.target.closest("[data-lasts-view], [data-lasts-tier]");
     if (lb) {
-      if (lb.dataset.lastsView) lastsView = lb.dataset.lastsView; else lastsTier = lb.dataset.lastsTier;
+      if (lb.dataset.lastsView) lastsView = lb.dataset.lastsView; else lastsTier = /** @type {string} */ (lb.dataset.lastsTier);
       try { localStorage.setItem("pc-lasts-view", lastsView); localStorage.setItem("pc-lasts-tier", lastsTier); } catch { /* storage unavailable */ }
       render();
       return;
     }
     const seg = e.target.closest("[data-period], [data-chart]");
     if (seg) {
-      if (seg.dataset.period) actPeriod = seg.dataset.period; else chartMetric = seg.dataset.chart;
+      if (seg.dataset.period) actPeriod = seg.dataset.period; else chartMetric = /** @type {string} */ (seg.dataset.chart);
       try { localStorage.setItem("pc-period", actPeriod); localStorage.setItem("pc-chart", chartMetric); } catch { /* storage unavailable */ }
       render();
       return;
@@ -7092,6 +7234,9 @@ PCI18N.ready.then(function () {
     "lh-retry": actLhRetry,
     "lh-scan": actLhScan,
     "lh-action": actLhAction,
+    "lh-fix-all": actLhFixAll,
+    "lh-fix-all-yes": actLhFixAllYes,
+    "lh-fix-all-no": actLhFixAllNo,
     "lh-show": actLhShow,
     "tool-page": actToolPage,
     "tool-pagesel": actToolPagesel,
@@ -7108,6 +7253,9 @@ PCI18N.ready.then(function () {
     "tool-history": actToolHistory,
     "tool-apply-no": actToolApplyNo,
     "tool-apply-yes": actToolApplyYes,
+    "block-fix": actBlockFix,
+    "block-fix-no": actBlockFix,
+    "block-fix-yes": actBlockFixYes,
     "trash": actTrash,
     "conv": actConv,
     "optimize-covers": actOptimizeCovers,
@@ -7295,9 +7443,20 @@ PCI18N.ready.then(function () {
     api("/api/library/health/scan", { library: el.dataset.key, category: el.dataset.cat }).then(function (r) { if (!r.started) toast(T("Already running")); load(); })
       .catch(function (e) { toast(e.message, true); load(); });
   }
-  function actLhAction(el) {  // a finding's action, under its chip (Mirror Checks' Scan Folder)
+  function actLhAction(el) {  // a finding's action, under its chip (Mirror Checks' Scan Folder, a check's Fix)
     el.disabled = true;
     api("/api/library/health/action", { library: el.dataset.key, item: el.dataset.item, check: el.dataset.check }).then(function (r) { toast(msg(r.said)); load(); })
+      .catch(function (e) { toast(e.message, true); render(); });
+  }
+  function actLhFixAll(el) {  // Fix all N on a check: asked first
+    LH_FIX_CONFIRM = el.dataset.key + ":" + el.dataset.check; render();
+  }
+  function actLhFixAllNo() {
+    LH_FIX_CONFIRM = null; render();
+  }
+  function actLhFixAllYes(el) {  // every live finding of the check fixed, as one process (the same route as each finding's Fix)
+    el.disabled = true; LH_FIX_CONFIRM = null;
+    api("/api/library/health/action", { library: el.dataset.key, check: el.dataset.check, all: true }).then(function (r) { toast(msg(r.said)); load(); })
       .catch(function (e) { toast(e.message, true); render(); });
   }
   function actLhShow(el) {  // a tool's chips on the Library page shown or hidden: the view only, kept as the tools' switches are
@@ -7377,6 +7536,13 @@ PCI18N.ready.then(function () {
     ids.forEach(function (id) { if (au.keep && au.keep[id]) choices[id] = { keep_key: au.keep[id] }; });
     au.sel = {}; au.confirm = false; au.history = true; au.openLatest = true;
     api("/api/tools/" + el.dataset.tool, { action: "apply", ids: ids, choices: choices }).then(function () { PROC = null; load(); }).catch(function (e) { toast(e.message, true); load(); });
+  }
+  function actBlockFix(el) {  // a red chip's Fix (blockFix): asked first; Cancel forgets the ask
+    FIX_CONFIRM = el.dataset.confirm || null; render();
+  }
+  function actBlockFixYes(el) {  // the check's Fix on the record, by the route Fix under its chip takes (actLhAction)
+    FIX_CONFIRM = null;
+    actLhAction(el);
   }
   function actTrash(el) {
     // a file a tool set aside: deleted now, put back, or kept set aside (trash.py)
@@ -8006,13 +8172,13 @@ PCI18N.ready.then(function () {
   document.addEventListener("click", /** @param {On<MouseEvent>} e */ function (e) {
     const back = e.target.closest && e.target.closest("[data-pick-revert]");
     if (back) {
-      const on = back.dataset.pickRevert, at = on.indexOf(":");
+      const on = /** @type {string} */ (back.dataset.pickRevert), at = on.indexOf(":");
       PICK_ACTIONS[on.slice(0, at)](on.slice(at + 1), back.dataset.pickDefault);
       render();
       return;
     }
     const btn = e.target.closest && e.target.closest(".pick-btn");
-    if (btn) { const pk = btn.closest(".pick"); if (pk.classList.contains("open")) pickClose(pk, true); else pickOpen(pk); return; }
+    if (btn) { const pk = /** @type {Field} */ (btn.closest(".pick")); if (pk.classList.contains("open")) pickClose(pk, true); else pickOpen(pk); return; }
     const li = e.target.closest && e.target.closest(".pick-list li");
     if (li) { pickChoose(li); return; }
     document.querySelectorAll(".pick.open").forEach(function (o) { pickClose(o, false); });
@@ -8022,7 +8188,7 @@ PCI18N.ready.then(function () {
     if (btn && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); pickOpen(btn.closest(".pick")); return; }
     const li = e.target.closest && e.target.closest(".pick-list li");
     if (!li) return;
-    const items = Array.prototype.slice.call(li.parentNode.children), i = items.indexOf(li);
+    const items = Array.prototype.slice.call(/** @type {ParentNode} */ (li.parentNode).children), i = items.indexOf(li);
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); items[Math.max(0, Math.min(items.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))].focus(); }
     else if (e.key === "Home" || e.key === "End") { e.preventDefault(); items[e.key === "Home" ? 0 : items.length - 1].focus(); }
     else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pickChoose(li); }
@@ -8077,7 +8243,7 @@ PCI18N.ready.then(function () {
     (function tryIt() {
       if (left-- <= 0) return;
       const el = mid && saidAgain(mid), to = el ? Math.round(window.scrollY + el.getBoundingClientRect().top - mid.at) : y;
-      if (document.scrollingElement.scrollHeight - window.innerHeight >= to) { window.scrollTo(0, to); return; }
+      if ((document.scrollingElement || document.documentElement).scrollHeight - window.innerHeight >= to) { window.scrollTo(0, to); return; }
       setTimeout(tryIt, 100);
     })();
   }

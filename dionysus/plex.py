@@ -282,6 +282,11 @@ class PlexClient(MediaServer):
         if values:
             self.edit(section_key, type_no, rating_key, values)
 
+    def refresh(self, rating_key: str) -> None:
+        """An item's metadata read again from its agent (Plex's Refresh Metadata): what fills in the fields not locked."""
+        self._changing("refresh", [rating_key])
+        self._request(f"/library/metadata/{rating_key}/refresh", method="PUT")
+
     def match(self, rating_key: str, guid: str, name: str = "") -> None:
         """An item matched to an online entry (its guid, as Plex gives it: plex://movie/…)."""
         self._changing("match", [rating_key])

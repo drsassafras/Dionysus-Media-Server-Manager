@@ -263,6 +263,15 @@ class FakePlex:
             return True
         if len(parts) == 5 and parts[1:3] == ["library", "metadata"] and parts[4] in ("poster", "art"):
             return True
+        if len(parts) == 5 and parts[1:3] == ["library", "metadata"] and parts[4] == "refresh":  # Refresh Metadata: its agent's values (m["agent"]) in the fields not locked
+            m = next((m for m in self.cat["movies"] if m["key"] == parts[3]), None)
+            if m is None:
+                return False
+            for f, v in (m.get("agent") or {}).items():
+                if f not in m.get("locked", []):
+                    m[f] = v
+            self.refreshed = getattr(self, "refreshed", []) + [parts[3]]
+            return True
         if len(parts) == 5 and parts[1:3] == ["library", "metadata"] and parts[4] == "merge":
             keep = next((m for m in self.cat["movies"] if m["key"] == parts[3]), None)
             if keep is None:
@@ -289,6 +298,7 @@ class FakePlex:
         return (f'<Video type="movie" ratingKey="{m["key"]}" title={quoteattr(m.get("title", "Movie"))}'
                 + (f' year="{m["year"]}"' if m.get("year") else "") + (f' guid={quoteattr(m["guid"])}' if m.get("guid") else "")
                 + (f' editionTitle={quoteattr(m["edition"])}' if m.get("edition") else "")
+                + "".join(f" {f}={quoteattr(str(m[f]))}" for f in ("summary", "tagline", "studio") if m.get(f))
                 + (f' thumb="/library/metadata/{m["key"]}/thumb/1"' if m.get("guid") else "") + (f' updatedAt="{m["updated_at"]}"' if m.get("updated_at") else "") + ">"
                 + "".join(f'<Guid id={quoteattr(g)}/>' for g in m.get("guids", []))
                 + "".join(f'<Field locked="1" name="{n}"/>' for n in m.get("locked", []))

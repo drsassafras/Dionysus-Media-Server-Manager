@@ -633,10 +633,11 @@
   "POST /api/library/health/action": {
    "body": {
     "library!": "text 64",
-    "item!": "text 1000",
-    "check!": "text 100"
+    "item": "text 1000",
+    "check!": "text 100",
+    "all": "bool"
    },
-   "changes": "runs a finding's action"
+   "changes": "runs a finding's action (Scan Folder, Fix), or a check's Fix all"
   },
   "POST /api/library/survey": {
    "body": {

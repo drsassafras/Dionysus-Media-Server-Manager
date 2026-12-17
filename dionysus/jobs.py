@@ -195,7 +195,7 @@ class Job:
             finally:
                 with self.jobs.lock:  # ended, nothing to pick up, and the last job in one step: never a moment between
                     self.app._save_json(JOB_FILE, {})  # done (or cancelled): nothing to pick up after a restart
-                    self.update(running=False, current=None, current_file=None, step=None, file_pct=None, finished=time.time(),
+                    self.update(running=False, current=None, current_file=None, current_id=None, step=None, file_pct=None, finished=time.time(),
                                 cancelled=self.stopped, paused_by=None, paused_why=None)
                     if self.logged:  # (an inspection isn't a job to report: the last real one stays)
                         self.jobs.last = {k: v for k, v in self.state.items() if not k.startswith("_")}

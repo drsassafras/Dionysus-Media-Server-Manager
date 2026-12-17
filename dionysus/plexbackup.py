@@ -1,7 +1,7 @@
 """Before Dionysus changes Plex's own records — a merge, an edit, a match, a poster chosen, here or on the mirrored
 server — a backup of each record it's about to change, as Plex has it then: its fields and which are locked, its tags
 (genres, collections, labels…), its match, its edition, the poster and background chosen, and its files. Revert puts the
-records back from it: a merge split apart again, and each record it folded given its own metadata back.
+records back from it: a merge split apart again, a split joined again, and each record given its own metadata back.
 
 It's the same Backup preference as before files change (System → Preferences), and the same days: under "A snapshot" or
 "The copies the action keeps" the app keeps this copy of the records itself (Plex's own database isn't on a dataset the
@@ -172,6 +172,8 @@ def guard(app, client, server: str, op: str, keys: list[str]) -> None:
     _capture(app, b, client, keys)
     if op == "merge":
         b["ops"].append({"op": "merge", "keep": str(keys[0]), "others": [str(k) for k in keys[1:]], "at": time.time()})
+    elif op == "split":  # (its files, in the record's backup: what's joined again on a revert)
+        b["ops"].append({"op": "split", "keep": str(keys[0]), "at": time.time()})
     if b.get("loose"):
         b["at"] = time.time()
     save(app)
@@ -217,6 +219,30 @@ def put_back(client, section: str, rec: dict, key: str) -> list:
     return done
 
 
+def _holders(client, section: str, rec: dict, only: bool = False) -> list[str]:
+    """Every record of a film's section holding one of a backed-up record's files now (after a split, each its own) — with
+    ``only``, those holding none but its files."""
+    files = set(rec.get("files") or [])
+    if not files or not section or rec.get("type") == "show":
+        return []
+    out = []
+    for it in client.library_items(section, TYPE_NO.get(rec.get("type") or "", 1)):
+        has = {p for p, _ in it.get("files") or []}
+        if files & has and (not only or has <= files):
+            out.append(str(it.get("key")))
+    return out
+
+
+def _join(client, section: str, rec: dict, key: str) -> None:
+    """A split undone: the records holding a backed-up record's files merged into one again (Plex's Merge) — into the
+    record itself where it's still there, else the first of them. Only records holding nothing else: one Plex joined with
+    another film's record since is left as it is."""
+    held = _holders(client, section, rec, only=True)
+    keep = key if key in held else (held[0] if held else "")
+    if len(held) > 1:
+        client.merge(keep, [k for k in held if k != keep])
+
+
 def _holder(client, section: str, rec: dict) -> str | None:
     """The record holding a backed-up record's files now (after a split, Plex gives the parts records of their own)."""
     files = set(rec.get("files") or [])
@@ -238,8 +264,8 @@ def _holder(client, section: str, rec: dict) -> str | None:
 
 def revert(app, backup_id: str, keys=None) -> dict:
     """The records put back from a backup while it lasts — all of them, or (``keys``) the ones a change to those records
-    touched: each merge split apart first (Plex's Split Apart), then every record given its own metadata back, wherever its
-    files are now. {"restored": n, "failed": n, "left": [why…]}."""
+    touched: each merge split apart first (Plex's Split Apart) and each split joined again (Plex's Merge), last first, then
+    every record given its own metadata back, wherever its files are now. {"restored": n, "failed": n, "left": [why…]}."""
     b = find(app, backup_id)
     if b is None:
         raise ValueError(M("No such backup."))
@@ -248,19 +274,24 @@ def revert(app, backup_id: str, keys=None) -> dict:
     if b.get("until") and b["until"] < time.time():
         raise ValueError(M("The backup has expired: nothing to put back from."))
     want = {str(k) for k in keys} if keys else set(b["items"])
-    merges = [op for op in b.get("ops") or [] if op.get("op") == "merge" and want & {op["keep"], *op["others"]}]
+    merges = [op for op in b.get("ops") or [] if (op.get("op") == "merge" and want & {op["keep"], *op["others"]}) or (op.get("op") == "split" and op["keep"] in want)]
     for op in merges:
-        want |= {op["keep"], *op["others"]}
+        want |= {op["keep"], *op.get("others", [])}
     client = _client(app, str(b.get("server") or "here"))
     ok = failed = 0
     left: list = []
     _tl.quiet = True
     try:
         for op in reversed(merges):
+            rec = b["items"].get(op["keep"]) or {}
             try:
-                client.split(op["keep"])
+                if op["op"] == "split":
+                    _join(client, str(rec.get("section") or b.get("library") or ""), rec, op["keep"])
+                else:
+                    client.split(op["keep"])
             except PlexError as e:
-                left.append(M("{title} wasn’t split apart: {why}", title=(b["items"].get(op["keep"]) or {}).get("label") or op["keep"], why=str(e)))
+                left.append(M("{title} wasn’t joined again: {why}", title=rec.get("label") or op["keep"], why=str(e)) if op["op"] == "split" else
+                            M("{title} wasn’t split apart: {why}", title=rec.get("label") or op["keep"], why=str(e)))
         for k in sorted(want):
             rec = b["items"].get(k)
             if rec is None:

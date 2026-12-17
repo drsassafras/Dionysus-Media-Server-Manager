@@ -1762,7 +1762,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
         if path in ("/api/library/health/scan", "/api/library/health/action"):
             # a check page whose findings are worked out in the background (Mirror Checks, libhealth.SOURCES): Scan
-            # Again {"library", "category"}; a finding's action (Scan Folder) {"library", "item", "check"}
+            # Again {"library", "category"}; a finding's action (Scan Folder, Fix) {"library", "item", "check"}, or a
+            # check's Fix all {"library", "check", "all": true}
             from . import libhealth
             key = str(body.get("library") or "")
             if not self.app.library_info(key):
@@ -1770,6 +1771,8 @@ class _Handler(BaseHTTPRequestHandler):
             try:
                 if path == "/api/library/health/scan":
                     return self._json({"started": libhealth.scan(self.app, key, str(body.get("category") or ""))})
+                if body.get("all") is True and body.get("check"):
+                    return self._json({"said": jsonable(libhealth.fix_all(self.app, key, str(body["check"])))})
                 if not body.get("item") or not body.get("check"):
                     raise SettingsError(M("item and check must name the finding"))
                 return self._json({"said": jsonable(libhealth.act(self.app, key, str(body["item"]), str(body["check"])))})
@@ -1812,10 +1815,13 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._json(plexbackup.revert(self.app, str(body.get("id") or "")))
                 except ValueError as e:
                     raise SettingsError(e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))) from None
-            if a in ("revert", "rollback"):  # a tool's run undone: its changed files put back from the backup, or the whole snapshot rolled back
+            if a in ("revert", "rollback"):  # a tool's or a fix's run undone: its changes put back from the backup, or the whole snapshot rolled back
+                from . import checkfix
                 from .tools import revert_job, rollback_job
+                jid = str(body.get("job") or "")
+                fix = a == "revert" and any(e.get("job") == jid and e.get("kind") == "fix" for e in self.app.jobs.log.entries())
                 try:
-                    return self._json((revert_job if a == "revert" else rollback_job)(self.app, str(body.get("job") or "")))
+                    return self._json((checkfix.revert_job if fix else revert_job if a == "revert" else rollback_job)(self.app, jid))
                 except ValueError as e:
                     raise SettingsError(e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))) from None
             ok = self.app.jobs.pause(a == "pause") if a in ("pause", "resume") else self.app.jobs.cancel() if a == "cancel" else None

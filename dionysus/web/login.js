@@ -2,6 +2,9 @@
 (function () {
   "use strict";
   const T = PCI18N.T, N = PCI18N.N;
+  // an element the page always has (login.html's): found, or an error that names it
+  /** @param {string} id @returns {Field} */
+  function byId(id) { const el = document.getElementById(id); if (!el) throw new Error("the page has no #" + id); return el; }
   // (a registration refused for the certificate: the script couldn't be fetched — Chromium says "An unknown error
   // occurred when fetching the script" or "An SSL certificate error…", Firefox "The operation is insecure" — and not
   // for an answer the server gave, which says its HTTP response)
@@ -14,8 +17,8 @@
   // A disclosure: a link that opens a box under it, its words saying which way it goes ("How to trust it" / "Hide how to
   // trust it"), as every page's (app.js guideBtn)
   function disclose(btn, box, open, words) {
-    document.getElementById(box).hidden = !open;
-    const b = document.getElementById(btn);
+    byId(box).hidden = !open;
+    const b = byId(btn);
     b.setAttribute("aria-expanded", open ? "true" : "false");
     b.textContent = T(open ? words[1] : words[0]);
   }
@@ -29,7 +32,7 @@
       el.hidden = !(said === sys.os || (said === "firefox" && sys.firefox));
     });
     if (sys.os === "ios") {
-      const link = document.getElementById("download");
+      const link = byId("download");
       link.setAttribute("href", "/authority.mobileconfig");
       link.setAttribute("download", "dionysus-authority.mobileconfig");
       link.removeAttribute("data-fetch-download");   // (opened as a link: iOS offers a profile only from Safari's own download)
@@ -37,12 +40,12 @@
     }
     // (the fingerprint as the trust page's probe answers it: no probe of its own, so no word asked after)
     fingerprint().then(function (fp) {
-      document.getElementById("fingerprint").textContent = fp;
+      byId("fingerprint").textContent = fp;
       // (a new authority since this browser last trusted one: said first, and the steps opened)
       let was = "";
       try { was = localStorage.getItem(TRUSTED_CA) || ""; } catch { /* storage unavailable */ }
       if (was && fp && was !== fp) {
-        document.getElementById("trust-changed").hidden = false;
+        byId("trust-changed").hidden = false;
         disclose("trust-btn", "trust-steps", true, HOW);
       }
     });
@@ -55,8 +58,8 @@
     return fetch("/trust/seen?n=", { cache: "no-store" }).then(function (r) { return r.json(); })
       .then(function (said) { return String(said.fingerprint || ""); }).catch(function () { return ""; });
   }
-  document.getElementById("trust-btn").addEventListener("click", function () {
-    disclose("trust-btn", "trust-steps", document.getElementById("trust-steps").hidden, HOW);
+  byId("trust-btn").addEventListener("click", function () {
+    disclose("trust-btn", "trust-steps", byId("trust-steps").hidden, HOW);
   });
   // Over HTTPS, whether this browser trusts the certificate this page came with (as app.js's trustsThisPage: a service
   // worker registered and taken away again, which a browser refuses on a page it warned about, even one gone on past the
@@ -65,7 +68,7 @@
   // service workers, as in Brave with some Shields settings, or a refusal it words some other way), it's said too:
   // only the test passing says it trusts it (as Access's Trusted HTTPS light, app.js's wayIn).
   function untrusted(sure) {
-    document.getElementById("untrusted").hidden = false;
+    byId("untrusted").hidden = false;
     trusted = false;
     Promise.resolve().then(draw);   // (once the script has run: this can be said before the form's state is set up)
     unsure = !sure;
@@ -96,16 +99,16 @@
   PCI18N.ready.then(function () {
     document.title = T("Dionysus – Sign In");
     info();
-    disclose("trust-btn", "trust-steps", !document.getElementById("trust-steps").hidden, HOW);
-    document.getElementById("langslot").appendChild(PCI18N.picker());
+    disclose("trust-btn", "trust-steps", !byId("trust-steps").hidden, HOW);
+    byId("langslot").appendChild(PCI18N.picker());
   });
   // How to get back in (every way that signs in, the recovery key's step, where the temporary password is set): Can’t
   // sign in?, at the foot of the form, opens it under the link and shuts it again
   let helpOpen = false;
   function showHelp(open) {
     helpOpen = open;
-    document.getElementById("help").hidden = !open;
-    document.getElementById("help-btn").setAttribute("aria-expanded", open ? "true" : "false");
+    byId("help").hidden = !open;
+    byId("help-btn").setAttribute("aria-expanded", open ? "true" : "false");
   }
   // How the sign-in stands, as the server said it with the page (its signin block): password, one is chosen; temporary,
   // the settings' temporary one is waiting; private, a password may be typed here (HTTPS, or this computer); lan, the
@@ -150,11 +153,11 @@
   let pending = "", totp = false;   // (pending: the password, while its code is asked for; totp: on, or a passkey kept, said by "choose")
   // (plain HTTP from outside the local network: nothing signs in here, so no field is offered)
   const wan = !cfg["private"] && !cfg.lan;
-  function show(id, on) { document.getElementById(id).hidden = !on; }
+  function show(id, on) { byId(id).hidden = !on; }
   // (the secure address the server named, as a link: only an https:// one)
   const httpsAt = /^https:\/\/[^/?#\s]+$/.test(String(cfg.https || "")) ? String(cfg.https) : "";
   if (httpsAt) {
-    const link = document.getElementById("https-link");
+    const link = byId("https-link");
     link.setAttribute("href", httpsAt + "/");
     link.textContent = httpsAt.slice("https://".length);
   }
@@ -208,19 +211,19 @@
     drawRecovery();
     show("fld-new", choosing);
     show("fld-totp-off", choosing && totp);
-    document.querySelector("#login button[type=submit]").textContent = typing ? T("Finish and Sign In") : keeping ? T("I’ve Saved It") : inStep ? T("Next") : T("Sign In");
+    /** @type {Field} */ (byId("login").querySelector("button[type=submit]")).textContent = typing ? T("Finish and Sign In") : keeping ? T("I’ve Saved It") : inStep ? T("Next") : T("Sign In");
     drawHints();
     // (a field required only where it's the one way to type: with several, any one of them is enough)
     const one = [p, c, k].filter(Boolean).length === 1;
     [p, c, k].forEach(function (f) { if (f) /** @type {HTMLInputElement} */ (f).required = one; });
-    document.getElementById("n").required = choosing;
-    document.querySelector("#login button[type=submit]").disabled = wan;
+    byId("n").required = choosing;
+    /** @type {Field} */ (byId("login").querySelector("button[type=submit]")).disabled = wan;
     // (a passkey alone: its own button, no Sign In — hidden by its slot, a plain div, as a .btn's display outranks [hidden])
     show("go", ways.password || ways.code || ways.recovery || choosing || coding || inStep);
-    const slot = document.getElementById("proof-passkey");
+    const slot = byId("proof-passkey");
     if (!slot.firstChild) slot.innerHTML = PCI18N.html('<div id="passkey-or">' + PCPROVE.or() + "</div>" + PCPROVE.passkeyButton({ id: "passkey-btn", label: "", shown: false }));
     show("passkey-or", ways.password || ways.code || ways.recovery);   // (an OR before it, where a field is offered too)
-    const pk = document.getElementById("passkey-btn");
+    const pk = byId("passkey-btn");
     pk.textContent = T("Sign In with a Passkey (Fingerprint or Face ID)");
     pk.hidden = !ways.passkey;
     slot.hidden = pk.hidden;   // (a .btn's display outranks [hidden]: the slot, a plain div, hides it)
@@ -237,9 +240,9 @@
       show("rec-back-row", typing);
       show("rec-pk-row", inStep && !!cfgRecoverPasskey && trusted === true && !!window.PublicKeyCredential && !!navigator.credentials);
       show("rec-pk-step", inStep && checked("rec-pk"));
-      document.getElementById("rec-key").innerHTML = PCI18N.html(PCPROVE.keyHtml(recoverKey));
-      document.getElementById("rk").required = typing;
-      document.getElementById("rn").required = onWays && checked("rec-pw");
+      byId("rec-key").innerHTML = PCI18N.html(PCPROVE.keyHtml(recoverKey));
+      byId("rk").required = typing;
+      byId("rn").required = onWays && checked("rec-pw");
       const rc = document.getElementById("rc");
       if (rc) rc.required = onWays && checked("rec-totp");
     }
@@ -273,14 +276,14 @@
       .catch(function () { return null; });
   }
   // (the form's own buttons: Can’t sign in? at its foot, and the passkey's)
-  document.getElementById("login").addEventListener("click", /** @param {On<MouseEvent>} e */ function (e) {
+  byId("login").addEventListener("click", /** @param {On<MouseEvent>} e */ function (e) {
     const t = e.target.closest ? e.target.closest("#help-btn, [data-prove-passkey]") : null;
     if (!t) return;
-    if (t.id === "help-btn") { showHelp(document.getElementById("help").hidden); return; }
+    if (t.id === "help-btn") { showHelp(byId("help").hidden); return; }
     signInWithPasskey();
   });
   function signInWithPasskey() {
-    const btn = document.getElementById("passkey-btn"), err = document.getElementById("err");
+    const btn = byId("passkey-btn"), err = byId("err");
     err.hidden = true;
     btn.disabled = true;
     const ask = function (o) {
@@ -309,45 +312,45 @@
   // (the recovery step's own: its choices redraw it; the authenticator's set up anew asks for its setup once, a
   // passkey's for its challenge, ahead of the press; Copy puts the new key, or the authenticator's, on the clipboard)
   let cfgRecoverPasskey = false;
-  function fail(e) { const err = document.getElementById("err"); err.textContent = String(e && e.message || e); err.hidden = false; }
+  function fail(e) { const err = byId("err"); err.textContent = String(e && e.message || e); err.hidden = false; }
   ["rec-pw", "rec-totp", "rec-pk", "rec-pk-others"].forEach(function (id) {
-    document.getElementById(id).addEventListener("change", function () { document.getElementById("err").hidden = true; });
+    byId(id).addEventListener("change", function () { byId("err").hidden = true; });
   });
-  ["rec-pw", "rec-pk", "rec-pk-others"].forEach(function (id) { document.getElementById(id).addEventListener("change", draw); });
-  document.getElementById("rec-totp").addEventListener("change", function () {
+  ["rec-pw", "rec-pk", "rec-pk-others"].forEach(function (id) { byId(id).addEventListener("change", draw); });
+  byId("rec-totp").addEventListener("change", function () {
     draw();
     if (!checked("rec-totp") || recoverSecret) return;
     recover({ recover: "totp" }).then(function (got) {
       recoverSecret = true;
       recoverCoded = "";
-      document.getElementById("rec-totp-setup").innerHTML = PCI18N.html(PCPROVE.setup({ secret: got.secret, uri: got.uri, ids: REC_IDS, code: "" }));
+      byId("rec-totp-setup").innerHTML = PCI18N.html(PCPROVE.setup({ secret: got.secret, uri: got.uri, ids: REC_IDS, code: "" }));
       draw();
       const rc = document.getElementById("rc");
       if (rc) rc.focus();
     }).catch(fail);
   });
-  document.getElementById("rec-pk").addEventListener("change", function () {
+  byId("rec-pk").addEventListener("change", function () {
     if (checked("rec-pk") && !recoverPasskey) recover({ recover: "passkey-options" }).then(function (o) { recoverPasskey = o; }).catch(fail);
   });
-  document.getElementById("rec-pk-btn").addEventListener("click", function () {
+  byId("rec-pk-btn").addEventListener("click", function () {
     const o = recoverPasskey;
     recoverPasskey = null;
     if (!o) { fail(new Error(T("Can’t reach Dionysus."))); return; }
     PCPROVE.create(o).then(function (made) { return recover(Object.assign({ recover: "passkey" }, made)); }).then(function (got) {
       recoverAdded = got.passkey || "";
-      const done = document.getElementById("rec-pk-done");
+      const done = byId("rec-pk-done");
       done.textContent = T("Passkey made: {name}. It’s kept when you finish.", { name: recoverAdded });
       done.hidden = false;
     }).catch(function (e) {
       if (!e || (e.name !== "NotAllowedError" && e.name !== "AbortError")) fail(e);
     }).then(function () { return recover({ recover: "passkey-options" }).then(function (next) { recoverPasskey = next; }); }).catch(function () { return null; });
   });
-  document.getElementById("rec-back").addEventListener("click", function () {
+  byId("rec-back").addEventListener("click", function () {
     recoverPage = "key";
-    document.getElementById("err").hidden = true;
+    byId("err").hidden = true;
     draw();
   });
-  document.getElementById("login").addEventListener("click", /** @param {On<MouseEvent>} e */ function (e) {
+  byId("login").addEventListener("click", /** @param {On<MouseEvent>} e */ function (e) {
     const save = e.target.closest ? e.target.closest("#rec-download") : null;
     if (save && recoverKey) {
       PCI18N.save(new Blob([T("Dionysus recovery key: if you forget your password or lose your phone, type it on the sign-in page to sign in, once.") + "\n\n" + recoverKey + "\n"], { type: "text/plain" }), "dionysus-recovery-key.txt");
@@ -357,9 +360,9 @@
     if (!t || !navigator.clipboard) return;
     navigator.clipboard.writeText(t.id === "rec-copy" ? recoverKey : t.getAttribute("data-copy") || "").catch(function () { return null; });
   });
-  document.getElementById("login").addEventListener("submit", /** @param {On<Event>} e */ function (e) {
+  byId("login").addEventListener("submit", /** @param {On<Event>} e */ function (e) {
     e.preventDefault();
-    const btn = e.target.querySelector("button[type=submit]"), err = document.getElementById("err");
+    const btn = /** @type {Field} */ (e.target.querySelector("button[type=submit]")), err = byId("err");   // (the form's own button)
     btn.disabled = true;
     err.hidden = true;
     const rc = /** @type {HTMLInputElement | null} */ (document.getElementById("rc"));
@@ -389,7 +392,7 @@
       recoverPage = "type";
       btn.disabled = false;
       draw();
-      document.getElementById("rk").focus();
+      byId("rk").focus();
       return;
     }
     // (the sign-in itself: the first way filled in, of those offered — nothing filled in, said, and nothing sent)
@@ -411,7 +414,7 @@
             clear();
             btn.disabled = false;
             draw();
-            document.getElementById("c").focus();
+            byId("c").focus();
             return;
           }
           if (r.ok && data.recover) {
@@ -426,7 +429,7 @@
                 recoverKey = got.key || "";
                 btn.disabled = false;
                 draw();
-                document.getElementById("rec-pw").focus();
+                byId("rec-pw").focus();
               }, function (why) {   // (the server's own reason, where it gave one: not "can't reach" for a key it refused)
                 err.textContent = why instanceof TypeError ? T("Can’t reach Dionysus.") : why.message; err.hidden = false; btn.disabled = false;
               });
@@ -440,14 +443,14 @@
             clear();
             btn.disabled = false;
             draw();
-            document.getElementById("n").focus();
+            byId("n").focus();
             return;
           }
           if (r.ok) { if (location.pathname === "/login") location.replace("/"); else location.reload(); return; }
           if (recovering && (r.status !== 400 || !data.recover)) {
             // (refused meanwhile, or the new key run out: back to the one field)
             recovering = ""; recoverKey = ""; recoverSecret = false; recoverPasskey = null; recoverAdded = ""; recoverCoded = ""; recoverPage = "ways";
-            document.getElementById("rec-totp-setup").replaceChildren();
+            byId("rec-totp-setup").replaceChildren();
             ["rec-pw", "rec-totp", "rec-pk", "rec-pk-others"].forEach(function (id) { /** @type {HTMLInputElement} */ (document.getElementById(id)).checked = false; });
             draw();
           }
@@ -460,7 +463,7 @@
           if (r.status !== 400 && temporary) {
             // (used up or refused meanwhile: back to the one field)
             temporary = "";
-            document.getElementById("n").value = "";
+            byId("n").value = "";
             draw();
           }
           if (pending && !data.code) {
@@ -485,11 +488,11 @@
       })
       .catch(function () { err.textContent = T("Can’t reach Dionysus."); err.hidden = false; btn.disabled = false; });
     function signInBody() {   // what the sign-in sends: the recovery step, a new password, a code, or the way typed
-      const sent = recovering ? { password: recovering, recover: "done", key: document.getElementById("rk").value,
-        new_password: checked("rec-pw") ? document.getElementById("rn").value : "", code: checked("rec-totp") && rc && !coded ? rc.value : "", coded: coded,
+      const sent = recovering ? { password: recovering, recover: "done", key: byId("rk").value,
+        new_password: checked("rec-pw") ? byId("rn").value : "", code: checked("rec-totp") && rc && !coded ? rc.value : "", coded: coded,
         others_out: checked("rec-pk") && !!recoverAdded && checked("rec-pk-others") }
-        : temporary ? { password: temporary, new_password: document.getElementById("n").value, totp_off: totp && document.getElementById("totp-off").checked }
-        : pending ? { password: pending, code: document.getElementById("c").value }
+        : temporary ? { password: temporary, new_password: byId("n").value, totp_off: totp && byId("totp-off").checked }
+        : pending ? { password: pending, code: byId("c").value }
           : typed && typed.way === "code" ? { code: typed.value } : { password: typed ? typed.value : "" };
       return sent;
     }

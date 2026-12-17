@@ -7949,7 +7949,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 300));
             self.assertNotIn("/authority.crt", body, name)
             self.assertNotIn("/authority.mobileconfig", body, name)
         self.assertIn('id="secure"', _read(os.path.join(web, "trust.html"), encoding="utf-8"))
-        self.assertIn('getElementById("secure").setAttribute("href", "https://" + location.host + "/login#steps")', _read(os.path.join(web, "trust.js"), encoding="utf-8"))
+        self.assertIn('byId("secure").setAttribute("href", "https://" + location.host + "/login#steps")', _read(os.path.join(web, "trust.js"), encoding="utf-8"))
 
     def test_system_says_at_the_top_when_this_browser_refuses_the_certificate(self):
         """Where this browser refused the certificate this page came with (made for this address), System says so at the
@@ -9153,6 +9153,17 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         ptext = self._render(st3, "processes")["text"]
         self.assertIn("Unlink Files in Movies Library", ptext)
         self.assertIn("Revert Changed Files", ptext)
+        # the state last fetched still has the run backing up while the log says it's finished (fetched a moment apart): the
+        # card goes by the log — finished, no progress — and the run's end fetches the runs and their files again at once
+        proc: dict[str, Any] = st3["_proc"]
+        ran = proc["jobs"][0]
+        stale: dict[str, Any] = dict(st3, job=dict(some(st3["job"]), id=ran["job"], running=True, phase="backup", step="Backing up the Plex records"))
+        stale["_proc"] = dict(proc, job=stale["job"])
+        ptext = self._render(stale, "processes")["text"]
+        self.assertIn("Finished", ptext)
+        self.assertNotIn("Backing up…", ptext)
+        self.assertIn("jobEnded(st);", js)
+        self.assertIn('if (!live || (run && run.status !== "running")) res.pending = res.waiting = badge("info", T("Not done"));', js)   # (a row never tried, once its run's ended)
         self.assertIn("function renderStill()", js)                                                  # (what opens or closes under a click leaves the page where it is)
         self.assertIn('data-act="tool-history"', js)
         # the two check pages: the Health view, one category each, every item of the library listed
@@ -9200,6 +9211,65 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
             tick = re.search(r'<input type="checkbox" data-act="tool-sel"[^>]*>', seg[:top_end])
             out.append((tick.group(0) if tick else "", seg[:top_end], seg[top_end:]))
         return out
+
+    def test_a_picture_that_cant_be_drawn_says_no_image(self):
+        """Every item's picture (a poster, a match's image) is drawn by the one shared code (imgOrNone): with no source, or
+        one that failed to load (the page's error listener notes it, BROKEN_IMG, and swaps the image for the box at once),
+        its place is the empty box saying No image (noImage) — never a broken image. No page draws a poster's <img> its own
+        way. A run's list shows the poster the row's card shows (Tool.row_poster), the rows not tried yet too (the plan's
+        "about")."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        js = _read(os.path.join(root, "dionysus", "web", "app.js"), encoding="utf-8")
+        shared = js[js.index("  function imgOrNone("):js.index("  }, true);", js.index("  function imgOrNone("))]
+        for mark in ("<img class=", "No image", "BROKEN_IMG[", "ssposter none"):
+            self.assertEqual(js.count(mark), shared.count(mark), f"{mark!r} outside the shared picture code")
+        self.assertNotIn('src="/api/poster', js.replace("/api/poster?path=", ""))
+        tools_py = _read(os.path.join(root, "dionysus", "tools", "__init__.py"), encoding="utf-8")
+        self.assertIn("poster=self.row_poster(row)", tools_py)
+        self.assertIn('"poster": tool.row_poster(r)', tools_py)
+        from dionysus import joblog
+        with tempfile.TemporaryDirectory(dir=_TMP_BASE) as d:
+            log = joblog.JobLog(d)
+            log.add({"job": "j1", "kind": "tool", "type": "plan", "files": ["Film A", "Film B"], "about": {"Film A": {"title": "Film A", "poster": "/library/metadata/1/thumb/9"}}})
+            got = {f["file"]: f for f in log.files("j1")["files"]}
+        self.assertEqual((got["Film A"].get("poster"), got["Film A"].get("title"), got["Film B"].get("poster")), ("/library/metadata/1/thumb/9", "Film A", None))
+
+    def test_the_item_in_hand_says_so_on_every_tool(self):
+        """The row a tool's Apply has in hand says so on its card, on every tool's page, the one shared way (runInHand,
+        inHandBadge: the job's current_id, which Tool.run_rows sets for every tool): Processing, or Paused while the run is,
+        on that card's own line and no other; once the run has ended, on none. The run's list (toolFilesTable) and the
+        optimizer's say it the same shared way, and the open list is fetched again as the item in hand moves on (itemMoved),
+        so the one just done never says Waiting. No tool draws it its own way: the tools pass cards (cmpRow), and only
+        toolCards marks one."""
+        import html as htmlmod
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        js = _read(os.path.join(root, "dionysus", "web", "app.js"), encoding="utf-8")
+        tools_py = _read(os.path.join(root, "dionysus", "tools", "__init__.py"), encoding="utf-8")
+        self.assertIn('current_id=row["id"]', tools_py[tools_py.index("    def run_rows("):tools_py.index("    def row_file(")])
+        self.assertIn("inHandBadge(live)", js[js.index("  function toolFilesTable("):js.index("  function toolProcess(")])
+        self.assertIn('inHandBadge(job, T("Optimizing"))', js[js.index("  function procFilesTable("):])
+        self.assertNotIn('T("Processing")', js.replace('word || T("Processing")', ""))                 # (said only by inHandBadge)
+        self.assertIn("itemMoved(st);", js)
+        app, _tt = self._tools_library(mirror=True)
+        st: dict[str, Any] = app.state()
+        for name in app.tools:
+            with self.subTest(page=name):
+                cards = self._cards(self._render(st, name)["html"])
+                self.assertTrue(cards, "no cards")
+                found = some(re.search(r'data-id="([^"]+)"', cards[-1][0] or cards[-1][1])).group(1)
+                rid = htmlmod.unescape(found)                                                        # (the row's id: a path's &amp; is escaped on the page)
+                job = {"kind": "tool", "tool": name, "library": "1", "title": "Movies", "id": "inhand1", "running": True, "phase": "applying",
+                       "started": time.time(), "done": 0, "total": 2, "files": 0, "checked": 0, "done_bytes": 0, "todo_bytes": 0,
+                       "work_seconds": 0.0, "work_bytes": 0, "eta": None, "current": "x", "current_file": "x", "current_id": rid, "step": None,
+                       "paused": False, "paused_by": None, "paused_why": None, "resumed": False, "errors": [], "optimized": 0,
+                       "rewritten": 0, "skipped": 0, "failed": 0, "conflicts": 0, "resumes": 0}
+                for paused, word in ((False, "Processing"), (True, "Paused")):
+                    drawn = self._cards(self._render(dict(st, job=dict(job, paused=paused)), name)["html"])
+                    marked = [top for _tick, top, _rest in drawn if f'<span class="badge b-info">{word}</span>' in top]
+                    self.assertEqual(len(marked), 1, f"{word}: not on exactly one card")
+                    self.assertIn(f'data-id="{found}"', marked[0])
+                ended = self._cards(self._render(dict(st, job=dict(job, running=False)), name)["html"])
+                self.assertFalse([top for _tick, top, _rest in ended if '<span class="badge b-info">Processing</span>' in top])
 
     def test_tool_rows_use_the_comparison_card(self):
         """Every tool draws its rows with the one comparison card (cmpRow), passing only what's its own: the labels of its
@@ -10167,7 +10237,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         self.assertRegex(js, r"\n  function icon\(name\) \{\n    const t = toolOf\(name\), d = t \? t\.icon : ICONS\[name\];")
         self.assertEqual(js.count('<svg class="ico pic" viewBox="0 0 24 24" aria-hidden="true">'), 1, "a place draws an icon without icon()")
         # the jobs: every card and row of one starts with its icon (jobIcon: the tool's for a tool's job)
-        self.assertIn('function jobIcon(job) { return icon(job.kind === "tool" ? job.tool : job.kind === "copy" ? "dataset" : "optimizer"); }', js)
+        self.assertIn('function jobIcon(job) { return icon(job.kind === "tool" ? job.tool : job.kind === "fix" ? ((ST.health_fixes || {})[job.mode] || {}).page : job.kind === "copy" ? "dataset" : "optimizer"); }', js)  # (a check's Fix: its check page's)
         for call in ("heading(jobIcon(job) + esc(jobTitle(", "jobIcon(titleJob) + esc(jobTitle(titleJob))", "jobIcon(hj) + \"<strong>\" + esc(jobTitle(hj))", "jobIcon(item) + esc(jobTitle(item))"):
             self.assertIn(call, js, f"a job drawn without its icon: {call}")
         for line in re.findall(r"[^\n]*esc\(jobTitle\([^\n]*", js):                                 # (no title of a job drawn without its icon before it)
@@ -21490,6 +21560,29 @@ class SyncthingTests(unittest.TestCase):
         self.assertIn("return stIdenticon(id).replace(", js[js.index("  function identicon(id, size)"):])
         self.assertIn('ownId = (((ST.peer || {}).own || {}).identity || {}).id', js)
 
+    def test_files_still_to_come_said_once(self):
+        """A library whose two folders sit in the same Syncthing folder says that folder's files still to come once, and a
+        check page never shows a source's note line twice: Library Health keeps each note once, whatever said it."""
+        from dionysus import libhealth
+        from dionysus.libhealth import library_health
+        st = self._fake()
+        app, _cat = self._mirrored(st)
+        lib = next(x for x in app.libraries if str(x["key"]) == "1")
+        first = lib["locations"][0].rstrip("/")
+        lib["locations"] = [first, os.path.dirname(first) + "/Movies 4K"]  # (both in “Plex Files”)
+        st.folder_status["plexfiles"] = {"state": "syncing", "needFiles": 293, "needBytes": 896_000_000_000}
+        app.syncthing.refresh()
+        self.assertEqual([e["folder"] for e in app.syncthing.status["libraries"]["1"]], ["plexfiles", "plexfiles"])
+        said = [en(n["text"]) for n in app.syncthing.notes("1")]
+        self.assertEqual(len(said), 1, said)
+        self.assertTrue(said[0].startswith("Syncthing: 293 files still to come here into “Plex Files”"), said)
+        # the shared code: a source's notes, each line once, in the order first said
+        twice = [{"status": "info", "text": "A"}, {"status": "warn", "text": "B"}, {"status": "info", "text": "A"}, {"status": "info", "text": "B"}]
+        with mock.patch.object(app.mirror_health, "notes", lambda key: twice):
+            notes = library_health(app, "1")["notes"]["mirror"]
+        self.assertEqual([(n["status"], n["text"]) for n in notes], [("info", "A"), ("warn", "B"), ("info", "B")])
+        self.assertEqual(libhealth._unique_notes([]), [])
+
     def test_files_on_their_way_and_the_mirror_page(self):
         """Files Syncthing is still carrying, in or out, are a Mirror Checks finding on their item (an item of its own where the
         data layer doesn't know the file) that stops Sync Libraries' row; the Mirror page says each mirrored library's folder
@@ -24761,6 +24854,83 @@ class ToolsTests(unittest.TestCase):
         o.forget()
         self.assertEqual((o.used(), o.servers(), o.state_of("1")), ([], {}, "unset"))
 
+    def test_split_apart_from_the_card(self):
+        """A record whose files are named for different films (Plex Checks: Dissimilar file versions) is put right by its
+        check's Fix (checkfix.fix_split) — under its chip on Plex Checks, and from the red chip on a tool's card (the block's
+        "fix": the same route) — a film's record only, one at a time (no Fix all): the record backed up first, Plex's Split
+        Apart, then read back (each file on a record, none holding another film's); Revert joins them again from the backup."""
+        from dionysus import checkfix, libhealth, plexbackup
+        app, plex, _client, cat, _other = self._app(mirror=False)
+        tool = app.tools["merge"]
+        app.settings.update({"general": {"backup": "snapshot"}})  # (the Plex records backed up first: Revert from it)
+        copy = os.path.join(cat["root"], "Movies", "Film 1 (2011) [copy].mkv")
+        fakes.make_mkv(copy, 1024 * 1024)
+        path1 = os.path.join(cat["root"], "Movies", "Other Film (2005).mkv")
+        fakes.make_mkv(path1, 1024 * 1024)
+        # 190 holds Film 1 and, wrongly, the file of another film (merged in by hand); 191 is Film 1 again
+        plex.cat["movies"].append({"path": copy, "size": 1, "kbps": 1, "key": "190", "title": "Film 1", "year": 2011, "guid": "plex://movie/1", "duration": 5401000, "more": [path1]})
+        copy2 = os.path.join(cat["root"], "Movies", "Again", "Film 1 (2011) [copy].mkv")
+        fakes.make_mkv(copy2, 1024 * 1024)
+        plex.cat["movies"].append({"path": copy2, "size": 1, "kbps": 1, "key": "191", "title": "Film 1", "year": 2011, "guid": "plex://movie/9", "duration": 5401000})
+        app.libdata.refresh("1")
+        snap = self._run(tool, tool.scan_async("1"))
+        row = next(r for r in snap["scan"]["rows"] if "190" in r["rks"])
+        (block,) = [x for x in row["blocks"] if x["key"] == "190"]
+        self.assertEqual((block["id"], block["fix"], row["held"]), ("versions_named_differently", True, True))   # (Fix on the red chip too)
+        self.assertEqual(sorted(p["name"] for p in block["parts"]), ["Film 1 (2011)", "Other Film (2005)"])
+        self.assertEqual([(p["name"], len(p["files"])) for p in libhealth.split_parts(["/m/Nabucco (2009)/Nabucco (2009).mkv", "/m/Stiffelio – Teatro Regio di Parma (2012) Blu-ray 1080i.mkv", "/m/Nabucco (2009).mkv"])],
+                         [("Nabucco (2009)", 2), ("Stiffelio – Teatro Regio di Parma (2012)", 1)])
+        # a film's record only (Plex splits a show's unreliably), and one at a time: no Fix all
+        self.assertTrue(libhealth.can_fix(app, "1", "versions_named_differently"))
+        with mock.patch.object(app, "library_info", return_value={"kind": "tv"}):
+            self.assertFalse(libhealth.can_fix(app, "1", "versions_named_differently"))
+        with self.assertRaisesRegex(ValueError, "one item at a time"):
+            libhealth.fix_all(app, "1", "versions_named_differently")
+
+        def ran():
+            for _ in range(400):
+                j = app.jobs.log.jobs()[0] if app.jobs.log.jobs() else None
+                if j and j["kind"] == "fix" and j["status"] != "running" and not (app.jobs.job and app.jobs.job.state.get("running")):
+                    return j
+                time.sleep(0.05)
+            raise AssertionError("the fix didn't finish")
+        # the card: "To fix it" says what Split Apart does and what it ends up as, and its button asks first, then runs the
+        # check's Fix by the route Fix under its chip takes
+        evaluated(app, "1")
+        st = jsonable(app.state())
+        st["tools"]["merge"]["scan"]["rows"] = [r for r in st["tools"]["merge"]["scan"]["rows"] if "190" in r["rks"]]
+        said = PageStructureTests()._render(st, "merge")["blocks"]["merge:versions_named_differently"]
+        self.assertIn("Split Apart makes each of its files a record of its own", said)
+        self.assertIn("Film 1 (2011) (1 file); Other Film (2005) (1 file)", said)
+        self.assertIn('data-act="block-fix" data-key="1" data-item="190" data-check="versions_named_differently"', said)
+        self.assertIn('data-act="lh-ignore"', said)                                                   # (Ignore still the other way out)
+        # done: backed up first, split, read back — each file a record of its own
+        self.assertIn("Fixing", str(libhealth.act(app, "1", "190", "versions_named_differently")))
+        job = ran()
+        self.assertEqual(getattr(plex, "split", []), ["190"])
+        (done,) = app.jobs.log.files(job["job"])["files"]
+        self.assertEqual((done["result"], done["outcome"]["records"], done["outcome"]["files"]), ("done", ["190", "1901"], 2), done)
+        self.assertEqual(sorted(m["path"] for m in plex.cat["movies"] if m["key"] in ("190", "1901")), sorted([copy, path1]))
+        b = plexbackup.find(app, job["backup"]["plex"]["id"])
+        assert b is not None
+        self.assertEqual((list(b["items"]), [op["op"] for op in b["ops"]]), (["190"], ["split"]))
+        # Revert on its run: the records joined into one again, from the backup — only those holding none but its files
+        self.assertEqual(checkfix.revert_job(app, job["job"]), {"reverted": 1, "failed": 0})
+        self.assertIn(("190", "1901"), getattr(plex, "merged", []))
+        self.assertEqual(sorted([m["path"]] + m.get("more", []) for m in plex.cat["movies"] if m["key"] == "190"), [sorted([copy, path1])])
+        # a split Plex can't be shown to have taken (joined again at once): failed, saying so — and revertable all the same
+        with mock.patch.object(checkfix, "SPLIT_WAIT", 0), mock.patch.object(PlexClient, "split", lambda self, key: None):
+            app.libdata.refresh("1")
+            evaluated(app, "1")
+            libhealth.act(app, "1", "190", "versions_named_differently")
+            job2 = ran()
+        (row2,) = app.jobs.log.files(job2["job"])["files"]
+        self.assertEqual(row2["result"], "failed")
+        self.assertIn("couldn’t be confirmed: Plex still has files named for different films on one record", str(row2["reason"]))
+        self.assertTrue(job2["revertable"])
+        # one file left on it: nothing to split
+        self.assertEqual(checkfix.fix_split(app, mock.Mock(item_files=lambda rk: ["/m/a.mkv"]), "1", "5", lambda m: None)["result"], "failed")
+
     def test_merge_duplicates(self):
         """The same film on two records (the same match; or unmatched, files named for the same title
         and year): the record with the most edited fields is kept, the others merged into it with Plex's
@@ -25011,7 +25181,7 @@ class ToolsTests(unittest.TestCase):
         st = app.state()
         html = PageStructureTests._render(cast(PageStructureTests, self), st, "versions")["html"]
         deleted = html[html.index("This file deleted"):]
-        self.assertIn('<div class="ssposter none"', deleted[:deleted.index("</div></div></div>")])
+        self.assertIn('<div class="ssposter none noimg"', deleted[:deleted.index("</div></div></div>")])
         self.assertIn("No Plex record", deleted)
         self.assertIn('<img class="ssposter"', html[:html.index("This file deleted")])            # (the kept file: its record's poster)
         # the arrow turned: the copy on disk kept, the listed file deleted — its record's only file here: red, and refused
@@ -25477,6 +25647,89 @@ class ToolsTests(unittest.TestCase):
         n = len(plexbackup.backups(app))
         app.plex().edit("1", 1, "100", {"title.value": "Again", "title.locked": 1})
         self.assertEqual((len(plexbackup.backups(app)), app.state()["plex_backup"]["label"]), (n, "none"))
+
+    def test_check_fixes_back_up_fix_read_back_and_revert(self):
+        """A check that can be put right (libhealth.CHECKS' "fix") — Empty field locked — has Fix under its findings' chips,
+        the finding's action as Scan Folder is (libhealth.act), and Fix all on the check (fix_all): the one route every check
+        has, a process on the Processes page (checkfix.FixJob) that backs the records up first, unlocks the empty fields and
+        refreshes the item, then reads it back — a field its agent has nothing for is said to be still empty, not fixed.
+        Revert on the run puts the records back from the backup, locks and all; a check with no fix has no Fix."""
+        from dionysus import checkfix, libhealth
+        from dionysus.server import serve
+        app, plex, _client, _cat, _ = self._app()
+        app.run_checks_async = lambda *a, **k: None
+        app.settings.update({"general": {"backup": "snapshot"}})                                     # (the records backed up: no TrueNAS needed)
+        m1, m2 = plex.cat["movies"][1], plex.cat["movies"][2]
+        m1.update(locked=["tagline"], agent={"tagline": "A tagline"})
+        m2.update(locked=["studio", "tagline"], agent={"tagline": "Another"})                         # (its agent has no studio for it)
+
+        def health():
+            app.libdata.gather("1", ("records", "files", "details"), wait=True, refresh=True)
+            got = app.library_health("1")
+            return got, {str(it["key"]): r for it in got["items"] for r in it["results"] if r["id"] == "locked_empty"}
+
+        def ran():
+            for _ in range(400):
+                j = app.jobs.log.jobs()[0] if app.jobs.log.jobs() else None
+                if j and j["kind"] == "fix" and j["status"] != "running" and not (app.jobs.job and app.jobs.job.state.get("running")):
+                    return j
+                time.sleep(0.05)
+            raise AssertionError("the fix didn't finish")
+        httpd = serve(app, "127.0.0.1", 0)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+        def post(path, body):
+            req = urllib.request.Request(base + path, data=json.dumps(body).encode(), method="POST", headers={"Content-Type": "application/json", "Origin": base})
+            try:
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.loads(e.read())
+        got, found = health()
+        self.assertEqual(sorted(found), ["101", "102"])
+        self.assertEqual((str(found["101"]["action"]["label"]), found["101"]["action"]["fix"]), ("Fix", True))
+        self.assertTrue(next(c for c in got["checks"]["plex"] if c["id"] == "locked_empty")["fix"])
+        self.assertFalse(next(c for c in got["checks"]["plex"] if c["id"] == "versions_differ_in_length").get("fix"))
+        self.assertEqual(app.state()["health_fixes"]["locked_empty"]["page"], "plexchecks")         # (the Processes page names the run by its check)
+        # the page: Fix all on the check (the same button as Scan Folder's, asked first); Fix under each chip is its action
+        evaluated(app, "1")
+        st = jsonable(app.state())
+        st["_health"] = jsonable(app.library_health("1"))
+        html = PageStructureTests()._render(st, "plexchecks")["html"]
+        self.assertIn('<button class="btn sm" type="button" data-act="lh-fix-all" data-key="1" data-check="locked_empty"', html)
+        self.assertIn(">Fix All 2</button>", html)
+        self.assertEqual(html.count('data-act="lh-fix-all"'), 1)                                    # (a check with no fix has none)
+        with self.assertRaises(ValueError):
+            libhealth.act(app, "1", "100", "locked_empty")                                           # (no such finding on it)
+        with mock.patch.object(checkfix, "READBACK_WAIT", 0.3), mock.patch.object(checkfix, "READBACK_POLL", 0.05):
+            # Fix under one chip: that item alone, backed up first, unlocked, refreshed, read back
+            self.assertIn("Fixing", str(libhealth.act(app, "1", "101", "locked_empty")))
+            job = ran()
+            self.assertEqual((m1["locked"], m1["tagline"], plex.refreshed), ([], "A tagline", ["101"]))
+            self.assertEqual((job["status"], job["files"], job["failed"], job["backup"]["kind"], job["backup"]["plex"]["records"], job["revertable"]),
+                             ("finished", 1, 0, "records", 1, True))
+            # Fix all on the check: every live finding left — the studio its agent has nothing for said so, still empty
+            got, found = health()
+            self.assertEqual(sorted(found), ["102"])
+            self.assertEqual(post("/api/library/health/action", {"library": "1", "check": "locked_empty", "all": True})[0], 200)
+            job2 = ran()
+        self.assertEqual((m2["locked"], m2["tagline"]), ([], "Another"))
+        (row,) = app.jobs.log.files(job2["job"])["files"]
+        self.assertEqual((row["result"], row["outcome"]["filled"], row["outcome"]["empty"]), ("failed", ["tagline"], ["studio"]))
+        self.assertIn("still empty: studio", str(row["reason"]))
+        self.assertTrue(job2["revertable"])                                                          # (unlocked all the same: it can be put back)
+        # Revert on the run (the Processes page's, by the same route as a tool's): the record locked as it was
+        status, said = post("/api/job", {"action": "revert", "job": job2["job"]})
+        self.assertEqual((status, said), (200, {"reverted": 1, "failed": 0}))
+        self.assertEqual(sorted(m2["locked"]), ["studio", "tagline"])
+        self.assertTrue(app.jobs.log.jobs()[0]["reverted"])
+        with self.assertRaises(ValueError):
+            checkfix.revert_job(app, job2["job"])                                                    # (once)
+        self.assertEqual(post("/api/library/health/action", {"library": "1", "check": "versions_differ_in_length", "all": True})[0], 400)  # (a check with no fix)
 
     def test_tool_runs_revert_from_their_backup(self):
         """Revert on a tool's run (Processes): the paths Unlink Files removed are made again as links to the file;

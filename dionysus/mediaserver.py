@@ -53,7 +53,7 @@ CALLS_OF = {
     SCAN: ("scan", "empty_trash", "item_files"),
     RECORDS: ("library_items", "item_detail", "items_titled", "library_count"),
     VERSIONS: ("merge", "split"),
-    EDITS: ("edit", "set_tags", "match", "matches", "unmatch", "images", "set_image", "upload_image"),
+    EDITS: ("edit", "set_tags", "refresh", "match", "matches", "unmatch", "images", "set_image", "upload_image"),
     POSTERS: ("image", "thumb"),
     PREFS: ("prefs", "set_pref"),
     MIRRORS: (),   # (not a call on the server: its account's list of servers — plex.servers, plex2.Mirrors)
@@ -291,6 +291,10 @@ class MediaServer:
 
     def unmatch(self, rating_key: str) -> None:
         """A record's match removed."""
+        raise self._unsupported(EDITS)
+
+    def refresh(self, rating_key: str) -> None:
+        """A record's metadata read again from its agent: the fields not locked filled in."""
         raise self._unsupported(EDITS)
 
     def images(self, rating_key: str, kind: str = "posters") -> list[dict]:

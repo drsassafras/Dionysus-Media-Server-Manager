@@ -52,6 +52,7 @@ from .integrations import api_light
 from .jobs import Jobs
 from .languages import language_name
 from .libhealth import defaults as libhealth_defaults
+from .libhealth import fixes as libhealth_fixes
 from .libhealth import scans as libhealth_scans
 from .mediaserver import Library, MediaServer, MediaServerError
 from .migrating import Migration
@@ -328,6 +329,8 @@ class App:
         self.tools = {t.name: t for t in (MergeDuplicates(self), DuplicateVersions(self), OrganizeFolders(self), UnlinkFiles(self), ConvertToMkv(self), UpgradeAgents(self), MatchDeclared(self), SyncLibraries(self))}  # the Tools pages
         from .tools import ToolJob
         self.jobs.register("tool", lambda args, saved: ToolJob(self, args, saved))  # a tool's Apply: the backup, then the rows (Processes)
+        from .checkfix import FixJob
+        self.jobs.register("fix", lambda args, saved: FixJob(self, args, saved))  # a check's Fix: the backup, then the items (Processes)
         self.health_counts: dict[str, dict] = {}  # library -> {"file": n, "plex": n, "ignored": n, "items": n, "stamp"}: Library Health's counts for the cards
         # (the last ones kept over a restart, of no state — sig None: not current — the numbers a page shows beside its wheel,
         # as last known, while they're worked out again: evaluate.Evaluator.count)
@@ -2647,6 +2650,7 @@ class App:
             "servers": self.servers(),  # every media server set up here: what the page's {server} names (i18n.js standing)
             "server_rows": integrations.MediaServerIntegration(self).rows(),  # each added media server's own lights, identity and TLS: its part of the Media Servers card
             "integrations": integrations.snapshot(self),  # every service's lights, the standard way (integrations.py): the System cards draw these
+            "health_fixes": libhealth_fixes(self),  # the checks with a fix: the Processes page names a fix's run by its check
             "health_scans": libhealth_scans(self),  # the checks that scan by themselves (Mirror Checks): what's running, when each library was checked
         }
         out["tools_red"] = self._tools_red(out)  # each tool page's red, per library: its card on the Tools page, its tabs, the menu

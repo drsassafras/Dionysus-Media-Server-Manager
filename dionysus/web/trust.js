@@ -7,14 +7,17 @@
 (function () {
   "use strict";
   const T = PCI18N.T;
+  // an element the page always has (trust.html's): found, or an error that names it
+  /** @param {string} id @returns {Field} */
+  function byId(id) { const el = document.getElementById(id); if (!el) throw new Error("the page has no #" + id); return el; }
   const target = "https://" + location.host + location.pathname + location.search + location.hash;
-  const checking = document.getElementById("checking"), setup = document.getElementById("setup");
+  const checking = byId("checking"), setup = byId("setup");
   PCI18N.ready.then(function () {
     document.title = T("Dionysus – Secure Connection");
-    document.getElementById("langslot").appendChild(PCI18N.picker());
+    byId("langslot").appendChild(PCI18N.picker());
   });
-  document.getElementById("go").setAttribute("href", target);
-  document.getElementById("secure").setAttribute("href", "https://" + location.host + "/login#steps");
+  byId("go").setAttribute("href", target);
+  byId("secure").setAttribute("href", "https://" + location.host + "/login#steps");
 
   function word() {
     const bytes = new Uint8Array(16);
@@ -50,7 +53,7 @@
           onward();
           return;
         }
-        document.getElementById("still").hidden = asked !== true;
+        byId("still").hidden = asked !== true;
         show("setup");
       })
       .catch(function () { show("setup"); });
@@ -69,14 +72,14 @@
   setInterval(lookAgain, 5000);
   document.addEventListener("visibilitychange", lookAgain);
   window.addEventListener("focus", lookAgain);
-  document.getElementById("again").addEventListener("click", function () { check(true); });
+  byId("again").addEventListener("click", function () { check(true); });
   // Opened by a name the certificate isn't for (truenas.starlit, before System → Access's Use truenas.starlit): every
   // browser warns there, one that trusts the authority too, so it's said so in place of the steps to trust it.
   function notCovered() {
     const host = location.hostname;
-    document.getElementById("notcovered-why").textContent = T("Dionysus’s certificate isn’t made for {name} yet, so every browser warns here, even one that trusts Dionysus. Open Dionysus by its address, sign in, and press Use {name} under System → Access.", { name: host });
-    document.getElementById("notcovered").hidden = false;
-    ["untrusted", "secure-why", "secure", "again"].forEach(function (id) { document.getElementById(id).hidden = true; });
+    byId("notcovered-why").textContent = T("Dionysus’s certificate isn’t made for {name} yet, so every browser warns here, even one that trusts Dionysus. Open Dionysus by its address, sign in, and press Use {name} under System → Access.", { name: host });
+    byId("notcovered").hidden = false;
+    ["untrusted", "secure-why", "secure", "again"].forEach(function (id) { byId(id).hidden = true; });
   }
   fetch("/trust/name", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
     .then(function (r) { return r.json(); })

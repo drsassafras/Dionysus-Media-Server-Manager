@@ -1,7 +1,8 @@
 {
   // TypeScript's check of the web app's scripts (callboard tool webcheck, beside ESLint): checkJs, the scripts as they are
   // (no build, no emit), with the page's own globals and the types the scripts' JSDoc names in web.d.ts. Not strict: what
-  // it finds is a property that isn't there, a call with arguments nothing takes, a value of the wrong kind.
+  // it finds is a property that isn't there, a call with arguments nothing takes, a value of the wrong kind — and, with
+  // strictNullChecks (Callboard's Strict null checks), a value that may be null or undefined used before it's checked.
   // (lib: the targets' language, es2020, and Error's cause, which a target without it just doesn't keep)
   "compilerOptions": {
     "allowJs": true,
@@ -11,6 +12,7 @@
     "lib": ["es2020", "es2022.error", "dom", "dom.iterable"],
     "types": [],
     "strict": false,
+    "strictNullChecks": true,
     "skipLibCheck": true
   },
   "include": ["../dionysus/web/*.js", "web.d.ts"]

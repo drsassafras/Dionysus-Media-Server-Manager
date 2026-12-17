@@ -1043,13 +1043,25 @@
    "sample": "1eece4e423d167f0ed6c33516e5fdbe58f8de8b03f738a52858908828fef9f47",
    "looks": 1,
    "on": "review page"
+  },
+  {
+   "date": "2026-12-16",
+   "sample": "c441c8708105bd2225f98105a12c582c3ff07440187fc4e1a34ab54bef462398",
+   "looks": 1,
+   "on": "review page"
+  },
+  {
+   "date": "2026-12-16",
+   "sample": "82eedca7c87bcc53da7c89cdf93221f7af6ab40e0b432d0bcf9eca370cab6c82",
+   "looks": 1,
+   "on": "review page"
   }
  ],
- "seal": "2d986605ef8b70790047719d9b1ed2dc27580d0ccfc0a43726486023439c4d9c",
+ "seal": "4d2b09395b8e47b60c5949f2d966a3369be60be15eb8c36054f500ac8c60c00c",
  "files": {
   "dionysus/themes.py": "46fe4983ada985cc0d6969c9d871f987626c3f69",
-  "dionysus/web/app.css": "d616f7fef782bbbf7389bfd0ab2c042dc3b52cfe",
-  "dionysus/web/app.js": "70e67f1dd40c1f17bb3c95bb65cd6d3279fca8ef",
+  "dionysus/web/app.css": "d301c1fa8f822e2eda9f6e11c68f480bc09348df",
+  "dionysus/web/app.js": "e7a3ac64773c4bf59bcad8e3d661f9d3243e775c",
   "dionysus/web/apple-touch-icon.png": "5c81853ad26b960043b08ce08002ba01fc43e8c1",
   "dionysus/web/bubble.js": "38a96f6c245b5706eaf3f5f353ab06d74c2c5dd2",
   "dionysus/web/decor.js": "8466db8e331955c098bf7199ed659b073de53042",
@@ -1064,13 +1076,13 @@
   "dionysus/web/fonts/sourcesans3-italic-latin.woff2": "7c4bc85b493cd84381dd1c95e655a673fdb6147b",
   "dionysus/web/fonts/sourcesans3-latin-ext.woff2": "7f78ca99b433c5e3ef9a72779397c30efa5c3169",
   "dionysus/web/fonts/sourcesans3-latin.woff2": "2622b1332b25c5a6f41264d563c43498b19c1c0d",
-  "dionysus/web/i18n.js": "9ce8b6241d03a604a44e260a64fde019dc11b94e",
+  "dionysus/web/i18n.js": "b312a838f46569b4be72ca36a74bc232b3fbf90e",
   "dionysus/web/icon-192.png": "ade999d83e58ae40d7775f1793bada1c04ec2135",
   "dionysus/web/icon-512.png": "716dc6055c488fa3c03792f8d0a8d174f3627381",
   "dionysus/web/icon-maskable-512.png": "b2830ebae60c2f8dc2471cbd5ad5b2e6d194145b",
   "dionysus/web/index.html": "d3d40dadc6ac97d7d9d8b4d3bc5691a3fb405bf8",
   "dionysus/web/login.html": "b4ae9bb26573d54f6ac099532f042b2c60ea8451",
-  "dionysus/web/login.js": "47318308752e5d29dfaab5315f300f8ec1954ab0",
+  "dionysus/web/login.js": "ca6ceaf635b756ee3e0310edb5ca1cec6dcb21c6",
   "dionysus/web/logo.svg": "d5101a6c1a005ce8cae715aa9023130f259b8a17",
   "dionysus/web/prove.js": "77f96ff592ce189d58757f29e8f3110101f3532a",
   "dionysus/web/theatre-light.svg": "202b54b9e55f327a291a7321766dc4d9f22d193b",
@@ -1078,7 +1090,7 @@
   "dionysus/web/theatre-tab.svg": "2960114dfa2b1a068e03c38607563da17072b28b",
   "dionysus/web/theatre.svg": "1bc61987ef35c3e501fbebd756fe5498700d5039",
   "dionysus/web/trust.html": "889d41f6c24f11b6dafd9f59b352f4c535314d32",
-  "dionysus/web/trust.js": "a113905c63af3f7f993c454ca962f7df87ede356"
+  "dionysus/web/trust.js": "d215381251c1d3ce3eb2ed17b30e64268f146833"
  },
  "looks": {
   "css #convert select[data-convhold]": "width:auto",
@@ -1564,6 +1576,7 @@
   "css .nav": "display:flex;align-items:center;gap:12px;padding:11px 12px;border-radius:8px;color:var(--side-ink);text-decoration:none;min-height:44px",
   "css .nav.on": "background:#2F3833;color:#fff;font-weight:600",
   "css .nav:hover": "background:#2A302D;color:#fff",
+  "css .noimg": "display:flex;align-items:center;justify-content:center;text-align:center;font-size:10px;line-height:1.2;color:var(--ink)",
   "css .note": "margin-top:16px;background:var(--note-bg);border:1px solid var(--note-line);border-radius:10px;padding:12px 14px;font-size:14px;color:var(--note-ink)",
   "css .note.applybox>div+div": "margin-top:6px",
   "css .note.badbox": "background:var(--bad-bg);color:var(--bad);border:1px solid var(--bad)",
@@ -1876,6 +1889,7 @@
   "css .toolstats": "margin-left:auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:6px",
   "css .toolstats .badge": "min-width:0;cursor:default",
   "css .toolsub": "display:flex;flex-direction:column;gap:2px;margin:-2px 0 4px 21px",
+  "css .toolsub .grp": "padding:8px 10px 2px;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--side-ink);opacity:.75",
   "css .toolsub a.subnav": "display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:6px;color:var(--side-ink);text-decoration:none;font-size:13px;opacity:.85",
   "css .toolsub a.subnav .pic": "width:15px;height:15px;margin-right:0;opacity:.9",
   "css .toolsub a.subnav.on": "background:#2F3833;color:#fff;font-weight:600;opacity:1",
