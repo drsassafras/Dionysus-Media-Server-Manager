@@ -48,6 +48,53 @@ def missing_methods(known) -> dict:
     return {what: names for what, names in METHODS.items() if not any(n in have for n in names)}
 
 
+def bracket(host: str) -> str:
+    """A host as it goes in a URL (an IPv6 address in brackets)."""
+    return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+
+def runs(app: dict, word: str) -> bool:
+    """Whether a TrueNAS app (app.query) runs the software ``word`` names ("syncthing", "audiobookshelf"): named for it,
+    or one of its images is."""
+    wl = app.get("active_workloads") or {}
+    names = [app.get("name"), app.get("id"), (app.get("metadata") or {}).get("name"), (app.get("metadata") or {}).get("title")]
+    names += list(wl.get("images") or []) + [c.get("image") for c in wl.get("container_details") or [] if isinstance(c, dict)]
+    return any(word in str(n or "").lower() for n in names)
+
+
+def app_urls(app: dict, tn_host: str, skip: tuple[int, ...] = (), first: int = 0) -> list[str]:
+    """A TrueNAS app's web addresses on the TrueNAS host: its portals (TrueNAS's Web UI link, the port and scheme its own
+    settings give), then each TCP port it publishes, but those whose port inside its container is in ``skip`` — the one
+    inside at ``first`` before the others. "This host" in either is ``tn_host``."""
+    out: list[str] = []
+    for link in (app.get("portals") or {}).values():
+        try:
+            u = urllib.parse.urlsplit(str(link))
+            port = u.port
+        except ValueError:
+            continue
+        if u.scheme not in ("http", "https") or not port:
+            continue
+        host = u.hostname or ""
+        if host in ("", "0.0.0.0", "::", "localhost", "127.0.0.1", "::1"):  # (TrueNAS's "this host")
+            host = tn_host
+        out.append(f"{u.scheme}://{bracket(host)}:{port}")
+    ports: list[tuple[int, str]] = []
+    for up in (app.get("active_workloads") or {}).get("used_ports") or []:
+        try:
+            inside = int(up.get("container_port") or 0)
+        except (TypeError, ValueError):
+            continue
+        if str(up.get("protocol") or "tcp").lower() != "tcp" or inside in skip:
+            continue
+        for h in up.get("host_ports") or []:
+            if h.get("host_port"):
+                ip = str(h.get("host_ip") or "")
+                host = tn_host if ip in ("", "0.0.0.0", "::") else ip
+                ports.append((0 if first and inside == first else 1, f"http://{bracket(host)}:{int(h['host_port'])}"))
+    return out + [u for _, u in sorted(ports, key=lambda p: p[0])]
+
+
 def ws_url(url: str) -> str:
     """The API's WebSocket address for a TrueNAS address, refusing anything but HTTPS."""
     u = urllib.parse.urlparse(url if "://" in url else "https://" + url)

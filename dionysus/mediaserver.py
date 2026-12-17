@@ -53,7 +53,7 @@ CALLS_OF = {
     SCAN: ("scan", "empty_trash", "item_files"),
     RECORDS: ("library_items", "item_detail", "items_titled", "library_count"),
     VERSIONS: ("merge", "split"),
-    EDITS: ("edit", "set_tags", "refresh", "match", "matches", "unmatch", "images", "set_image", "upload_image"),
+    EDITS: ("edit", "set_tags", "refresh", "match", "matches", "unmatch", "images", "set_image", "upload_image", "image_data"),
     POSTERS: ("image", "thumb"),
     PREFS: ("prefs", "set_pref"),
     MIRRORS: (),   # (not a call on the server: its account's list of servers — plex.servers, plex2.Mirrors)
@@ -171,6 +171,7 @@ class MediaServer:
     product = ""
     capabilities: frozenset[str] = frozenset()
     poster_path: re.Pattern | None = None   # what a poster's path looks like (MediaFile.poster): the only paths image() and thumb() are asked for
+    ports: tuple[int, ...] = ()   # where one of its kind usually answers (TrueNAS's app's web port, then its own): looked at when it's added with no address (App.find_server)
 
     @classmethod
     def can(cls, capability: str) -> bool:
@@ -307,6 +308,10 @@ class MediaServer:
 
     def upload_image(self, rating_key: str, data: bytes, kind: str = "posters") -> None:
         """An image added to a record and chosen."""
+        raise self._unsupported(EDITS)
+
+    def image_data(self, path: str) -> bytes:
+        """One of a record's images, whole (images()' "thumb"): what upload_image() takes to put it back."""
         raise self._unsupported(EDITS)
 
     # ------------------------------------------------------------ POSTERS

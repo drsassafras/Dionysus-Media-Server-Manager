@@ -83,6 +83,8 @@ class AudiobookshelfClient(RestServer):
     poster_path = COVER
     product = "Audiobookshelf"
     capabilities = frozenset((POSTERS,))
+    ports = (30067, 13378)   # TrueNAS's Audiobookshelf app's web port, then its own
+    plain_http_ok = True   # it serves plain http alone (no https of its own, and none to come): its key may go so on the home network, once asked
     CALLS: ClassVar[dict[str, str]] = {"the server's status": "/status", "the libraries": "/api/libraries", "a library's items": "/api/libraries/{library}/items?limit=1&minified=1",
              "an item": "/api/items/{item}?expanded=1", "what's playing": "/api/sessions/open"}
     OPEN = ("/status",)

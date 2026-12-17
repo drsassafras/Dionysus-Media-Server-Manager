@@ -16,6 +16,7 @@ from .i18n import M
 from .mediaserver import Library, MediaFile, MediaServer, MediaServerError, Session
 
 PRODUCT = "Dionysus"
+IMAGE_MAX = 20 * 1024 * 1024  # an image read whole (image_data, a poster kept to put back): larger is refused, never cut short
 PAGE_SIZE = 500
 
 # Plex library type -> our media kind
@@ -323,6 +324,21 @@ class PlexClient(MediaServer):
         """An image added to an item as its poster (or background: "arts"), chosen at once."""
         self._changing("image", [rating_key])
         self._request(f"/library/metadata/{rating_key}/{kind}", method="POST", data=data, headers={"Content-Type": "image/jpeg"})
+
+    def image_data(self, path: str) -> bytes:
+        """One of an item's images, whole, as images() lists it ("thumb": a path on this server, or an agent's image on
+        the web): what upload_image() takes to put it back. Refused past IMAGE_MAX rather than cut short."""
+        if path.startswith("/"):
+            data = self._request(path, headers={"Accept": "image/*"})
+        elif path.startswith("https://"):
+            req = urllib.request.Request(path, headers={"User-Agent": f"{PRODUCT}/{__version__}", "Accept": "image/*"})
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                data = resp.read(IMAGE_MAX + 1)
+        else:
+            raise PlexError(M("Plex returned HTTP {code} for {path}", code="404", path=path))
+        if len(data) > IMAGE_MAX:
+            raise PlexError(M("The image is too large to keep a copy of: {path}", path=path))
+        return data
 
     def empty_trash(self, section_key: str) -> None:
         """Items whose files are gone dropped from a library (Plex's "Empty Trash"; done by itself

@@ -30,7 +30,7 @@
 //   S.refresh()                   // every row on the page brought up to what value() says now
 (function (root, factory) {
   if (typeof module === "object" && module.exports) module.exports = factory();
-  else root.SettingsLib = factory();
+  else if (root) root.SettingsLib = factory();
 })(typeof self !== "undefined" ? self : this, function () {
   "use strict";
   const CLASSES = {
@@ -39,6 +39,7 @@
     onoff: "set-onoff", tag: "set-tag", pop: "set-pop", para: "set-para", paralabel: "set-para-label", saved: "set-saved",
   };
   const SHARED = "*";
+  /** @returns {HTMLElement & Record<string, any>} (a field's own, such as checked or disabled, read as the field it is) */
   const el = (tag, attrs, ...kids) => {
     const e = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs || {})) {
@@ -55,7 +56,7 @@
   const sentence = (t) => { const s = String(t || "").trim(); return s ? s[0].toUpperCase() + s.slice(1) + (/[.!?)]$/.test(s) ? "" : ".") : s; };
 
   // (the one bubble, and which button has it open: the page's, whichever drawer made the button)
-  let pop = null, popFor = "", popPinned = false;
+  let pop = /** @type {HTMLElement|null} */ (null), popFor = "", popPinned = false;
   let chain = Promise.resolve();   // (saves one after another, in the order made, whichever row made them)
   const pending = new Map();       // (each row's changes not saved yet, by its setting and member)
   const touched = new Set();       // (the rows changed, or tried saving: only they say a value is missing — a new one doesn't start red)
@@ -102,13 +103,15 @@
     };
 
     // ---- the one bubble every info button opens: a popover of the browser's where it has them
+    /** @returns {HTMLElement} */
     const bubble = () => {
       if (pop && pop.isConnected) return pop;
-      pop = document.getElementById("set-pop") || el("div", {class: C.pop, id: "set-pop", role: "tooltip"});
-      if (pop.isConnected) return pop;
-      if (typeof pop.showPopover === "function") pop.setAttribute("popover", "manual"); else pop.hidden = true;
-      document.body.append(pop);
-      return pop;
+      const p = document.getElementById("set-pop") || el("div", {class: C.pop, id: "set-pop", role: "tooltip"});
+      pop = p;
+      if (p.isConnected) return p;
+      if (typeof p.showPopover === "function") p.setAttribute("popover", "manual"); else p.hidden = true;
+      document.body.append(p);
+      return p;
     };
     const para = (label, ...words) => el("p", {class: C.para}, el("b", {class: C.paralabel}, label + ":"), " ", ...words);
     const paras = (s, m) => {
@@ -255,9 +258,9 @@
       // (saving on change: what's waiting to be saved, the save under way, and a save that failed, said until the next one)
       const mem = m.length > 1 ? m : m[0] === undefined ? null : m[0];
       const waiting = pending.get(key) || pending.set(key, new Set()).get(key);   // (kept for the setting, through the row drawn anew)
-      let timer = null, failed = "";
+      let timer = /** @type {ReturnType<typeof setTimeout>|undefined} */ (undefined), failed = "";
       const flush = () => {
-        clearTimeout(timer); timer = null;
+        clearTimeout(timer); timer = undefined;
         touched.add(key);
         if (!opts.save || !waiting.size || problem()) { tidy(); return; }
         const ids = [...waiting], vals = ids.map(id => valueOf(id, m)); waiting.clear();   // (the values as typed now: by the time it's their turn, a save before them may have brought the app's back)
@@ -267,7 +270,7 @@
           .then(() => { failed = ""; done(); }, (err) => { failed = String((err && err.message) || err || t("Couldn't save")); for (const id of ids) waiting.add(id); })
           .then(() => { for (const id of ids) saving.delete(keyOf(id, m)); tidy(); });
       };
-      const soon = (now) => { if (!opts.save) return; clearTimeout(timer); timer = now ? null : setTimeout(flush, 800); if (now) flush(); };
+      const soon = (now) => { if (!opts.save) return; clearTimeout(timer); timer = now ? undefined : setTimeout(flush, 800); if (now) flush(); };
       const tidy = () => {
         const set = all.some(x => { const v = valueOf(x.id, m); return has(v) || v === false || (x.kind === "secret" && stateOf(x.id, m).set); });
         const bad = problem(true) || failed;
@@ -280,7 +283,7 @@
           revert.title = t("Back to: {what}").replace("{what}", all.map((x, i) => (i ? t(x.label) + " " : "") + backTo(x, m)).join("; "));
         }
       };
-      let row = null;
+      let row = /** @type {HTMLElement|null} */ (null);
       const made = all.map(x => field(x, m, (v, now) => {
         drafts.set(keyOf(x.id, m), x.kind === "secret" ? {v, secret: true} : {v}); keepDrafts();
         if (opts.change) opts.change(x.id, mem, v);
@@ -345,7 +348,7 @@
     }
     function refresh(next) {
       if (next) catalog = next;
-      for (const f of document.querySelectorAll("[data-set-field]")) if (f !== document.activeElement && f.__setWrite) { const [id, ...m] = f.getAttribute("data-set-field").split("|"); if (catalog.settings[id]) f.__setWrite(valueOf(id, m)); }
+      for (const f of document.querySelectorAll("[data-set-field]")) if (f !== document.activeElement && f.__setWrite) { const [id, ...m] = (f.getAttribute("data-set-field") || "").split("|"); if (catalog.settings[id]) f.__setWrite(valueOf(id, m)); }
       for (const r of document.querySelectorAll("[data-setting]")) if (r.__setTidy) r.__setTidy();
     }
     function group(gid, member) {

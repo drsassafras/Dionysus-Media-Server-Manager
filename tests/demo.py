@@ -186,6 +186,12 @@ app.settings.update({
 if showcase:
     app.settings.update({"nowplaying": {"enabled": True, "delay_sec": 15},
                          "general": {"excluded_libraries": ["4"]}})  # no music in the sample library
+    # the fake TrueNAS's certificate confirmed, as a person confirms it on the System page (none is trusted until then):
+    # without it the showcase's Health shows TrueNAS refused, and every dataset's settings unread
+    from dionysus import tlspin
+    _pin = tlspin.fingerprint(tn.url)
+    if _pin:
+        app.settings.update({"tls": {"pins": {"truenas": _pin}}})
 _say("putting in its history")
 # The history put in all at once, and saved once after: saved as the app saves it, after each entry, its whole file was
 # written again for each of the hundreds here (seconds of a start the page checks give a minute, on a machine running

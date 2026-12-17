@@ -23,8 +23,8 @@ The copy is made by the optimizer service (optimize/files.py make_real).
 import os
 from typing import Any, ClassVar
 
+from .. import libhealth
 from ..i18n import M
-from ..libdata import link_of
 from ..paging import sort_key
 from . import MAX_ROWS, Tool
 
@@ -56,12 +56,11 @@ class UnlinkFiles(Tool):
         files = [f for f in data.files if not f.get("missing")]
         listed = data.listed()
         siblings = data.by_inode()
-        for i, f in enumerate(files):
+        found = libhealth.linked_files(files)  # (the Linked file check's finder: the check and this tool find the same links)
+        for i, got in enumerate(found):
             if i % 50 == 0:
-                self.step(i, len(files))
-            kind, n, target = link_of(f)
-            if not kind:
-                continue
+                self.step(i, len(found))
+            f, kind, n, target = got["file"], got["kind"], got["links"], got["target"]
             links += 1
             local = f["local"]
             # the other paths to the same file in the library folders, and whether Plex lists each: the unlisted

@@ -1,8 +1,10 @@
 """What the media servers that answer in JSON over REST have in common (Jellyfin and Emby: jellyfin.py; Audiobookshelf:
 audiobookshelf.py): one way to ask, held to the rules every keyed service of the app follows.
 
-* **The key goes nowhere unencrypted** — never over plain http across the network (https, or this machine), never along
-  a redirect, and an https connection is verified the way the app's other keyed services are (tlspin.py: the pinned
+* **The key goes nowhere unencrypted** — never over plain http across the network (https, or this machine: loopback, or
+  the TrueNAS host the app's container runs on, whose traffic goes container to host and never onto the network), never along
+  a redirect — but where a kind can't be given https (``plain_http_ok``: Audiobookshelf, which has none of its own) and
+  its card's switch says so (``plain_http``): then to an address on the home network too (home_network), and an https connection is verified the way the app's other keyed services are (tlspin.py: the pinned
   certificate or full verification, App.media_server's context). Only a keyless look (identity) goes unchecked.
 * **One error** — MediaServerError, naming the server by its product, with the HTTP status when it answered with one.
 * **The API light** — verify_api tries each read of the class's ``CALLS`` ({what: path}), a ``{placeholder}`` in a path
@@ -73,19 +75,37 @@ def local_address(address: str) -> bool:
     return ip.is_private or ip.is_loopback or ip.is_link_local
 
 
+def home_network(url: str) -> bool:
+    """Whether an address's host is an IP address on a private network (192.168.x.x, 10.x.x.x, fd00::…), link-local or
+    this machine: where a kind with no https of its own may be sent its key over plain http, once that's asked for. A name
+    isn't one (it could resolve anywhere)."""
+    try:
+        ip = ipaddress.ip_address((urllib.parse.urlsplit(url).hostname or "").strip("[]"))
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_link_local or ip.is_loopback
+
+
 class RestServer(MediaServer):
     """A media server asked in JSON over REST with an API key. A server's class gives ``_auth`` (the header its key goes
     in), ``CALLS`` and ``_sample`` (the API light), and the layer's calls."""
     CALLS: ClassVar[dict[str, str]] = {}
     OPEN: tuple[str, ...] = ()  # the paths asked without the key (the identity)
+    plain_http_ok = False   # a kind with no https of its own: its key may go over plain http on the home network, when its card says so
 
-    def __init__(self, url: str, key: str, timeout: float = 30, tls: ssl.SSLContext | None = None):
+    def __init__(self, url: str, key: str, timeout: float = 30, tls: ssl.SSLContext | None = None, plain_http: bool = False,
+                 this_machine: bool = False):
         """The server at ``url``, asked with ``key``. An https connection that carries the key is verified with ``tls``
-        (the app's context for it: the pinned certificate, or full verification), else fully; a keyless one isn't."""
+        (the app's context for it: the pinned certificate, or full verification), else fully; a keyless one isn't.
+        ``plain_http``: its card's switch for a kind that can't be given https (plain_http_ok) — the key sent over plain
+        http to an address on the home network too. ``this_machine``: its address is this machine's, though not loopback
+        (the App's: the TrueNAS host its container runs on — App.on_this_machine), so plain http never leaves it."""
         if not url:
             raise MediaServerError(M("{server}’s address is not set", server=self.product))
         self.url = url.rstrip("/")
         self.key = key
+        self.plain_http = plain_http and self.plain_http_ok
+        self.this_machine = this_machine
         self.timeout = timeout
         self.after_tls: Callable[[bool], object] | None = None  # told how each request's TLS went (App: the pin kept, or the change noted)
         self._samples: dict[str, str | None] = {}
@@ -118,8 +138,11 @@ class RestServer(MediaServer):
         if body is not None:
             req.add_header("Content-Type", "application/json")
         if self.key and auth:
-            if url.lower().startswith("http://") and not tlspin.on_this_machine(url):
+            if url.lower().startswith("http://") and not (tlspin.on_this_machine(url) or self.this_machine) and not (self.plain_http and home_network(url)):
                 # the key is the whole server to whoever holds it: it crosses the network only on an encrypted connection
+                # (a kind with no https of its own: on the home network too, once its card's switch says so)
+                if self.plain_http_ok and home_network(url):
+                    raise MediaServerError(M("{server} has no https of its own, so its API key goes over plain http only when you turn on “Send the key over plain http” on its card.", server=self.product))
                 raise MediaServerError(M("{server}’s API key isn’t sent over plain http across the network: use an https:// address, or a localhost address.", server=self.product))
             req.add_unredirected_header(*self._auth())  # (never carried along by a redirect, to wherever it points)
         shown = path.split("?", 1)[0]

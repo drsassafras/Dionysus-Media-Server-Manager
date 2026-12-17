@@ -267,6 +267,7 @@ GUIDES: dict[str, dict[str, M]] = {
     "truenas.dataset_permissions": {"24.10": M("Select it → Edit Permissions: owner {uid}, group {gid} (the folder’s). Save.")},
     "plex.empty_trash": {"": M("First, in Plex, turn off <strong>Empty trash automatically after every scan</strong> (Settings → Library) until the end, so files briefly out of sight don’t lose their metadata. Pause anything else that writes to this folder: downloads, Sonarr or Readarr.")},
     "plex.library_agent": {"": M("This library’s agent isn’t {agent} yet: set it in Plex first (the library’s Edit → Advanced → Agent). Its older titles are then matched again here, one by one.")},
+    "plex.music_agent": {"": M("To have Plex match them again with {agent}: set this library’s agent to {agent} in Plex (the library’s Edit → Advanced → Agent), then refresh it there (the library’s ⋯ → Refresh All Metadata).")},
     "plex.empty_trash_off_failed": {"": M("Plex’s Empty trash automatically after every scan couldn’t be turned off. Turn it off in Plex (Settings → Library), then try again.")},
     "plex.empty_trash_back_failed": {"": M("Plex’s Empty trash automatically after every scan couldn’t be set back to how it was when you started: check it in Plex (Settings → Library).")},
     "truenas.rename_dataset": {"24.10": M("Or in the TrueNAS web UI, if your version offers it: Datasets → select {name} → Rename.")},

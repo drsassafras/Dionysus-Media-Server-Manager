@@ -15,6 +15,7 @@ import urllib.error
 import urllib.parse
 
 from . import (
+    __version__,
     cachemode,
     checks,
     config,
@@ -37,6 +38,7 @@ from . import (
     zfs,
 )
 from . import platform as platform_mod
+from . import truenas as truenas_mod
 from .activity import Activity
 from .auth import Auth
 from .cachelog import CacheLog
@@ -65,16 +67,16 @@ from .playback import PlaybackMonitor
 from .plex import PlexClient, PlexError
 from .plex2 import Mirrors
 from .reader import MiB, benchmark_file
-from .restserver import RestServer
+from .restserver import RestServer, home_network
 from .scheduler import TIMED, due, next_run
 from .sync import Sync
 from .syncthing import Syncthing
 from .tools.agents import UpgradeAgents
 from .tools.convert import ConvertToMkv
 from .tools.declared import MatchDeclared
-from .tools.split import SplitApart
 from .tools.folders import OrganizeFolders
 from .tools.merge import MergeDuplicates
+from .tools.split import SplitApart
 from .tools.sync import SyncLibraries
 from .tools.unlink import UnlinkFiles
 from .tools.versions import DuplicateVersions
@@ -98,6 +100,7 @@ from .warmup import (
 
 GiB = 1024 ** 3
 log = logging.getLogger("dionysus")
+MATCH_POSTER_MAX = 20 * 1024 * 1024  # a match's poster read whole (match_info): larger is refused, never cut short
 TRUENAS_PROBE_PORT = 443  # tests point this at a fake server
 
 
@@ -167,6 +170,15 @@ def _this_machines_address(host: str) -> bool:
             sk.connect((probe, 9))  # (a UDP connect sends nothing: it only picks the address this machine would send from)
             own.add(ipaddress.ip_address(sk.getsockname()[0].split("%")[0]))
     return want in own
+
+
+def _is_ip(host: str) -> bool:
+    """Whether ``host`` is an IP address (not a name)."""
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
 
 
 def _is_local_name(host: str) -> bool:
@@ -292,6 +304,9 @@ class App:
         self._hosts: list[str] | None = None   # (https_hosts: read from web.json once)
         self.https = None   # (the app's own HTTPS, where the YAML asks for it: ownhttps.Own, set by the server)
         self._autodetected: set = set()
+        self._nas_self: frozenset = frozenset()  # the TrueNAS host's addresses, once this app is known to run on it (refresh_this_nas)
+        self.settings.this_machine = self.on_this_machine
+        self.server_looks: dict = {}  # where each media server added with no address was looked for (find_server): {id: {"tried", "plain"}}
         # Warm-up
         self.warmup_run: WarmupRun | None = None
         self.warmup_stop = threading.Event()
@@ -498,7 +513,7 @@ class App:
         if cls is PlexClient:
             client: MediaServer = PlexClient(sv["url"], sv["api_key"], timeout=timeout, tls=ctx)
         elif issubclass(cls, RestServer):
-            client = cls(sv["url"], sv["api_key"], timeout=timeout, tls=ctx)
+            client = cls(sv["url"], sv["api_key"], timeout=timeout, tls=ctx, plain_http=bool(sv.get("plain_http")), this_machine=self.on_this_machine(sv["url"]))
         else:
             raise MediaServerError(M("No media server of this kind is set up here: {kind}", kind=cls.kind))
         client.after_tls = lambda ok, c=ctx, n=name: (self.tls_ok(n, c) if ok else self.tls_refused(n, c))
@@ -717,6 +732,7 @@ class App:
         else:
             for light, text in (("plex_server", M("Server")), ("plex_token", M("Sign-in")), ("plex_api", M("API compatibility")), ("plex_lan", M("LAN networks")), ("plex_urls", M("Custom access URLs"))):
                 res[light] = off(text, M("Plex isn’t set up here: {server} is.", server=join([x["name"] for x in listed])))
+        self.refresh_this_nas()
         res["servers"] = {x["id"]: self._test_server(x["id"], s["servers"][x["id"]]) for x in listed if x["id"] != servers.MAIN}
         self._test_truenas(s, res)
         return self._tested(res)
@@ -730,14 +746,23 @@ class App:
         calls = getattr(cls, "CALLS", None) or PLEX_CALLS
         res: dict = {"api": {"status": "off", "text": M("API compatibility"), "detail": M("Checked once the key is accepted.")}}
         if not sv["url"]:
-            res["server"] = {"status": "warn", "text": M("{server} server address needed", server=cls.product),
-                             "detail": M("Enter the address you open {server} at, with its port.", server=cls.product)}
+            look = self.server_looks.get(sid) or {}
+            if look.get("plain"):   # (found, but where its key can't go: find_server)
+                detail = M("{server} answers at {url}, but only over plain http, and its key is never sent over plain http across the network. Give it an https:// address, then enter that here.",
+                           server=cls.product, url=look["plain"][0])
+            elif look.get("tried"):
+                detail = M("Looked for {server} at {places} and found none. Enter the address you open {server} at, with its port.", server=cls.product, places=", ".join(look["tried"]))
+            else:
+                detail = M("Enter the address you open {server} at, with its port.", server=cls.product)
+            res["server"] = {"status": "warn", "text": M("{server} server address needed", server=cls.product), "detail": detail}
             res["key"] = {"status": "off", "text": M("API key: waiting for the server"), "detail": M("The key is checked once the server is found.")}
             return res
         try:
             ident = cls(sv["url"], "", timeout=8).identity()  # type: ignore[call-arg]
+            here = sv["url"].lower().startswith("http://") and self.on_this_machine(sv["url"]) and not tlspin.on_this_machine(sv["url"])
             res["server"] = {"status": "ok", "text": M("{server} server found", server=cls.product),
-                             "detail": M("{server} {version} at {url} ({ms} ms)", server=cls.product, version=ident["version"], url=sv["url"], ms=ident["ms"])}
+                             "detail": M("{server} {version} at {url} ({ms} ms), on this NAS: its key never leaves it", server=cls.product, version=ident["version"], url=sv["url"], ms=ident["ms"]) if here
+                             else M("{server} {version} at {url} ({ms} ms)", server=cls.product, version=ident["version"], url=sv["url"], ms=ident["ms"])}
         except MediaServerError as e:
             res["server"] = {"status": "fail", "text": M("No {server} server found", server=cls.product), "detail": M("{why}.", why=msg(e))}
             res["key"] = {"status": "off", "text": M("API key: waiting for the server"), "detail": M("The key is checked once the server is found.")}
@@ -1303,10 +1328,18 @@ class App:
             log.exception("auto-detecting Plex/TrueNAS at %s failed", host)
 
     def _autodetect_inner(self, host: str):
+        changed = []
+        for sid, sv in self.settings.get()["servers"].items():  # (one added with no address: looked for as Plex is, find_server)
+            if not sv["url"] and not sv["api_key"]:
+                url = self.find_server(sid)
+                if url:
+                    changed.append(M("{server} at {url}", server=mediaserver.kind(sv["kind"]).product, url=url))
         if not _this_machines_address(host):
+            if changed:
+                self.activity.event("settings", M("found {list}", list=join(changed)))
+                self.test_connections_async(then_checks=True, rescan=True)
             return  # (another machine named by a request's Host header: never an address to fill in, F-1-2026-036)
         s = self.settings.get()
-        changed = []
         h = f"[{host}]" if ":" in host else host
         # (a service with a secret saved gets no address from a request's Host header: the secret would go there, and anyone on
         # the network can send a Host header. A blank address with no secret is filled; its secret comes from the user after: F-1-2026-036)
@@ -1328,6 +1361,109 @@ class App:
         if changed:
             self.activity.event("settings", M("found {list}", list=join(changed)))
         self.test_connections_async(then_checks=bool(changed), rescan=bool(changed))
+
+    def refresh_this_nas(self) -> None:
+        """Whether this app runs on the TrueNAS it's set up with — its own container (zfs.own_container_id) among that
+        TrueNAS's apps' (app.query) — and if so, that host's addresses (interface.query), kept for on_this_machine. Asked
+        with each connection test. None kept where it can't be proven: no container, no key, another host's TrueNAS."""
+        got: frozenset = frozenset()
+        me = zfs.own_container_id()
+        if me and self.settings.section("truenas").get("api_key"):
+            try:
+                with self.truenas() as tn:
+                    mine = any(str(c.get("id") or "").startswith(me[:12]) for a in tn.apps() or []
+                               for c in (a.get("active_workloads") or {}).get("container_details") or [] if isinstance(c, dict))
+                    addrs = tn.addresses() if mine else []
+                got = frozenset(str(ipaddress.ip_address(h.split("%")[0])) for h in addrs if _is_ip(h.split("%")[0]))
+            except Exception:  # (no TrueNAS, no permission: not proven, so loopback alone)
+                log.debug("whether this app runs on its TrueNAS couldn't be read", exc_info=True)
+        with self.lock:
+            self._nas_self = got
+
+    def on_this_machine(self, url: str) -> bool:
+        """Whether ``url``'s host is this machine, where a key may go over plain http: loopback (tlspin.on_this_machine),
+        or an address of the TrueNAS host this app's container runs on (refresh_this_nas) — traffic to it goes from the
+        container to the host inside the kernel, never onto the network. An IP address only: a name could resolve anywhere."""
+        if tlspin.on_this_machine(url):
+            return True
+        host = (urllib.parse.urlsplit(url or "").hostname or "").strip("[]")
+        return _is_ip(host) and str(ipaddress.ip_address(host)) in self._nas_self
+
+    def server_added(self, sid: str) -> None:
+        """A media server just added (System's Add a Media Server): looked for (find_server), in a thread of its own, then
+        the connections tested and the checks run — its card says it's being checked meanwhile."""
+        with self.lock:
+            self.testing = True
+
+        def work():
+            try:
+                url = self.find_server(sid)
+                if url:
+                    product = mediaserver.kind(self.settings.get()["servers"][sid]["kind"]).product
+                    self.activity.event("settings", M("found {list}", list=M("{server} at {url}", server=product, url=url)))
+            except Exception:  # a background helper: log it, never let it die silently
+                log.exception("looking for the media server %s failed", sid)
+            self.test_connections_async(then_checks=True)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def find_server(self, sid: str) -> str:
+        """A media server added with no address and no key, looked for as Plex is (_autodetect): the web addresses
+        TrueNAS gives its apps that run one of its kind (truenas.app_urls), then its kind's usual ports (``ports``) on the
+        TrueNAS host, the first Plex's host and this machine's address as a browser reaches it — each over https, then
+        plain http. The first that answers as one of its kind (identity: nothing secret sent) is filled in, unless a
+        key or an address was given meanwhile, and answered (""; none found). Plain http is taken only on this
+        machine, where the key may go: one elsewhere that answers over http alone is kept (server_looks' "plain") for its
+        card to say. An address another server here has isn't looked at."""
+        s = self.settings.get()
+        sv = s["servers"].get(sid)
+        if not sv or sv["url"] or sv["api_key"]:
+            return ""
+        cls = mediaserver.kind(sv["kind"])
+        host_of = lambda url: urllib.parse.urlsplit(url or "").hostname or ""  # noqa: E731
+        netloc_of = lambda url: urllib.parse.urlsplit(url or "").netloc.lower()  # noqa: E731
+        tn_host = host_of(s["truenas"]["url"])
+        urls: list[str] = []
+        if tn_host and s["truenas"]["api_key"]:
+            try:
+                with self.truenas() as tn:
+                    apps = tn.apps()
+                for a in apps or []:
+                    if truenas_mod.runs(a, cls.kind):
+                        urls += truenas_mod.app_urls(a, tn_host)
+            except Exception:  # (no TrueNAS, no permission: its usual ports instead)
+                log.debug("TrueNAS's apps couldn't be read to find %s", cls.product, exc_info=True)
+        here = self.host if self.host and _this_machines_address(self.host) else ""
+        for h in dict.fromkeys((tn_host, host_of(s["plex"]["url"]), here)):
+            if h:
+                urls += [f"http://{truenas_mod.bracket(h)}:{port}" for port in cls.ports]
+        taken = {netloc_of(u) for u in [s["plex"]["url"]] + [x["url"] for k, x in s["servers"].items() if k != sid] if u}
+        places = [n for n in dict.fromkeys(netloc_of(u) for u in urls) if n and n not in taken]
+        places.sort(key=lambda n: not self.on_this_machine(f"http://{n}"))   # (this machine's first: it never leaves it, and it's quicker)
+        found, plain = "", []
+        for place in places:
+            for scheme in ("https", "http"):
+                url = f"{scheme}://{place}"
+                try:
+                    cls(url, "", timeout=3).identity()  # type: ignore[call-arg]
+                except MediaServerError:
+                    continue
+                if scheme == "https" or self.on_this_machine(url) or (getattr(cls, "plain_http_ok", False) and home_network(url)):
+                    found = url   # (plain http where its key may go: this machine, or the home network for a kind with no https — once its switch is on)
+                else:
+                    plain.append(url)
+                break
+            if found:
+                break
+        with self.lock:
+            self.server_looks[sid] = {"tried": places, "plain": plain}
+        if not found:
+            return ""
+        now = self.settings.get()["servers"].get(sid)
+        if not now or now["url"] or now["api_key"]:   # (given an address or a key while it was looked for: that one stays)
+            return ""
+        self.settings.update({"servers": {sid: {"url": found}}})
+        return found
 
     def _media(self, path: str) -> tuple:
         files = self.files
@@ -1404,9 +1540,22 @@ class App:
         thumb = str(got.get("thumb") or "")
         if not thumb.startswith("https://"):
             raise OSError("no poster")
-        req = urllib.request.Request(thumb)
-        with _closing_errors(), urllib.request.urlopen(req, timeout=15) as resp:
-            return resp.read(4 * 1024 * 1024)
+        # read whole or not at all (a poster cut short is a broken picture): TMDB's at a card's size where it's TMDB's
+        # full-size original (megabytes), the original itself if that size can't be had
+        small = re.sub(r"^(https://image\.tmdb\.org/t/p/)original/", r"\1w500/", thumb)
+        for i, url in enumerate(dict.fromkeys((small, thumb))):
+            req = urllib.request.Request(url, headers={"User-Agent": f"Dionysus/{__version__}", "Accept": "image/*"})
+            try:
+                with _closing_errors(), urllib.request.urlopen(req, timeout=30) as resp:
+                    data = resp.read(MATCH_POSTER_MAX + 1)
+            except (OSError, urllib.error.URLError):
+                if url == thumb or i:
+                    raise
+                continue
+            if len(data) > MATCH_POSTER_MAX:
+                raise OSError("poster too large")
+            return data
+        raise OSError("no poster")
 
     def _match_entry(self, md: dict, kind: str) -> dict:
         """An entry of Plex's metadata service, as match_info keeps it."""
@@ -1418,7 +1567,8 @@ class App:
                 "url": _https_only(md.get("publicPagesURL")) or (f"https://watch.plex.tv/{kind}/{urllib.parse.quote(slug)}" if slug and kind in ("movie", "show") else None)
                 or self._public_page(md),
                 "ids": [str(g.get("id")) for g in md.get("Guid") or [] if g.get("id")],
-                "thumb": md.get("thumb") or ""}
+                # (its poster: "thumb", or the cover poster of its images where an entry gives only those)
+                "thumb": md.get("thumb") or next((str(i.get("url") or "") for i in md.get("Image") or [] if i.get("type") == "coverPoster" and i.get("url")), "")}
 
     @staticmethod
     def _public_page(md: dict) -> str:

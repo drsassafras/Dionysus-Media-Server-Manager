@@ -88,6 +88,7 @@ class JellyfinClient(RestServer):
     poster_path = POSTER
     product = "Jellyfin"
     capabilities = frozenset((SCAN, POSTERS))
+    ports = (30013, 8096)   # TrueNAS's Jellyfin app's web port, then its own
     CALLS: ClassVar[dict[str, str]] = {"the server itself": "/System/Info", "the server's identity": "/System/Info/Public", "the libraries": "/Library/VirtualFolders",
              "what's playing": "/Sessions", "a library's items": "/Items?ParentId={library}&Recursive=true&Limit=1",
              "an item": "/Items?Ids={item}&Fields=Path,MediaSources", "a show's episodes": "/Shows/{show}/Episodes?Limit=1"}
@@ -316,6 +317,7 @@ class EmbyClient(JellyfinClient):
     it keeps the start of the credits."""
     kind = "emby"
     product = "Emby"
+    ports = (9096, 8096)   # TrueNAS's Emby app's web port, then its own
 
     def _auth(self) -> tuple[str, str]:
         """Emby's key: in its own header."""

@@ -1,4 +1,4 @@
 +++
 type = "feature"
-summary = "Split Apart: a new tool that shows which file becomes which record, then splits it"
+summary = "Split Apart: a new tool that moves other films' files off a record, keeping its own"
 +++

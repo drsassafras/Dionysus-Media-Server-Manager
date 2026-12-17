@@ -1,10 +1,13 @@
-"""Upgrade Agents: the titles still matched by one of Plex's older agents — Plex Movie (Legacy), The Movie Database
-(Legacy), TheTVDB (Legacy) — matched again, one by one, with Plex's own agent (Plex Movie, Plex TV Series). Why: setting
-a library's agent to Plex's own changes only what's added after; every title matched before keeps its old match
+"""Upgrade Agents: the titles still matched by one of the older agents of Plex's plug-in days — Plex Movie (Legacy), The
+Movie Database (Legacy), TheTVDB (Legacy), and any other, a third party's (HAMA, XBMCnfo…) included: every match
+com.plexapp.agents.<agent>://<id> — matched again, one by one, with Plex's own agent (Plex Movie, Plex TV Series).
+Why: setting a library's agent to Plex's own changes only what's added after; every title matched before keeps its old match
 (com.plexapp.agents.imdb://tt0111161), which Plex no longer updates, which a plain Refresh Metadata keeps, and which no
 other server's match equals — so the same film on a mirror, or a file replaced by a better one, is taken for another title.
 
-A title's old match names it by an id at one of the sites (IMDb's, TMDB's, TheTVDB's). The entry it becomes is found by
+A title's old match names it by an id: at one of the sites Plex's own agent knows (IMDb's, TMDB's, TheTVDB's — a third
+party's agent may write it "tvdb-81797", HAMA's way), or one that names no such site (an AniDB id, an agent's own), which
+is never guessed at: that title is held ("noid"), to match by hand. The entry it becomes is found by
 that id, never by its name: Plex's own search for a match is asked for the id, then for the title and year, and of what
 it finds only an entry that Plex itself lists under that very id counts (App.match_info: its ids at the sites). A row
 goes ahead only with exactly one such entry, of the same year (a year either way: the sites disagree by one now and
@@ -19,6 +22,11 @@ metadata, then reads the record back: a field you edited (Plex locks it) that ca
 likewise, a poster or background you chose that's no longer the one chosen — each is put back as it was. The records are
 backed up first (plexbackup.py), and Revert puts each back from it, its old match with it. Only this server's records,
 and only in a library whose agent is already Plex's own: the library's agent is yours to set in Plex.
+
+Music is listed, never matched here: an artist matched by an older music agent (Last.fm, Plex Music (Legacy), or a third
+party's) names it by its name or a Gracenote id, which Plex's own music agent doesn't list, so nothing can confirm which
+entry it is. Each is a row ("music"), always held — never looked up, never applied — whatever the library's agent: Plex
+matches them again itself once the library's agent is Plex Music and its metadata refreshed there.
 """
 
 import re
@@ -35,12 +43,24 @@ from ..sync import side
 from . import MAX_ROWS, Tool
 
 # Plex's own agent for each kind of record, as its libraries name it
-MODERN = {"movie": "tv.plex.agents.movie", "show": "tv.plex.agents.series"}
-MODERN_NAME = {"movie": M("Plex Movie"), "show": M("Plex TV Series")}
-# an older agent's match: the agent, then the title's id at its site ("com.plexapp.agents.imdb://tt0111161?lang=en")
-OLD = re.compile(r"com\.plexapp\.agents\.(imdb|themoviedb|thetvdb)://([A-Za-z0-9]+)")
+MODERN = {"movie": "tv.plex.agents.movie", "show": "tv.plex.agents.series", "artist": "tv.plex.agents.music"}
+MODERN_NAME = {"movie": M("Plex Movie"), "show": M("Plex TV Series"), "artist": M("Plex Music")}
+MUSIC = "artist"   # a music library's type (its kind: "audio"): its records are artists, only listed (held "music")
+# an older (plug-in era) agent's match, Plex's own or a third party's: the agent, then the title's id as that agent names
+# it — com.plexapp.agents.imdb://tt0111161?lang=en, or HAMA's com.plexapp.agents.hama://tvdb-81797?lang=en
+LEGACY = re.compile(r"com\.plexapp\.agents\.([A-Za-z0-9_.-]+)://([^?#]+)")
+NO_AGENT = {"none", "localmedia"}  # (no match — Personal Media — or local files only: nothing to upgrade)
+MUSIC_AGENTS = {"lastfm", "plexmusic"}  # (music's older agents: never a film's or a show's)
+NOT_LEGACY = NO_AGENT | MUSIC_AGENTS
+# the three older agents Plex had built in, by the site whose id each named a title by — each its own option (the others: "other")
 SITE = {"imdb": "imdb", "themoviedb": "tmdb", "thetvdb": "tvdb"}  # (how Plex's own agents name the three sites: imdb://…, tmdb://…, tvdb://…)
-AGENT_NAME = {"imdb": M("Plex Movie (Legacy)"), "tmdb": M("The Movie Database (Legacy)"), "tvdb": M("TheTVDB (Legacy)")}
+BUILT_IN = {v: k for k, v in SITE.items()}  # (the site's built-in agent: "tmdb" → "themoviedb")
+# an agent's name as the page and the history say it; any other shows its own id ("com.plexapp.agents.foo": "foo")
+AGENT_NAME = {"imdb": M("Plex Movie (Legacy)"), "themoviedb": M("The Movie Database (Legacy)"), "thetvdb": M("TheTVDB (Legacy)"),
+              "thetvdbdvdorder": M("TheTVDB DVD order (Legacy)"), "hama": M("HAMA"), "xbmcnfo": M("XBMCnfoMoviesImporter"), "xbmcnfotv": M("XBMCnfoTVImporter"),
+              "lastfm": M("Last.fm (Legacy)"), "plexmusic": M("Plex Music (Legacy)")}
+# an id that names its own site, as HAMA and other agents write one: "tvdb-81797", "tvdb3-5", "tmdb-6", "imdb-tt0111161"
+PREFIXED = re.compile(r"(tvdb[2-6]?|tmdb|imdb)-(.+)")
 YEARS_APART = 1          # the entry's year may differ from the record's by this much and still be the same title
 ASKED = 5                # of what a search finds, how many entries are read (the best first)
 FOUND = "agents-found.json"  # {library: {rating key: {"guid": the old match looked up, "at", "hold", "why", "to"}}}
@@ -51,11 +71,53 @@ GIVE_UP = 5              # lookups failing in a row end the round (Plex or plex.
 SETTLE_WAIT, SETTLE_POLL = 30, 2  # after a match: how long Plex gets to finish reading the entry's metadata, and how often it's asked
 
 
+def agent_name(agent: str):
+    """An older agent's name, as the page says it: its own (M) where it's known, else its id."""
+    return AGENT_NAME.get(agent or "", agent or "")
+
+
+def old_agent(guid: str) -> dict | None:
+    """An older agent's match: {"agent": the agent's id ("imdb", "hama"), "site": the site whose id it names the title by
+    — "imdb" | "tmdb" | "tvdb", or "" where that can't be told (an AniDB id, an agent's own numbering: never guessed) —
+    "id": the title's id at that site, or the agent's own id where there's no site}. None: no older agent's match (Plex's
+    own, a local one, none — Personal Media — or a music agent's)."""
+    m = LEGACY.match(guid or "")
+    if not m or m.group(1) in NOT_LEGACY:
+        return None
+    agent, ident = m.group(1), m.group(2)
+    site, out = "", ident
+    if agent in SITE:
+        site = SITE[agent]
+    elif agent == "thetvdbdvdorder":
+        site = "tvdb"
+    elif agent == "xbmcnfotv" and ident.isdigit():
+        site = "tvdb"
+    elif p := PREFIXED.fullmatch(ident):
+        kind, rest = p.group(1), p.group(2)
+        if kind.startswith("tvdb") and rest.isdigit():
+            site, out = "tvdb", rest
+        elif kind == "tmdb" and rest.isdigit():
+            site, out = "tmdb", rest
+        elif kind == "imdb" and re.fullmatch(r"tt\d+", rest):
+            site, out = "imdb", rest
+    elif re.fullmatch(r"tt\d+", ident):  # (xbmcnfo's and any agent's IMDb id)
+        site = "imdb"
+    return {"agent": agent, "site": site, "id": out}
+
+
+def music_agent(guid: str) -> dict | None:
+    """An older agent's match of a music library's record (an artist): {"agent": the agent's id ("lastfm", "plexmusic", a
+    third party's), "id": what it names the artist by — its name, or a Gracenote id: no site Plex's own agent lists}. None:
+    Plex's own music agent's match, a local one, or none."""
+    m = LEGACY.match(guid or "")
+    return {"agent": m.group(1), "id": m.group(2)} if m and m.group(1) not in NO_AGENT else None
+
+
 def old_match(guid: str) -> tuple[str, str] | None:
     """An older agent's match as (site, id) — ("imdb", "tt0111161"), ("tmdb", "603"), ("tvdb", "70522") — or None: a
-    match by Plex's own agent, no match, or an agent that names no site's id (Personal Media)."""
-    m = OLD.match(guid or "")
-    return (SITE[m.group(1)], m.group(2)) if m else None
+    match by Plex's own agent, no match, or an older agent's whose id names no site Plex's own agent knows."""
+    old = old_agent(guid)
+    return (old["site"], old["id"]) if old and old["site"] else None
 
 
 # an id a folder's or a file's name declares, as Plex reads it there: "The Thing (1982) {imdb-tt0084787}", "{tmdb-1091}"
@@ -89,9 +151,11 @@ def known_ids(rec: dict) -> dict[str, str]:
 
 
 def same_match(a: str, b: str) -> bool:
-    """Whether two matches are one: the same guid, or an older agent's match of the same id (whatever its language)."""
-    old = old_match(b or "")
-    return old_match(a or "") == old if old else (a or "") == (b or "")
+    """Whether two matches are one: the same guid, or one older agent's match of the same id (whatever its language)."""
+    one, two = old_agent(a or ""), old_agent(b or "")
+    if one and two:
+        return (one["agent"], one["id"]) == (two["agent"], two["id"])
+    return (a or "") == (b or "")
 
 
 def judge(year, entries: list[dict], asked: int) -> dict:
@@ -108,11 +172,12 @@ def judge(year, entries: list[dict], asked: int) -> dict:
     return {"hold": "year" if apart else "", "to": to}
 
 
-def keep_edits(client, section: str, rk: str, before: dict, after: dict, images: dict) -> list[str]:
+def keep_edits(client, section: str, rk: str, before: dict, after: dict, images: dict, saved: dict | None = None) -> list[str]:
     """What you edited on a record, put back where matching it again changed it: each field Plex had locked (``before``,
     the record's own page before the match) whose value differs now (``after``) or whose lock is gone, each locked tag
     field likewise, and a poster or background you chose (``images``: {"thumb" | "art": the one chosen before}) that's
-    no longer the one chosen. The fields put back."""
+    no longer the one chosen — chosen again where Plex still offers it, else added back from the copy taken before the
+    match (``saved``: {"thumb" | "art": its bytes}) as a custom one, and locked. The fields put back."""
     type_no, kept, values = TYPE_NO.get(before.get("type") or "", 1), [], {}
     locked_now = set(after.get("locked") or [])
     for f, v in (before.get("fields") or {}).items():
@@ -132,9 +197,19 @@ def keep_edits(client, section: str, rk: str, before: dict, after: dict, images:
             kept.append(f)
     for field, many, one in IMAGES:
         want = images.get(field)
-        if want and next((im["id"] for im in client.images(rk, many) if im["selected"]), "") != want:
+        if not want:
+            continue
+        offered = client.images(rk, many)
+        if next((im["id"] for im in offered if im["selected"]), "") == want:
+            continue
+        if any(im["id"] == want for im in offered):
             client.set_image(rk, want, one)
-            kept.append(field)
+        elif copy := (saved or {}).get(field):  # (gone with the old agent's images: your copy, added back)
+            client.upload_image(rk, copy, many)
+            client.edit(section, type_no, rk, {f"{field}.locked": 1})
+        else:
+            continue
+        kept.append(field)
     return kept
 
 
@@ -143,13 +218,15 @@ class UpgradeAgents(Tool):
     name = "agents"
     title = M("Upgrade Agents")
     page = "/agents"
-    applies = ("movie", "tv")
+    applies = ("movie", "tv", "audio")
     requires = (RECORDS, EDITS)
     options: ClassVar[list[Any]] = [
         {"id": "imdb", "name": M("Matched by Plex Movie (Legacy)"), "help": M("A film matched by the older Plex Movie agent, which named it by its IMDb id. Plex’s own agent takes it over under the same id."), "kinds": ("movie",), "default": True},
         {"id": "tmdb", "name": M("Matched by The Movie Database (Legacy)"), "help": M("A film or show matched by the older The Movie Database agent, which named it by its TMDB id. Plex’s own agent takes it over under the same id."), "kinds": ("movie", "tv"), "default": True},
-        {"id": "tvdb", "name": M("Matched by TheTVDB (Legacy)"), "help": M("A show matched by the older TheTVDB agent, which named it by its TheTVDB id. Plex’s own agent takes it over under the same id; TheTVDB itself no longer updates Plex."), "kinds": ("tv",), "default": True}]
-    flag_help = M("The title is still matched by one of Plex’s older agents (Plex Movie (Legacy), The Movie Database (Legacy), TheTVDB (Legacy)): Plex no longer updates such a match, and no other server’s match equals it. Upgrade Agents matches it again with Plex’s own agent, by the same id, keeping what you edited.")
+        {"id": "tvdb", "name": M("Matched by TheTVDB (Legacy)"), "help": M("A show matched by the older TheTVDB agent, which named it by its TheTVDB id. Plex’s own agent takes it over under the same id; TheTVDB itself no longer updates Plex."), "kinds": ("tv",), "default": True},
+        {"id": "other", "name": M("Matched by another older agent"), "help": M("A film or show matched by any other agent of Plex’s plug-in days: a third party’s (HAMA, the XBMCnfo importers and others) or another of Plex’s own. Where the id its match names it by is one Plex’s own agent knows (IMDb’s, TMDB’s or TheTVDB’s), Plex’s own agent takes it over under that id; where it isn’t (an AniDB id, an agent’s own), it’s held: match it by hand in Plex."), "kinds": ("movie", "tv"), "default": True},
+        {"id": "music", "name": M("Matched by an older music agent"), "help": M("An artist matched by one of the older music agents (Last.fm, Plex Music (Legacy)), which named it by its name or a Gracenote id. Plex’s own music agent doesn’t list those ids, so nothing can confirm which entry it is: it’s listed and counted, and always held. Plex matches it again itself once the library’s agent is Plex Music."), "kinds": ("audio",), "default": True}]
+    flag_help = M("The title is still matched by one of the older agents of Plex’s plug-in days (Plex Movie (Legacy), The Movie Database (Legacy), TheTVDB (Legacy), or a third party’s such as HAMA): Plex no longer updates such a match, and no other server’s match equals it. Upgrade Agents matches it again with Plex’s own agent, by the same id where it names one Plex’s own agent knows, keeping what you edited.")
 
     found_file = FOUND
 
@@ -161,31 +238,53 @@ class UpgradeAgents(Tool):
 
     def flag_lines(self, rows):
         """Each row's line for Library Health."""
-        return [M("Matched by {agent}: Plex’s own agent can take it over", agent=AGENT_NAME.get(r.get("site") or "", r.get("site") or "")) for r in rows]
+        return [M("Matched by {agent}, an older music agent: Plex matches it again once the library’s agent is Plex Music", agent=agent_name(r.get("agent") or "")) if "music" in (r.get("issues") or ())
+                else M("Matched by {agent}: Plex’s own agent can take it over", agent=agent_name(r.get("agent") or BUILT_IN.get(r.get("site") or "", ""))) if r.get("site")
+                else M("Matched by {agent}, by an id Plex’s own agent doesn’t know: to match by hand", agent=agent_name(r.get("agent") or "")) for r in rows]
 
     def not_applicable(self, library: str) -> M | None:
-        """A library whose agent isn't Plex's own yet: its titles are matched one by one only once it is."""
+        """A library whose agent isn't Plex's own yet: its titles are matched one by one only once it is. A music library
+        whichever its agent: its rows are only listed, held (scan)."""
         lib = self.app.library_info(library) or {}
+        if lib.get("type") == MUSIC:
+            return None
         agent, want = str(lib.get("agent") or ""), MODERN.get(str(lib.get("type") or ""))
         if agent and want and agent != want:
             return howto.say("plex.library_agent", agent=MODERN_NAME[str(lib.get("type"))])
         return None
 
     def scan(self, data) -> dict:
-        """A library's records still matched by an older agent, each with the id its match names it by."""
+        """A library's records still matched by an older agent, each with the agent, and the site and id its match names it
+        by ("site": "" where it names none Plex's own agent knows: held, never looked up)."""
         library = data.key
         lib = self.app.library_info(library)
         if not lib or lib.get("type") not in MODERN:
-            raise ValueError(M("Only movie and TV libraries have matches to upgrade."))
+            raise ValueError(M("Only movie, TV and music libraries have matches to upgrade."))
+        if lib.get("type") == MUSIC:
+            return self._scan_music(data)
         rows = []
         for rec in data.records:
-            old = old_match(rec.get("guid") or "") if rec.get("matched") else None
+            old = old_agent(rec.get("guid") or "") if rec.get("matched") else None
             if old is None:
                 continue
-            says = declared_ids(rec).get(old[0]) or set()
+            says = (declared_ids(rec).get(old["site"]) or set()) if old["site"] else set()
             rows.append({"id": "rec:" + rec["key"], "library": str(library), "title": rec.get("label") or rec.get("title"), "rk": rec["key"],
-                         "site": old[0], "old_id": old[1], "issues": [old[0]], "now": side(rec),
-                         "declared": min(says - {old[1]}) if says - {old[1]} else ""})
+                         "agent": old["agent"], "site": old["site"], "old_id": old["id"], "issues": [old["site"] if old["agent"] in SITE else "other"], "now": side(rec),
+                         "declared": min(says - {old["id"]}) if says - {old["id"]} else ""})
+        rows.sort(key=lambda r: sort_key(r["title"]))
+        return {"library": str(library), "rows": rows[:MAX_ROWS], "total": len(rows), "records": len(data.records), "mirror": self.mirrored(library)}
+
+    def _scan_music(self, data) -> dict:
+        """A music library's artists still matched by an older agent: each a row ("music"), held — there's no id Plex's own
+        music agent lists to confirm which entry it is."""
+        library = data.key
+        rows = []
+        for rec in data.records:
+            old = music_agent(rec.get("guid") or "") if rec.get("matched") and rec.get("type", MUSIC) == MUSIC else None
+            if old is None:
+                continue
+            rows.append({"id": "rec:" + rec["key"], "library": str(library), "title": rec.get("label") or rec.get("title"), "rk": rec["key"],
+                         "agent": old["agent"], "site": "", "old_id": old["id"], "issues": ["music"], "now": side(rec), "declared": ""})
         rows.sort(key=lambda r: sort_key(r["title"]))
         return {"library": str(library), "rows": rows[:MAX_ROWS], "total": len(rows), "records": len(data.records), "mirror": self.mirrored(library)}
 
@@ -197,9 +296,14 @@ class UpgradeAgents(Tool):
         return got if got and got.get("guid") == (row.get("now") or {}).get("guid") and got.get("want") == f"{row.get('site')}://{row.get('old_id')}" else None
 
     def held(self, key: str, row: dict) -> tuple[dict | None, str, str]:
-        """A row's entry, what holds it and why, as it stands: "declared" where its name declares another id than its old
-        match's (matching it again by that id would keep a match its name says is wrong: Match Declared Ids' to put
-        right), else as looked up — "looking" while it isn't."""
+        """A row's entry, what holds it and why, as it stands: "noid" where its old match names it by no id Plex's own
+        agent knows (nothing to match it again by), "declared" where its name declares another id than its old match's
+        (matching it again by that id would keep a match its name says is wrong: Match Declared Ids' to put right), else
+        as looked up — "looking" while it isn't. An artist on an older music agent: "music", always."""
+        if "music" in (row.get("issues") or ()):
+            return None, "music", ""
+        if not row.get("site"):
+            return None, "noid", ""
         if row.get("declared"):
             return None, "declared", ""
         got = self.looked_up(key, row)
@@ -224,7 +328,7 @@ class UpgradeAgents(Tool):
                 continue
             got = self.analysis_if_current(self.app.libdata.data(key))
             for r in (got or {}).get("rows") or []:
-                if r.get("declared") or r.get("clash"):
+                if r.get("declared") or r.get("clash") or not r.get("site") or "music" in (r.get("issues") or ()):
                     continue
                 was = self.looked_up(key, r)
                 if was is None or was.get("at", 0) < now - (RETRY if was.get("hold") == "error" else FOUND_DAYS * 86400):
@@ -317,7 +421,7 @@ class UpgradeAgents(Tool):
 
     def history_row(self, row: dict, outcome: dict) -> dict:
         """A row as its history shows it."""
-        return {"old": AGENT_NAME.get(row.get("site") or "", row.get("site") or ""), "to": outcome.get("to") or (row.get("to") or {}).get("title") or "", "kept": len(outcome.get("kept") or [])}
+        return {"old": agent_name(row.get("agent") or BUILT_IN.get(row.get("site") or "", "")), "to": outcome.get("to") or (row.get("to") or {}).get("title") or "", "kept": len(outcome.get("kept") or [])}
 
     def plex_keys(self, rows: list[dict]) -> list[str]:
         """The Plex records the rows change, to back up first."""
@@ -342,10 +446,19 @@ class UpgradeAgents(Tool):
             return {"result": "failed", "reason": M("Plex has no such record now: scan again.")}
         if before.get("guid") != (row.get("now") or {}).get("guid"):
             return {"result": "failed", "reason": M("Its match changed since the scan: scan again.")}
-        images = {}
+        # a poster or background you chose: which one, and a copy of it — the old agent's images may go with its match,
+        # and then it's added back from the copy (a copy that can't be taken: the match waits, rather than lose it)
+        images, saved = {}, {}
         for field, many, _one in IMAGES:
             if field in (before.get("art_locked") or []):
-                images[field] = next((im["id"] for im in client.images(rk, many) if im["selected"]), "")
+                chosen = next((im for im in client.images(rk, many) if im["selected"]), None)
+                images[field] = chosen["id"] if chosen else ""
+                if chosen and chosen.get("thumb"):
+                    try:
+                        saved[field] = client.image_data(chosen["thumb"])
+                    except Exception as e:  # noqa: BLE001 — said on the row; nothing is changed
+                        return {"result": "failed", "reason": M("Your chosen {what} couldn’t be copied first, so it isn’t matched (it could lose it): {why}",
+                                                                what=M("poster") if field == "thumb" else M("background"), why=str(e))}
         client.match(rk, to["guid"], str(to.get("title") or ""))
         log(self.said(row, to)[0])
         # the record's own page once Plex has taken the match and finished reading the entry's metadata (the same on two
@@ -361,7 +474,7 @@ class UpgradeAgents(Tool):
             time.sleep(SETTLE_POLL)
         if after is None or not same_match(after.get("guid") or "", to["guid"]):
             return {"result": "failed", "reason": M("Plex didn’t take the match: the record is as it was, or still being read. Scan again in a while.")}
-        kept = keep_edits(client, key, rk, before, after, images)
+        kept = keep_edits(client, key, rk, before, after, images, saved)
         if kept:
             log(M("Put back as you had them: {fields}", fields=", ".join(kept)))
         self.app.activity.event("tools", self.said(row, to)[1])

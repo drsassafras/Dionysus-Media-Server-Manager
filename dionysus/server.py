@@ -514,7 +514,7 @@ class _Handler(BaseHTTPRequestHandler):
                 body = fh.read()
         except OSError:
             return self._error("not found", 404)
-        ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        ctype = mimetypes.guess_file_type(path)[0] or "application/octet-stream"   # (guess_type() takes URLs: a path to it is deprecated from 3.16)
         if ctype == "text/html":
             # (a page: its tags given this response's nonce and their files' hashes, so it's never kept: a copy
             # kept would carry a nonce no later response says)
@@ -1529,13 +1529,14 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/servers/add":  # the System page's Add a Media Server: a card of its kind, to be filled in
             sid = self.app.settings.add_server(str(body.get("kind") or ""))
             self.app.activity.event("settings", M("{server} added as a media server", server=self.app.server_offers(sid).product))
-            self.app.test_connections_async(then_checks=True)
+            self.app.server_added(sid)   # (looked for as Plex is, then tested)
             return self._json({"id": sid, "settings": self.app.settings.public()})
         if path == "/api/servers/remove":  # its card's Remove: the server, its key and its pin gone, its libraries with the next scan
             sid = str(body.get("id") or "")
             name = "Plex" if sid == "plex" else self.app.server_offers(sid).product
             self.app.settings.remove_server(sid)
             self.app.tls_changed.pop("plex" if sid == "plex" else f"server:{sid}", None)
+            self.app.server_looks.pop(sid, None)   # (where it was looked for: not a later server's with its id)
             self.app.activity.event("settings", M("{server} removed from the media servers", server=name))
             self.app.test_connections_async(then_checks=True, rescan=True)
             return self._json({"settings": self.app.settings.public()})

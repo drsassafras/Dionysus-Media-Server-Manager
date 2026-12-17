@@ -10,7 +10,7 @@
  "files": {
   "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "sample.toml": "608a00da68b508d2dae05e56e87d33bae699551ca8b519931b1788e296b002ce",
-  "settings.js": "24e75481e43fb60fe6bd05c458ae16a922ae118200ac34a7e30b2e17adeb739d",
+  "settings.js": "557007958215fd66f5eeede74a244c46e49940ddee1c6f6f910f86e7d7b3af54",
   "settingslib.go": "9d5c5a35145e9b2ce23fb9a3bb88b46a4faffb70b52db2d83d0484d2901685e6",
   "settingslib.py": "ab7a2889da4d92740594b15134f294d6d0f33de889e91dcf075881060dfd23c8",
   "settingslib_test.go": "ee97fca843583d86cf9c37aebb90daabc620d246cd437e00221c5b0241823221",

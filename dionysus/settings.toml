@@ -167,7 +167,7 @@ revert_why = "An address is yours to give: there is no address to go back to."
 [settings.server_url.info]
 does = "Tells the app where to reach this Plex, Jellyfin, Emby or Audiobookshelf server. Every request the app makes of it, from the Library views to Now Playing Cache, goes to this address."
 when = "Give it when you add the server, and change it only when the server moves to another machine, port or reverse proxy."
-config = "The address you open the server's own web page at, with its port, such as 192.168.1.10:8096. https:// is added when you leave it off, because the key is never sent over plain http across the network; an http:// address works only on this machine."
+config = "The address you open the server's own web page at, with its port, such as 192.168.1.10:8096. https:// is added when you leave it off, because the key is never sent over plain http across the network; an http:// address works only on this machine, or for Audiobookshelf, which has no https, on your home network once you turn on Send the key over plain http."
 
 [settings.server_api_key]
 label = "API key or token"
@@ -199,6 +199,21 @@ shown_when = { feature = "server_https" }
 [settings.server_verify_tls.info]
 does = "Checks the media server's certificate against the certificate authorities your system trusts, instead of pinning the certificate it answered with the first time it was reached."
 when = "Turn it on behind a reverse proxy with a real certificate, such as one from Let's Encrypt. Leave it off for a self-signed one, which is pinned once you confirm it instead."
+
+[settings.server_plain_http]
+label = "Send the key over plain http"
+summary = "For a server with no https of its own, on your home network"
+kind = "switch"
+group = "mediaserver"
+each = "servers"
+saved = { key = "plain_http" }
+default = false
+shown_when = { feature = "server_plain_http" }
+
+[settings.server_plain_http.info]
+does = "Lets the app send this server's API key over plain http to an address on your home network. Audiobookshelf has no https of its own, so this is the only way to reach it without a reverse proxy. Anyone who can watch your home network's traffic could read the key."
+when = "Turn it on for an Audiobookshelf you reach at an http:// address on your home network. Leave it off if you can put it behind https, such as a reverse proxy."
+config = "Offered only for Audiobookshelf, at an http:// address that is an IP address on a private network. The key is still never sent over plain http to any other address."
 
 [settings.general_poll_seconds]
 label = "Check what's playing every"

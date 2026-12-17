@@ -7048,7 +7048,7 @@ class OtherServerTests(unittest.TestCase):
         service — a move to another host drops the saved key and pin. Its settings are settings.toml's, one for each
         server (the servers set), read and drawn by the server's id."""
         app = self._added("jellyfin", alone=False, url="192.168.1.10:8920", api_key="secret-key", name="  Den  ")
-        self.assertEqual(app.settings.section("servers"), {"s1": {"kind": "jellyfin", "name": "Den", "url": "https://192.168.1.10:8920", "api_key": "secret-key", "verify_tls": False}})
+        self.assertEqual(app.settings.section("servers"), {"s1": {"kind": "jellyfin", "name": "Den", "url": "https://192.168.1.10:8920", "api_key": "secret-key", "verify_tls": False, "plain_http": False}})
         public = app.settings.public()["servers"]["s1"]
         self.assertEqual((public["api_key"] == "secret-key", public["api_key_set"], public["kind"]), (False, True, "jellyfin"))
         self.assertEqual(app.settings.export()["servers"]["s1"]["api_key"], "")
@@ -7068,7 +7068,7 @@ class OtherServerTests(unittest.TestCase):
         self.assertEqual(app.tls_state("server:s1")["verify"], "tofu")
         # the catalog: one of each setting for each server, where it's saved said by the server
         page = app.settings.page()
-        self.assertEqual({k for k in page["states"] if k.startswith("server_")}, {f"server_{x}|s1" for x in ("name", "url", "api_key", "verify_tls")})
+        self.assertEqual({k for k in page["states"] if k.startswith("server_")}, {f"server_{x}|s1" for x in ("name", "url", "api_key", "verify_tls", "plain_http")})
         self.assertEqual((page["settings"]["server_url"]["saved_says"]["key"], page["states"]["server_url|s1"]["value"], page["states"]["server_verify_tls|s1"]["shown"]),
                          ("servers.<server>.url", "https://192.168.1.99:8920", True))
         # added and removed: the next id free, the pin of a server that had it never the new one's; an install with none has none
@@ -7294,8 +7294,13 @@ class OtherServerTests(unittest.TestCase):
             except urllib.error.HTTPError as e:
                 with e:
                     return e.code, json.loads(e.read() or b"{}")
-        with mock.patch.object(app, "test_connections_async"):
+        with mock.patch.object(app, "test_connections_async"), mock.patch.object(app, "find_server", return_value="") as find:
             status, got = req("POST", "/api/servers/add", {"kind": "emby"})
+            for _ in range(100):   # (looked for in a thread of its own: test_an_added_server_is_looked_for_as_plex_is)
+                if find.called:
+                    break
+                time.sleep(0.02)
+            find.assert_called_once_with("s1")
             self.assertEqual((status, got["id"], got["settings"]["servers"]["s1"]["kind"]), (200, "s1", "emby"))
             self.assertEqual(req("POST", "/api/servers/add", {"kind": "winamp"})[0], 400)
             status, got = req("POST", "/api/settings", {"servers": {"s1": {"url": "10.0.0.9:8096", "api_key": "k"}}})
@@ -7316,6 +7321,214 @@ class OtherServerTests(unittest.TestCase):
         said = [en(e["message"]) for e in app.activity.snapshot()["events"]]
         self.assertTrue(any(m == "Emby added as a media server" for m in said) and any(m == "Emby removed from the media servers" for m in said), said)
         self.assertIn("Plex removed from the media servers", said)
+
+
+    def test_an_added_server_is_looked_for_as_plex_is(self):
+        """A media server added with no address is looked for as the first Plex is (find_server): where TrueNAS says its
+        app of that kind answers, then its kind's usual ports on the hosts the app knows. The first that answers as one
+        of its kind is filled in, asked nothing secret; plain http only on this machine — elsewhere its card says where
+        it answered and why that won't do. An address another server has, and a server given a key, aren't looked at."""
+        from dionysus import truenas
+        from dionysus.audiobookshelf import AudiobookshelfClient
+        port = urllib.parse.urlsplit(self.abs.url).port
+        here = f"http://127.0.0.1:{port}"
+        self.assertTrue(truenas.runs({"name": "abs", "active_workloads": {"images": ["ghcr.io/advplyr/audiobookshelf:2"]}}, "audiobookshelf"))
+        self.assertFalse(truenas.runs({"name": "emby"}, "jellyfin"))
+        self.assertEqual((AudiobookshelfClient.ports, mediaserver.kind("jellyfin").ports, mediaserver.kind("emby").ports), ((30067, 13378), (30013, 8096), (9096, 8096)))
+
+        def apps(app, listed):
+            tn = mock.MagicMock()
+            tn.__enter__.return_value.apps.return_value = listed
+            return mock.patch.object(app, "truenas", return_value=tn)
+
+        # TrueNAS's app that runs it: its Web UI portal ("this host": TrueNAS's)
+        app = _new_app()
+        sid = app.settings.add_server("audiobookshelf")
+        with apps(app, [{"name": "audiobookshelf", "portals": {"Web UI": f"http://0.0.0.0:{port}/"}}]), mock.patch.object(AudiobookshelfClient, "ports", ()):
+            self.assertEqual(app.find_server(sid), here)
+        self.assertEqual(app.settings.get()["servers"][sid]["url"], here)
+        self.assertFalse([h for h in self.abs.headers_seen if "authorization" in h], self.abs.headers_seen)   # (nothing secret sent)
+        # a second one: the first one's address isn't it, so its kind's usual ports elsewhere find none
+        other = app.settings.add_server("audiobookshelf")
+        with apps(app, []), mock.patch.object(AudiobookshelfClient, "ports", (port, 9)):   # (9: nothing answers there)
+            self.assertEqual(app.find_server(other), "")
+            self.assertNotIn(f"127.0.0.1:{port}", app.server_looks[other]["tried"])
+            self.assertEqual(app.settings.get()["servers"][other]["url"], "")
+            said = en(app._test_server(other, app.settings.get()["servers"][other])["server"]["detail"])
+            self.assertTrue(said.startswith("Looked for Audiobookshelf at ") and said.endswith("found none. Enter the address you open Audiobookshelf at, with its port."), said)
+            # with the first gone, the usual port on the TrueNAS host does
+            app.settings.remove_server(sid)
+            self.assertEqual(app.find_server(other), here)
+        # one with a key (or an address) given isn't looked for
+        keyed = _new_app()
+        ks = keyed.settings.add_server("audiobookshelf")
+        keyed.settings.update({"servers": {ks: {"api_key": "abs-key"}}})
+        asked = len(self.abs.requests)
+        with apps(keyed, []), mock.patch.object(AudiobookshelfClient, "ports", (port,)):
+            self.assertEqual(keyed.find_server(ks), "")
+        self.assertEqual(len(self.abs.requests), asked)
+        # answering over plain http across the network: not filled in, its card says where and why — but Audiobookshelf,
+        # which has no https of its own, on the home network: filled in (nothing secret sent; its key waits for its switch)
+        from dionysus.jellyfin import JellyfinClient
+        jport = urllib.parse.urlsplit(self.jellyfin.url).port
+        far = _new_app()
+        fs, ab = far.settings.add_server("jellyfin"), far.settings.add_server("audiobookshelf")
+        with apps(far, []), mock.patch.object(JellyfinClient, "ports", (jport,)), mock.patch.object(AudiobookshelfClient, "ports", (port,)), \
+                mock.patch("dionysus.app.tlspin.on_this_machine", return_value=False):
+            self.assertEqual(far.find_server(fs), "")
+            self.assertEqual(far.find_server(ab), here)
+        self.assertEqual((far.settings.get()["servers"][fs]["url"], far.server_looks[fs]["plain"]), ("", [f"http://127.0.0.1:{jport}"]))
+        light = far._test_server(fs, far.settings.get()["servers"][fs])["server"]
+        self.assertEqual(light["status"], "warn")
+        self.assertIn(f"answers at http://127.0.0.1:{jport}, but only over plain http", en(light["detail"]))
+
+    def test_the_nas_this_app_runs_on_is_this_machine(self):
+        """Where this app's own container is among its TrueNAS's apps, that host's addresses are this machine's
+        (App.on_this_machine): a server there is asked over plain http with its key — container to host, never onto the
+        network — looked for there first, and its card says so; with no switch offered. Not proven (no container, or
+        another host's TrueNAS): loopback alone, as before."""
+        from dionysus import zfs as zfs_mod
+        from dionysus.audiobookshelf import AudiobookshelfClient
+        me = "ab12" * 16
+        nas = "http://192.168.1.10:30067"
+
+        def truenas_with(app, containers):
+            tn = mock.MagicMock()
+            tn.__enter__.return_value.apps.return_value = [{"name": "dionysus", "active_workloads": {"container_details": [{"id": c} for c in containers]}}]
+            tn.__enter__.return_value.addresses.return_value = ["192.168.1.10", "fe80::1%eth0", "100.64.0.5"]
+            return mock.patch.object(app, "truenas", return_value=tn)
+
+        app = _new_app()
+        ab = app.settings.add_server("audiobookshelf")
+        app.settings.update({"servers": {ab: {"url": nas, "api_key": "abs-key"}}})
+        for containers, mine, inside in ((["ff" * 32], False, me), ([me], True, me), ([me], False, None)):
+            with self.subTest(containers=containers, inside=inside), truenas_with(app, containers), mock.patch.object(zfs_mod, "own_container_id", return_value=inside):
+                app.refresh_this_nas()
+                self.assertEqual((app.on_this_machine(nas), app.on_this_machine("http://100.64.0.5:1"), app.on_this_machine("http://192.168.1.11:30067"),
+                                  app.on_this_machine("http://nas.local:30067"), app.on_this_machine("http://127.0.0.1:9")), (mine, mine, False, False, True))
+                client = app.server_client(ab)
+                with mock.patch("urllib.request.urlopen", side_effect=OSError("not sent")) as opened, self.assertRaises(mediaserver.MediaServerError):
+                    cast(Any, client)._json("/api/libraries")
+                self.assertEqual(opened.called, mine)   # (the key sent only where it never leaves the machine)
+                self.assertEqual(app.settings.page()["states"][f"server_plain_http|{ab}"]["shown"], not mine)   # (no switch needed there)
+        # looked for there first (the TrueNAS host here is loopback: taken as elsewhere, so the order shows)
+        other = app.settings.add_server("audiobookshelf")
+        app.settings.update({"plex": {"url": "http://192.168.1.10:32400"}})
+        app.host = None
+        with mock.patch.object(app, "truenas", side_effect=OSError("no apps")), mock.patch.object(AudiobookshelfClient, "ports", (9,)), \
+                mock.patch.object(app, "on_this_machine", side_effect=lambda u: "192.168.1.10" in u), \
+                mock.patch.object(AudiobookshelfClient, "identity", side_effect=mediaserver.MediaServerError("nothing")):
+            app.find_server(other)
+        self.assertEqual(app.server_looks[other]["tried"], ["192.168.1.10:9", "127.0.0.1:9"])
+        # its card says the key stays on the NAS
+        with truenas_with(app, [me]), mock.patch.object(zfs_mod, "own_container_id", return_value=me):
+            app.refresh_this_nas()
+        with mock.patch.object(AudiobookshelfClient, "identity", return_value={"version": "2.30.0", "machine_id": "", "ms": 3}), \
+                mock.patch.object(AudiobookshelfClient, "ping", side_effect=mediaserver.MediaServerError("stop here")):
+            said = en(app._test_server(ab, app.settings.get()["servers"][ab])["server"]["detail"])
+        self.assertEqual(said, f"Audiobookshelf 2.30.0 at {nas} (3 ms), on this NAS: its key never leaves it")
+
+    def test_audiobookshelf_s_key_goes_over_plain_http_only_when_asked(self):
+        """Audiobookshelf has no https of its own: its card offers "Send the key over plain http" for an http:// address
+        that's an IP address on the home network, and only then is its key sent there. No other kind may have it, and
+        the key still goes nowhere else over plain http (restserver.home_network)."""
+        from dionysus import restserver
+        from dionysus.audiobookshelf import AudiobookshelfClient
+        from dionysus.jellyfin import JellyfinClient
+        self.assertEqual([restserver.home_network(u) for u in ("http://192.168.1.10:13378", "http://10.0.0.2", "http://[fd00::5]:80", "http://127.0.0.1:9", "http://8.8.8.8:80", "http://abs.example.com", "http://nas.local:13378")],
+                         [True, True, True, True, False, False, False])
+        far = "http://192.168.1.10:13378"
+        with mock.patch("dionysus.restserver.tlspin.on_this_machine", return_value=False):
+            for cls, plain, url, sent in ((AudiobookshelfClient, False, far, False), (AudiobookshelfClient, True, far, True), (AudiobookshelfClient, True, "http://8.8.8.8:13378", False),
+                                          (JellyfinClient, True, far, False)):
+                with self.subTest(server=cls.kind, plain=plain, url=url), mock.patch("urllib.request.urlopen", side_effect=OSError("not sent")) as opened:
+                    with self.assertRaises(mediaserver.MediaServerError) as cm:
+                        cls(url, "the-key", plain_http=plain)._json("/api/libraries")
+                    self.assertEqual(opened.called, sent)
+                    if not sent:
+                        said = en(str(cm.exception))
+                        self.assertIn("“Send the key over plain http”" if cls is AudiobookshelfClient and url == far else "isn’t sent over plain http", said)
+        # the setting: Audiobookshelf's alone, offered for its http:// address on the home network
+        app = _new_app()
+        ab, jf = app.settings.add_server("audiobookshelf"), app.settings.add_server("jellyfin")
+        with self.assertRaises(config.SettingsError):
+            app.settings.update({"servers": {jf: {"plain_http": True}}})
+        with self.assertRaises(config.SettingsError):
+            app.settings.update({"servers": {ab: {"plain_http": "yes"}}})
+        def offered():
+            return app.settings.page()["states"][f"server_plain_http|{ab}"]["shown"]
+        self.assertFalse(offered())
+        app.settings.update({"servers": {ab: {"url": far}, jf: {"url": "http://192.168.1.10:8096"}}})
+        self.assertTrue(offered())
+        self.assertFalse(app.settings.page()["states"][f"server_plain_http|{jf}"]["shown"])
+        app.settings.update({"servers": {ab: {"plain_http": True}}})
+        self.assertTrue(app.settings.get()["servers"][ab]["plain_http"])
+        client = app.server_client(ab)
+        self.assertTrue(cast(Any, client).plain_http)
+        app.settings.update({"servers": {ab: {"url": "https://192.168.1.10:13378"}}})   # (the same host: kept)
+        self.assertEqual((offered(), app.settings.get()["servers"][ab]["plain_http"]), (False, True))
+        app.settings.update({"servers": {ab: {"url": "http://192.168.1.11:13378"}}})   # (another host: asked again)
+        self.assertFalse(app.settings.get()["servers"][ab]["plain_http"])
+
+    def test_an_added_server_s_card_opens(self):
+        """System's Add a Media Server: the card of the server just added opens (scrolled to), to be filled in — even
+        while it's being checked, when a card stays as it was, and after Collapse All folded the one before it. Run
+        in node on the shared stand-in page (tests/dom.js), with the app's own script."""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node isn't installed")
+        app = _new_app()
+        before = PageStructureTests._drawable(app.state())
+        sid = app.settings.add_server("audiobookshelf")
+        after: dict[str, Any] = {**PageStructureTests._drawable(app.state()), "testing": True}   # (as the page is answered just after: the new server being looked for and checked)
+        script = r"""
+const fs = require("fs"), path = require("path"), [dom, web, file] = process.argv.slice(2), { page } = require(dom);
+const states = JSON.parse(fs.readFileSync(file, "utf-8"));
+let now = states.before;
+const answer = (got) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(got))) });
+const p = page(/<body[^>]*>([\s\S]*?)<script\b/i.exec(fs.readFileSync(path.join(web, "index.html"), "utf-8"))[1], {
+  base: "http://localhost/system",
+  fetch: (u) => { const w = new URL(u).pathname;
+    if (w === "/api/servers/add") { now = states.after; return answer({ id: states.sid, settings: states.after.settings }); }
+    return w.startsWith("/api/state") ? answer(now) : w.startsWith("/api/settings/catalog") ? answer(now._catalog) : new Promise(() => {}); },
+  globals: { location: { pathname: "/system", hash: "", search: "", origin: "http://localhost", href: "http://localhost/system", reload() {} },
+    navigator: { language: "en-CA", languages: ["en-CA"] } } });
+p.run(fs.readFileSync(path.join(web, "i18n.js"), "utf-8"));
+p.run(fs.readFileSync(path.join(web, "bubble.js"), "utf-8"));
+p.run(fs.readFileSync(path.join(web, "prove.js"), "utf-8"));
+p.run(fs.readFileSync(path.join(web, "..", "settingslib", "settings.js"), "utf-8"));   // (the settings' drawer: /static/settings.js)
+p.run(fs.readFileSync(path.join(web, "app.js"), "utf-8"));
+const main = () => p.document.getElementById("main");
+const card = () => p.document.getElementById("server");
+(async () => {
+  const out = {};
+  await p.wait(() => main().querySelector('[data-act="server-add-open"]'), "the System page");
+  p.click(p.button("Collapse All"));   // (every card folded: the one an earlier server had too)
+  p.click(main().querySelector('[data-act="server-add-open"]'));
+  await p.wait(() => main().querySelector('[data-act="server-add"][data-kind="audiobookshelf"]'), "the kinds to add");
+  p.click(main().querySelector('[data-act="server-add"][data-kind="audiobookshelf"]'));
+  await p.wait(() => card() && card().querySelector("details[open]"), "the new server's card, open");
+  await new Promise((ok) => setTimeout(ok, 4500));   // (the page's own refresh, while it's still being checked)
+  out.open = !!card().querySelector("details[open]");
+  out.fields = card().querySelectorAll('[data-setting="server_url"]').length;
+  out.others = Array.prototype.map.call(main().querySelectorAll(".card.fold>details[open]"), (d) => d.dataset.key);
+  out.errors = p.errors.map(String);
+  p.close();
+  console.log(JSON.stringify(out));
+  process.exit(0);
+})().catch((e) => { console.error((e && e.stack || e) + "\nThe page: " + p.text(main()).slice(0, 600)); process.exit(1); });
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "states.json"), "w", encoding="utf-8") as fh:
+                json.dump({"before": before, "after": after, "sid": sid}, fh)
+            with open(os.path.join(tmp, "run.js"), "w", encoding="utf-8") as fh:
+                fh.write(script)
+            r = subprocess.run([node, os.path.join(tmp, "run.js"), os.path.join(ROOT, "tests", "dom.js"), os.path.join(ROOT, "dionysus", "web"),
+                                os.path.join(tmp, "states.json")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        self.assertEqual(got["errors"], [])
+        self.assertEqual((got["open"], got["fields"], got["others"]), (True, 1, ["card-server"]))   # (it alone: the others stay folded)
 
 
 class DataLayerTests(unittest.TestCase):
@@ -7554,7 +7767,7 @@ class DataLayerTests(unittest.TestCase):
         got = libhealth.library_health(app, "1")
         chips = {r["id"] for it in got["items"] for r in it["results"]}
         self.assertIn("tool_merge", chips)
-        self.assertEqual([c["id"] for c in got["checks"]["tools"]], ["tool_merge", "tool_versions", "tool_folders", "tool_unlink", "tool_convert", "tool_agents", "tool_declared", "tool_sync"])
+        self.assertEqual([c["id"] for c in got["checks"]["tools"]], ["tool_merge", "tool_versions", "tool_folders", "tool_convert", "tool_agents", "tool_declared", "tool_split", "tool_sync"])  # (not Unlink Files: its rows are Linked file's findings, its chip that check's)
         self.assertEqual(got["counts"]["tool_merge"], 2)                                             # (both records of the pair carry the chip)
         self.assertTrue(got["stats"]["items"] and got["stats"]["clean_pct"] is not None)
         # (the other libraries settle: one whose gathering began before the listing changed reads its records once more)
@@ -9241,6 +9454,10 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         shared = js[js.index("  function imgOrNone("):js.index("  }, true);", js.index("  function imgOrNone("))]
         for mark in ("<img class=", "No image", "BROKEN_IMG[", "ssposter none"):
             self.assertEqual(js.count(mark), shared.count(mark), f"{mark!r} outside the shared picture code")
+        # a preview of the poster a title is about to get (Upgrade Agents' right side) that can't be fetched isn't a title
+        # with no poster: its box says No preview, here and when the listener swaps a failed one
+        self.assertIn('box.textContent = t.getAttribute("data-none") || T("No image");', shared)
+        self.assertIn('encodeURIComponent(x.entry), "ssposter" + pcls, ptip, T("No preview"));', js)
         self.assertNotIn('src="/api/poster', js.replace("/api/poster?path=", ""))
         tools_py = _read(os.path.join(root, "dionysus", "tools", "__init__.py"), encoding="utf-8")
         self.assertIn("poster=self.row_poster(row)", tools_py)
@@ -9352,7 +9569,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
                   "folders": ("Folder moved here", "Original folder", False), "convert": ("New MKV created", "Original file deleted", False),
                   "unlink": ("File kept", "This hardlink deleted|Hardlink replaced with file|Symlink replaced with file", False),
                   "sync": ("Starlit after syncing", "Starlit now", False), "agents": ("With Plex’s own agent", "Its match now", False),
-                  "declared": ("As its name declares", "Its match now", False), "split": ("New record \\d+", "This record now", False)}
+                  "declared": ("As its name declares", "Its match now", False), "split": ("Stays on this record|New record \\d+", "This record now", True)}
         self.assertEqual(set(labels), set(app.tools))
         for name, (keep, drop, turns) in labels.items():
             with self.subTest(page=name):
@@ -9967,6 +10184,43 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         # the one that showed it: Organize Folders' Clean up folder names too, its <code> a mark
         got = self._render(st, "folders")
         self.assertTrue(any("<code>Title (Year)</code>" in h for h in got["info"].values()))
+
+    def test_pages_show_no_link_markup_as_text(self):
+        """A place named in server text ("[System → Media Mappings](/system#mappings)") shows as a link to it, never as
+        the markup: Health's Libraries table showed a library left out of caching as "Not cached — unticked in
+        [System → Media Mappings](/system#mappings)", and a folder's fix under it the same. Every page is drawn — a
+        library holding something for every tool and check, one library left out, Music's folder not mounted — and its
+        page, its ⓘ texts and its tooltips searched for the markup: text from the server goes through links() (or
+        navLinks() once in an H() text), and unlinked() where a link can't go (a title)."""
+        from dionysus.libhealth import library_health
+        if not shutil.which("node"):
+            self.skipTest("node isn't installed")
+        app, _tt = self._tools_library()
+        app.settings.update({"general": {"excluded_libraries": ["2"]}})
+        try:
+            app.scan_library()
+            for _ in range(100):  # (a re-check started by the settings save finishes first)
+                if not app.checking:
+                    break
+                time.sleep(0.1)
+            app.run_checks()
+            st = app.state()
+            media = {r["library"]: r for g in st["health"]["groups"] if g["id"] == "media" for r in g["table"]}
+            self.assertIn("](/system#mappings)", media["TV Shows"]["detail"])  # (left out: the text the server sends)
+            self.assertIn("](/system#mappings)", media["Music"]["fix"])         # (not mounted: its fix)
+            st["_health"] = jsonable(library_health(app, "1"))
+            raw = re.compile(r"\[[^\]<>\n]+\]\(/[^)\s]*\)")
+            for page in self.PAGES_DRAWN + ("filechecks", "plexchecks"):
+                with self.subTest(page=page):
+                    got = self._render(st, page)
+                    for where, shown in [("page", got["html"])] + [("ⓘ " + k, v) for k, v in got["info"].items() if isinstance(v, str)]:
+                        m = raw.search(shown)
+                        self.assertIsNone(m, f"{page}: {where} shows link markup as text: …{shown[max(0, m.start() - 80):m.end()] if m else ''}")
+            got = self._render(st, "health")["html"]
+            self.assertIn('Not cached — unticked in <a href="/system#mappings" data-nav>System → Media Mappings</a>', got)
+            self.assertIn('Fix its folder in <a href="/system#mappings" data-nav>System → Media Mappings</a>', got)
+        finally:
+            app.settings.update({"general": {"excluded_libraries": []}})
 
     def test_every_info_button_opens_its_bubble(self):
         """Every ⓘ shows its bubble when it's clicked: one drawn on the page, saying something; and every link or button
@@ -24433,6 +24687,27 @@ class ToolsTests(unittest.TestCase):
         self.assertEqual(ag.old_match("com.plexapp.agents.thetvdb://70522?lang=en"), ("tvdb", "70522"))
         for guid in ("plex://movie/5d776b59ad5437001f79c6f8", "local://12", "com.plexapp.agents.none://12?lang=xn", ""):
             self.assertIsNone(ag.old_match(guid), guid)
+        # any older agent of Plex's plug-in days, a third party's included: its site and id where its id names one Plex's
+        # own agent knows, else no site (never guessed)
+        for guid, want in (("com.plexapp.agents.imdb://tt0111161?lang=en", ("imdb", "imdb", "tt0111161")),
+                           ("com.plexapp.agents.themoviedb://603?lang=en", ("themoviedb", "tmdb", "603")),
+                           ("com.plexapp.agents.thetvdb://70522?lang=en", ("thetvdb", "tvdb", "70522")),
+                           ("com.plexapp.agents.thetvdbdvdorder://70522?lang=en", ("thetvdbdvdorder", "tvdb", "70522")),
+                           ("com.plexapp.agents.xbmcnfo://tt0111161?lang=en", ("xbmcnfo", "imdb", "tt0111161")),
+                           ("com.plexapp.agents.xbmcnfotv://81797?lang=en", ("xbmcnfotv", "tvdb", "81797")),
+                           ("com.plexapp.agents.hama://tvdb-81797?lang=en", ("hama", "tvdb", "81797")),
+                           ("com.plexapp.agents.hama://tvdb2-5?lang=en", ("hama", "tvdb", "5")),
+                           ("com.plexapp.agents.hama://tmdb-6?lang=en", ("hama", "tmdb", "6")),
+                           ("com.plexapp.agents.hama://anidb-123?lang=en", ("hama", "", "anidb-123")),
+                           ("com.plexapp.agents.foo://4242?lang=en", ("foo", "", "4242")),
+                           ("com.plexapp.agents.foo://tt0084787?lang=en", ("foo", "imdb", "tt0084787"))):
+            got = ag.old_agent(guid)
+            self.assertEqual((got or {}).get("agent"), want[0], guid)
+            self.assertEqual(((got or {}).get("site"), (got or {}).get("id")), want[1:], guid)
+        for guid in ("com.plexapp.agents.none://12?lang=xn", "com.plexapp.agents.localmedia://9", "plex://movie/5d776b59ad5437001f79c6f8", "local://12", ""):
+            self.assertIsNone(ag.old_agent(guid), guid)
+        self.assertEqual(ag.old_match("com.plexapp.agents.hama://tvdb-81797?lang=en"), ("tvdb", "81797"))
+        self.assertIsNone(ag.old_match("com.plexapp.agents.hama://anidb-123?lang=en"))
         one = {"guid": "plex://movie/a", "year": 2001}
         self.assertEqual(ag.judge("2001", [one], 1), {"hold": "", "to": one})
         self.assertEqual(ag.judge("2002", [one], 1)["hold"], "")                                      # (a year either way: the sites disagree by one)
@@ -24461,6 +24736,21 @@ class ToolsTests(unittest.TestCase):
         self.assertEqual(ag.keep_edits(Client(), "1", "7", before, after, {"thumb": "mine"}), ["title", "genre", "thumb"])
         self.assertEqual(calls, [("edit", "1", 1, "7", {"title.value": "Mine", "title.locked": 1}), ("tags", "1", 1, "7", "genre", [], {"remove": ["Crime"], "locked": True}),
                                  ("image", "7", "mine", "poster")])
+        # a poster you chose that went with the old agent's images: added back from the copy taken first, as a custom
+        # one, and locked; with no copy, nothing is done to it (and it isn't said as kept)
+        del calls[:]
+
+        class Gone(Client):
+            def images(self, rk, many):
+                return [{"id": "theirs", "selected": True}]
+
+            def upload_image(self, *a):
+                calls.append(("upload", *a))
+        locked = dict(before, fields={}, locked=[])
+        self.assertEqual(ag.keep_edits(Gone(), "1", "7", locked, after, {"thumb": "mine"}, {"thumb": b"JPG"}), ["thumb"])
+        self.assertEqual(calls, [("upload", "7", b"JPG", "posters"), ("edit", "1", 1, "7", {"thumb.locked": 1})])
+        del calls[:]
+        self.assertEqual((ag.keep_edits(Gone(), "1", "7", locked, after, {"thumb": "mine"}), calls), ([], []))
         del calls[:]
         same = {"values": {"title": "Mine"}, "locked": ["title", "year", "genre"], "tags": {"genre": ["Drama"]}}
         self.assertEqual((ag.keep_edits(Client(), "1", "7", before, same, {"thumb": "theirs"}), calls), ([], []))   # (nothing changed: nothing touched)
@@ -24473,14 +24763,25 @@ class ToolsTests(unittest.TestCase):
         m1, m2 = plex.cat["movies"][1], plex.cat["movies"][2]
         m1.update(guid=old1, title="My Film", locked=["title"])
         m2.update(guid=old2)
+        # a third party's agent too: by an AniDB id (no site Plex's own agent knows: held, never asked), and by HAMA's
+        # "tvdb-…" (TheTVDB's id: looked up by it)
+        anidb, hama = "com.plexapp.agents.hama://anidb-123?lang=en", "com.plexapp.agents.hama://tvdb-81797?lang=en"
+        m3, m0 = plex.cat["movies"][3], plex.cat["movies"][0]
+        m3.update(guid=anidb)
+        m0.update(guid=hama)
         app.scan_library()
         self.assertEqual((some(app.library_info("1"))["agent"], some(app.library_info("1"))["language"]), ("tv.plex.agents.movie", "en-US"))
         self.assertIsNone(tool.not_applicable("1"))
         snap = self._run(tool, tool.scan_async("1"))
         rows = {r["rk"]: r for r in snap["scan"]["rows"]}
-        self.assertEqual(sorted(rows), [m1["key"], m2["key"]])
-        self.assertEqual([(r["site"], r["old_id"], r["issues"], r["hold"], r["blocked"], r["stopped"], r["to"]) for r in (rows[m1["key"]], rows[m2["key"]])],
-                         [("imdb", "tt0000101", ["imdb"], "looking", True, True, None), ("tmdb", "202", ["tmdb"], "looking", True, True, None)])
+        self.assertEqual(sorted(rows), sorted([m0["key"], m1["key"], m2["key"], m3["key"]]))
+        self.assertEqual([(r["agent"], r["site"], r["old_id"], r["issues"], r["hold"], r["blocked"], r["stopped"], r["to"]) for r in (rows[m1["key"]], rows[m2["key"]], rows[m0["key"]], rows[m3["key"]])],
+                         [("imdb", "imdb", "tt0000101", ["imdb"], "looking", True, True, None), ("themoviedb", "tmdb", "202", ["tmdb"], "looking", True, True, None),
+                          ("hama", "tvdb", "81797", ["other"], "looking", True, True, None), ("hama", "", "anidb-123", ["other"], "noid", True, True, None)])
+        self.assertEqual([en(jsonable(x)) for x in tool.flag_lines([rows[m0["key"]], rows[m3["key"]]])],
+                         ["Matched by HAMA: Plex’s own agent can take it over", "Matched by HAMA, by an id Plex’s own agent doesn’t know: to match by hand"])
+        self.assertNotIn(m3["key"], [r["rk"] for r in cast(ag.UpgradeAgents, tool)._wanted()])                               # (no id to look it up by: never asked)
+        self.assertEqual(tool.apply_row(rows[m3["key"]], lambda *_: None)["result"], "failed")
         self.assertTrue(tool.waiting())
         self.assertFalse(tool.apply_async(["rec:" + m1["key"]]))                                      # (held: Apply leaves it)
         self.assertEqual(en(jsonable(tool.apply_row(rows[m1["key"]], lambda *_: None)["reason"])), "Nothing sure was found to match it to: scan again.")
@@ -24495,11 +24796,13 @@ class ToolsTests(unittest.TestCase):
         asked = [r for r in plex.requests if "/matches" in r]
         self.assertTrue(any(f"/library/metadata/{m1['key']}/matches" in r and "title=imdb-tt0000101" in r and "agent=tv.plex.agents.movie" in r and "language=en-US" in r for r in asked), asked)
         self.assertTrue(any("title=tmdb-202" in r for r in asked), asked)                             # (its id first, then its name)
+        self.assertTrue(any(f"/library/metadata/{m0['key']}/matches" in r and "title=tvdb-81797" in r for r in asked), asked)  # (HAMA's: by TheTVDB's id)
+        self.assertFalse(any(f"/library/metadata/{m3['key']}/" in r for r in asked), asked)          # (the AniDB one: never asked of Plex)
         rows = {r["rk"]: r for r in tool.snapshot()["scan"]["rows"]}
         r1, r2 = rows[m1["key"]], rows[m2["key"]]
         self.assertEqual((r1["hold"], r1["blocked"], r1["stopped"], r1["to"]["guid"], r1["to"]["title"], len(r1["to"]["summary"])), ("", False, False, entry, "Film 1", 400))
         self.assertEqual((r2["hold"], r2["blocked"], r2["to"]), ("ids", True, None))
-        self.assertEqual(sorted(some(app._load_json(ag.FOUND))["1"]), [m1["key"], m2["key"]])           # (kept: not asked again at every start)
+        self.assertEqual(sorted(some(app._load_json(ag.FOUND))["1"]), sorted([m0["key"], m1["key"], m2["key"]]))  # (kept: not asked again at every start)
         # Plex away: said on the row, and tried again later
         with mock.patch.object(tool, "look", side_effect=OSError("away")), mock.patch.object(ag, "LOOK_PACE", 0), mock.patch.object(ag, "FOUND_DAYS", -1):
             tool.tick()
@@ -24508,6 +24811,21 @@ class ToolsTests(unittest.TestCase):
         self.assertFalse(tool.waiting())                                                              # (a failed one waits RETRY seconds)
         with mock.patch.object(app, "match_info", lambda guid, image=False, ids=False: info.get(guid)), mock.patch.object(ag, "LOOK_PACE", 0), mock.patch.object(ag, "RETRY", -1):
             tool.tick()
+        # a poster you chose is copied before the match (to add back if it goes with the old agent's images): a copy that
+        # can't be taken holds the match — the title is left as it is, not matched at the risk of losing it
+        from dionysus import plex as plex_mod
+        m1["locked"] = ["thumb", "title"]
+        r1 = next(r for r in tool.snapshot()["scan"]["rows"] if r["rk"] == m1["key"])
+        with mock.patch.object(plex_mod.PlexClient, "image_data", side_effect=OSError("away")):
+            got = tool.apply_row(r1, lambda *_: None)
+        self.assertEqual((got["result"], m1["guid"]), ("failed", old1))
+        self.assertEqual(en(jsonable(got["reason"])), "Your chosen poster couldn’t be copied first, so it isn’t matched (it could lose it): away")
+        copied: list = []
+        with mock.patch.object(plex_mod.PlexClient, "image_data", lambda self, path: copied.append(path) or b"JPG"):
+            tool.apply_row(r1, lambda *_: None)
+        self.assertEqual(copied, ["/library/metadata/x/thumb/1"])                                      # (the one chosen: its bytes taken first)
+        m1.update(guid=old1, title="My Film", locked=["title"])
+        app.scan_library()
         # applied: matched to the entry — and the title you edited, which the match overwrote and unlocked, put back
         put = plex.put
 
@@ -24526,7 +24844,7 @@ class ToolsTests(unittest.TestCase):
         done = next(e for e in app.jobs.log.entries() if e.get("job") == job["job"] and e.get("type") == "file")
         self.assertEqual((done["result"], done["outcome"]["kept"], done["outcome"]["guid"]), ("done", ["title"], entry))
         self.assertEqual({k: en(jsonable(v)) if not isinstance(v, int) else v for k, v in done["history"].items()}, {"old": "Plex Movie (Legacy)", "to": "Film 1", "kept": 1})
-        self.assertEqual([r["rk"] for r in tool.snapshot()["scan"]["rows"]], [m2["key"]])              # (scanned again: the matched one is no row)
+        self.assertEqual(sorted(r["rk"] for r in tool.snapshot()["scan"]["rows"]), sorted([m0["key"], m2["key"], m3["key"]]))  # (scanned again: the matched one is no row)
         # Revert: its old match back from the backup, the title still yours
         self.assertEqual(revert_job(app, job["job"]), {"reverted": 1, "failed": 0})
         self.assertEqual((m1["guid"], m1["title"], m1["locked"]), (old1, "My Film", ["title"]))
@@ -24534,6 +24852,46 @@ class ToolsTests(unittest.TestCase):
         some(app.library_info("1"))["agent"] = "com.plexapp.agents.imdb"
         self.assertEqual(en(jsonable(tool.not_applicable("1"))), "This library’s agent isn’t Plex Movie yet: set it in Plex first (the library’s Edit → Advanced → Agent). Its older titles are then matched again here, one by one.")
         self.assertFalse(tool.waiting())
+
+    def test_upgrade_agents_lists_music_held(self):
+        """Upgrade Agents in a music library: its artists are read as its records, and one still matched by an older music
+        agent (Last.fm here) is a row — held ("music"), whatever the library's agent: never looked up, never applied, since
+        nothing Plex's own music agent lists can confirm which entry it is. An artist matched by Plex's own is no row, and
+        Match Declared Ids leaves music alone."""
+        from dionysus.tools import agents as ag
+        self.assertEqual(ag.music_agent("com.plexapp.agents.lastfm://Artist?lang=en"), {"agent": "lastfm", "id": "Artist"})
+        self.assertEqual(ag.music_agent("com.plexapp.agents.plexmusic://gracenote/123?lang=en"), {"agent": "plexmusic", "id": "gracenote/123"})
+        for guid in ("plex://artist/5d07bbfc403c6402904a5ec9", "com.plexapp.agents.none://1?lang=xn", "com.plexapp.agents.localmedia://2", "local://3", ""):
+            self.assertIsNone(ag.music_agent(guid), guid)
+        self.assertIsNone(ag.old_agent("com.plexapp.agents.lastfm://Artist?lang=en"))                # (never a film's or a show's old match)
+        app, plex, _client, _cat, _ = self._app()
+        app.run_checks_async = lambda *a, **k: None
+        plex.cat["artists"] = [{"key": "8001", "title": "Old Artist", "guid": "com.plexapp.agents.lastfm://Artist?lang=en"},
+                               {"key": "8002", "title": "New Artist", "guid": "plex://artist/5d07bbfc403c6402904a5ec9"}]
+        app.scan_library()
+        self.assertEqual(sorted(r["key"] for r in app.libdata.gather("4", ("records",), wait=True).records), ["8001", "8002"])  # (the artists: the music library's records)
+        self.assertTrue(any("/library/sections/4/all" in r and "type=8" in r for r in plex.requests), plex.requests)
+        tool = cast(ag.UpgradeAgents, app.tools["agents"])
+        self.assertIn("audio", tool.applies)
+        self.assertNotIn("audio", app.tools["declared"].applies)
+        self.assertIsNone(tool.not_applicable("4"))
+        plex.agents["4"] = "com.plexapp.agents.lastfm"                                                 # (an older agent on the library itself: still listed)
+        app.scan_library()
+        self.assertIsNone(tool.not_applicable("4"))
+        snap = self._run(tool, tool.scan_async("4"))
+        rows = snap["scan"]["rows"]
+        self.assertEqual([(r["rk"], r["agent"], r["site"], r["old_id"], r["issues"], r["hold"], r["blocked"], r["stopped"], r["to"]) for r in rows],
+                         [("8001", "lastfm", "", "Artist", ["music"], "music", True, True, None)])
+        self.assertEqual([en(jsonable(x)) for x in tool.flag_lines(rows)], ["Matched by Last.fm (Legacy), an older music agent: Plex matches it again once the library’s agent is Plex Music"])
+        self.assertNotIn("8001", [r["rk"] for r in tool._wanted()])                                  # (never looked up)
+        with mock.patch.object(ag, "LOOK_PACE", 0):
+            tool.tick()
+        self.assertFalse(any("/library/metadata/8001/" in r for r in plex.requests), plex.requests)  # (never asked of Plex)
+        self.assertFalse(tool.apply_async(["rec:8001"]))                                              # (held: Apply leaves it)
+        self.assertEqual(tool.apply_row(rows[0], lambda *_: None)["result"], "failed")
+        self.assertFalse(any(r.startswith("PUT /library/metadata/8001") for r in plex.requests), plex.requests)
+        with self.assertRaises(ValueError):
+            app.tools["declared"].scan(app.libdata.data("4"))
 
     def test_match_declared_ids(self):
         """Match Declared Ids: a title whose folder or file name declares an id ({imdb-tt…}, {tmdb-…}, {tvdb-…}) that its
@@ -24552,6 +24910,8 @@ class ToolsTests(unittest.TestCase):
         self.assertTrue(ag.same_match("com.plexapp.agents.imdb://tt9?lang=fr", "com.plexapp.agents.imdb://tt9?lang=en"))
         self.assertFalse(ag.same_match("local://1", "com.plexapp.agents.imdb://tt9?lang=en"))
         self.assertTrue(ag.same_match("plex://movie/a", "plex://movie/a"))
+        self.assertTrue(ag.same_match("com.plexapp.agents.hama://anidb-1?lang=de", "com.plexapp.agents.hama://anidb-1?lang=en"))
+        self.assertFalse(ag.same_match("com.plexapp.agents.xbmcnfo://tt9?lang=en", "com.plexapp.agents.imdb://tt9?lang=en"))   # (another agent's match: not the one asked for)
         self.assertEqual(dc.legacy_guid("movie", "imdb", "tt9", "en-US"), "com.plexapp.agents.imdb://tt9?lang=en")
         self.assertEqual(dc.legacy_guid("show", "tvdb", "70522", ""), "com.plexapp.agents.thetvdb://70522?lang=en")
         self.assertEqual((dc.legacy_guid("show", "imdb", "tt9"), dc.legacy_guid("movie", "tvdb", "5")), ("", ""))   # (no older agent matches these by that id)
@@ -24905,9 +25265,9 @@ class ToolsTests(unittest.TestCase):
 
     def test_split_apart(self):
         """Split Apart (tools/split.py): a film's record holding files named for different films is a row, showing the record
-        as it is and the records it becomes — one per file, the film each is named for, those of one film said so — and Apply
-        backs it up, splits it with Plex's Split Apart and reads it back (each file on a record, none holding another film's);
-        Revert joins them again from the backup. A record whose files are right is ignored on Plex Checks and is no row; the
+        as it is and as it will be — its files grouped by film, the record's own film's staying on it, each other film's on a
+        new record — and Apply backs it up, splits it with Plex's Split Apart and reads it back (each film on a record of its
+        own); Revert joins them again from the backup. A record whose files are right is ignored on Plex Checks and is no row; the
         red chip on another tool's card points here."""
         from dionysus import libhealth, plexbackup
         from dionysus.tools import revert_job
@@ -24924,27 +25284,39 @@ class ToolsTests(unittest.TestCase):
         app.libdata.refresh("1")
         snap = self._run(tool, tool.scan_async("1"))
         (row,) = snap["scan"]["rows"]
-        self.assertEqual((row["rk"], row["paths"], [(a["film"], a["same"]) for a in row["after"]]), ("190", [copy, path1], [("Film 1 (2011)", []), ("Other Film (2005)", [])]))
-        self.assertEqual([(a["film"], a["same"]) for a in sp.after(["/m/Nabucco (2009)/Nabucco (2009).mkv", "/m/Stiffelio – Teatro Regio di Parma (2012) Blu-ray 1080i.mkv", "/m/Nabucco (2009).mkv"])],
-                         [("Nabucco (2009)", [3]), ("Stiffelio – Teatro Regio di Parma (2012)", []), ("Nabucco (2009)", [1])])
+        self.assertEqual((row["rk"], row["paths"], [(g["film"], g["files"]) for g in row["groups"]], row["stays"]),
+                         ("190", [copy, path1], [("Film 1 (2011)", [copy]), ("Other Film (2005)", [path1])], "film 1|2011"))
+        # files of one film stay together; the group staying is the record's own film's
+        nab = sp.groups_of(["/m/Nabucco (2009)/Nabucco (2009).mkv", "/m/Stiffelio – Teatro Regio di Parma (2012) Blu-ray 1080i.mkv", "/m/Nabucco (2009).mkv"])
+        self.assertEqual([(g["film"], len(g["files"])) for g in nab], [("Nabucco (2009)", 2), ("Stiffelio – Teatro Regio di Parma (2012)", 1)])
+        self.assertEqual(sp.keeper(nab, "Giuseppe Verdi: Nabucco", 2009), "nabucco|2009")
+        rhein = sp.groups_of(["/m/Rheingold - German National Theatre (2008) {tmdb-743284} BluRay av1 1080p.mkv", "/m/Der Ring Des Nibelungen - Mariinsky (2009).mkv"])
+        self.assertEqual(sp.keeper(rhein, "The Rhein Gold - German National Theatre", 2008), "rheingold german national theatre|2008")   # (its year, its words)
+        self.assertEqual(sp.keeper(rhein, "Der Ring"), "der ring des nibelungen mariinsky|2009")                                         # (no year: its words)
+        self.assertEqual(sp.keeper(rhein, "Der Ring", 2009, ["tmdb://743284"]), "rheingold german national theatre|2008")              # (the id it's matched to, first)
+        self.assertEqual(sp.keeper(sp.groups_of(["/m/A (2001).mkv", "/m/B (2002).mkv", "/m/B (2002) 4K.mkv"])), "b|2002")                 # (else the most files)
         # Merge Duplicates' and Sync Libraries' red chip points here, with no button of its own
+        evaluated(app, "1")
         st = jsonable(app.state())
         page = PageStructureTests()
         said = page._render(st, "merge")["html"]
         self.assertNotIn("block-fix", said)
         js = _read(os.path.join(ROOT, "dionysus", "web", "app.js"), encoding="utf-8")
         self.assertIn('<a href=\\"/split\\" data-nav>Split Apart</a> shows this record as it is', js)
-        # the card: the record now on the left, each new record on the right with its file and film
+        # the card: the record now on the left; on the right, the film staying on it and each new record with its files
         html = page._render(st, "split")["html"]
         self.assertIn('<div class="mgdrop"><div class="mgdroplbl">This record now</div>', html)
+        self.assertIn('<div class="mgkeep"><div class="mgkeeplbl">Stays on this record</div>', html)
         self.assertIn('<div class="mgkeep"><div class="mgkeeplbl">New record 1</div>', html)
-        self.assertIn('<div class="mgkeep"><div class="mgkeeplbl">New record 2</div>', html)
+        self.assertNotIn("New record 2", html)
+        self.assertNotIn("Same film as record", html)
+        self.assertIn('data-act="tool-swap" data-tool="split"', html)
         self.assertIn("Other Film (2005)", html)
         # applied: backed up first, split, read back — each file a record of its own
         snap = self._run(tool, tool.apply_async([row["id"]]))
         self.assertEqual(getattr(plex, "split", []), ["190"])
         res = snap["results"][0]
-        self.assertEqual((res["result"], res["records"], res["files"]), ("done", ["190", "1901"], 2), res)
+        self.assertEqual((res["result"], res["records"], res["kept"], res["moved"], res["files"]), ("done", ["190", "1901"], "190", False, 2), res)
         job = next(j for j in app.jobs.log.jobs() if j.get("kind") == "tool")
         b = plexbackup.find(app, job["backup"]["plex"]["id"])
         assert b is not None
@@ -24973,6 +25345,75 @@ class ToolsTests(unittest.TestCase):
         self.assertEqual(len(tool.ignored_rows("1", [row])), 1)
         # a show's library: not this tool's
         self.assertFalse(tool.works_on("2"))
+
+    def _split_row(self, app, plex, cat, rk, title, year, names):
+        """A record ``rk`` holding files ``names`` (made in the Movies folder), scanned: its Split Apart row."""
+        paths = [os.path.join(cat["root"], "Movies", n) for n in names]
+        for p in paths:
+            fakes.make_mkv(p, 1024 * 1024)
+        plex.cat["movies"].append({"path": paths[0], "size": 1, "kbps": 1, "key": rk, "title": title, "year": year, "guid": f"plex://movie/{rk}", "duration": 5401000, "more": paths[1:]})
+        app.libdata.refresh("1")
+        tool = app.tools["split"]
+        snap = self._run(tool, tool.scan_async("1"))
+        evaluated(app, "1")  # (a row is applied once its library's counts are in, as the page's are)
+        return next(r for r in snap["scan"]["rows"] if r["rk"] == rk), paths
+
+    def test_split_apart_by_film(self):
+        """Split Apart splits only where films differ: files of one film stay together on one record — 1 + 2 is two
+        records, 2 + 2 the record keeping one pair and a new record for the other, 2 + 1 + 1 three — the record's own film
+        staying on it; and the joins are part of the split, not backed up again."""
+        from dionysus import plexbackup
+        app, plex, _client, cat, _other = self._app(mirror=False)
+        app.settings.update({"general": {"backup": "snapshot"}})
+        tool = app.tools["split"]
+        cases = [("191", "Swan Lake", 2018, ["Swan Lake (2018).mkv", "Giselle (2019).mkv", "Giselle (2019) [1080p].mkv"], "swan lake|2018", ["191", "1911"], [("1911", "1912")]),
+                 ("192", "Rheingold", 2008, ["Rheingold (2008).mkv", "Der Ring (2009).mkv", "Rheingold (2008) [4K].mkv", "Der Ring (2009) [4K].mkv"], "rheingold|2008",
+                  ["192", "1921"], [("192", "1922"), ("1921", "1923")]),
+                 ("193", "Aida", 2010, ["Aida (2010).mkv", "Otello (2011).mkv", "Aida (2010) [copy].mkv", "Tosca (2012).mkv"], "aida|2010", ["193", "1931", "1933"], [("193", "1932")])]
+        for rk, title, year, names, keep, records, merged in cases:
+            with self.subTest(record=title):
+                row, _paths = self._split_row(app, plex, cat, rk, title, year, names)
+                self.assertEqual(row["stays"], keep)
+                self.assertEqual(len(row["groups"]), len(records))
+                snap = self._run(tool, tool.apply_async([row["id"]]))
+                res = snap["results"][0]
+                self.assertEqual((res["result"], res["records"], res["kept"], res["moved"]), ("done", records, rk, False), res)
+                for target, gone in merged:
+                    self.assertIn((target, gone), getattr(plex, "merged", []))
+                # each film's files on its one record
+                on = {m["key"]: sorted([m["path"]] + m.get("more", [])) for m in plex.cat["movies"] if m["key"] in records}
+                self.assertEqual(sorted(map(tuple, on.values())), sorted(tuple(sorted(g["files"])) for g in row["groups"]))
+                self.assertEqual(on[rk], sorted(next(g["files"] for g in row["groups"] if g["key"] == keep)))
+        # the backup: each record as it was, and the split alone (the joins are part of it)
+        for b in plexbackup.backups(app):
+            self.assertEqual([op["op"] for op in b.get("ops") or []], ["split"] * len(b.get("ops") or []))
+            self.assertTrue(set(b["items"]) <= {"191", "192", "193"}, b["items"])
+
+    def test_split_apart_keeps_the_chosen_film(self):
+        """Another film's files chosen to stay (the card's arrow: keep_key): where Plex leaves the record on a file of a film
+        split off, the record's metadata is put on the chosen film's record from the backup, and the record left on the other
+        file is unmatched and read afresh; Revert joins them all again with the record's own match back. A keep_key that's
+        no group of the record's isn't applied."""
+        from dionysus.tools import revert_job
+        app, plex, _client, cat, _other = self._app(mirror=False)
+        app.settings.update({"general": {"backup": "snapshot"}})
+        tool = app.tools["split"]
+        row, paths = self._split_row(app, plex, cat, "194", "Carmen", 2014, ["Carmen (2014).mkv", "Boheme (2015).mkv"])
+        self.assertEqual(row["stays"], "carmen|2014")
+        snap = self._run(tool, tool.apply_async([row["id"]], {row["id"]: {"keep_key": "nothing|1999"}}))
+        self.assertEqual(snap["results"][0]["result"], "failed")
+        self.assertEqual(getattr(plex, "split", []), [])
+        snap = self._run(tool, tool.apply_async([row["id"]], {row["id"]: {"keep_key": "boheme|2015"}}))
+        res = snap["results"][0]
+        self.assertEqual((res["result"], res["records"], res["kept"], res["moved"]), ("done", ["1941", "194"], "1941", True), res)
+        left = next(m for m in plex.cat["movies"] if m["key"] == "194")
+        self.assertEqual((left["path"], left.get("more") or [], left["guid"]), (paths[0], [], "local://194"))   # (unmatched: matched afresh as its own film)
+        self.assertIn("194", getattr(plex, "refreshed", []))
+        # Revert: one record again, with its own match
+        job = next(j for j in app.jobs.log.jobs() if j.get("kind") == "tool" and (j.get("backup") or {}).get("plex"))
+        self.assertEqual(revert_job(app, job["job"]), {"reverted": 1, "failed": 0})
+        back = [m for m in plex.cat["movies"] if m["key"] in ("194", "1941")]
+        self.assertEqual([(m["key"], sorted([m["path"]] + m.get("more", [])), m["guid"]) for m in back], [("194", sorted(paths), "plex://movie/194")])
 
     def test_merge_duplicates(self):
         """The same film on two records (the same match; or unmatched, files named for the same title
@@ -27282,7 +27723,10 @@ class BlockStandardTests(unittest.TestCase):
         app, _tt = pages._tools_library(mirror=True)
         st = jsonable(app.state())
         tools = {name: t.block_ids() for name, t in app.tools.items()}
-        self.assertTrue(all(tools.values()), tools)                                                 # (every tool: Merge Duplicates' first, at least)
+        # (every tool: Merge Duplicates' first, at least — but Split Apart, exempted by the maintainer: merging waits on a
+        # split, never the other way round, so a merge-first block on its rows would hold both)
+        self.assertTrue(all(v for k, v in tools.items() if k != "split"), tools)
+        self.assertEqual(tools["split"], ())
         self.assertTrue(set(mirrorhealth.BLOCK_IDS) | {"versions_named_differently", MERGE_FIRST} <= set(tools["sync"]), tools["sync"])
         self.assertNotIn(MERGE_FIRST, tools["merge"])
         for name, ids in tools.items():
@@ -29253,6 +29697,29 @@ class AppEdgeTests2(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", return_value=resp):
             self.assertEqual(app.match_info("plex://movie/abcdef123456"), {"title": "A", "year": 2000, "type": "movie", "summary": "s", "url": "https://watch.plex.tv/movie/a-2000"})
             self.assertEqual(app.match_info("plex://movie/abcdef123456", image=True), b"JPG")       # (kept: looked up once)
+        # a poster read whole or not at all (never cut short: a broken picture), TMDB's at a card's size — its original
+        # if that can't be had — and an entry's cover poster where it gives no "thumb"
+        asked: list = []
+
+        def answer(req, timeout=0):
+            asked.append(req.full_url)
+            if "/w500/" in req.full_url and "fail" in req.full_url:
+                raise urllib.error.URLError("no such size")
+            r = mock.MagicMock()
+            r.__enter__.return_value.read.side_effect = lambda n=-1: b"x" * (2 if "big" not in req.full_url else app_mod.MATCH_POSTER_MAX + 1)
+            return r
+        import dionysus.app as app_mod
+        with mock.patch("urllib.request.urlopen", side_effect=answer):
+            app._matches["plex://movie/abcdef123456"]["thumb"] = "https://image.tmdb.org/t/p/original/a.jpg"
+            self.assertEqual(app.match_info("plex://movie/abcdef123456", image=True), b"xx")
+            app._matches["plex://movie/abcdef123456"]["thumb"] = "https://image.tmdb.org/t/p/original/fail.jpg"
+            self.assertEqual(app.match_info("plex://movie/abcdef123456", image=True), b"xx")
+            app._matches["plex://movie/abcdef123456"]["thumb"] = "https://metadata-static.plex.tv/big.jpg"
+            with self.assertRaisesRegex(OSError, "too large"):
+                app.match_info("plex://movie/abcdef123456", image=True)
+        self.assertEqual(asked, ["https://image.tmdb.org/t/p/w500/a.jpg", "https://image.tmdb.org/t/p/w500/fail.jpg", "https://image.tmdb.org/t/p/original/fail.jpg",
+                                 "https://metadata-static.plex.tv/big.jpg"])
+        self.assertEqual(app._match_entry({"Image": [{"type": "background", "url": "https://b"}, {"type": "coverPoster", "url": "https://p"}]}, "show")["thumb"], "https://p")
         app._matches["plex://movie/abcdef123456"]["thumb"] = "/library/thumb"
         with self.assertRaisesRegex(OSError, "no poster"):
             app.match_info("plex://movie/abcdef123456", image=True)

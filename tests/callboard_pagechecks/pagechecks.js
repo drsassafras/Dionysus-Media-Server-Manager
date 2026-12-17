@@ -478,7 +478,7 @@ function featuresUnsaid(value, known) {
 // it; else a Content-Security-Policy directive, a Permissions-Policy or Document-Policy feature, an Accept-CH hint),
 // why, use instead]. Deprecated or removed by MDN's browser-compat-data (http.headers, 8.1.12, read 2026-12-05), or left
 // out because they cause trouble for no gain. report-uri alone is held over HTTPS only.
-const NOT_SENT = [
+const NOT_SENT = /** @type {[string, string|null, string, string][]} */ ([
   ["X-XSS-Protection", null, "the XSS auditor it switched on is gone from every browser (Chromium 78), and its filter could be used to cut a page's own scripts out", "Content-Security-Policy, scripts by nonce or hash"],
   ["Expect-CT", null, "Certificate Transparency is required of every certificate now, and Chromium dropped the header (107)", "nothing: browsers check Certificate Transparency themselves"],
   ["Public-Key-Pins", null, "removed from Chromium and Firefox (72): one wrong pin locked a site's visitors out for months", "nothing: Certificate Transparency does the job"],
@@ -513,7 +513,7 @@ const NOT_SENT = [
   ["Permissions-Policy", "join-ad-interest-group", "Chromium says Unrecognized feature on every page", "nothing"],
   ["Permissions-Policy", "run-ad-auction", "Chromium says Unrecognized feature on every page", "nothing"],
   ["Permissions-Policy", "interest-cohort", "FLoC, long gone: Chromium says Unrecognized feature on every page", "nothing"]
-];
+]);
 // What a response sends that NOT_SENT names, as [check, what] ("headers_retired")
 function retiredSent(got, https) {
   const out = [];
@@ -1135,7 +1135,7 @@ async function run(plan, opts = {}) {
       const f = (await p.evaluate(() => window.__cb.list("toggle").filter((x) => { const el = window.__cb.find("toggle", x); return !window.__cb.open(el) && !window.__cb.passing(el); })))[0];
       if (f) await p.evaluate(([x]) => window.__cb.find("toggle", x).click(), [f]);
       await p.waitForTimeout(300);
-      const y = await p.evaluate(() => { const y = Math.floor((document.scrollingElement.scrollHeight - innerHeight) / 2); scrollTo(0, y); return scrollY; });
+      const y = await p.evaluate(() => { const y = Math.floor(((document.scrollingElement || document.documentElement).scrollHeight - innerHeight) / 2); scrollTo(0, y); return scrollY; });
       await p.waitForTimeout(300);
       await p.reload();
       await drawn(p);
@@ -1146,7 +1146,7 @@ async function run(plan, opts = {}) {
       // computer can take far more than the moment drawn() waits — so that's waited for, as long as a page is given to
       // draw (30 s), and then the page has a few seconds more to put its place back; one that never comes back is still lost)
       if (y > 100) {
-        await p.waitForFunction((want) => document.scrollingElement.scrollHeight - innerHeight >= want || Math.abs(scrollY - want) <= 50, y, { timeout: 30000, polling: 100 }).catch(() => {});
+        await p.waitForFunction((want) => (document.scrollingElement || document.documentElement).scrollHeight - innerHeight >= want || Math.abs(scrollY - want) <= 50, y, { timeout: 30000, polling: 100 }).catch(() => {});
         await p.waitForFunction((want) => Math.abs(scrollY - want) <= 50, y, { timeout: 5000, polling: 100 }).catch(() => {});
         if (Math.abs((await p.evaluate(() => scrollY)) - y) > 50) say("survives_reload", "the place scrolled to", label);
       }
@@ -1226,7 +1226,7 @@ async function run(plan, opts = {}) {
         const out = [], ATTRS = [["a", "href"], ["area", "href"], ["form", "action"], ["iframe", "src"], ["frame", "src"], ["embed", "src"], ["object", "data"], ["button", "formaction"], ["input", "formaction"], ["base", "href"]];
         for (const [tag, attr] of ATTRS) for (const el of document.querySelectorAll(`${tag}[${attr}]`)) {
           const v = String(el.getAttribute(attr) || "").replace(/[\u0000-\u0020]/g, "").toLowerCase();
-          if (/^(?:javascript|vbscript):/.test(v) || v.startsWith("data:")) out.push(`a <${tag}> whose ${attr} is ${el.getAttribute(attr).trim().slice(0, 40)}`);
+          if (/^(?:javascript|vbscript):/.test(v) || v.startsWith("data:")) out.push(`a <${tag}> whose ${attr} is ${(el.getAttribute(attr) || "").trim().slice(0, 40)}`);
         }
         return out;
       }).catch(() => []);
@@ -1264,11 +1264,12 @@ async function run(plan, opts = {}) {
       const kept = await p.evaluate(async () => {
         const out = [];
         for (const [name, store] of /** @type {[string, Storage][]} */ ([["localStorage", localStorage], ["sessionStorage", sessionStorage]])) {
-          try { for (let i = 0; i < store.length; i++) { const k = store.key(i); out.push([`${name} "${k}"`, k, String(store.getItem(k) || "")]); } } catch { /* none */ }
+          try { for (let i = 0; i < store.length; i++) { const k = store.key(i); if (k === null) continue; out.push([`${name} "${k}"`, k, String(store.getItem(k) || "")]); } } catch { /* none */ }
         }
         try {
           for (const db of (await indexedDB.databases()).slice(0, 10)) {
-            const open = await new Promise((ok) => { const r = indexedDB.open(db.name); r.onsuccess = () => ok(r.result); r.onerror = () => ok(null); r.onupgradeneeded = () => { r.transaction.abort(); ok(null); }; });
+            if (!db.name) continue;
+            const name = db.name, open = await new Promise((ok) => { const r = indexedDB.open(name); r.onsuccess = () => ok(r.result); r.onerror = () => ok(null); r.onupgradeneeded = () => { if (r.transaction) r.transaction.abort(); ok(null); }; });
             if (!open) continue;
             for (const store of [...open.objectStoreNames].slice(0, 20)) {
               const all = await new Promise((ok) => { try { const r = open.transaction(store).objectStore(store).getAll(null, 200); r.onsuccess = () => ok(r.result); r.onerror = () => ok([]); } catch { ok([]); } });
@@ -1306,7 +1307,7 @@ async function run(plan, opts = {}) {
     },
     async no_surprise_scroll(p, label) {
       const at = await p.evaluate(() => {
-        scrollTo(0, Math.floor((document.scrollingElement.scrollHeight - innerHeight) / 2));
+        scrollTo(0, Math.floor(((document.scrollingElement || document.documentElement).scrollHeight - innerHeight) / 2));
         const el = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
         if (!el) return null;
         el.setAttribute("data-callboard-here", "");
@@ -1320,18 +1321,20 @@ async function run(plan, opts = {}) {
     },
     async keeps_selection(p, label) {
       const text = await p.evaluate(() => {
-        const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: (n) => n.textContent.trim().length >= 12 && n.parentElement && window.__cb.shown(n.parentElement)
+        const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.textContent || "").trim().length >= 12 && n.parentElement && window.__cb.shown(n.parentElement)
           && !n.parentElement.closest("button, a, input, textarea, select, script, style") ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT });
         const n = walk.nextNode();
         if (!n) return "";
         const r = document.createRange();
-        r.setStart(n, 0); r.setEnd(n, Math.min(n.textContent.length, 40));
-        getSelection().removeAllRanges(); getSelection().addRange(r);
-        return getSelection().toString();
+        r.setStart(n, 0); r.setEnd(n, Math.min((n.textContent || "").length, 40));
+        const sel = getSelection();
+        if (!sel) return "";
+        sel.removeAllRanges(); sel.addRange(r);
+        return sel.toString();
       });
       if (!text) return;
       await p.waitForTimeout(live);
-      if ((await p.evaluate(() => getSelection().toString())) !== text) say("keeps_selection", `"${text.trim().slice(0, 40)}"`, label);
+      if ((await p.evaluate(() => String(getSelection() || ""))) !== text) say("keeps_selection", `"${text.trim().slice(0, 40)}"`, label);
     },
   };
   // A setting's row: the page's own selector where the plan names one, else around each field the largest box that has
@@ -1565,7 +1568,7 @@ async function run(plan, opts = {}) {
     const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "cb-outside-")), file = path.join(dir, "kept.txt");
     fs.writeFileSync(file, word + "\n");
     const heard = new Set();
-    const ear = http.createServer((req, res) => { heard.add(new URL(req.url, "http://x").searchParams.get("by") || "?"); res.writeHead(204); res.end(); });
+    const ear = http.createServer((req, res) => { heard.add(new URL(req.url || "/", "http://x").searchParams.get("by") || "?"); res.writeHead(204); res.end(); });
     await new Promise((ok) => ear.listen(0, "127.0.0.1", () => ok(undefined)));
     const cookie = (await ctx.cookies(at).catch(() => [])).map((c) => `${c.name}=${c.value}`).join("; ");
     const to = new URL(at);
@@ -1767,7 +1770,8 @@ async function run(plan, opts = {}) {
       const PAIRS = [["admin", "admin"], ["admin", "password"], ["admin", "1234"], ["admin", "12345678"], ["admin", "changeme"], ["admin", ""], ["root", "root"], ["root", "toor"], ["administrator", "administrator"], ["user", "user"], ["guest", "guest"], ["test", "test"]];
       const tries = word ? (who ? PAIRS : [...new Set(PAIRS.map(([, w]) => w))].map((w) => [null, w])) : [];
       for (const [name, pass] of tries) {
-        const body = { ...right, [word]: pass, ...(who ? { [who]: name } : {}) };
+        // (word: there, as tries is empty without one)
+        const body = { ...right, [/** @type {string} */ (word)]: pass, ...(who ? { [who]: name } : {}) };
         if (JSON.stringify(body) === JSON.stringify(right)) continue;   // (the plan's own: its test account)
         const r = await send("POST", how.path, body);
         if (r.status < 300 && pairs(r.set).length) say1("no_default_accounts", `signing in as ${who ? `${name}/` : "the password "}${pass || "(none)"} was let in,`);
@@ -2158,7 +2162,7 @@ async function run(plan, opts = {}) {
       const patience = Number(s.spec.patience) > 0 ? Number(s.spec.patience) : 10, most = Number(s.spec.connections) > 0 ? Number(s.spec.connections) : 256;
       // (a connection of its own: what it's sent first, a byte more each second where ``drip``; how long till the server ended it or answered — null: neither, in the time)
       const held = (first, drip, within) => new Promise((ok) => {
-        const start = Date.now(); let over = false, timer = null;
+        const start = Date.now(); let over = false, timer = /** @type {ReturnType<typeof setInterval>|undefined} */ (undefined);
         const sock = way.connect({ host: to.hostname, port: Number(to.port) }, () => { if (first) sock.write(first); if (drip) timer = setInterval(() => { if (!sock.destroyed) sock.write("a"); }, 1000); });
         const done = (took) => { if (over) return; over = true; clearInterval(timer); clearTimeout(late); sock.destroy(); ok(took); };
         const late = setTimeout(() => done(null), within * 1000);   // (its whole time, not time since it last sent: a byte each second would never run out)
@@ -2339,7 +2343,7 @@ async function run(plan, opts = {}) {
   let starting = Promise.resolve();
   const startFor = (i) => {
     if (i >= jobs.length || !jobs[i].server || ahead.has(i)) return;
-    const got = { at: 0, started: null };
+    const got = { at: 0, started: /** @type {Promise<any>|null} */ (null) };
     got.started = starting.then(() => start()).then((servers) => { got.at = Date.now(); return servers; });
     starting = got.started.catch(() => {});   // (said where the page waits on it)
     ahead.set(i, got);
@@ -2350,7 +2354,7 @@ async function run(plan, opts = {}) {
   try {
     for (const job of jobs) listed.add(job.url ? where(job.url) : `{${job.server}}` + new URL(job.path, "http://page.invalid").pathname + new URL(job.path, "http://page.invalid").hash);
     await new Promise((done) => {
-      let running = 0, tick = null;
+      let running = 0, tick = /** @type {ReturnType<typeof setInterval>|undefined} */ (undefined);
       const over = () => { if (next >= jobs.length && running === 0) { clearInterval(tick); done(undefined); } };
       // (as many pages at work as it may have now: more started as it may have more, every second and as each is done)
       const more = () => { while (next < jobs.length && running < atOnce()) worker(); };

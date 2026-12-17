@@ -1055,13 +1055,31 @@
    "sample": "82eedca7c87bcc53da7c89cdf93221f7af6ab40e0b432d0bcf9eca370cab6c82",
    "looks": 1,
    "on": "review page"
+  },
+  {
+   "date": "2026-12-17",
+   "sample": "b82649192bcb630e288060d1bb00a489019f8f72b6af633d2fabe29e07cc06ca",
+   "looks": 1,
+   "on": "review page"
+  },
+  {
+   "date": "2026-12-17",
+   "sample": "3e0219c52b005bc8ba055a8ca29610cc5c08f7064207347168b04f9550e9b1e7",
+   "looks": 1,
+   "on": "review page"
+  },
+  {
+   "date": "2026-12-17",
+   "sample": "ec26cf70e71f3b6c9353a196032a3954f048956c1b108658026a553d34465892",
+   "looks": 1,
+   "on": "review page"
   }
  ],
- "seal": "4d2b09395b8e47b60c5949f2d966a3369be60be15eb8c36054f500ac8c60c00c",
+ "seal": "7fcc467606852269bdc96e305753649377ab04991099fc19e7062debda05f7e3",
  "files": {
-  "dionysus/themes.py": "46fe4983ada985cc0d6969c9d871f987626c3f69",
-  "dionysus/web/app.css": "d301c1fa8f822e2eda9f6e11c68f480bc09348df",
-  "dionysus/web/app.js": "e7a3ac64773c4bf59bcad8e3d661f9d3243e775c",
+  "dionysus/themes.py": "2001ad01aa38f1f358571466f4644846e3ff68fb",
+  "dionysus/web/app.css": "f76a60b8ad59e68da59e913bcfe3a8f4c9ae6b7e",
+  "dionysus/web/app.js": "4b161ba05ac5ce05ec55fbb5d1d351546ece056c",
   "dionysus/web/apple-touch-icon.png": "5c81853ad26b960043b08ce08002ba01fc43e8c1",
   "dionysus/web/bubble.js": "38a96f6c245b5706eaf3f5f353ab06d74c2c5dd2",
   "dionysus/web/decor.js": "8466db8e331955c098bf7199ed659b073de53042",
@@ -1883,6 +1901,7 @@
   "css .toast.show": "opacity:1;transform:none",
   "css .toolcard h2 a": "color:inherit;text-decoration:none",
   "css .toolcard p": "color:var(--soft);font-size:14px;margin:6px 0 12px",
+  "css .toolgrp": "margin:0;padding-bottom:8px;border-bottom:1px solid var(--line)",
   "css .toolguide": "margin:4px 0 14px;grid-template-columns:1fr",
   "css .tooloptions": "flex-basis:100%;border-bottom:1px solid var(--line2);padding-bottom:8px",
   "css .tooloptions .toolway": "grid-column:1 / -1",
@@ -2070,7 +2089,7 @@
   "mark decor.js draws | phone, decorations on: body > div.shell > div.main[1] | filmline at 1": "70b52ed50faa6ae6483b6418beac9a0aee16644295ff95fbcd3cc00835287265",
   "mark decor.js draws | phone, decorations on: body > div.shell | seamvine across at 2": "33ac47dcae4c1baec130a90686b2b9e96da249555e7864e6f1118e506ba7ffb3",
   "mark themes.py css": "def css(themes_settings: dict | None) -> str: out = [\"/* Dionysus themes (dionysus/themes.py): the page shows the one named by <html data-theme data-mode> */\"] for t in everything((themes_settings or {}).get(\"custom\")): for mode in (\"light\", \"dark\"): props = [f\"--{k}:{v}\" for k, v in t[mode][\"colors\"].items()] props += [f\"--sans:{_FONT_STACK[t['fonts']['text']]}\", f\"--head:{_FONT_STACK[t['fonts']['headings']]}\", f\"--spots-a:{t['decor']['spots'] / 100:g}\", f\"color-scheme:{mode}\"] out.append(f':root[data-theme=\"{t[\"id\"]}\"][data-mode=\"{mode}\"]{{{\";\".join(props)}}}') return \"\\n\".join(out) + \"\\n\"",
-  "mark themes.py script": "def script(themes_settings: dict | None) -> str: v = \"?v=__BUILD__\" info = {t[\"id\"]: t[\"decor\"] for t in everything((themes_settings or {}).get(\"custom\"))} return (\"(function(){let INFO=\" + json.dumps(info, separators=(\",\", \":\")) + \",SEL=\" + json.dumps(resolve(themes_settings), separators=(\",\", \":\")) + \";\\n\" \"const d=document.documentElement,mq=window.matchMedia?window.matchMedia(\\\"(prefers-color-scheme: dark)\\\"):null;\\n\" \"const ME=document.currentScript,NONCE=ME&&ME.nonce||\\\"\\\",ASSETS=\" + json.dumps(ASSETS, separators=(\",\", \":\")) + \",GOT={};\\n\" \"const INTEGRITY=\" + json.dumps({name: f\"__SRI_{name}__\" for name in ASSETS}, separators=(\",\", \":\")) + \";\\n\" \"let TT=null;function SRC(u){if(!TT&&window.trustedTypes&&window.trustedTypes.createPolicy)TT=window.trustedTypes.createPolicy(\\\"dionysus-theme\\\",{createScriptURL:function(x){if(!/^\\\\/static\\\\/\\\\w[\\\\w.-]*\\\\.js(\\\\?v=[\\\\w.+-]*)?$/.test(x))throw new TypeError(\\\"not one of the app's files\\\");return x;}});return TT?TT.createScriptURL(u):u;}\\n\" \"function need(x){Object.keys(ASSETS).forEach(function(f){if(GOT[f]||!ASSETS[f].some(function(k){return x[k];}))return;GOT[f]=true;\\n\" \"const s=document.createElement(\\\"script\\\");s.src=SRC(\\\"/static/\\\"+f+\" + json.dumps(v) + \");if(NONCE)s.nonce=NONCE;if(INTEGRITY[f]){s.integrity=INTEGRITY[f];s.crossOrigin=\\\"anonymous\\\";}(document.head||d).appendChild(s);});}\\n\" \"function own(){try{const o=JSON.parse(localStorage.getItem(\\\"pc-theme\\\")||\\\"null\\\");return o&&typeof o===\\\"object\\\"?o:null;}catch{return null;}}\\n\" \"function apply(){const o=own()||{};let id=INFO[o.theme]?o.theme:SEL.theme,m=o.mode||SEL.mode;if(!INFO[id])id=\\\"\" + DEFAULT + \"\\\";\\n\" \"if(m===\\\"auto\\\")m=mq&&mq.matches?\\\"dark\\\":\\\"light\\\";if(m!==\\\"dark\\\")m=\\\"light\\\";const x=INFO[id];\\n\" \"d.setAttribute(\\\"data-theme\\\",id);d.setAttribute(\\\"data-mode\\\",m);d.setAttribute(\\\"data-vines\\\",x.vines?\\\"on\\\":\\\"off\\\");d.setAttribute(\\\"data-film\\\",x.film?\\\"on\\\":\\\"off\\\");d.setAttribute(\\\"data-spots\\\",x.spots?\\\"on\\\":\\\"off\\\");d.setAttribute(\\\"data-grapes\\\",x.grapes?\\\"on\\\":\\\"off\\\");\\n\" \"need(x);if(window.PCDECOR)window.PCDECOR.themed();}\\n\" \"apply();if(mq){if(mq.addEventListener)mq.addEventListener(\\\"change\\\",apply);else if(mq.addListener)mq.addListener(apply);}\\n\" \"window.PCTHEME={apply:apply,use:function(sel,info){if(info)INFO=info;SEL=sel;apply();},own:own,\\n\" \"setOwn:function(o){try{if(o)localStorage.setItem(\\\"pc-theme\\\",JSON.stringify(o));else localStorage.removeItem(\\\"pc-theme\\\");}catch{/* storage unavailable */}apply();}};})();\\n\")",
+  "mark themes.py script": "def script(themes_settings: dict | None) -> str: v = \"?v=__BUILD__\" info = {t[\"id\"]: t[\"decor\"] for t in everything((themes_settings or {}).get(\"custom\"))} return (\"(function(){let INFO=\" + json.dumps(info, separators=(\",\", \":\")) + \",SEL=\" + json.dumps(resolve(themes_settings), separators=(\",\", \":\")) + \";\\n\" \"const d=document.documentElement,mq=window.matchMedia?window.matchMedia(\\\"(prefers-color-scheme: dark)\\\"):null;\\n\" \"const ME=document.currentScript,NONCE=ME&&ME.nonce||\\\"\\\",ASSETS=\" + json.dumps(ASSETS, separators=(\",\", \":\")) + \",GOT={};\\n\" \"const INTEGRITY=\" + json.dumps({name: f\"__SRI_{name}__\" for name in ASSETS}, separators=(\",\", \":\")) + \";\\n\" \"let TT=/** @type {{createScriptURL(s: string): any}|null} */(null);function SRC(u){if(!TT&&window.trustedTypes&&window.trustedTypes.createPolicy)TT=window.trustedTypes.createPolicy(\\\"dionysus-theme\\\",{createScriptURL:function(x){if(!/^\\\\/static\\\\/\\\\w[\\\\w.-]*\\\\.js(\\\\?v=[\\\\w.+-]*)?$/.test(x))throw new TypeError(\\\"not one of the app's files\\\");return x;}});return TT?TT.createScriptURL(u):u;}\\n\" \"function need(x){Object.keys(ASSETS).forEach(function(f){if(GOT[f]||!ASSETS[f].some(function(k){return x[k];}))return;GOT[f]=true;\\n\" \"const s=document.createElement(\\\"script\\\");s.src=SRC(\\\"/static/\\\"+f+\" + json.dumps(v) + \");if(NONCE)s.nonce=NONCE;if(INTEGRITY[f]){s.integrity=INTEGRITY[f];s.crossOrigin=\\\"anonymous\\\";}(document.head||d).appendChild(s);});}\\n\" \"function own(){try{const o=JSON.parse(localStorage.getItem(\\\"pc-theme\\\")||\\\"null\\\");return o&&typeof o===\\\"object\\\"?o:null;}catch{return null;}}\\n\" \"function apply(){const o=own()||{};let id=INFO[o.theme]?o.theme:SEL.theme,m=o.mode||SEL.mode;if(!INFO[id])id=\\\"\" + DEFAULT + \"\\\";\\n\" \"if(m===\\\"auto\\\")m=mq&&mq.matches?\\\"dark\\\":\\\"light\\\";if(m!==\\\"dark\\\")m=\\\"light\\\";const x=INFO[id];\\n\" \"d.setAttribute(\\\"data-theme\\\",id);d.setAttribute(\\\"data-mode\\\",m);d.setAttribute(\\\"data-vines\\\",x.vines?\\\"on\\\":\\\"off\\\");d.setAttribute(\\\"data-film\\\",x.film?\\\"on\\\":\\\"off\\\");d.setAttribute(\\\"data-spots\\\",x.spots?\\\"on\\\":\\\"off\\\");d.setAttribute(\\\"data-grapes\\\",x.grapes?\\\"on\\\":\\\"off\\\");\\n\" \"need(x);if(window.PCDECOR)window.PCDECOR.themed();}\\n\" \"apply();if(mq){if(mq.addEventListener)mq.addEventListener(\\\"change\\\",apply);else if(mq.addListener)mq.addListener(apply);}\\n\" \"window.PCTHEME={apply:apply,use:function(sel,info){if(info)INFO=info;SEL=sel;apply();},own:own,\\n\" \"setOwn:function(o){try{if(o)localStorage.setItem(\\\"pc-theme\\\",JSON.stringify(o));else localStorage.removeItem(\\\"pc-theme\\\");}catch{/* storage unavailable */}apply();}};})();\\n\")",
   "scripted --lstick": "",
   "scripted left": "",
   "scripted minHeight": "",
@@ -2088,6 +2107,7 @@
   "svg <button type=\"button\" class=\"signout\" title=\"…\" aria-label=\"…\"><svg viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" aria-hidden=\"true\"><path fill=\"currentColor\" d=\"M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z\"/></svg></button>": "",
   "svg <circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M2 12h20\"/><path d=\"M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20z\"/>": "",
   "svg <circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 16V8m-4 4 4-4 4 4\"/>": "",
+  "svg <circle cx=\"12\" cy=\"5\" r=\"2.5\"/><circle cx=\"5\" cy=\"19\" r=\"2.5\"/><circle cx=\"19\" cy=\"19\" r=\"2.5\"/><path d=\"M12 7.5V11l-5.5 5.5M12 11l5.5 5.5\"/>": "",
   "svg <circle cx=\"18\" cy=\"18\" r=\"3\"/><circle cx=\"6\" cy=\"6\" r=\"3\"/><path d=\"M13 6h3a2 2 0 0 1 2 2v7M11 18H8a2 2 0 0 1-2-2V9\"/>": "",
   "svg <circle cx=\"18\" cy=\"18\" r=\"3\"/><circle cx=\"6\" cy=\"6\" r=\"3\"/><path d=\"M6 21V9a9 9 0 0 0 9 9\"/>": "",
   "svg <circle cx=\"…\" cy=\"…\" r=\"…\" data-css=\"stroke:…;fill:…\" stroke-width=\"2\"><title>…</title></circle>": "",

@@ -334,7 +334,7 @@ def script(themes_settings: dict | None) -> str:
             # only the app's own files: the page's Content-Security-Policy names it, dionysus/server.py SOURCES. Made the
             # first time a script is loaded, so a page that never loads one — the dev apps' kit without the decorations —
             # needn't name it)
-            "let TT=null;function SRC(u){if(!TT&&window.trustedTypes&&window.trustedTypes.createPolicy)TT=window.trustedTypes.createPolicy(\"dionysus-theme\",{createScriptURL:function(x){if(!/^\\/static\\/\\w[\\w.-]*\\.js(\\?v=[\\w.+-]*)?$/.test(x))throw new TypeError(\"not one of the app's files\");return x;}});return TT?TT.createScriptURL(u):u;}\n"
+            "let TT=/** @type {{createScriptURL(s: string): any}|null} */(null);function SRC(u){if(!TT&&window.trustedTypes&&window.trustedTypes.createPolicy)TT=window.trustedTypes.createPolicy(\"dionysus-theme\",{createScriptURL:function(x){if(!/^\\/static\\/\\w[\\w.-]*\\.js(\\?v=[\\w.+-]*)?$/.test(x))throw new TypeError(\"not one of the app's files\");return x;}});return TT?TT.createScriptURL(u):u;}\n"
             "function need(x){Object.keys(ASSETS).forEach(function(f){if(GOT[f]||!ASSETS[f].some(function(k){return x[k];}))return;GOT[f]=true;\n"
             "const s=document.createElement(\"script\");s.src=SRC(\"/static/\"+f+" + json.dumps(v) + ");if(NONCE)s.nonce=NONCE;if(INTEGRITY[f]){s.integrity=INTEGRITY[f];s.crossOrigin=\"anonymous\";}(document.head||d).appendChild(s);});}\n"
             "function own(){try{const o=JSON.parse(localStorage.getItem(\"pc-theme\")||\"null\");return o&&typeof o===\"object\"?o:null;}catch{return null;}}\n"

@@ -36,7 +36,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 
-from . import envvar, howto, tlspin, zfs
+from . import envvar, howto, tlspin, truenas, zfs
 from .i18n import M
 
 
@@ -48,48 +48,19 @@ def _host_of(url: str) -> str:
 
 
 def _bracket(host: str) -> str:
-    """A host as it goes in a URL (an IPv6 address in brackets)."""
-    return f"[{host}]" if ":" in host and not host.startswith("[") else host
+    """A host as it goes in a URL (an IPv6 address in brackets): TrueNAS's (truenas.bracket)."""
+    return truenas.bracket(host)
 
 
 def _runs_syncthing(a: dict) -> bool:
-    """Whether a TrueNAS app (app.query) runs Syncthing: named for it, or one of its images is."""
-    wl = a.get("active_workloads") or {}
-    names = [a.get("name"), a.get("id"), (a.get("metadata") or {}).get("name"), (a.get("metadata") or {}).get("title")]
-    names += list(wl.get("images") or []) + [c.get("image") for c in wl.get("container_details") or [] if isinstance(c, dict)]
-    return any("syncthing" in str(n or "").lower() for n in names)
+    """Whether a TrueNAS app (app.query) runs Syncthing: named for it, or one of its images is (truenas.runs)."""
+    return truenas.runs(a, "syncthing")
 
 
 def _app_urls(a: dict, tn_host: str) -> list[str]:
-    """A Syncthing app's web addresses on the TrueNAS host: its portals (TrueNAS's Web UI link, the port and scheme its
-    own settings give), then each published TCP port but the sync (22000) and discovery (21027) ones, 8384's first."""
-    out: list[str] = []
-    for link in (a.get("portals") or {}).values():
-        try:
-            u = urllib.parse.urlsplit(str(link))
-            port = u.port
-        except ValueError:
-            continue
-        if u.scheme not in ("http", "https") or not port:
-            continue
-        host = u.hostname or ""
-        if host in ("", "0.0.0.0", "::", "localhost", "127.0.0.1", "::1"):  # (TrueNAS's "this host")
-            host = tn_host
-        out.append(f"{u.scheme}://{_bracket(host)}:{port}")
-    ports: list[tuple[int, str]] = []
-    for up in (a.get("active_workloads") or {}).get("used_ports") or []:
-        try:
-            inside = int(up.get("container_port") or 0)
-        except (TypeError, ValueError):
-            continue
-        if str(up.get("protocol") or "tcp").lower() != "tcp" or inside in (SYNC_PORT, 21027):
-            continue
-        for h in up.get("host_ports") or []:
-            if h.get("host_port"):
-                ip = str(h.get("host_ip") or "")
-                host = tn_host if ip in ("", "0.0.0.0", "::") else ip
-                ports.append((0 if inside == DEFAULT_PORT else 1, f"http://{_bracket(host)}:{int(h['host_port'])}"))
-    return out + [u for _, u in sorted(ports, key=lambda p: p[0])]
+    """A Syncthing app's web addresses on the TrueNAS host (truenas.app_urls): its portals, then each published TCP port
+    but the sync (22000) and discovery (21027) ones, 8384's first."""
+    return truenas.app_urls(a, tn_host, skip=(SYNC_PORT, DISCO_PORT), first=DEFAULT_PORT)
 
 
 log = logging.getLogger("dionysus")

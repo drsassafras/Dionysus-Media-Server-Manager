@@ -22,7 +22,7 @@ from ..i18n import M
 from ..paging import sort_key
 from ..sync import side
 from . import MAX_ROWS
-from .agents import AGENT_NAME, MODERN, UpgradeAgents, declared_ids, known_ids
+from .agents import BUILT_IN, MODERN, MUSIC, UpgradeAgents, agent_name, declared_ids, known_ids
 
 # the older agent that matches a kind of record by a site's id, as its matches name it (com.plexapp.agents.imdb://tt…)
 LEGACY = {("movie", "imdb"): "imdb", ("movie", "tmdb"): "themoviedb", ("show", "tvdb"): "thetvdb", ("show", "tmdb"): "themoviedb"}
@@ -64,6 +64,7 @@ class MatchDeclared(UpgradeAgents):
     name = "declared"
     title = M("Match Declared Ids")
     page = "/declared"
+    applies = ("movie", "tv")   # (not Upgrade Agents' music: an artist's name declares no id)
     found_file = "declared-found.json"
     options: ClassVar[list[Any]] = [
         {"id": "unmatched", "name": M("No match, though its name declares an id"), "help": M("A title Plex matched to nothing, whose folder or file name declares an id ({imdb-tt…}, {tmdb-…}, {tvdb-…}). It’s matched to that id: to Plex’s own entry for it, or with the older agent of that site where Plex’s own has none."), "kinds": ("movie", "tv"), "default": True},
@@ -84,7 +85,7 @@ class MatchDeclared(UpgradeAgents):
         Upgrade Agents' lookups go by)."""
         library = data.key
         lib = self.app.library_info(library)
-        if not lib or lib.get("type") not in MODERN:
+        if not lib or lib.get("type") not in MODERN or lib.get("type") == MUSIC:
             raise ValueError(M("Only movie and TV libraries have matches to put right."))
         rows = []
         for rec in data.records:
@@ -125,7 +126,7 @@ class MatchDeclared(UpgradeAgents):
     def said(self, row: dict, to: dict) -> tuple[M, M]:
         """A match made, as the run's log and the activity say it."""
         if to.get("legacy"):
-            return (M("Matched by its {site} id, {id}, with {agent}: Plex’s own agent has no entry for it", site=SITE_NAME.get(row["site"], row["site"]), id=row["old_id"], agent=AGENT_NAME.get(row["site"], row["site"])),
+            return (M("Matched by its {site} id, {id}, with {agent}: Plex’s own agent has no entry for it", site=SITE_NAME.get(row["site"], row["site"]), id=row["old_id"], agent=agent_name(str(BUILT_IN.get(row["site"], row["site"])))),
                     M("matched {title} by the id its name declares, with an older agent", title=row.get("title") or row["rk"]))
         return (M("Matched to {title}, the entry of the id its name declares", title=to.get("title") or to["guid"]),
                 M("matched {title} by the id its name declares", title=row.get("title") or row["rk"]))

@@ -14,7 +14,9 @@ import re
 import threading
 import urllib.parse
 import uuid
+from collections.abc import Callable
 
+from . import tlspin
 from .i18n import CODES, M
 from .settingslib import settingslib
 
@@ -646,6 +648,10 @@ def _keep_secrets_home(old: dict, new: dict, patch: dict) -> list[str]:
         moved.append(f"plex2:{sid}")
     for sid, sv in new["servers"].items():  # (an added media server: the same rule, its pin "server:<id>")
         was = old["servers"].get(sid) or {}
+        v = (patch.get("servers") or {}).get(sid)
+        if sv.get("plain_http") and _host_of("servers", "url", sv.get("url") or "") != _host_of("servers", "url", was.get("url") or "") \
+                and not (isinstance(v, dict) and v.get("plain_http") is True):
+            sv["plain_http"] = False   # (its key over plain http was said for the host it had: asked again for another)
         if not was.get("api_key") or _host_of("servers", "url", sv.get("url") or "") == _host_of("servers", "url", was.get("url") or ""):
             continue
         v = (patch.get("servers") or {}).get(sid)
@@ -660,7 +666,7 @@ def _keep_secrets_home(old: dict, new: dict, patch: dict) -> list[str]:
 SERVER_KINDS = ("plex", "jellyfin", "emby", "audiobookshelf")   # (mediaserver.KINDS: the kinds of media server there are)
 MAX_SERVERS = 12
 SERVER_ID = re.compile(r"s[1-9][0-9]{0,3}")
-SERVER_FIELDS = {"kind": "", "name": "", "url": "", "api_key": "", "verify_tls": False}
+SERVER_FIELDS = {"kind": "", "name": "", "url": "", "api_key": "", "verify_tls": False, "plain_http": False}
 
 
 def _server(sid: str, value, current: dict | None) -> dict:
@@ -683,6 +689,11 @@ def _server(sid: str, value, current: dict | None) -> dict:
         if not isinstance(value["verify_tls"], bool):
             raise SettingsError(M("{setting} must be on or off", setting=f"servers.{sid}.verify_tls"))
         out["verify_tls"] = value["verify_tls"]
+    if "plain_http" in value:   # (its key over plain http on the home network: only a kind with no https of its own, restserver.py)
+        from . import mediaserver
+        if not isinstance(value["plain_http"], bool) or (value["plain_http"] and not getattr(mediaserver.kind(kind), "plain_http_ok", False)):
+            raise SettingsError(M("{setting} isn’t valid", setting=f"servers.{sid}.plain_http"))
+        out["plain_http"] = value["plain_http"]
     return out
 
 
@@ -716,6 +727,9 @@ class Settings:
         # estimates, kept a little while) is worked out again, never kept past a change
         self.rev = 0
         self.moved: list[str] = []  # (the last update's: the services whose secret it cleared, moved to another host)
+        # whether an address is this machine, where a key may go over plain http (the App's: loopback, or the TrueNAS host
+        # its container runs on — App.on_this_machine; read from what's kept, never asked of anything while a lock is held)
+        self.this_machine: Callable[[str], bool] = tlspin.on_this_machine
         # settings.toml's settings, each read by its id from what's saved here (value_of): its "settings" file is this
         # one's values as they stand, which only update() changes
         self._catalog = settingslib.load(SETTINGS_FILE)
@@ -803,10 +817,21 @@ class Settings:
         self._catalog.answer("languages", lambda member: [[code, name] for code, name in LANGUAGES])
         self._catalog.answer("plex_https", https("plex"))
         self._catalog.answer("server_https", lambda member: str((self._data["servers"].get(str(member[-1] if isinstance(member, (list, tuple)) and member else member)) or {}).get("url") or "").lower().startswith("https://"))
+        self._catalog.answer("server_plain_http", self._plain_http_offered)
         self._catalog.answer("servers", lambda member: [{"id": sid, "name": sv.get("name") or sid} for sid, sv in self._data["servers"].items()])
         self._catalog.answer("syncthing_https", https("syncthing"))
         # (automatic pacing off; the page also falls back to it while it can't read how fast ZFS fills the L2ARC)
         self._catalog.answer("pacing_by_share", lambda member: not self._data["warmup"].get("pacing_auto"))
+
+    def _plain_http_offered(self, member) -> bool:
+        """Whether a server's "Send the key over plain http" is offered: its kind has no https of its own (plain_http_ok)
+        and its address is a plain http one on the home network (restserver.home_network), not this machine's."""
+        from . import mediaserver
+        from .restserver import home_network
+        sv = self._data["servers"].get(str(member[-1] if isinstance(member, (list, tuple)) and member else member)) or {}
+        url = str(sv.get("url") or "")
+        return bool(getattr(mediaserver.kind(sv.get("kind") or ""), "plain_http_ok", False) and url.lower().startswith("http://")
+                    and home_network(url) and not self.this_machine(url))
 
     def page(self) -> dict:
         """Every setting settings.toml says, as the page's drawer draws it (the library's page()): each definition with

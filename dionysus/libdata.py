@@ -46,7 +46,7 @@ from . import mediaserver, safewrites
 from .i18n import M
 
 VERSION = 1  # (raised when the data's shape changes: older copies on disk are gathered again)
-TOP_TYPE = {"movie": 1, "show": 2}  # the records the tools work on: films and shows (music has no duplicate records to merge)
+TOP_TYPE = {"movie": 1, "show": 2, "artist": 8}  # the records the tools work on: films, shows, and music's artists (Upgrade Agents lists those on an older agent)
 MEDIA = (".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".mpg", ".mpeg", ".vob", ".flv", ".wmv", ".ogm", ".ogv", ".webm",
          ".mp3", ".m4a", ".m4b", ".flac", ".ogg", ".oga", ".opus", ".wav", ".aif", ".aiff", ".wma", ".ape", ".wv", ".dsf", ".ac3", ".dts")
 RECORDS_TTL = 6 * 3600   # records read again this often even without a change stamp (an older Plex without one)

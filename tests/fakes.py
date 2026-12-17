@@ -345,6 +345,9 @@ class FakePlex:
                 items = [f'<Directory type="show" ratingKey="500" title={quoteattr(self.show_name)}/>'] if self.cat["episodes"] else []
             elif key == "3" and typ == "10":
                 items = [f'<Track type="track" ratingKey="{t["key"]}" title="Chapter">{self._part(t)}</Track>' for t in self.cat["tracks"]]
+            elif key in ("3", "4") and typ == "8":  # (a music library's artists: a test's own, cat["artists"], each with its library "lib" — Music's by default)
+                items = [f'<Directory type="artist" ratingKey="{a["key"]}" title={quoteattr(a["title"])} guid={quoteattr(a["guid"])}/>'
+                         for a in self.cat.get("artists", []) if a.get("lib", "4") == key]
             elif key in ("1", "2", "3", "4"):
                 items = []  # (a type the library holds none of — its seasons, its albums: an empty list, as Plex gives)
             else:

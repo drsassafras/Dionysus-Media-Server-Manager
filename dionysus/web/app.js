@@ -407,14 +407,14 @@ PCI18N.ready.then(function () {
         g.table.forEach(function (r) {
           const folders = r.folders.length ? r.folders.map(function (f) {
             return '<div class="mono">' + esc(f.plex_path) + (f.local_path !== f.plex_path ? ' <span class="muted">→ ' + esc(f.local_path) + "</span>" : "") + "</div>";
-          }).join("") : '<span class="muted">' + esc(r.detail || "") + "</span>";
+          }).join("") : '<span class="muted">' + links(r.detail || "") + "</span>";
           out += "<tr><td>" + libIcon(r.library) + esc(r.library) + "</td><td>" + folders + '</td><td class="nw">' + (r.status === "info" ? "—" : fmtNum(r.count)) +
             "</td><td>" + badge(r.status, r.badge || STATUS_TEXT[r.status] || r.status) +
-            (r.status !== "pass" && r.status !== "info" ? '<div class="det">' + esc(r.detail) + "</div>" : "") + "</td><td>" + recordCell(r.record) + "</td></tr>";
+            (r.status !== "pass" && r.status !== "info" ? '<div class="det">' + links(r.detail) + "</div>" : "") + "</td><td>" + recordCell(r.record) + "</td></tr>";
         });
         out += "</tbody></table></div>";
         g.table.forEach(function (r) {
-          if (r.fix) out += '<div class="fix">' + H("<strong>{library}:</strong> {fix}", { library: r.library, fix: r.fix }) + ' <a href="/system#mappings" data-nav>' + H("Open Media Mappings") + "</a></div>";
+          if (r.fix) out += '<div class="fix">' + navLinks(H("<strong>{library}:</strong> {fix}", { library: r.library, fix: r.fix })) + ' <a href="/system#mappings" data-nav>' + H("Open Media Mappings") + "</a></div>";
         });
       }
       if (g.datasets && g.datasets.length) {
@@ -497,12 +497,17 @@ PCI18N.ready.then(function () {
   ];
 
   // A place in the app named in server text is a link to it: "[System → Plex](/system#plex)" (the text escaped first)
+  const NAV_LINK = /\[([^\]]+)\]\((\/[a-z0-9-]*(?:#[a-z0-9-]+)?)\)/g;
   function links(text) {
     return navLinks(esc(text));
   }
   // The same in HTML already made (an H() text, its values escaped as they were filled in)
   function navLinks(html) {
-    return html.replace(/\[([^\]]+)\]\((\/[a-z0-9-]*(?:#[a-z0-9-]+)?)\)/g, '<a href="$2" data-nav>$1</a>');
+    return html.replace(NAV_LINK, '<a href="$2" data-nav>$1</a>');
+  }
+  // The same text where a link can't go (a tooltip, a count's note): each place is just its name, "System → Plex"
+  function unlinked(text) {
+    return String(text).replace(NAV_LINK, "$1");
   }
   // Text from the server for an ⓘ (a check's help, an option's): plain text with its [links](/page), and the few marks
   // help is written with kept — <strong>, <em>, <code>, <br>, bare — so they show as marks, not as code. Anything else
@@ -2279,15 +2284,16 @@ PCI18N.ready.then(function () {
   }
   // An item's picture (a poster, a match's image), drawn one way everywhere: with no source, or one that couldn't be
   // fetched (Plex unreachable, no such poster: BROKEN_IMG, noted by the listener below), its place is the empty box
-  // (noImage) — never a broken image. ``cls``: its class ("poster", "ssposter …"); ``tip``: its title
-  const BROKEN_IMG = {};
-  function imgOrNone(src, cls, tip) {
-    if (!src || BROKEN_IMG[src]) return noImage(cls, tip);
-    return '<img class="' + cls + '"' + (tip ? ' title="' + esc(tip) + '"' : "") + ' src="' + esc(src) + '" alt="" loading="lazy" data-img>';
+  // (noImage) — never a broken image. ``cls``: its class ("poster", "ssposter …"); ``tip``: its title; ``none``: what the
+  // empty box says, where the usual words would mislead (a preview of a poster that isn’t there yet: "No preview")
+  const BROKEN_IMG = {}, BROKEN_FOR = 60000;
+  function imgOrNone(src, cls, tip, none) {
+    if (!src || Date.now() - (BROKEN_IMG[src] || 0) < BROKEN_FOR) return noImage(cls, tip, none);  // (a failure tried again a minute later: a hiccup doesn't stick)
+    return '<img class="' + cls + '"' + (tip ? ' title="' + esc(tip) + '"' : "") + ' src="' + esc(src) + '" alt="" loading="lazy" data-img' + (none ? ' data-none="' + esc(none) + '"' : "") + ">";
   }
-  function noImage(cls, tip) {
-    const t = tip ? ' title="' + esc(tip) + '"' : "";
-    return cls === "poster" ? '<span class="poster noimg"' + t + ">" + H("No image") + "</span>" : '<div class="' + esc(cls.replace(/^ssposter\b/, "ssposter none")) + ' noimg"' + t + ">" + H("No image") + "</div>";
+  function noImage(cls, tip, none) {
+    const t = tip ? ' title="' + esc(tip) + '"' : "", say = none ? esc(none) : H("No image");
+    return cls === "poster" ? '<span class="poster noimg"' + t + ">" + say + "</span>" : '<div class="' + esc(cls.replace(/^ssposter\b/, "ssposter none")) + ' noimg"' + t + ">" + say + "</div>";
   }
   // One listener for the page (its security policy forbids inline handlers, onerror="…"): a picture that fails becomes
   // its empty box at once, and stays so on every redraw; one marked data-hide-broken (the run's big poster) is hidden
@@ -2295,11 +2301,11 @@ PCI18N.ready.then(function () {
     const t = e.target;
     if (!(t instanceof HTMLImageElement)) return;
     if (t.hasAttribute("data-img")) {
-      BROKEN_IMG[t.getAttribute("src") || ""] = 1;
+      BROKEN_IMG[t.getAttribute("src") || ""] = Date.now();
       const box = document.createElement(t.classList.contains("poster") ? "span" : "div");
       box.className = (t.classList.contains("poster") ? "poster" : String(t.className).replace(/^ssposter\b/, "ssposter none")) + " noimg";
       if (t.title) box.title = t.title;
-      box.textContent = T("No image");
+      box.textContent = t.getAttribute("data-none") || T("No image");
       t.replaceWith(box);
     } else if (t.hasAttribute("data-hide-broken")) t.style.visibility = "hidden";
   }, true);
@@ -3044,7 +3050,8 @@ PCI18N.ready.then(function () {
       const pcls = (x.art || []).length ? " p-hand" : x.matched ? " p-match" : " p-warn";
       const ptip = (x.art || []).length ? T("Poster chosen by hand") : x.matched ? T("Poster from its match") : T("Unmatched: the poster isn’t from a match");
       // (``entry``: a side that is an entry of Plex's own, not yet a record here — its poster as Plex's metadata service has it)
-      if (x.entry) return imgOrNone("/api/match?image=1&guid=" + encodeURIComponent(x.entry), "ssposter" + pcls, ptip);
+      // (one that can't be fetched isn't a title with no poster: Plex gives it the entry's own once matched)
+      if (x.entry) return imgOrNone("/api/match?image=1&guid=" + encodeURIComponent(x.entry), "ssposter" + pcls, ptip, T("No preview"));
       return imgOrNone(x.thumb ? "/api/poster?path=" + encodeURIComponent(x.thumb) + (server ? "&server=" + encodeURIComponent(server) : "") : "", "ssposter" + pcls, ptip);
     }
   }
@@ -3065,6 +3072,7 @@ PCI18N.ready.then(function () {
   const HEALTH_PAGES = { library: 1, filechecks: 1, plexchecks: 1, mirrorchecks: 1 };  // the pages that draw the Health view
   // each category's own page: where its checks are set (checksPage, every one of them)
   const CHECK_PAGES = { file: ["filechecks", "File Checks"], plex: ["plexchecks", "Plex Checks"], mirror: ["mirrorchecks", "Mirror Checks"] };
+  const CHECK_TOOLS = { file: "files", plex: "server" };  // (the section of the Tools page whose tools a check page lists: TOOL_GROUPS)
   // a library's answer fetched (again): the one on the page kept while a newer one comes — the state's count names the
   // answer that's out (health_counts' rev: worked out again in the background as the data changes, or a scan finishes)
   const LH_NEXT = {}, LH_ASKED = {};
@@ -3194,7 +3202,7 @@ PCI18N.ready.then(function () {
         const help = richText(msg(c.help)) + (c.link ? '<p><a href="' + esc(c.link) + '" target="_blank" rel="noopener">' + H("The research behind it ↗") + "</a></p>" : "");
         return optionRow({ sub: sub, help: help, title: msg(c.name), label: '<input type="checkbox" data-lhcheck="' + c.id + '"' + (c.on ? " checked" : "") + ">" + esc(msg(c.name)), revert: rv,
           chip: !ready && !again ? "" : sub ? (c.on && n ? badge("warn", fmtNum(n), again) : "") : c.on ? (notRun[c.id] ? statChip("fail", fmtNum(n), T("Not checked: {why}", { why: msg(notRun[c.id].why) })) : n ? badge("warn", fmtNum(n), again) : badge("pass", "0", again)) : "",
-          more: (ready && c.fix && c.on && n ? fixAll(c, n) : "") +
+          more: (ready && c.fix && c.on && n ? fixAll(c, n) : "") + (c.tool ? openTool(c.tool) : "") +
           (c.id === "subtitles_language" ? '<div class="lhlang"><span>' + H("Language") + "</span>" + langSel +
             (d.language !== ((ST.library_health_defaults || {}).subtitle_language || "en") ? ' <button type="button" class="revert" data-lhlang-revert title="' + H("Back to the default ({value})", { value: "English" }) + '">↺</button>' : "") + "</div>" : "") +
           (c.id === "audio_low_bitrate" && c.on ? '<div class="lhlang"><span>' + H("Quality level") + "</span>" + qualSel +
@@ -3205,7 +3213,22 @@ PCI18N.ready.then(function () {
       const rows = all.filter(function (c) { return !c.of; }).map(function (c) {
         return row(c) + (c.on ? all.filter(function (o) { return o.of === c.id; }).map(row).join("") : "");
       });
-      return optionGrid(rows.map(function (r) { return '<div class="optcell">' + r + "</div>"; }));
+      // the tools of the check page's section of the Tools page (TOOL_GROUPS: File Checks the Media File Tools', Plex Checks
+      // the Media Server Tools'), each one line as a check is: what it does, what it has found to do here (its page's count,
+      // red as its tab is: toolBad), and Open to fix it there
+      // (a tool whose rows are a check's findings — libhealth.CHECKS' "tool": Unlink Files, Linked file's — is that check's
+      // row, with Open under it: not a line of its own as well)
+      const ofChecks = all.map(function (c) { return c.tool; });
+      const tools = TOOLS.filter(function (t) { return t.group === CHECK_TOOLS[cat] && t.part === "fixes" && ofChecks.indexOf(t.page) < 0; }).map(function (t) {
+        return optionRow({ help: esc(T(t.blurb)), title: T(t.card || t.name), label: icon(t.page) + esc(T(t.short || t.name)), chip: countChip(countOf(t.page, key), toolBad(t.page, key)),
+          more: openTool(t.page) });
+      });
+      return optionGrid(rows.map(function (r) { return '<div class="optcell">' + r + "</div>"; })) +
+        (tools.length ? '<h3 class="subh">' + H("Fixes and changes") + "</h3>" + optionGrid(tools.map(function (r) { return '<div class="optcell">' + r + "</div>"; })) : "");
+      function openTool(name) {
+        const t = toolOf(name);
+        return t ? '<div class="det"><a class="btn sm" href="/' + t.page + '" data-nav>' + H("Open {tool}", { tool: T(t.short || t.name) }) + "</a></div>" : "";
+      }
       // a check that can be put right (libhealth.CHECKS' "fix"): Fix all N on it, asked first as a tool's Apply is — what Fix
       // does and the backup it makes, then Yes, Do It or Cancel — the same route as each finding's Fix under its chip
       function fixAll(c, n) {
@@ -3252,7 +3275,7 @@ PCI18N.ready.then(function () {
         if (on) rs.forEach(function (x) {
           shown += '<div class="ssval' + (x.ignored ? " muted" : "") + '">' + links(msg(x.text)) + (x.file && (it.files || []).length > 1 ? ' <span class="mono muted">' + esc(x.file) + "</span>" : "") +
             (x.lines || []).map(function (l) { return '<div class="det">' + links(msg(l)) + "</div>"; }).join("") +
-            (x.link ? '<div class="det"><a href="' + esc(x.link) + '" data-nav>' + H("Open {tool}", { tool: name ? msg(name) : r.id }) + "</a></div>" : "") + "</div>";
+            (x.link ? '<div class="det"><a href="' + esc(x.link) + '" data-nav>' + H("Open {tool}", { tool: x.link_name ? msg(x.link_name) : name ? msg(name) : r.id }) + "</a></div>" : "") + "</div>";
         });
         // what can be done about it (Mirror Checks' Scan Folder, a check's Fix), once under the chip, and when it was last asked for
         const ra = r.action;
@@ -3296,7 +3319,7 @@ PCI18N.ready.then(function () {
       out += mig + toolTop({ tabs: tabs, options: checksHtml, scan: scanBar, stats: ready && { read: total, readText: P(total, "{n} item read", "{n} items read", { n: fmtNum(total) }), issues: issues,
         passNow: total - flaggedItems, passAll: total - failAll,
         extra: unchecked.map(function (u) {
-          return u.link ? '<a class="badge b-fail" href="' + esc(u.link) + '" data-nav title="' + esc(msg(u.why)) + '">' + esc(msg(u.label)) + "</a>" : statChip("fail", msg(u.label), msg(u.why));
+          return u.link ? '<a class="badge b-fail" href="' + esc(u.link) + '" data-nav title="' + esc(unlinked(msg(u.why))) + '">' + esc(msg(u.label)) + "</a>" : statChip("fail", msg(u.label), msg(u.why));
         }).concat(d.unread ? [statChip("grey", P(d.unread, "{n} file not inspected yet", "{n} files not inspected yet", { n: fmtNum(d.unread) }), T("Files the inspector hasn’t read yet: their tracks aren’t checked until it has."))] : []) } });
       // what the category's source says above its findings (Mirror Checks: the link not healthy, the library held, what
       // couldn't be compared): a warning boxed, the rest as a line
@@ -5085,6 +5108,7 @@ PCI18N.ready.then(function () {
         certLight("server:" + sid, name, testing, { tls: row.tls, url: sv.url }) + "</div>" +
         '<div class="grid">' + setRow("server_url", sid) + setRow("server_api_key", sid) + setRow("server_name", sid) + "</div>" +
         (String(sv.url || "").toLowerCase().indexOf("https://") === 0 ? '<div class="s-mt12">' + setRow("server_verify_tls", sid) + "</div>" : "") +
+        ((((CATALOG && CATALOG.states) || {})["server_plain_http|" + sid] || {}).shown ? '<div class="s-mt12">' + setRow("server_plain_http", sid) + "</div>" : "") +   // (offered for a kind with no https, at a plain http address on the home network: settings.toml's shown_when)
         '<div class="acts">' + (sv.kind === "plex" ? '<button class="btn' + (sv.api_key_set ? "" : " pri") + '" type="button" data-act="plex-signin" data-server="' + esc(sid) + '">' + (sv.api_key_set ? H("Sign In Again") : H("Sign In with Plex")) + "</button>" : "") +
         '<button class="btn" type="button" data-act="server-remove" data-server="' + esc(sid) + '" title="' + H("Takes this server, its key and its pinned certificate out of the settings. Nothing on the server changes.") + '">' + H("Remove {server}", { server: name }) + "</button></div></section>");
     });
@@ -5520,7 +5544,7 @@ PCI18N.ready.then(function () {
     { page: "convert", name: N("Convert to MKV"), icon: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 16h4M17 8h4M17 16h4M7 12h10"/>',
       blurb: N("Converts other containers (AVI, MPEG-TS, VOB…) to MKV when nothing in them would be lost — backed up first, revertable after — and sees the new file into {server} on every server before the original goes."), group: "files", part: "fixes" },
     { page: "dataset", name: N("Convert Folder to Child Dataset"), short: N("Child Dataset"), card: N("Folder to Child Dataset"), icon: '<path fill="currentColor" stroke="none" d="M6 8C5.72 8 5.48 7.9 5.29 7.71C5.1 7.52 5 7.28 5 7C5 6.72 5.1 6.48 5.29 6.29C5.48 6.1 5.72 6 6 6H18C18.28 6 18.52 6.1 18.71 6.29C18.9 6.48 19 6.72 19 7C19 7.28 18.9 7.52 18.71 7.71C18.52 7.9 18.28 8 18 8H6ZM8 5C7.72 5 7.48 4.9 7.29 4.71C7.1 4.52 7 4.28 7 4C7 3.72 7.1 3.48 7.29 3.29C7.48 3.1 7.72 3 8 3H16C16.28 3 16.52 3.1 16.71 3.29C16.9 3.48 17 3.72 17 4C17 4.28 16.9 4.52 16.71 4.71C16.52 4.9 16.28 5 16 5H8ZM3 9L5 21H19L21 9H3ZM14.71 15.1C14.52 15.29 14.28 15.39 14 15.39H10C9.72 15.39 9.48 15.29 9.29 15.1C9.1 14.91 9 14.67 9 14.39C9 14.11 9.1 13.87 9.29 13.68C9.48 13.49 9.72 13.39 10 13.39H14C14.28 13.39 14.52 13.49 14.71 13.68C14.9 13.87 15 14.11 15 14.39C15 14.67 14.9 14.91 14.71 15.1Z"/>',
-      blurb: N("Turns a library folder into a dataset of its own, at the same path, with the record size that suits it."), group: "files", part: "zfs" },
+      blurb: N("Turns a library folder into a dataset of its own, at the same path, with the record size that suits it."), group: "files", part: "fixes" },
     { page: "plexchecks", name: N("Plex Checks"), icon: '<path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/>',
       blurb: N("How Plex has each item: its versions, their names and lengths, the fields you locked. Each check can be turned off."), group: "server", part: "checks" },
     { page: "sync", name: N("Sync Libraries"), icon: '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16M16 16h5v5"/>',
@@ -5536,11 +5560,11 @@ PCI18N.ready.then(function () {
   function toolOf(name) { return TOOLS.filter(function (t) { return t.page === name; })[0]; }
   const TOOL_PAGES = { optimizer: 1, convert: 1, dataset: 1, merge: 1, split: 1, agents: 1, declared: 1, versions: 1, folders: 1, unlink: 1, sync: 1, filechecks: 1, plexchecks: 1, mirrorchecks: 1 };
   // the Tools page and the menu's tools in two sections (a tool's group: its definition's): what changes or reports on the
-  // media files, then what works on the media server's records and libraries. In each, the checks first, then the fixes and
-  // changes, then what works only on ZFS (a tool's part), kept apart so the rest says nothing of datasets
-  const TOOL_GROUPS = [{ id: "files", name: N("Media File Tools"), about: N("What changes or reports on the media files themselves.") },
+  // media files, then what works on the media server's records and libraries; in each, the checks first, then the fixes and
+  // changes (a tool's part)
+  const TOOL_GROUPS = [{ id: "files", name: N("Media File Tools"), about: N("What checks or changes the media files themselves.") },
     { id: "server", name: N("Media Server Tools"), about: N("What works on {server}’s own records and libraries. No file is touched.") }];
-  const TOOL_PARTS = [{ id: "checks", name: N("Checks") }, { id: "fixes", name: N("Fixes and changes") }, { id: "zfs", name: N("ZFS only") }];
+  const TOOL_PARTS = [{ id: "checks", name: N("Checks") }, { id: "fixes", name: N("Fixes and changes") }];
   function groupTools(g) { return TOOLS.filter(function (t) { return t.group === g.id; }); }
   function toolsNav(current) {
     return '<div class="lctl s-mb14"><div class="seg small" role="tablist" aria-label="' + H("Tools") + '">' +
@@ -5564,7 +5588,7 @@ PCI18N.ready.then(function () {
   function countDone(c) { return !!c && c.s === "done"; }
   // what a count says of itself, as plain text (a title): why it isn't a number, and how far it's got
   function countWhy(c) {
-    let w = c.why ? msg(c.why).replace(/\[([^\]]+)\]\([^)]*\)/g, "$1") : c.s === "pending" ? T("Counting…") : ""; const p = c.progress;
+    let w = c.why ? unlinked(msg(c.why)) : c.s === "pending" ? T("Counting…") : ""; const p = c.progress;
     if (c.partial != null) w = (c.last ? P(c.partial, "{n} found last time, checking again.", "{n} found last time, checking again.", { n: fmtNum(c.partial) })
       : P(c.partial, "{n} found so far, still counting.", "{n} found so far, still counting.", { n: fmtNum(c.partial) })) + " " + w;
     return p && p.total ? w + " " + T("{done} of {total} · {pct}%", { done: fmtNum(p.done || 0), total: fmtNum(p.total), pct: Math.round(100 * (p.done || 0) / p.total) }) : w;
@@ -5626,7 +5650,7 @@ PCI18N.ready.then(function () {
     return out;
   }
   // ---- the tools that scan a library and do the rows you tick (tools/): Merge Duplicates, Duplicate Versions, Organize Folders…
-  const TOOL = /** @type {Record<string, Row>} */ ({ merge: { key: null, sel: {}, confirm: false, keep: {} }, versions: { key: null, sel: {}, confirm: false, keep: {} }, folders: { key: null, sel: {}, confirm: false }, unlink: { key: null, sel: {}, confirm: false }, sync: { key: null, sel: {}, confirm: false, keep: {} }, convert: { key: null, sel: {}, confirm: false }, agents: { key: null, sel: {}, confirm: false }, declared: { key: null, sel: {}, confirm: false }, split: { key: null, sel: {}, confirm: false },
+  const TOOL = /** @type {Record<string, Row>} */ ({ merge: { key: null, sel: {}, confirm: false, keep: {} }, versions: { key: null, sel: {}, confirm: false, keep: {} }, folders: { key: null, sel: {}, confirm: false }, unlink: { key: null, sel: {}, confirm: false }, sync: { key: null, sel: {}, confirm: false, keep: {} }, convert: { key: null, sel: {}, confirm: false }, agents: { key: null, sel: {}, confirm: false }, declared: { key: null, sel: {}, confirm: false }, split: { key: null, sel: {}, confirm: false, keep: {} },
     optimizer: { key: null, sel: {}, confirm: false, libOf: {} } });  // (the optimizer's: a file's ticks by its path, over its libraries)
   function toolState(name) { return ((ST.tools || {})[name]) || { results: [], extra: {} }; }
   // the library tabs: the ones the tool can work on
@@ -5806,7 +5830,7 @@ PCI18N.ready.then(function () {
   }
   // the Library page's views (Health, Caching): what they found as the tools' pages say it, chips on a row of their own
   function libStats(st) { const h = toolStats(st); return h ? '<div class="libstats">' + h + "</div>" : ""; }
-  function statChip(status, text, tip) { return '<span class="badge b-' + esc(status) + '"' + (tip ? ' title="' + esc(tip) + '"' : "") + ">" + esc(text) + "</span>"; }
+  function statChip(status, text, tip) { return '<span class="badge b-' + esc(status) + '"' + (tip ? ' title="' + esc(unlinked(tip)) + '"' : "") + ">" + esc(text) + "</span>"; }
   // @testable: placeBlocks — pure: the standard way a check from elsewhere (another tool, Library Health) that stops a row
   // goes on its card: ``blocks`` [{check, rk?}] each on the side of its record (side.rk), else the side that stays (kind
   // keep), else the card's own chips — first among them; a side with a red one that stays is greyed (dim), as the sides
@@ -6230,7 +6254,8 @@ PCI18N.ready.then(function () {
   const SWAP_KEYS = {  // what the arrow goes round, per tool that has one: the keys of a row's sides, the tool's pick first
     merge: function (r) { return [r.keep.key].concat((r.others || []).map(function (o) { return o.key; })); },
     versions: function (r) { return [r.keep.path].concat((r.extras || []).map(function (x) { return x.path; })); },
-    sync: function () { return ["", "flip"]; } };  // (the item synced the way the library's choice says, or the other way round)
+    sync: function () { return ["", "flip"]; },  // (the item synced the way the library's choice says, or the other way round)
+    split: function (r) { return [r.stays].concat((r.groups || []).map(function (g) { return g.key; }).filter(function (k) { return k !== r.stays; })); } };  // (which film's files stay on the record)
   // what merging does to each file, on its chip: the kept record's own files stay, the others' come over as its versions
   function mergeFileKept(f, how) {
     return how === "gains" ? H("This file isn’t attached to this item yet: it will be transferred over, as a version of the record kept.") : H("This is the existing file of the record kept: it will be kept.");
@@ -6267,9 +6292,15 @@ PCI18N.ready.then(function () {
   // changes it); a row whose entry isn't sure — not looked up yet, none or several found, none under its id, the year
   // apart — is held (red), as the server holds it (Tool.mark_stops)
   let AGENTS_FIELD = /** @type {{row: string|undefined, id: string|undefined}|null} */ (null);  // the one chip opened: {row, id}
-  const AGENT_NAMES = { imdb: N("Plex Movie (Legacy)"), tmdb: N("The Movie Database (Legacy)"), tvdb: N("TheTVDB (Legacy)") };
+  // an older agent's name, by its id (com.plexapp.agents.<id>); any other shows its own id
+  const AGENT_NAMES = { imdb: N("Plex Movie (Legacy)"), themoviedb: N("The Movie Database (Legacy)"), thetvdb: N("TheTVDB (Legacy)"),
+    thetvdbdvdorder: N("TheTVDB DVD order (Legacy)"), hama: N("HAMA"), xbmcnfo: N("XBMCnfoMoviesImporter"), xbmcnfotv: N("XBMCnfoTVImporter"),
+    lastfm: N("Last.fm (Legacy)"), plexmusic: N("Plex Music (Legacy)") };
+  const AGENT_OF_SITE = { imdb: "imdb", tmdb: "themoviedb", tvdb: "thetvdb" };  // (the site's built-in older agent: Match Declared Ids' fallback)
   const AGENT_SITES = { imdb: "IMDb", tmdb: "TMDB", tvdb: "TheTVDB" };
   const AGENT_HOLDS = {
+    music: { label: N("Music: not matched here"), text: N("An older music agent named this artist by its name or a Gracenote id, and Plex’s own music agent doesn’t list either, so nothing can confirm which of its entries the artist is: it isn’t matched again here, and stays on its old match, which keeps working.") },
+    noid: { label: N("No id Plex knows"), text: N("This title’s old match names it by an id Plex’s own agent doesn’t list (an AniDB id, say, or an agent’s own), so there’s nothing to match it again by. It stays on its old match, which keeps working. Match it by hand in Plex (Fix Match), or ignore it on Plex Checks.") },
     looking: { label: N("Not looked up yet"), text: N("What this title becomes with Plex’s own agent is still being looked up: a search and an entry read per title, in the background. It can be ticked once that’s in.") },
     none: { label: N("No Plex entry found"), text: N("Plex’s own agent found nothing for this title, by its id or by its name: it stays on its old match, which keeps working. If you know the entry, match it by hand in Plex (Fix Match); else ignore it on Plex Checks, and it’s no longer counted.") },
     ids: { label: N("No Plex entry under its id"), text: N("Plex’s own agent found entries by this title’s name, but none that Plex lists under the id its old match names it by — so none is surely the same title, and it isn’t matched to a guess. It stays on its old match, which keeps working. If one of them is right, match it by hand in Plex (Fix Match); else ignore it on Plex Checks.") },
@@ -6287,28 +6318,52 @@ PCI18N.ready.then(function () {
     clash: { label: N("Its files declare two ids"), text: N("This title’s files declare different ids of the same site in their names, so which one it is can’t be told. It’s left as it is: nothing is renamed here.") },
     error: { label: N("Couldn’t be looked up"), text: N("Plex, or Plex’s metadata service, couldn’t be asked what this title becomes. It’s tried again in a few minutes.") } };
   DECLARED_HOLDS.ids = DECLARED_HOLDS.none;
+  /** An older agent's name, by its id: its own where it's known, else the id. @param {string} id */
+  function agentName(id) { return AGENT_NAMES[id] ? T(AGENT_NAMES[id]) : id; }
+  /** What holds a row, said: the hold's text — an artist's with how Plex matches it again itself, a lookup that failed with why.
+   * @param {any} r @param {{text: string}} hold */
+  function agentHoldText(r, hold) {
+    if (r.hold === "music") return H(hold.text) + " " + howtoH("plex.music_agent", { agent: T("Plex Music") });
+    return H(hold.text) + (r.hold === "error" && r.why ? '<div class="det">' + esc(msg(r.why)) + "</div>" : "");
+  }
+  /** How a row's old match names it: by a site's id, by an id of no site Plex's own agent knows, or (an artist) by its name
+   * or a Gracenote id. @param {any} r @param {string} agent @param {string} site */
+  function agentOldText(r, agent, site) {
+    if (r.issues[0] === "music") return H("Matched by {agent}, an older music agent, which names the artist by its name or a Gracenote id ({id}).", { agent: agent, id: r.old_id });
+    return r.site ? H("Matched by {agent}, which names it by its {site} id, {id}.", { agent: agent, site: site, id: r.old_id })
+      : H("Matched by {agent}, by an id that names no site Plex’s own agent knows ({id}).", { agent: agent, id: r.old_id });
+  }
+  /** A row's "Old agent" chip: the agent that matched it, and the id it names it by — at a site, or none Plex's own agent knows.
+   * @param {any} r @param {string} agent @param {string} site @returns {Row} */
+  function agentOld(r, agent, site) {
+    return { id: "old", issue: r.issues[0], label: T("Old agent"),
+      text: agentOldText(r, agent, site) + " " + H("Plex no longer updates such a match, a plain Refresh Metadata keeps it, and no other server’s match equals it.") };
+  }
+  /** A row's record as it will be: the entry's match, title, year and description — but a field you edited stays yours,
+   * its poster too. @param {any} now @param {any} to @param {string[]} locked @param {string[]} art */
+  function agentsAfter(now, to, locked, art) {
+    const mine = function (/** @type {string} */ f) { return locked.indexOf(f) >= 0; };
+    return Object.assign({}, now, { guid: to.guid, matched: true, type: to.type || now.type, year: mine("year") ? now.year : to.year,
+      label: mine("title") ? now.label : to.title || now.label, summary_text: mine("summary") || to.legacy ? now.summary_text : to.summary || "", entry: art.length || to.legacy ? "" : to.guid });
+  }
   function agentsCard(r, tool) {
     const named = tool === "declared", toLabel = named ? T("As its name declares") : T("With Plex’s own agent");
     const act = 'data-act="agents-field" data-tool="' + (tool || "agents") + '" data-id="' + esc(r.id) + '"', openId = AGENTS_FIELD && AGENTS_FIELD.row === r.id ? AGENTS_FIELD.id : null;
     const kinds = ["match", "edits"], now = Object.assign({}, r.now, { files: [] }), to = r.to, locked = r.now.locked || [], art = r.now.art || [];
-    const site = AGENT_SITES[r.site] || r.site, agent = AGENT_NAMES[r.site] ? T(AGENT_NAMES[r.site]) : r.site;
-    /** @type {Row[]} */ const checks = [!named ? { id: "old", issue: r.site, label: T("Old agent"),
-      text: H("Matched by {agent}, which names it by its {site} id, {id}. Plex no longer updates such a match, a plain Refresh Metadata keeps it, and no other server’s match equals it.", { agent: agent, site: site, id: r.old_id }) }
+    const site = AGENT_SITES[r.site] || r.site, agent = agentName(named ? AGENT_OF_SITE[r.site] || r.site : r.agent || AGENT_OF_SITE[r.site] || "");
+    /** @type {Row[]} */ const checks = [!named ? agentOld(r, agent, site)
       : r.issues[0] === "unmatched" ? { id: "named", issue: "unmatched", label: T("No match"),
         text: H("Its name declares the {site} id {id}, but Plex matched it to nothing.", { site: site, id: r.old_id }) }
       : { id: "named", issue: "differs", label: T("Other id matched"),
         text: H("Its name declares the {site} id {id}, but it’s matched to an entry whose {site} id is {has}: Plex matched it by its name, to another title.", { site: site, id: r.old_id, has: r.has }) }];
     const holds = named ? DECLARED_HOLDS : AGENT_HOLDS, hold = r.hold ? holds[r.hold] || holds.error : null;
     // (what holds it is said only on a row with something to do: its agent's switch on — as every block, cmpBlocks)
-    if (hold && toolLive(tool || "agents", r.library, r)) checks.push({ id: "hold", status: "fail", label: T(hold.label), text: H(hold.text) + (r.hold === "error" && r.why ? '<div class="det">' + esc(msg(r.why)) + "</div>" : "") });
+    if (hold && toolLive(tool || "agents", r.library, r)) checks.push({ id: "hold", status: "fail", label: T(hold.label), text: agentHoldText(r, hold) });
     if (to && (locked.length || art.length)) checks.push({ id: "kept", status: "info", label: T("Your edits kept"),
       text: H("What you edited on this title stays: the fields Plex has locked, and a poster or background you chose. Once matched, the record is read back, and any of them the match changed is put back as it was.") });
     if (to && to.legacy) checks.push({ id: "legacy", status: "info", label: T("Older agent"),
       text: H("Plex’s own agent has no entry under this id, so the title is matched with {agent} instead, by the id itself. If this server no longer has that agent, Plex won’t take the match: it’s then said as failed, and the record left as it was.", { agent: agent }) });
-    // as it will be: the entry's match, title, year and description — but a field you edited stays yours, its poster too
-    const mine = function (f) { return locked.indexOf(f) >= 0; };
-    const after = to ? Object.assign({}, now, { guid: to.guid, matched: true, type: to.type || now.type, year: mine("year") ? now.year : to.year,
-      label: mine("title") ? now.label : to.title || now.label, summary_text: mine("summary") || to.legacy ? now.summary_text : to.summary || "", entry: art.length || to.legacy ? "" : to.guid }) : null;
+    const after = to ? agentsAfter(now, to, locked, art) : null;
     // its files, numbered on both sides as on every card (grey: nothing happens to them)
     const root = libRoot(), files = (r.now.paths || []).map(function (f, k) {
       return { id: "f" + (k + 1), pair: "f" + (k + 1), status: "grey", label: T("File {n}", { n: k + 1 }), text: H("The file isn’t touched: only its Plex record’s match changes."), lines: ['<span class="mono">' + esc(shownPath(f, root)) + "</span>"] };
@@ -6319,11 +6374,11 @@ PCI18N.ready.then(function () {
         : { kind: "keep", label: toLabel, poster: "", noPoster: T("No entry to show"), what: '<span class="muted">' + (r.hold === "looking" ? H("Being looked up…") : H("No entry it surely is")) + "</span>", lines: [], checks: [] }],
       files: r.now.paths || [] };
   }
-  const AGENTS_HELP = N("Plex’s own agents — Plex Movie and Plex TV Series — have replaced the older ones: Plex Movie (Legacy), The Movie Database (Legacy) and TheTVDB (Legacy) get no more fixes, and TheTVDB no longer updates Plex. Setting a library’s agent to Plex’s own changes only what’s added after: every title matched before keeps its old match, and a plain Refresh Metadata keeps it too. This finds those titles and matches each again with Plex’s own agent, as Fix Match does in Plex, one title at a time.<br><br>A title is never matched by its name. Its old match names it by an id — IMDb’s, TMDB’s or TheTVDB’s — and it’s offered only the one entry that Plex itself lists under that same id, of the same year (a year either way). Plex’s own agent doesn’t have an entry for everything the older agents could match: with none under its id, several, or the year apart, the title is held — red, with why — and stays on its old match, which keeps working. Match such a title by hand in Plex, or ignore it on Plex Checks.<br><br>What you edited stays: once a title is matched, its record is read back, and a field you locked, a tag field, or a poster or background you chose that the match changed is put back as it was. The records are backed up first, and Revert puts each back with its old match. Only in a library whose agent is already Plex’s own, and only this server’s records: no file is touched.");
+  const AGENTS_HELP = N("Plex’s own agents — Plex Movie and Plex TV Series — have replaced the older ones: Plex Movie (Legacy), The Movie Database (Legacy) and TheTVDB (Legacy) get no more fixes, and TheTVDB no longer updates Plex; the other agents of Plex’s plug-in days, a third party’s such as HAMA or the XBMCnfo importers, are gone with them. Setting a library’s agent to Plex’s own changes only what’s added after: every title matched before keeps its old match, and a plain Refresh Metadata keeps it too. This finds those titles and matches each again with Plex’s own agent, as Fix Match does in Plex, one title at a time.<br><br>A title is never matched by its name. Its old match names it by an id — IMDb’s, TMDB’s or TheTVDB’s, whichever agent matched it — and it’s offered only the one entry that Plex itself lists under that same id, of the same year (a year either way). Plex’s own agent doesn’t have an entry for everything the older agents could match: with none under its id, several, the year apart, or an old match by an id Plex’s own agent doesn’t know (an AniDB id, say), the title is held — red, with why — and stays on its old match, which keeps working. Match such a title by hand in Plex, or ignore it on Plex Checks.<br><br>What you edited stays: once a title is matched, its record is read back, and a field you locked, a tag field, or a poster or background you chose that the match changed is put back as it was. The records are backed up first, and Revert puts each back with its old match. Only in a library whose agent is already Plex’s own, and only this server’s records: no file is touched.<br><br>Music is only listed. An artist matched by an older music agent (Last.fm, Plex Music (Legacy)) is named by its name or a Gracenote id, which Plex’s own music agent doesn’t list, so nothing can confirm which entry it is: it’s held, whatever the library’s agent, and Plex matches it again itself once the library’s agent is Plex Music.");
   function pageAgents() {
-    return toolPage({ name: "agents", title: "Upgrade Agents", types: ["movie", "show"],
+    return toolPage({ name: "agents", title: "Upgrade Agents", types: ["movie", "show", "artist"],
       help: AGENTS_HELP + "<br><br>" + H("Why: a title on an old match is one Plex has stopped looking after, and one that matches nothing else — a better file that replaces it can come in as a new, unwatched item, and the same title on a mirror or another media server is told by ids only Plex’s own agent lists for it."),
-      stale: function (sc) { return sc.rows.some(function (r) { return !r.now || !r.site; }); },
+      stale: function (sc) { return sc.rows.some(function (r) { return !r.now || r.agent == null; }); },
       read: function (sc) { return sc.records == null ? null : { n: sc.records, text: P(sc.records, "{n} record read", "{n} records read", { n: fmtNum(sc.records) }) }; },
       empty: H("Every title is matched by Plex’s own agent, or not matched at all."),
       card: function (r) { return agentsCard(r); },
@@ -6371,46 +6426,56 @@ PCI18N.ready.then(function () {
       does: H("Each ticked film’s records become one, with Plex’s own Merge: the kept record’s metadata stays, and the others’ files become its versions."),
       changes: H("Only this server’s Plex records. No file is touched, so the folder sync carries nothing.") + (there ? " " + there : "") };  // (the backup: the Plex records', from the gate)
   }
-  // ---- Split Apart (tools/split.py): a film's record holding files named for different films, as it is and as the records it
-  // becomes — one per file, as Plex's Split Apart makes them — side by side: which file goes on which new record, the film
-  // each is named for, and which of them are one film (Merge Duplicates offers to join those after). Which new record keeps
-  // this record's metadata is Plex's choice, said under the card.
-  const SPLIT_HELP = N("A film’s Plex record can end up holding another film’s file — a version merged into the wrong record, or two files Plex matched alike: the wrong poster and metadata over one of them, and Merge Duplicates and Sync Libraries stopped on it (Plex Checks: Dissimilar file versions). This finds them: films’ records whose files are named for different titles or years.<br><br>Each card shows the record as it is, and the records it becomes: Plex’s own Split Apart makes a record of each file, so each file is shown on its new record with the film it’s named for. Files named for the same film are two records after the split; <a href=\"/merge\" data-nav>Merge Duplicates</a> then offers to join them as one film with versions. One of the new records keeps this record’s own metadata — its edits, poster and watched state — Plex chooses which; the others are matched afresh by Plex.<br><br>The record is backed up first. After the split, the library is read back until each file is on a record and none holds files named for different films; Revert joins them again and puts the record’s metadata back. If the files are right — one film named in two languages, say — ignore it here or on Plex Checks. Only this server’s records: no file is touched.");
+  // ---- Split Apart (tools/split.py): a film's record holding files named for different films, as it is and as it'll be
+  // after: its files grouped by the film each is named for — one film's files stay together — the group that stays on the
+  // record (the tool's pick, or the one the arrow chooses: sent with Apply as keep_key) and each other group on a new
+  // record of its own.
+  const SPLIT_HELP = N("A film’s Plex record can end up holding another film’s file — a version merged into the wrong record, or two files Plex matched alike: the wrong poster and metadata over one of them, and Merge Duplicates and Sync Libraries stopped on it (Plex Checks: Dissimilar file versions). This finds them: films’ records whose files are named for different titles or years.<br><br>Each card shows the record as it is, and as it will be: its files grouped by the film each is named for. Files of the same film stay together, so only the films that differ are split off. One film’s files stay on this record, with its edits, poster and watched state: the film whose name matches the record’s, or the one you choose with the arrow. Each other film’s files go to a new record of their own, matched afresh by Plex.<br><br>The record is backed up first. Plex’s own Split Apart is used, then each film’s files are joined on one record again; if Plex leaves this record on another film’s file, its metadata is moved to the kept film’s record from the backup (watched state can’t move). The library is read back until each film is on a record of its own; Revert joins them all again and puts the record’s metadata back. If the files are right — one film named in two languages, say — ignore it here or on Plex Checks. Only this server’s records: no file is touched.");
   function pageSplit() {
     return toolPage({ name: "split", title: "Split Apart", types: ["movie"],
       help: SPLIT_HELP,
-      stale: function (sc) { return sc.rows.some(function (r) { return !r.after || !r.paths; }); },
+      stale: function (sc) { return sc.rows.some(function (r) { return !r.groups || !r.stays || !r.paths; }); },
       read: function (sc) { return sc.records == null ? null : { n: sc.records, text: P(sc.records, "{n} record read", "{n} records read", { n: fmtNum(sc.records) }) }; },
       empty: H("No film’s record holds files named for different films."),
       card: function (r) { return splitCard(r); },
-      confirm: function (n) { return P(n, "Split {n} record apart in Plex, a record for each of its files?", "Split {n} records apart in Plex, a record for each of their files?", { n: n }); },
+      confirm: function (n) { return P(n, "Split {n} record apart in Plex, as its card shows?", "Split {n} records apart in Plex, as their cards show?", { n: n }); },
       applies: function (sc) {
         const m = sc.mirror;
         return { warn: false,
-          does: H("Each ticked record is split apart with Plex’s own Split Apart — a record for each of its files, as its card shows — then the library is read back until each file is on a record and none holds files named for different films."),
+          does: H("Each ticked record keeps the files of the film its card shows staying, with its edits, poster and watched state; each other film’s files go to a new record of their own (Plex’s own Split Apart, then its Merge for files of one film). Then the library is read back until each film is on a record of its own."),
           changes: H("Only this server’s Plex records. No file is touched, so the folder sync carries nothing.") +
             (m ? " " + H("{name}’s Plex keeps its own records: split them there too, or let <a href=\"/sync\" data-nav>Sync Libraries</a> carry the grouping across.", { name: m.name }) : "") };
       } });
   }
   function splitCard(r) {
-    const after = r.after || [], paths = r.paths || [];
+    const paths = r.paths || [], groups = r.groups || [];
+    const keepKey = TOOL.split.keep[r.id] || r.stays;
+    const kept = groups.filter(function (g) { return g.key === keepKey; })[0] || groups[0] || { key: "", film: "", files: [] };
+    const split = groups.filter(function (g) { return g !== kept; });
     const name = function (p) { return String(p).split("/").pop(); };
-    const fileChip = function (k, text) { return { id: "f" + k, pair: "file" + k, status: "grey", label: T("File {n}", { n: k + 1 }), lines: ['<span class="mono">' + esc(name(paths[k])) + "</span>"], text: text }; };
+    const where = function (p) {
+      if (kept.files.indexOf(p) >= 0) return H("Named for {film}: it stays on this record.", { film: kept.film });
+      const k = split.findIndex(function (g) { return g.files.indexOf(p) >= 0; });
+      return H("Named for {film}: it goes to new record {n}.", { film: (split[k] || {}).film || "", n: k + 1 });
+    };
+    const fileChip = function (p, text) { const k = paths.indexOf(p); return { id: "f" + k, pair: "file" + k, status: "grey", label: T("File {n}", { n: k + 1 }), lines: ['<span class="mono">' + esc(name(p)) + "</span>"], text: text }; };
+    const fileLines = function (g) { return g.files.map(function (p) { return '<span class="mono">' + esc(name(p)) + "</span>"; }); };
     const now = { kind: "drop", label: T("This record now"), poster: r.poster, what: esc(r.title),
       lines: [esc(P(paths.length, "{n} file on one record", "{n} files on one record", { n: fmtNum(paths.length) }))],
-      checks: after.map(function (a, k) { return fileChip(k, H("Named for {film}. After the split, it’s new record {n}.", { film: a.film, n: k + 1 })); }) };
-    const becomes = after.map(function (a, k) {
-      /** @type {Row[]} */ const checks = [fileChip(k, H("This file becomes a record of its own: new record {n}, named for {film}.", { n: k + 1, film: a.film }))];
-      if ((a.same || []).length) checks.push({ id: "same", status: "info", label: T("Same film as record {list}", { list: a.same.join(", ") }),
-        text: H("Named for the same film as new record {list}: <a href=\"/merge\" data-nav>Merge Duplicates</a> offers to join them after the split, as one film with versions.", { list: a.same.join(", ") }) });
-      return { kind: "keep", label: T("New record {n}", { n: k + 1 }), poster: "", noPoster: T("Matched by Plex"), what: esc(a.film),
-        lines: ['<span class="mono">' + esc(name(a.file)) + "</span>"], checks: checks };
+      checks: paths.map(function (p) { return fileChip(p, where(p)); }) };
+    const stays = { kind: "keep", label: T("Stays on this record"), poster: r.poster, what: esc(kept.film), lines: fileLines(kept),
+      checks: kept.files.map(function (p) { return fileChip(p, H("This file stays on this record, with its edits, poster and watched state.")); }) };
+    const goes = split.map(function (g, k) {
+      return { kind: "keep", label: T("New record {n}", { n: k + 1 }), poster: "", noPoster: T("Matched by Plex"), what: esc(g.film), lines: fileLines(g),
+        checks: g.files.map(function (p) { return fileChip(p, g.files.length > 1
+          ? H("This file goes to new record {n} with the other {film} files, matched afresh by Plex.", { n: k + 1, film: g.film })
+          : H("This file goes to new record {n}, a record of its own, matched afresh by Plex.", { n: k + 1 })); }) };
     });
-    const films = after.map(function (a) { return a.film; }).filter(function (f, k, all) { return all.indexOf(f) === k; });
     /** @type {Row[]} */ const checks = [{ id: "issue", issue: "named", label: T("Files of different films"),
-      text: H("This record holds files named for {n} different films: {films}. A version added to the wrong record, most likely.", { n: fmtNum(films.length), films: films.join("; ") }) }];
-    return { checks: checks, left: [now], right: becomes, files: paths,
-      notes: [{ status: "info", html: H("Plex’s Split Apart makes a record of each file. One of the new records keeps this record’s own metadata — its edits, poster and watched state — and Plex chooses which; the others are matched afresh by Plex, by their names.") }] };
+      text: H("This record holds files named for {n} different films: {films}. A version added to the wrong record, most likely.", { n: fmtNum(groups.length), films: groups.map(function (g) { return g.film; }).join("; ") }) }];
+    return { checks: checks, left: [now], right: [stays].concat(goes), files: paths,
+      swap: groups.length > 1 ? 'data-act="tool-swap" data-tool="split" data-id="' + esc(r.id) + '"' : "", swapTitle: T("Keep another film’s files on this record"),
+      notes: [{ status: "info", html: H("Plex’s Split Apart makes a record of every file, then the files of one film are joined again. If Plex leaves this record on another film’s file, its metadata is moved to {film}’s record from the backup; its watched state can’t move.", { film: kept.film }) }] };
   }
   const VERSIONS_HELP = N("One Plex record can hold the same file twice — a copy that slipped in, or a second path to one file (a link). This finds them: versions of one record with the same running time and size. It also finds the copies Plex doesn’t list at all — a second path to a listed file, or an identical copy of one (the same size and bytes at both ends): Plex’s scanner skips a file it already has under another path, so these only show on disk, taking space and getting cached and optimized twice. The copy kept is the one in a folder of its own, then the newest, then the first Plex lists — or the one you choose with the arrow between them; the others are set aside in the library’s own trash folder (on the same dataset: no copying) and Plex asked to scan. They’re deleted for good only once Plex here no longer lists them — and, with a mirror, once its Plex no longer does either (the synced folder carries the change there) — then after the hold below. Until then, each can be put back.<br><br><strong>Run <a href=\"/merge\" data-nav>Merge Duplicates</a> first.</strong> A film on two records isn’t one item holding its file twice yet: merging makes its files versions of one record, and only then can this tell an extra copy for sure. Rows whose record is still to be merged are marked in red. A copy that’s the only file of a Plex record here would take the record with it (its metadata and watched state): it’s marked Record destroyed, in red, and can’t be ticked until Merge Duplicates has made it a version of the record kept. One that’s the only file of a record on the mirror — where the synced folder carries the deletion — is marked Record destroyed there, in grey: it can still be done, and that record goes; merge the records there first to keep it.");
   // Duplicate Versions' rows, on the comparison card: the file kept and the files deleted, as Merge Duplicates shows a
@@ -7907,13 +7972,16 @@ PCI18N.ready.then(function () {
   function actServerAddOpen() {  // System → Media Servers: the kinds to add, shown or put away
     addOpen = !addOpen; render();
   }
-  function actServerAdd(el) {  // a server of that kind added: its card, to be filled in (the first Plex: the Plex card itself)
+  // a media server's card on System: the first one added is #server (where a check's fix links), the others carry their id
+  function serverCardId(sid) { return Object.keys(S.servers || {}).indexOf(sid) > 0 ? "server-" + sid : "server"; }
+  function actServerAdd(el) {  // a server of that kind added: its card opened, to be filled in (the first Plex: the Plex card itself)
     addOpen = false;
-    if (el.dataset.kind === "plex" && !(ST.servers || []).some(function (x) { return x.id === "plex"; })) { addPlex = true; render(); return; }
+    if (el.dataset.kind === "plex" && !(ST.servers || []).some(function (x) { return x.id === "plex"; })) { addPlex = true; render(); scrollToSoon("plex"); return; }
     el.disabled = true;
     api("/api/servers/add", { kind: el.dataset.kind || "" }).then(function (r) {
       S = r.settings; if (ST) ST.settings = S;
-      return Promise.all([load(), loadCatalog()]);
+      const card = serverCardId(r.id);
+      return Promise.all([load(), loadCatalog()]).then(function () { scrollToSoon(card); });
     }).catch(function (e) { toast(e.message, true); load(); });
   }
   function actServerRemove(el) {  // its card's Remove: the server, its key and its pin out of the settings (the first Plex too)

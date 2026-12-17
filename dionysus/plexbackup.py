@@ -157,6 +157,18 @@ def session(app, what, server: str = "here", library: str = "", job: str = "", c
         save(app)
 
 
+@contextlib.contextmanager
+def unrecorded():
+    """Changes to Plex's records that are part of one already backed up — a split's parts joined again by film, the
+    record's metadata moved to the right one — not backed up again: undoing that one change undoes them too."""
+    was = getattr(_tl, "quiet", False)
+    _tl.quiet = True
+    try:
+        yield
+    finally:
+        _tl.quiet = was
+
+
 def guard(app, client, server: str, op: str, keys: list[str]) -> None:
     """Before a change to Plex's records (PlexClient's before_change): each record it touches backed up, in the backup the
     thread has open — or one of its own (a change outside a process) — unless you back up yourself, or this is a revert."""
@@ -217,6 +229,17 @@ def put_back(client, section: str, rec: dict, key: str) -> list:
             client.set_image(key, want, one)
             done.append(field)
     return done
+
+
+def take(app, key: str, server: str = "here") -> dict | None:
+    """One record as Plex has it now, read as a backup reads it (read) — for a process that moves a record's metadata
+    itself, as Split Apart does when Plex leaves the record on another film's file."""
+    return read(_client(app, server), key)
+
+
+def give(app, rec: dict, key: str, section: str, server: str = "here") -> list:
+    """A record taken with take() given to record ``key`` (put_back). What was done."""
+    return put_back(_client(app, server), section, rec, key)
 
 
 def _holders(client, section: str, rec: dict, only: bool = False) -> list[str]:
