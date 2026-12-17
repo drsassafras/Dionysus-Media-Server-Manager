@@ -35,7 +35,7 @@ import re
 from . import howto
 from .i18n import M
 from .languages import language_label, language_name
-from .mediaserver import EDITS, RECORDS, VERSIONS
+from .mediaserver import EDITS, RECORDS
 from .plex import EDIT_FIELDS, TAG_FIELDS
 
 LEEWAY_PCT, LEEWAY_SECS = 3, 120  # how far versions' running times may differ before they're flagged
@@ -88,10 +88,7 @@ CHECKS: dict[str, list[dict]] = {
     ],
     "plex": [
         {"id": "versions_named_differently", "name": M("Dissimilar file naming"), "applies": VIDEO,
-         "help": M("Several files on one Plex item (versions) whose file names carry different titles or years: a version added to the wrong item, most likely."),
-         # (Split Apart: one record at a time, asked first — never all at once: a film named in two languages is flagged too)
-         "fix": M("Splits the record apart (Plex’s Split Apart): each of its files a record of its own, matched afresh by Plex, then read back to see each is on a record and none holds another film’s. The record is backed up first; Revert on the [Processes page](/processes) joins them again."),
-         "fix_requires": (RECORDS, VERSIONS), "fix_kinds": ("movie",), "fix_all": False},
+         "help": M("Several files on one Plex item (versions) whose file names carry different titles or years: a version added to the wrong item, most likely. A film’s record is split apart with [Split Apart](/split), which shows first which file becomes which record.")},
         {"id": "versions_differ_in_length", "name": M("Different length versions"), "applies": ALL,
          "help": M("Several files on one Plex item (versions) whose running times differ by more than a little — {leeway}% or {secs} seconds, whichever is more: two cuts of the same film can differ a little; two films do by far more.", leeway=LEEWAY_PCT, secs=LEEWAY_SECS)},
         {"id": "locked_empty", "name": M("Empty field locked"), "applies": ALL,
@@ -413,7 +410,8 @@ def plex_checks(item: dict, on: dict) -> list[dict]:
             out.append({"id": "versions_named_differently", "category": "plex", "status": "warn",
                         "text": M("{n} versions, named for different titles or years: {names}.", n=len(files),
                                   names="; ".join(sorted(f"{t} ({y})" if y else t for t, y in named))),
-                        "parts": split_parts([f if isinstance(f, str) else f[0] for f in files])})
+                        # (where it's put right: a film's record by the tool, which shows first what it becomes; a show's in Plex)
+                        "lines": [M("A film’s record: [Split Apart](/split) shows which file becomes which record, then splits it. A show’s: in Plex (its menu: Split Apart).")]})
     durations = [d for d in item.get("durations") or [] if d]
     if on.get("versions_differ_in_length") and len(files) > 1 and len(durations) > 1:
         lo, hi = min(durations), max(durations)
@@ -427,19 +425,6 @@ def plex_checks(item: dict, on: dict) -> list[dict]:
             out.append({"id": "locked_empty", "category": "plex", "status": "warn",
                         "text": M("Locked, with nothing in it: {fields}.", fields=", ".join(empty))})
     return out
-
-
-def split_parts(files: list[str]) -> list[dict]:
-    """What a record's files come to split apart, by what each is named for (file_title_year): [{"name": "Nabucco (2009)",
-    "files": [file names]}] — a record for each film, once those of one film are joined again (each file a record of its
-    own until then). Said with Dissimilar file versions, so its Fix can say what it ends up as before it's pressed."""
-    out: dict[tuple, dict] = {}
-    for f in files:
-        base = os.path.basename(f)
-        m = _TITLE.match(os.path.splitext(base)[0])
-        name = f"{m.group('title').strip(' ._-')} ({m.group('year')})" if m else os.path.splitext(base)[0]
-        out.setdefault(file_title_year(f), {"name": name, "files": []})["files"].append(base)
-    return list(out.values())
 
 
 def _same_file(a: dict, b: dict) -> bool:
@@ -550,12 +535,8 @@ def check_name(check: str):
 
 
 def can_fix(app, key: str, check: str) -> bool:
-    """Whether a check's findings can be fixed in library ``key``: the check has a fix, for a library of its kind
-    ("fix_kinds": Split Apart, films only — Plex splits a show's unreliably), and the library's server can do it."""
+    """Whether a check's findings can be fixed in library ``key``: the check has a fix, and the library's server can do it."""
     c = check_of(check)
-    kinds = (c or {}).get("fix_kinds")
-    if kinds and (app.library_info(str(key)) or {}).get("kind") not in kinds:
-        return False
     if not c or not c.get("fix"):
         return False
     return not app.server_lacks(c.get("fix_requires") or (), library=str(key))
@@ -602,10 +583,7 @@ def _findings(app, key: str, check: str, item: str | None = None) -> list[dict]:
 
 
 def fix_all(app, key: str, check: str):
-    """Fix all N on a check: every live finding of it in the library fixed, as one process. What was done (M). Not a check
-    whose fix is one item at a time ("fix_all": False — Split Apart)."""
-    if (check_of(check) or {}).get("fix_all") is False:
-        raise ValueError(M("{check} is put right one item at a time: use Fix under each finding.", check=check_name(check)))
+    """Fix all N on a check: every live finding of it in the library fixed, as one process. What was done (M)."""
     return _fix(app, key, check, _findings(app, key, check))
 
 

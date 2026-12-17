@@ -7,9 +7,6 @@ process (FixJob, on the Processes page), as a tool's Apply is: the items' record
 (plexbackup.session), then each item fixed and read back, and logged; Revert (revert_job) puts the records back from the
 backup while it lasts.
 
-* **Dissimilar file versions** (fix_split): the record split apart (Plex's Split Apart), each of its files a record of its
-  own, then read back — every file on a record, none holding another film's. A film's record only, one at a time (no Fix
-  all: a film named in two languages is flagged too). Revert joins them again (plexbackup: a split is undone by a merge).
 * **Empty field locked** (fix_locked_empty): the empty fields unlocked and the item refreshed, so the server's agent fills
   them in; read back afterwards, and a field still empty said so — the agent had nothing for it — not called fixed.
 """
@@ -22,7 +19,6 @@ from .jobs import Job
 from .plex import EDIT_FIELDS, TAG_FIELDS
 
 READBACK_WAIT, READBACK_POLL = 30, 2  # after a refresh: how long the server's agent gets to fill the fields in, read every few seconds
-SPLIT_WAIT, SPLIT_POLL = 30, 3  # after a split: how long Plex gets to list each file on a record of its own
 
 
 def empty_locked(rec: dict) -> list[str]:
@@ -66,44 +62,7 @@ def fix_locked_empty(app, client, library: str, rk: str, log) -> dict:
     return {"result": "done", "fields": fields, "filled": filled, "empty": []}
 
 
-def fix_split(app, client, library: str, rk: str, log) -> dict:
-    """Dissimilar file versions, put right: the record split apart (Plex's Split Apart — each of its versions a record of
-    its own, matched afresh), then read back: every file it held on a record again, and no record holding files named for
-    different films (Plex may join those of one film again, never another's). {"result", "reason", "records": the records
-    its files are on now, "files": n}."""
-    import os
-
-    from .libhealth import file_title_year
-    files = [str(f) for f in client.item_files(rk) or []]
-    if len(files) < 2:
-        return {"result": "failed", "reason": M("It holds {n} file now: there’s nothing to split. Check again.", n=len(files))}
-    client.split(rk)
-    log(M("Split apart in Plex: {n} files, each a record of its own", n=len(files)))
-    deadline = time.time() + SPLIT_WAIT
-    while True:  # (read back until each file is on a record and none holds another film's, or the wait is over)
-        held: dict[str, str] = {}
-        for it in client.library_items(str(library), 1):
-            for p, _size in it.get("files") or []:
-                if p in files:
-                    held[p] = str(it.get("key"))
-        named: dict[str, set] = {}
-        for p, k in held.items():
-            named.setdefault(k, set()).add(file_title_year(p))
-        missing = [os.path.basename(p) for p in files if p not in held]
-        joined = [k for k, n in named.items() if len(n) > 1]
-        if not missing and not joined:
-            records = sorted(named, key=lambda k: (k != str(rk), k))
-            log(M("Read back: its files are on {n} records now, none holding another film’s", n=len(records)))
-            return {"result": "done", "records": records, "files": len(files)}
-        if time.time() >= deadline:
-            why = (M("Plex doesn’t list {files} on any record yet", files=", ".join(missing)) if missing else
-                   M("Plex still has files named for different films on one record (it matched them alike and joined them again): give each the right match, or an edition, in Plex"))
-            return {"result": "failed", "records": sorted(named), "files": len(files),
-                    "reason": M("The split couldn’t be confirmed: {why}. Revert puts the record back.", why=why)}
-        time.sleep(SPLIT_POLL)
-
-
-FIXERS = {"locked_empty": fix_locked_empty, "versions_named_differently": fix_split}  # libhealth.CHECKS' "fix", each done by its fixer
+FIXERS = {"locked_empty": fix_locked_empty}  # libhealth.CHECKS' "fix", each done by its fixer
 
 
 def start(app, key: str, check: str, items: list[dict]) -> bool:

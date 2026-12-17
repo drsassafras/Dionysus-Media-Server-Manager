@@ -72,6 +72,7 @@ from .syncthing import Syncthing
 from .tools.agents import UpgradeAgents
 from .tools.convert import ConvertToMkv
 from .tools.declared import MatchDeclared
+from .tools.split import SplitApart
 from .tools.folders import OrganizeFolders
 from .tools.merge import MergeDuplicates
 from .tools.sync import SyncLibraries
@@ -326,7 +327,7 @@ class App:
         self.mirror_health = MirrorHealth(self)  # Tools → Mirror Checks: the two sites' files and Plexes compared (mirrorhealth.py)
         self.syncthing = Syncthing(self)  # System → Syncthing: the folder sync on this server, read through its API (syncthing.py)
         self.libdata = libdata.Gatherer(self)  # the library data layer: records and files, gathered once, read by every check and tool
-        self.tools = {t.name: t for t in (MergeDuplicates(self), DuplicateVersions(self), OrganizeFolders(self), UnlinkFiles(self), ConvertToMkv(self), UpgradeAgents(self), MatchDeclared(self), SyncLibraries(self))}  # the Tools pages
+        self.tools = {t.name: t for t in (MergeDuplicates(self), DuplicateVersions(self), OrganizeFolders(self), UnlinkFiles(self), ConvertToMkv(self), UpgradeAgents(self), MatchDeclared(self), SplitApart(self), SyncLibraries(self))}  # the Tools pages
         from .tools import ToolJob
         self.jobs.register("tool", lambda args, saved: ToolJob(self, args, saved))  # a tool's Apply: the backup, then the rows (Processes)
         from .checkfix import FixJob

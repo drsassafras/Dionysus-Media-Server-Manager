@@ -212,6 +212,12 @@ class JobLog:
                 planned.update({p: {k: v for k, v in (about.get(p) or {}).items() if v} for p in e.get("files") or []})
         rows = [dict(e, disk_after=disk.get((job, e.get("file")))) for e in latest.values()]
         rows += [{**a, "type": "file", "job": job, "file": p, "result": "pending"} for p, a in planned.items() if p not in latest]
+        for r in rows:  # (a run logged before rows carried their poster: the row it logged has it, as its card drew it)
+            rw = r.get("row")
+            if not r.get("poster") and isinstance(rw, dict):
+                poster = str(rw.get("poster") or (rw.get("now") or {}).get("thumb") or (rw.get("keep") or {}).get("thumb") or "")
+                if poster:
+                    r["poster"] = poster
         failed = sum(e.get("result") == "failed" for e in rows)
         if fill:
             fill(rows)

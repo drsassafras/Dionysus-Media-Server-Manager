@@ -717,6 +717,8 @@ h2 .mode-ic{vertical-align:-3px}
 .ssfn{display:inline-block;min-width:1.4em;text-align:right;color:var(--ink);font-weight:600}
 /* Tools: the introduction's cards, and the tools' row on each tool's page */
 .toolcard h2 a{color:inherit;text-decoration:none}
+/* the Tools page's two sections (Media File Tools, Media Server Tools): the name over a line across the page */
+.toolgrp{margin:0;padding-bottom:8px;border-bottom:1px solid var(--line)}
 .lhtool.lhhidden>a,.lhtool.lhhidden>.badge{opacity:.55}  /* (hidden from the list below: still a click away) */
 .procfiles td .ln .badge{vertical-align:middle}
 /* what a tool has found to do: on its card, on the library tabs, and summed beside Tools in the menu — one palette

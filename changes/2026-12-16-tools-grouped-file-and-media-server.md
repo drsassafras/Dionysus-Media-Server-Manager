@@ -1,4 +1,4 @@
 +++
 type = "change"
-summary = "The Tools page and menu group tools into File and Media Server, checks first"
+summary = "Tools page: Media File Tools, then Media Server Tools, each with its checks first"
 +++

@@ -251,10 +251,7 @@ class Tool:
                 item = {"files": [f[0] if isinstance(f, (list, tuple)) else f for f in rec.get("files") or []], "durations": list(rec.get("durations") or [])}
                 for c in libhealth.plex_checks(item, on):
                     if c["id"] in self.blocking_checks:
-                        # (what the finding says it would come to once put right — Dissimilar file versions: the films its
-                        # files are named for — for the card's "To fix it")
-                        row["blocks"].append({"key": rk, "id": c["id"], "title": rec.get("label") or rec.get("title") or "", "text": c["text"],
-                                              **({"parts": c["parts"]} if c.get("parts") else {})})
+                        row["blocks"].append({"key": rk, "id": c["id"], "title": rec.get("label") or rec.get("title") or "", "text": c["text"]})
 
     def mark_blocks(self) -> None:
         """The last scan's rows marked as they stand now (mark_stops), for the page and Apply."""
@@ -288,7 +285,6 @@ class Tool:
         chosen = libhealth.enabled(self.app.settings.get())
         quiet = libhealth.ignored(self.app).get(str(key)) or {}
         found = self.source_blocks(key) if self.blocking_sources else {}
-        fixable: dict[str, bool] = {}
         n = 0
         with self.lock:
             for r in rows:
@@ -299,8 +295,6 @@ class Tool:
                     ([{"key": rk, "id": MERGE_FIRST, "title": r.get("title") or "", "text": "", "source": "merge"}] if rk and rk in merging else [])
                 for x in r["blocks"]:
                     x["on"] = x["id"] == MERGE_FIRST or bool(chosen.get(x["id"]))
-                    # (a check that can be put right here — its Fix, libhealth.CHECKS' "fix" — gets it on the red chip too, the same route)
-                    x["fix"] = fixable.setdefault(x["id"], libhealth.can_fix(self.app, str(key), x["id"]))
                     x["ignored"] = x["id"] in (quiet.get(str(x["key"])) or [])
                 r["held"] = any(x["on"] and not x["ignored"] for x in r["blocks"])
                 r["stopped"] = bool(r.get("blocked") or r["held"])

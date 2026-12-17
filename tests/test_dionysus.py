@@ -2688,6 +2688,16 @@ def named_film(app, plex, rootd, key="1"):
         "to": {"guid": "plex://movie/5d776b59ad5437001f79c3ff", "title": "Named Film", "year": 2002, "type": "movie", "summary": "A named film.", "url": "", "ids": ["imdb://tt0000302"]}}
 
 
+def split_film(plex, rootd):
+    """The tests' Split Film: a film's record holding a second file named for another film — Split Apart's row."""
+    folder = os.path.join(rootd, "Split Film (2003)")
+    os.makedirs(folder, exist_ok=True)
+    one, other = os.path.join(folder, "Split Film (2003).mkv"), os.path.join(folder, "Wrong Film (2004).mkv")
+    for p in (one, other):
+        fakes.make_mkv(p, 1024 * 1024)
+    plex.cat["movies"].append({"path": one, "size": 1, "kbps": 1, "key": "303", "title": "Split Film", "year": 2003, "guid": "plex://movie/5d776b59ad5437001f79c303", "duration": 6200000, "more": [other]})
+
+
 def old_film_found(app, key="1", rk="301", **over):
     """Upgrade Agents' lookup of the tests' Old Film (matched by an older agent, by its IMDb id) as if done: the one entry
     Plex lists under that id — so its row can be ticked, as the standard tests of every tool's page need of a row."""
@@ -8834,7 +8844,14 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         self.assertRegex(drawer, r'row = el\("div", \{class: C\.row[^}]*\},\s*info,')
         self.assertIn(".set-row:has(>.set-fields>.set-onoff:first-child)>.info{grid-column:1;", css)
         rows = list(re.finditer(r"<div class=\"(chk|convtype)(?: [^\"]*)?\"[^>]*>", js))
-        self.assertGreater(len(rows), 2)
+        self.assertGreater(len(rows), 1)  # (a check page's check row moved into optionRow, held below)
+        opt_at = js.index("  function optionRow(")
+        opt = js[opt_at:js.index("\n  }\n", opt_at)]
+        self.assertIn("info(", opt)
+        self.assertLess(opt.index("info("), opt.index('"<label>"'), "optionRow puts its ⓘ after the label")
+        for fn in ("toolOptions", "libHealthView"):  # (the tools' and the check pages' option rows are optionRow's)
+            at = js.index("  function " + fn + "(")
+            self.assertIn("optionRow(", js[at:js.index("\n  }\n", at)], f"{fn} draws its option rows without optionRow")
         for m in rows:
             seg = js[m.end():m.end() + 400]
             label, inf = seg.find("<label"), re.search(r"\b(info|infoOrGap)\(", seg)
@@ -9193,6 +9210,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         plex.cat["movies"].append({"path": avi, "size": 100, "kbps": 1, "key": "301", "title": "Old Film", "year": 2001, "guid": "com.plexapp.agents.imdb://tt0000301?lang=en", "duration": 5400000})  # (matched by an older agent: Upgrade Agents' row)
         old_film_found(app)
         named_film(app, plex, rootd)
+        split_film(plex, rootd)
         app.scan_library()
         for _name, tool in app.tools.items():
             tt._run(tool, tool.scan_async("1"))
@@ -9231,8 +9249,39 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         with tempfile.TemporaryDirectory(dir=_TMP_BASE) as d:
             log = joblog.JobLog(d)
             log.add({"job": "j1", "kind": "tool", "type": "plan", "files": ["Film A", "Film B"], "about": {"Film A": {"title": "Film A", "poster": "/library/metadata/1/thumb/9"}}})
+            log.add({"job": "j1", "kind": "tool", "type": "file", "file": "Film C", "title": "Film C", "result": "done", "row": {"keep": {"thumb": "/library/metadata/3/thumb/7"}}})
             got = {f["file"]: f for f in log.files("j1")["files"]}
         self.assertEqual((got["Film A"].get("poster"), got["Film A"].get("title"), got["Film B"].get("poster")), ("/library/metadata/1/thumb/9", "Film A", None))
+        self.assertEqual(got["Film C"]["poster"], "/library/metadata/3/thumb/7")
+
+    def test_tool_and_check_pages_share_their_parts(self):
+        """Every tool's page and every check page draw the parts they have in common with one drawer each, so a change to
+        one is a change to every page: Scan / Scan Again (scanButton: the tools', the check pages', the optimizer's), a chip
+        (chipButton: a card's, a record's, a check page's finding), an item's card (recordCard: a comparison card's side, a
+        record drawn by a tool, a check page's item), the question before acting (askFirst: a tool's Apply, a check's Fix
+        All) and an option's row (optionRow: a tool's option, a check page's check). Each part's markup is found only in its
+        drawer; a page that draws one its own way fails here. No page is let off without the maintainer's express
+        permission (CLAUDE.md)."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        js = _read(os.path.join(root, "dionysus", "web", "app.js"), encoding="utf-8")
+
+        def body(fn):
+            at = js.index("  function " + fn + "(")
+            return js[at:js.index("\n  }\n", at)]
+        parts = {"scanButton": ('H("Scan Again")', 'H("Scanned {when}"'), "chipButton": ('" sschip"',), "recordCard": ('class="ssbody"',),
+                 "askFirst": ('H("Yes, Do It")',), "optionRow": ('lhchk optrow',)}
+        for fn, marks in parts.items():
+            for mark in marks:
+                with self.subTest(drawer=fn, mark=mark):
+                    self.assertEqual(body(fn).count(mark), 1, f"{fn} doesn't draw {mark}")
+                    self.assertEqual(js.count(mark), 1, f"{mark} drawn outside {fn}")
+        for fn, users in {"scanButton": ("toolScanBar", "lhScanBar", "optScanBar"), "chipButton": ("chipParts", "fileChips"),
+                          "askFirst": ("toolApply",), "optionRow": ("toolOptions",)}.items():
+            for user in users:
+                self.assertIn(fn + "(", body(user), f"{user} doesn't use {fn}")
+        view = js[js.index("  function libHealthView("):js.index("\n  function pageLibrary(")]
+        for fn in ("chipButton(", "recordCard(", "askFirst(", "optionRow("):
+            self.assertIn(fn, view, f"the check pages (libHealthView) don't use {fn[:-1]}")
 
     def test_the_item_in_hand_says_so_on_every_tool(self):
         """The row a tool's Apply has in hand says so on its card, on every tool's page, the one shared way (runInHand,
@@ -9303,7 +9352,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
                   "folders": ("Folder moved here", "Original folder", False), "convert": ("New MKV created", "Original file deleted", False),
                   "unlink": ("File kept", "This hardlink deleted|Hardlink replaced with file|Symlink replaced with file", False),
                   "sync": ("Starlit after syncing", "Starlit now", False), "agents": ("With Plex’s own agent", "Its match now", False),
-                  "declared": ("As its name declares", "Its match now", False)}
+                  "declared": ("As its name declares", "Its match now", False), "split": ("New record \\d+", "This record now", False)}
         self.assertEqual(set(labels), set(app.tools))
         for name, (keep, drop, turns) in labels.items():
             with self.subTest(page=name):
@@ -9356,7 +9405,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         # the merge card's file chips: grey (green: the kept record's own), opening to the explanation (syncSide's ``explain``) —
         # the Sync view's own stay coloured
         side = js[js.index("  function fileChips("):js.index("  function syncSide(")]
-        self.assertIn('(explain ? (x.own ? "pass" : "grey") : both ? "pass" : "warn")', side)
+        self.assertIn('status: explain ? (x.own ? "pass" : "grey") : both ? "pass" : "warn",', side)
         self.assertEqual(js.count("mergeFileKept, true)") + js.count("mergeFileLost, true)"), 2)  # (with its slots: the checks from elsewhere among its chips)
         # the unlink labels follow the option: removing the paths Plex doesn't list, the hard link is deleted (no mirror known:
         # with one, removing isn't offered)
@@ -24854,82 +24903,76 @@ class ToolsTests(unittest.TestCase):
         o.forget()
         self.assertEqual((o.used(), o.servers(), o.state_of("1")), ([], {}, "unset"))
 
-    def test_split_apart_from_the_card(self):
-        """A record whose files are named for different films (Plex Checks: Dissimilar file versions) is put right by its
-        check's Fix (checkfix.fix_split) — under its chip on Plex Checks, and from the red chip on a tool's card (the block's
-        "fix": the same route) — a film's record only, one at a time (no Fix all): the record backed up first, Plex's Split
-        Apart, then read back (each file on a record, none holding another film's); Revert joins them again from the backup."""
-        from dionysus import checkfix, libhealth, plexbackup
+    def test_split_apart(self):
+        """Split Apart (tools/split.py): a film's record holding files named for different films is a row, showing the record
+        as it is and the records it becomes — one per file, the film each is named for, those of one film said so — and Apply
+        backs it up, splits it with Plex's Split Apart and reads it back (each file on a record, none holding another film's);
+        Revert joins them again from the backup. A record whose files are right is ignored on Plex Checks and is no row; the
+        red chip on another tool's card points here."""
+        from dionysus import libhealth, plexbackup
+        from dionysus.tools import revert_job
+        from dionysus.tools import split as sp
         app, plex, _client, cat, _other = self._app(mirror=False)
-        tool = app.tools["merge"]
+        tool = app.tools["split"]
         app.settings.update({"general": {"backup": "snapshot"}})  # (the Plex records backed up first: Revert from it)
         copy = os.path.join(cat["root"], "Movies", "Film 1 (2011) [copy].mkv")
         fakes.make_mkv(copy, 1024 * 1024)
         path1 = os.path.join(cat["root"], "Movies", "Other Film (2005).mkv")
         fakes.make_mkv(path1, 1024 * 1024)
-        # 190 holds Film 1 and, wrongly, the file of another film (merged in by hand); 191 is Film 1 again
+        # 190 holds Film 1 and, wrongly, the file of another film (merged in by hand)
         plex.cat["movies"].append({"path": copy, "size": 1, "kbps": 1, "key": "190", "title": "Film 1", "year": 2011, "guid": "plex://movie/1", "duration": 5401000, "more": [path1]})
-        copy2 = os.path.join(cat["root"], "Movies", "Again", "Film 1 (2011) [copy].mkv")
-        fakes.make_mkv(copy2, 1024 * 1024)
-        plex.cat["movies"].append({"path": copy2, "size": 1, "kbps": 1, "key": "191", "title": "Film 1", "year": 2011, "guid": "plex://movie/9", "duration": 5401000})
         app.libdata.refresh("1")
         snap = self._run(tool, tool.scan_async("1"))
-        row = next(r for r in snap["scan"]["rows"] if "190" in r["rks"])
-        (block,) = [x for x in row["blocks"] if x["key"] == "190"]
-        self.assertEqual((block["id"], block["fix"], row["held"]), ("versions_named_differently", True, True))   # (Fix on the red chip too)
-        self.assertEqual(sorted(p["name"] for p in block["parts"]), ["Film 1 (2011)", "Other Film (2005)"])
-        self.assertEqual([(p["name"], len(p["files"])) for p in libhealth.split_parts(["/m/Nabucco (2009)/Nabucco (2009).mkv", "/m/Stiffelio – Teatro Regio di Parma (2012) Blu-ray 1080i.mkv", "/m/Nabucco (2009).mkv"])],
-                         [("Nabucco (2009)", 2), ("Stiffelio – Teatro Regio di Parma (2012)", 1)])
-        # a film's record only (Plex splits a show's unreliably), and one at a time: no Fix all
-        self.assertTrue(libhealth.can_fix(app, "1", "versions_named_differently"))
-        with mock.patch.object(app, "library_info", return_value={"kind": "tv"}):
-            self.assertFalse(libhealth.can_fix(app, "1", "versions_named_differently"))
-        with self.assertRaisesRegex(ValueError, "one item at a time"):
-            libhealth.fix_all(app, "1", "versions_named_differently")
-
-        def ran():
-            for _ in range(400):
-                j = app.jobs.log.jobs()[0] if app.jobs.log.jobs() else None
-                if j and j["kind"] == "fix" and j["status"] != "running" and not (app.jobs.job and app.jobs.job.state.get("running")):
-                    return j
-                time.sleep(0.05)
-            raise AssertionError("the fix didn't finish")
-        # the card: "To fix it" says what Split Apart does and what it ends up as, and its button asks first, then runs the
-        # check's Fix by the route Fix under its chip takes
-        evaluated(app, "1")
+        (row,) = snap["scan"]["rows"]
+        self.assertEqual((row["rk"], row["paths"], [(a["film"], a["same"]) for a in row["after"]]), ("190", [copy, path1], [("Film 1 (2011)", []), ("Other Film (2005)", [])]))
+        self.assertEqual([(a["film"], a["same"]) for a in sp.after(["/m/Nabucco (2009)/Nabucco (2009).mkv", "/m/Stiffelio – Teatro Regio di Parma (2012) Blu-ray 1080i.mkv", "/m/Nabucco (2009).mkv"])],
+                         [("Nabucco (2009)", [3]), ("Stiffelio – Teatro Regio di Parma (2012)", []), ("Nabucco (2009)", [1])])
+        # Merge Duplicates' and Sync Libraries' red chip points here, with no button of its own
         st = jsonable(app.state())
-        st["tools"]["merge"]["scan"]["rows"] = [r for r in st["tools"]["merge"]["scan"]["rows"] if "190" in r["rks"]]
-        said = PageStructureTests()._render(st, "merge")["blocks"]["merge:versions_named_differently"]
-        self.assertIn("Split Apart makes each of its files a record of its own", said)
-        self.assertIn("Film 1 (2011) (1 file); Other Film (2005) (1 file)", said)
-        self.assertIn('data-act="block-fix" data-key="1" data-item="190" data-check="versions_named_differently"', said)
-        self.assertIn('data-act="lh-ignore"', said)                                                   # (Ignore still the other way out)
-        # done: backed up first, split, read back — each file a record of its own
-        self.assertIn("Fixing", str(libhealth.act(app, "1", "190", "versions_named_differently")))
-        job = ran()
+        page = PageStructureTests()
+        said = page._render(st, "merge")["html"]
+        self.assertNotIn("block-fix", said)
+        js = _read(os.path.join(ROOT, "dionysus", "web", "app.js"), encoding="utf-8")
+        self.assertIn('<a href=\\"/split\\" data-nav>Split Apart</a> shows this record as it is', js)
+        # the card: the record now on the left, each new record on the right with its file and film
+        html = page._render(st, "split")["html"]
+        self.assertIn('<div class="mgdrop"><div class="mgdroplbl">This record now</div>', html)
+        self.assertIn('<div class="mgkeep"><div class="mgkeeplbl">New record 1</div>', html)
+        self.assertIn('<div class="mgkeep"><div class="mgkeeplbl">New record 2</div>', html)
+        self.assertIn("Other Film (2005)", html)
+        # applied: backed up first, split, read back — each file a record of its own
+        snap = self._run(tool, tool.apply_async([row["id"]]))
         self.assertEqual(getattr(plex, "split", []), ["190"])
-        (done,) = app.jobs.log.files(job["job"])["files"]
-        self.assertEqual((done["result"], done["outcome"]["records"], done["outcome"]["files"]), ("done", ["190", "1901"], 2), done)
-        self.assertEqual(sorted(m["path"] for m in plex.cat["movies"] if m["key"] in ("190", "1901")), sorted([copy, path1]))
+        res = snap["results"][0]
+        self.assertEqual((res["result"], res["records"], res["files"]), ("done", ["190", "1901"], 2), res)
+        job = next(j for j in app.jobs.log.jobs() if j.get("kind") == "tool")
         b = plexbackup.find(app, job["backup"]["plex"]["id"])
         assert b is not None
         self.assertEqual((list(b["items"]), [op["op"] for op in b["ops"]]), (["190"], ["split"]))
-        # Revert on its run: the records joined into one again, from the backup — only those holding none but its files
-        self.assertEqual(checkfix.revert_job(app, job["job"]), {"reverted": 1, "failed": 0})
+        (done,) = app.jobs.log.files(job["job"])["files"]
+        self.assertEqual((done["history"]["files"], done["history"]["records"]), (2, 2))
+        self.assertEqual(tool.snapshot()["scan"]["rows"], [])                                         # (read again after the run: none left)
+        # Revert on its run: the records joined into one again, from the backup
+        self.assertEqual(revert_job(app, job["job"]), {"reverted": 1, "failed": 0})
         self.assertIn(("190", "1901"), getattr(plex, "merged", []))
         self.assertEqual(sorted([m["path"]] + m.get("more", []) for m in plex.cat["movies"] if m["key"] == "190"), [sorted([copy, path1])])
-        # a split Plex can't be shown to have taken (joined again at once): failed, saying so — and revertable all the same
-        with mock.patch.object(checkfix, "SPLIT_WAIT", 0), mock.patch.object(PlexClient, "split", lambda self, key: None):
-            app.libdata.refresh("1")
-            evaluated(app, "1")
-            libhealth.act(app, "1", "190", "versions_named_differently")
-            job2 = ran()
-        (row2,) = app.jobs.log.files(job2["job"])["files"]
-        self.assertEqual(row2["result"], "failed")
-        self.assertIn("couldn’t be confirmed: Plex still has files named for different films on one record", str(row2["reason"]))
-        self.assertTrue(job2["revertable"])
-        # one file left on it: nothing to split
-        self.assertEqual(checkfix.fix_split(app, mock.Mock(item_files=lambda rk: ["/m/a.mkv"]), "1", "5", lambda m: None)["result"], "failed")
+        # a split Plex can't be shown to have taken (joined again at once): failed, saying so
+        snap = self._run(tool, tool.scan_async("1"))
+        (row,) = snap["scan"]["rows"]
+        with mock.patch.object(sp, "SPLIT_WAIT", 0), mock.patch.object(PlexClient, "split", lambda self, key: None):
+            snap = self._run(tool, tool.apply_async([row["id"]]))
+        self.assertEqual(snap["results"][0]["result"], "failed")
+        self.assertIn("couldn’t be confirmed: Plex still has files named for different films on one record", en(snap["results"][0]["reason"]))
+        # its files no longer the ones shown: not split
+        with mock.patch.object(PlexClient, "item_files", lambda self, rk: [copy]):
+            snap = self._run(tool, tool.apply_async([row["id"]]))
+        self.assertIn("aren’t the ones shown any more", en(snap["results"][0]["reason"]))
+        # ignored on Plex Checks (the files are right): not counted, nothing to split
+        self.assertEqual(len(tool.ignored_rows("1", [row])), 0)
+        libhealth.set_ignored(app, "1", "190", ["versions_named_differently"])
+        self.assertEqual(len(tool.ignored_rows("1", [row])), 1)
+        # a show's library: not this tool's
+        self.assertFalse(tool.works_on("2"))
 
     def test_merge_duplicates(self):
         """The same film on two records (the same match; or unmatched, files named for the same title
@@ -25872,7 +25915,7 @@ class ToolsTests(unittest.TestCase):
         self.assertTrue(got["started"])
         self._run(app.tools["merge"], True)
         st = json.loads(_fetch(base + "/api/state", timeout=10))
-        self.assertEqual(sorted(st["tools"]), ["agents", "convert", "declared", "folders", "merge", "sync", "unlink", "versions"])
+        self.assertEqual(sorted(st["tools"]), ["agents", "convert", "declared", "folders", "merge", "split", "sync", "unlink", "versions"])
         self.assertEqual((st["tools"]["merge"]["scan"]["library"], st["trash"]["items"], st["trash"]["hold_days"]), ("1", [], 30))  # (the hold: the backup length)
         with self.assertRaises(urllib.error.HTTPError) as cm:
             post("/api/tools/nothing", {"action": "scan", "library": "1"})

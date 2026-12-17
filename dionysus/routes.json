@@ -64,6 +64,9 @@
   "GET /declared": {
    "serves": "the app's page (each address is the same page, opened at that part)"
   },
+  "GET /split": {
+   "serves": "the app's page (each address is the same page, opened at that part)"
+  },
   "GET /mirrors": {
    "serves": "the app's page (each address is the same page, opened at that part)"
   },

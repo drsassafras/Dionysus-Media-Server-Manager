@@ -1522,9 +1522,7 @@ PCI18N.ready.then(function () {
   }
   // Scan / Scan Again, as every tool's: every library's files looked at again now (the optimizer also does it by itself)
   function optScanBar(op, more) {
-    return '<div class="row s-aic_gap12_wrap"><button class="btn" type="button" data-act="optimizer-survey"' + (op.surveying ? " disabled" : "") + ">" +
-      (op.surveying ? H("Scanning…") : op.surveyed_at ? H("Scan Again") : H("Scan")) + "</button>" +
-      (op.surveyed_at && !op.surveying ? '<span class="det">' + H("Scanned {when}", { when: ago(op.surveyed_at) }) + "</span>" : "") + (more || "") + "</div>" +
+    return scanButton({ attrs: 'data-act="optimizer-survey"', disabled: op.surveying, scanning: op.surveying, at: op.surveyed_at, more: more }) +
       (op.surveying ? loadingBar(T("Looking at every library’s files…"), op.survey_progress) : "");
   }
   // The Optimizer page, the standard tool page (toolPage's layout): the library tabs; the library's choices on top; Scan
@@ -3000,10 +2998,11 @@ PCI18N.ready.then(function () {
   function fileChips(x, otherNames, fidx, act, openId, explain) {
     return (x.files || []).map(function (f) {
       const n = fidx[f], id = "file:" + n, on = openId === id, both = otherNames.indexOf(f) >= 0;
-      return '<button type="button" class="badge b-' + (explain ? (x.own ? "pass" : "grey") : both ? "pass" : "warn") + " sschip" + (on ? " on" : "") + '" aria-expanded="' + on + '" ' + act + ' data-f="' + id + '" title="' + esc(f) + '">' + esc(!explain ? T("File {n}", { n: n }) : x.own ? T("Original File {n}", { n: n }) : T("Imported File {n}", { n: n })) + "</button>";
+      return chipButton({ status: explain ? (x.own ? "pass" : "grey") : both ? "pass" : "warn", on: on, attrs: act + ' data-f="' + id + '"', title: f,
+        label: !explain ? T("File {n}", { n: n }) : x.own ? T("Original File {n}", { n: n }) : T("Imported File {n}", { n: n }) });
     }).join("") + (x.gains || []).map(function (f) {  // files it would gain (greyed: what the record looks like after)
       const n = fidx[f], id = "file:" + n, on = openId === id;
-      return '<button type="button" class="badge b-grey sschip' + (on ? " on" : "") + '" aria-expanded="' + on + '" ' + act + ' data-f="' + id + '" title="' + esc(T("{file} — joins this record as a version", { file: f })) + '">' + esc(explain ? T("Imported File {n}", { n: n }) : T("File {n}", { n: n })) + "</button>";
+      return chipButton({ status: "grey", on: on, attrs: act + ' data-f="' + id + '"', title: T("{file} — joins this record as a version", { file: f }), label: explain ? T("Imported File {n}", { n: n }) : T("File {n}", { n: n }) });
     }).join("");
   }
   // ``slots``: true on a comparison card's side — CHIP_SLOT and SHOWN_SLOT left in its chips' row and under it, where
@@ -3020,12 +3019,12 @@ PCI18N.ready.then(function () {
     let facts = "";
     if (kinds.indexOf("match") >= 0) {
       const mon = openId === "match";
-      facts = '<button type="button" class="badge b-' + (x.matched ? "pass" : "warn") + " sschip" + (mon ? " on" : "") + '" aria-expanded="' + mon + '" ' + act + ' data-f="match">' + esc(x.matched ? T("Matched") : T("Unmatched")) + "</button>";
+      facts = chipButton({ status: x.matched ? "pass" : "warn", on: mon, attrs: act + ' data-f="match"', label: x.matched ? T("Matched") : T("Unmatched") });
     }
     if (openId === "match") shown = '<div class="ssval">' + (x.matched && x.guid ? guidLink(x.guid, x.type) : esc(T("Not matched"))) + "</div>";
     lines.forEach(function (l) {
       const on = l.id === openId;
-      chipsHtml += '<button type="button" class="badge b-' + l.status + ' sschip' + (on ? " on" : "") + '" aria-expanded="' + on + '" ' + act + ' data-f="' + esc(l.id) + '">' + esc(l.label) + "</button>";
+      chipsHtml += chipButton({ status: l.status, on: on, attrs: act + ' data-f="' + esc(l.id) + '"', label: l.label });
       if (on) shown = '<div class="ssval">' + esc(l.text) + "</div>";
     });
     chipsHtml += fileChips(x, otherNames || [], fidx || {}, act, openId, explain);
@@ -3039,8 +3038,8 @@ PCI18N.ready.then(function () {
       const v = sideValueOf(x, openId);
       if (v) shown = '<div class="ssval">' + esc(v) + "</div>";
     }
-    return '<div class="sscard' + (isSource ? " src" : "") + '"><div class="ssbody">' + poster + '<div class="ssinfo"><div class="what">' + esc(x.label) + (x.year && String(x.label).indexOf("(" + x.year + ")") < 0 ? ' <span class="muted">(' + esc(x.year) + ")</span>" : "") + "</div>" +
-      '<div class="sschips">' + facts + chipsHtml + (slots ? CHIP_SLOT : "") + "</div>" + shown + (slots ? SHOWN_SLOT : "") + tagHtml + "</div></div></div>";
+    return recordCard({ cls: isSource ? "src" : "", poster: poster, what: esc(x.label) + (x.year && String(x.label).indexOf("(" + x.year + ")") < 0 ? ' <span class="muted">(' + esc(x.year) + ")</span>" : ""),
+      body: '<div class="sschips">' + facts + chipsHtml + (slots ? CHIP_SLOT : "") + "</div>" + shown + (slots ? SHOWN_SLOT : "") + tagHtml });
     function sidePoster() {   // its border says where the poster's from: chosen by hand (green), the match's (grey), unmatched (yellow)
       const pcls = (x.art || []).length ? " p-hand" : x.matched ? " p-match" : " p-warn";
       const ptip = (x.art || []).length ? T("Poster chosen by hand") : x.matched ? T("Poster from its match") : T("Unmatched: the poster isn’t from a match");
@@ -3106,9 +3105,7 @@ PCI18N.ready.then(function () {
     const sc = (ST.health_scans || {})[only];
     if (!sc || (sc.libraries || []).map(String).indexOf(String(key)) < 0) return "";
     const at = (sc.at || {})[key], scanning = String(sc.running) === String(key);
-    return '<div class="row s-aic_gap12_wrap"><button class="btn" type="button" data-act="lh-scan" data-key="' + esc(key) + '" data-cat="' + esc(only) + '"' + (sc.running ? " disabled" : "") + ">" +
-      (scanning ? H("Scanning…") : at ? H("Scan Again") : H("Scan")) + "</button>" +
-      (at && !scanning ? '<span class="det">' + H("Scanned {when}", { when: ago(at) }) + "</span>" : "") + "</div>";
+    return scanButton({ attrs: 'data-act="lh-scan" data-key="' + esc(key) + '" data-cat="' + esc(only) + '"', disabled: !!sc.running, scanning: scanning, at: at });
     // (no bar of its own: a scan makes the page's count pending, and its placeholder — countBox — is the one bar shown)
   }
   // only: a check page's category ("file", "plex", "mirror"), drawn as every tool's page — its library tabs (tabs) and the
@@ -3195,13 +3192,13 @@ PCI18N.ready.then(function () {
         const n = counts[c.id] || 0, sub = !!c.of;
         const rv = dflt[c.id] !== undefined && c.on !== dflt[c.id] ? ' <button type="button" class="revert" data-lhcheck-revert="' + c.id + '" title="' + H("Back to the default ({value})", { value: dflt[c.id] ? T("on") : T("off") }) + '">↺</button>' : "";
         const help = richText(msg(c.help)) + (c.link ? '<p><a href="' + esc(c.link) + '" target="_blank" rel="noopener">' + H("The research behind it ↗") + "</a></p>" : "");
-        return '<div class="chk lhchk optrow' + (sub ? " lhsub" : "") + '">' + info(help, msg(c.name)) + '<label><input type="checkbox" data-lhcheck="' + c.id + '"' + (c.on ? " checked" : "") + ">" + esc(msg(c.name)) + "</label>" + rv +
-          (!ready && !again ? "" : sub ? (c.on && n ? badge("warn", fmtNum(n), again) : "") : c.on ? (notRun[c.id] ? statChip("fail", fmtNum(n), T("Not checked: {why}", { why: msg(notRun[c.id].why) })) : n ? badge("warn", fmtNum(n), again) : badge("pass", "0", again)) : "") +
-          (ready && c.fix && c.fix_all !== false && c.on && n ? fixAll(c, n) : "") +
+        return optionRow({ sub: sub, help: help, title: msg(c.name), label: '<input type="checkbox" data-lhcheck="' + c.id + '"' + (c.on ? " checked" : "") + ">" + esc(msg(c.name)), revert: rv,
+          chip: !ready && !again ? "" : sub ? (c.on && n ? badge("warn", fmtNum(n), again) : "") : c.on ? (notRun[c.id] ? statChip("fail", fmtNum(n), T("Not checked: {why}", { why: msg(notRun[c.id].why) })) : n ? badge("warn", fmtNum(n), again) : badge("pass", "0", again)) : "",
+          more: (ready && c.fix && c.on && n ? fixAll(c, n) : "") +
           (c.id === "subtitles_language" ? '<div class="lhlang"><span>' + H("Language") + "</span>" + langSel +
             (d.language !== ((ST.library_health_defaults || {}).subtitle_language || "en") ? ' <button type="button" class="revert" data-lhlang-revert title="' + H("Back to the default ({value})", { value: "English" }) + '">↺</button>' : "") + "</div>" : "") +
           (c.id === "audio_low_bitrate" && c.on ? '<div class="lhlang"><span>' + H("Quality level") + "</span>" + qualSel +
-            (d.audio_quality !== ((ST.library_health_defaults || {}).audio_quality || "poor") ? ' <button type="button" class="revert" data-lhquality-revert title="' + H("Back to the default ({value})", { value: LEVELS.poor }) + '">↺</button>' : "") + "</div>" : "") + "</div>";
+            (d.audio_quality !== ((ST.library_health_defaults || {}).audio_quality || "poor") ? ' <button type="button" class="revert" data-lhquality-revert title="' + H("Back to the default ({value})", { value: LEVELS.poor }) + '">↺</button>' : "") + "</div>" : "") });
       };
       // a check's options (c.of) under it, only while it's on — on a check page, the check and its options one cell of the
       // options' grid (optionGrid: the tools' options' layout)
@@ -3215,9 +3212,8 @@ PCI18N.ready.then(function () {
         const busy = fixBusy(key, c.id) || scanBusy(key, [c.id]);
         if (LH_FIX_CONFIRM === key + ":" + c.id && !busy) {
           return '<div class="det">' + esc(msg(c.fix)) + (plexBackupText() ? " " + plexBackupText() : "") + "</div>" +
-            '<div class="row s-aic_gap12_wrap_mt10"><span>' + H("Fix {check} on all {n} items?", { check: msg(c.name), n: fmtNum(n) }) + "</span>" +
-            '<button class="btn pri" type="button" data-act="lh-fix-all-yes" data-key="' + esc(key) + '" data-check="' + esc(c.id) + '">' + H("Yes, Do It") + "</button>" +
-            '<button class="btn" type="button" data-act="lh-fix-all-no">' + H("Cancel") + "</button></div>";
+            '<div class="row s-aic_gap12_wrap_mt10">' + askFirst(H("Fix {check} on all {n} items?", { check: msg(c.name), n: fmtNum(n) }),
+              'data-act="lh-fix-all-yes" data-key="' + esc(key) + '" data-check="' + esc(c.id) + '"', 'data-act="lh-fix-all-no"') + "</div>";
         }
         return '<div class="det"><button class="btn sm" type="button" data-act="lh-fix-all" data-key="' + esc(key) + '" data-check="' + esc(c.id) + '"' +
           busyAttr(busy, esc(msg(c.fix))) + ">" + H("Fix All {n}", { n: fmtNum(n) }) + "</button></div>";
@@ -3251,8 +3247,8 @@ PCI18N.ready.then(function () {
       order.forEach(function (ck) {
         const rs = byCheck[ck], r = rs[0], id = i + "/" + ck, on = !!LH_OPEN[key + ":" + id];
         const name = ((d.checks[r.category] || []).filter(function (c) { return c.id === r.id; })[0] || {}).name;
-        chipsHtml += '<button type="button" class="badge b-' + (r.ignored ? "grey" : "warn") + " sschip" + (on ? " on" : "") + '" aria-expanded="' + on + '" data-act="lh-open" data-key="' + esc(key) + '" data-id="' + esc(id) + '"' +
-          (r.ignored ? ' title="' + H("Ignored") + '"' : "") + ">" + esc(name ? msg(name) : r.id) + (rs.length > 1 ? " ×" + rs.length : "") + "</button>";
+        chipsHtml += chipButton({ status: r.ignored ? "grey" : "warn", on: on, attrs: 'data-act="lh-open" data-key="' + esc(key) + '" data-id="' + esc(id) + '"',
+          title: r.ignored ? T("Ignored") : "", label: (name ? msg(name) : r.id) + (rs.length > 1 ? " ×" + rs.length : "") });
         if (on) rs.forEach(function (x) {
           shown += '<div class="ssval' + (x.ignored ? " muted" : "") + '">' + links(msg(x.text)) + (x.file && (it.files || []).length > 1 ? ' <span class="mono muted">' + esc(x.file) + "</span>" : "") +
             (x.lines || []).map(function (l) { return '<div class="det">' + links(msg(l)) + "</div>"; }).join("") +
@@ -3272,7 +3268,7 @@ PCI18N.ready.then(function () {
       const hand = runInHand(function (j) { return j.kind === "fix" && String(j.library) === String(key); }, it.key);
       if (hand) chipsHtml = inHandBadge(hand) + chipsHtml;
       const rid = recordId(key, it.key);
-      return '<div class="ssitem lhitem' + (live.length ? "" : " lhquiet") + (REVEAL && REVEAL.id === rid ? " revealed" : "") + '" id="' + esc(rid) + '"><div class="sscard"><div class="ssbody">' + poster + '<div class="ssinfo"><div class="what">' + esc(it.label) + '</div><div class="lhacts">' + acts + "</div></div></div></div>" +
+      return '<div class="ssitem lhitem' + (live.length ? "" : " lhquiet") + (REVEAL && REVEAL.id === rid ? " revealed" : "") + '" id="' + esc(rid) + '">' + recordCard({ poster: poster, what: esc(it.label), body: '<div class="lhacts">' + acts + "</div>" }) +
         '<div class="ssarrow"></div><div class="lhflags"><div class="sschips">' + chipsHtml + "</div>" + shown + "</div></div>";
     }).join("");
     out += pager(hpages, hoff, hper, 'data-act="lh-page"');
@@ -5483,7 +5479,7 @@ PCI18N.ready.then(function () {
 
   // --------------------------------------------------------------- render
   const PAGES = { health: pageHealth, caching: pageCaching, ssd: pageSsd, library: pageLibrary, tools: pageTools, optimizer: pageOptimizer, convert: pageConvert, dataset: pageDataset,
-    merge: pageMerge, agents: pageAgents, declared: pageDeclared, versions: pageVersions, folders: pageFolders, unlink: pageUnlink, sync: pageSync, filechecks: pageFilechecks, plexchecks: pagePlexchecks, mirrorchecks: pageMirrorchecks,
+    merge: pageMerge, split: pageSplit, agents: pageAgents, declared: pageDeclared, versions: pageVersions, folders: pageFolders, unlink: pageUnlink, sync: pageSync, filechecks: pageFilechecks, plexchecks: pagePlexchecks, mirrorchecks: pageMirrorchecks,
     processes: pageProcesses, mirrors: pageMirrors, activity: pageActivity, system: pageSystem };
   // The tools, under the Tools entry in the menu — each one's definition: its page, its name, the short name the menu and
   // the tabs use, the shorter name its card on the Tools page uses (card, where there is one), its icon (its drawing,
@@ -5510,37 +5506,41 @@ PCI18N.ready.then(function () {
   }
   const TOOLS = [
     { page: "filechecks", name: N("File Checks"), icon: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 15l2 2 4-4"/>',
-      blurb: N("What’s in each file, as inspected: its tracks — audio, subtitles, their languages and codecs — checked against what a good file has. Each check can be turned off."), group: "files" },
-    { page: "optimizer", name: N("Optimizer"), icon: '<path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8 19 13M17.8 6.2 19 5M12.2 6.2 11 5M3 21l9-9"/>',
-      blurb: N("Rewrites media files so they suit caching: the dataset’s record size and compression, and MKV files laid out with their metadata at the end."), group: "files" },
-    { page: "convert", name: N("Convert to MKV"), icon: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 16h4M17 8h4M17 16h4M7 12h10"/>',
-      blurb: N("Converts other containers (AVI, MPEG-TS, VOB…) to MKV when nothing in them would be lost — backed up first, revertable after — and sees the new file into {server} on every server before the original goes."), group: "files" },
-    { page: "dataset", name: N("Convert Folder to Child Dataset"), short: N("Child Dataset"), card: N("Folder to Child Dataset"), icon: '<path fill="currentColor" stroke="none" d="M6 8C5.72 8 5.48 7.9 5.29 7.71C5.1 7.52 5 7.28 5 7C5 6.72 5.1 6.48 5.29 6.29C5.48 6.1 5.72 6 6 6H18C18.28 6 18.52 6.1 18.71 6.29C18.9 6.48 19 6.72 19 7C19 7.28 18.9 7.52 18.71 7.71C18.52 7.9 18.28 8 18 8H6ZM8 5C7.72 5 7.48 4.9 7.29 4.71C7.1 4.52 7 4.28 7 4C7 3.72 7.1 3.48 7.29 3.29C7.48 3.1 7.72 3 8 3H16C16.28 3 16.52 3.1 16.71 3.29C16.9 3.48 17 3.72 17 4C17 4.28 16.9 4.52 16.71 4.71C16.52 4.9 16.28 5 16 5H8ZM3 9L5 21H19L21 9H3ZM14.71 15.1C14.52 15.29 14.28 15.39 14 15.39H10C9.72 15.39 9.48 15.29 9.29 15.1C9.1 14.91 9 14.67 9 14.39C9 14.11 9.1 13.87 9.29 13.68C9.48 13.49 9.72 13.39 10 13.39H14C14.28 13.39 14.52 13.49 14.71 13.68C14.9 13.87 15 14.11 15 14.39C15 14.67 14.9 14.91 14.71 15.1Z"/>',
-      blurb: N("Turns a library folder into a dataset of its own, at the same path, with the record size that suits it."), group: "files" },
-    { page: "versions", name: N("Duplicate Versions"), icon: '<rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16V4a2 2 0 0 1 2-2h12"/>',
-      blurb: N("Where one Plex item holds the same file twice, removes the extra copy — the file and Plex’s part — after a hold."), group: "files" },
-    { page: "folders", name: N("Organize Folders"), icon: '<path d="M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.7.9l.8 1.2a2 2 0 0 0 1.7.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1"/><path d="M2 13h10m-3-3 3 3-3 3"/>',
-      blurb: N("Moves loose files into a folder of their own, and renames folders to Title (Year) {edition}, without Plex losing anything."), group: "files" },
-    { page: "unlink", name: N("Unlink Files"), icon: '<path d="m18.84 12.25 1.72-1.71a5 5 0 0 0-7.07-7.07l-1.72 1.71M5.17 11.75l-1.71 1.71a5 5 0 0 0 7.07 7.07l1.71-1.71M8 2v3M2 8h3M16 19v3M19 16h3"/>',
-      blurb: N("Replaces hard links and symlinks with files of their own — the same bytes — so synced folders match everywhere and the duplicate tools can tidy them safely."), group: "files" },
-    { page: "plexchecks", name: N("Plex Checks"), icon: '<path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/>',
-      blurb: N("How Plex has each item: its versions, their names and lengths, the fields you locked. Each check can be turned off."), group: "server" },
+      blurb: N("What’s in each file, as inspected: its tracks — audio, subtitles, their languages and codecs — checked against what a good file has. Each check can be turned off."), group: "files", part: "checks" },
     { page: "mirrorchecks", name: N("Mirror Checks"), icon: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7M11 18H8a2 2 0 0 1-2-2V9"/>',
-      blurb: N("Compares the two sites of a mirror: the files on each one’s disk, and what each Plex lists. Finds what the folder sync or a Plex scan missed, and has Plex look again."), group: "server" },
-    { page: "merge", name: N("Merge Duplicates"), icon: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
-      blurb: N("Finds the same film on several Plex records and makes them versions of one, keeping its edits, poster and watched state. No file is touched."), group: "server" },
-    { page: "agents", name: N("Upgrade Agents"), icon: '<circle cx="12" cy="12" r="9"/><path d="M12 16V8m-4 4 4-4 4 4"/>',
-      blurb: N("Finds the titles still matched by one of Plex’s older agents and matches them again with Plex’s own, by the same id, one by one — keeping what you edited. No file is touched."), group: "server" },
-    { page: "declared", name: N("Match Declared Ids"), icon: '<path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1M16 3h1a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0-2 2v5a2 2 0 0 1-2 2h-1"/>',
-      blurb: N("Finds the titles whose folder or file name declares an id — {imdb-tt…}, {tmdb-…}, {tvdb-…} — that Plex didn’t match by it, and matches each to that id: with an older agent where Plex’s own has no entry. Nothing is renamed."), group: "server" },
+      blurb: N("Compares the two sites of a mirror: the files on each one’s disk, and what each Plex lists. Finds what the folder sync or a Plex scan missed, and has Plex look again."), group: "files", part: "checks" },
+    { page: "versions", name: N("Duplicate Versions"), icon: '<rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16V4a2 2 0 0 1 2-2h12"/>',
+      blurb: N("Where one Plex item holds the same file twice, removes the extra copy — the file and Plex’s part — after a hold."), group: "files", part: "fixes" },
+    { page: "folders", name: N("Organize Folders"), icon: '<path d="M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.7.9l.8 1.2a2 2 0 0 0 1.7.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-1"/><path d="M2 13h10m-3-3 3 3-3 3"/>',
+      blurb: N("Moves loose files into a folder of their own, and renames folders to Title (Year) {edition}, without Plex losing anything."), group: "files", part: "fixes" },
+    { page: "unlink", name: N("Unlink Files"), icon: '<path d="m18.84 12.25 1.72-1.71a5 5 0 0 0-7.07-7.07l-1.72 1.71M5.17 11.75l-1.71 1.71a5 5 0 0 0 7.07 7.07l1.71-1.71M8 2v3M2 8h3M16 19v3M19 16h3"/>',
+      blurb: N("Replaces hard links and symlinks with files of their own — the same bytes — so synced folders match everywhere and the duplicate tools can tidy them safely."), group: "files", part: "fixes" },
+    { page: "optimizer", name: N("Optimizer"), icon: '<path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8 19 13M17.8 6.2 19 5M12.2 6.2 11 5M3 21l9-9"/>',
+      blurb: N("Rewrites media files so they suit caching: the dataset’s record size and compression, and MKV files laid out with their metadata at the end."), group: "files", part: "fixes" },
+    { page: "convert", name: N("Convert to MKV"), icon: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4M3 16h4M17 8h4M17 16h4M7 12h10"/>',
+      blurb: N("Converts other containers (AVI, MPEG-TS, VOB…) to MKV when nothing in them would be lost — backed up first, revertable after — and sees the new file into {server} on every server before the original goes."), group: "files", part: "fixes" },
+    { page: "dataset", name: N("Convert Folder to Child Dataset"), short: N("Child Dataset"), card: N("Folder to Child Dataset"), icon: '<path fill="currentColor" stroke="none" d="M6 8C5.72 8 5.48 7.9 5.29 7.71C5.1 7.52 5 7.28 5 7C5 6.72 5.1 6.48 5.29 6.29C5.48 6.1 5.72 6 6 6H18C18.28 6 18.52 6.1 18.71 6.29C18.9 6.48 19 6.72 19 7C19 7.28 18.9 7.52 18.71 7.71C18.52 7.9 18.28 8 18 8H6ZM8 5C7.72 5 7.48 4.9 7.29 4.71C7.1 4.52 7 4.28 7 4C7 3.72 7.1 3.48 7.29 3.29C7.48 3.1 7.72 3 8 3H16C16.28 3 16.52 3.1 16.71 3.29C16.9 3.48 17 3.72 17 4C17 4.28 16.9 4.52 16.71 4.71C16.52 4.9 16.28 5 16 5H8ZM3 9L5 21H19L21 9H3ZM14.71 15.1C14.52 15.29 14.28 15.39 14 15.39H10C9.72 15.39 9.48 15.29 9.29 15.1C9.1 14.91 9 14.67 9 14.39C9 14.11 9.1 13.87 9.29 13.68C9.48 13.49 9.72 13.39 10 13.39H14C14.28 13.39 14.52 13.49 14.71 13.68C14.9 13.87 15 14.11 15 14.39C15 14.67 14.9 14.91 14.71 15.1Z"/>',
+      blurb: N("Turns a library folder into a dataset of its own, at the same path, with the record size that suits it."), group: "files", part: "zfs" },
+    { page: "plexchecks", name: N("Plex Checks"), icon: '<path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/>',
+      blurb: N("How Plex has each item: its versions, their names and lengths, the fields you locked. Each check can be turned off."), group: "server", part: "checks" },
     { page: "sync", name: N("Sync Libraries"), icon: '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16M16 16h5v5"/>',
-      blurb: N("Makes a library on its mirror the same as here, or here the same as there — the files it doesn’t list, versions, matches, edited fields, posters, collections and editions — one way, from the side whose edits win."), group: "server" }];
+      blurb: N("Makes a library on its mirror the same as here, or here the same as there — the files it doesn’t list, versions, matches, edited fields, posters, collections and editions — one way, from the side whose edits win."), group: "server", part: "fixes" },
+    { page: "merge", name: N("Merge Duplicates"), icon: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
+      blurb: N("Finds the same film on several Plex records and makes them versions of one, keeping its edits, poster and watched state. No file is touched."), group: "server", part: "fixes" },
+    { page: "split", name: N("Split Apart"), icon: '<circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M12 7.5V11l-5.5 5.5M12 11l5.5 5.5"/>',
+      blurb: N("Finds the films’ Plex records holding files named for different films, shows which file becomes which record, and splits each apart with Plex’s own Split Apart. No file is touched."), group: "server", part: "fixes" },
+    { page: "agents", name: N("Upgrade Agents"), icon: '<circle cx="12" cy="12" r="9"/><path d="M12 16V8m-4 4 4-4 4 4"/>',
+      blurb: N("Finds the titles still matched by one of Plex’s older agents and matches them again with Plex’s own, by the same id, one by one — keeping what you edited. No file is touched."), group: "server", part: "fixes" },
+    { page: "declared", name: N("Match Declared Ids"), icon: '<path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1M16 3h1a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0-2 2v5a2 2 0 0 1-2 2h-1"/>',
+      blurb: N("Finds the titles whose folder or file name declares an id — {imdb-tt…}, {tmdb-…}, {tvdb-…} — that Plex didn’t match by it, and matches each to that id: with an older agent where Plex’s own has no entry. Nothing is renamed."), group: "server", part: "fixes" }];
   function toolOf(name) { return TOOLS.filter(function (t) { return t.page === name; })[0]; }
-  const TOOL_PAGES = { optimizer: 1, convert: 1, dataset: 1, merge: 1, agents: 1, declared: 1, versions: 1, folders: 1, unlink: 1, sync: 1, filechecks: 1, plexchecks: 1, mirrorchecks: 1 };
-  // the Tools page and the menu's tools in two groups (a tool's group: its definition's), each with its checks first:
-  // what works on the files and datasets, then what works on the media server's records and libraries
-  const TOOL_GROUPS = [{ id: "files", name: N("File Tools and Checks"), menu: N("Files") },
-    { id: "server", name: N("Media Server Tools and Checks"), menu: N("Media Server") }];
+  const TOOL_PAGES = { optimizer: 1, convert: 1, dataset: 1, merge: 1, split: 1, agents: 1, declared: 1, versions: 1, folders: 1, unlink: 1, sync: 1, filechecks: 1, plexchecks: 1, mirrorchecks: 1 };
+  // the Tools page and the menu's tools in two sections (a tool's group: its definition's): what changes or reports on the
+  // media files, then what works on the media server's records and libraries. In each, the checks first, then the fixes and
+  // changes, then what works only on ZFS (a tool's part), kept apart so the rest says nothing of datasets
+  const TOOL_GROUPS = [{ id: "files", name: N("Media File Tools"), about: N("What changes or reports on the media files themselves.") },
+    { id: "server", name: N("Media Server Tools"), about: N("What works on {server}’s own records and libraries. No file is touched.") }];
+  const TOOL_PARTS = [{ id: "checks", name: N("Checks") }, { id: "fixes", name: N("Fixes and changes") }, { id: "zfs", name: N("ZFS only") }];
   function groupTools(g) { return TOOLS.filter(function (t) { return t.group === g.id; }); }
   function toolsNav(current) {
     return '<div class="lctl s-mb14"><div class="seg small" role="tablist" aria-label="' + H("Tools") + '">' +
@@ -5615,15 +5615,18 @@ PCI18N.ready.then(function () {
   function pageTools() {
     let out = top(T("Tools"), H("What Dionysus can do to your library beyond caching it. Each tool has a page of its own; none changes anything until you ask it to. The number on a card is what the tool has found to do, across your libraries."), "");
     out += '<div class="stack">' + toolsNav("tools") + TOOL_GROUPS.map(function (g) {
-      return "<section><h2>" + esc(T(g.name)) + '</h2><div class="grid s-mt8">' + groupTools(g).map(function (t) {
-        return '<section class="card toolcard"><h2><a href="/' + t.page + '" data-nav>' + icon(t.page) + esc(T(t.card || t.name)) + "</a>" +
-          countChip(countOf(t.page), toolBad(t.page)) + "</h2><p>" + esc(T(t.blurb)) + "</p></section>";
-      }).join("") + "</div></section>";
+      return '<section><h2 class="toolgrp">' + esc(T(g.name)) + '</h2><p class="sub">' + esc(T(g.about)) + "</p>" + TOOL_PARTS.map(function (part) {
+        const tools = groupTools(g).filter(function (t) { return t.part === part.id; });
+        return tools.length ? '<h3 class="subh">' + esc(T(part.name)) + '</h3><div class="grid s-mt0">' + tools.map(function (t) {
+          return '<section class="card toolcard"><h2><a href="/' + t.page + '" data-nav>' + icon(t.page) + esc(T(t.card || t.name)) + "</a>" +
+            countChip(countOf(t.page), toolBad(t.page)) + "</h2><p>" + esc(T(t.blurb)) + "</p></section>";
+        }).join("") + "</div>" : "";
+      }).join("") + "</section>";
     }).join("") + "</div>";
     return out;
   }
   // ---- the tools that scan a library and do the rows you tick (tools/): Merge Duplicates, Duplicate Versions, Organize Folders…
-  const TOOL = /** @type {Record<string, Row>} */ ({ merge: { key: null, sel: {}, confirm: false, keep: {} }, versions: { key: null, sel: {}, confirm: false, keep: {} }, folders: { key: null, sel: {}, confirm: false }, unlink: { key: null, sel: {}, confirm: false }, sync: { key: null, sel: {}, confirm: false, keep: {} }, convert: { key: null, sel: {}, confirm: false }, agents: { key: null, sel: {}, confirm: false }, declared: { key: null, sel: {}, confirm: false },
+  const TOOL = /** @type {Record<string, Row>} */ ({ merge: { key: null, sel: {}, confirm: false, keep: {} }, versions: { key: null, sel: {}, confirm: false, keep: {} }, folders: { key: null, sel: {}, confirm: false }, unlink: { key: null, sel: {}, confirm: false }, sync: { key: null, sel: {}, confirm: false, keep: {} }, convert: { key: null, sel: {}, confirm: false }, agents: { key: null, sel: {}, confirm: false }, declared: { key: null, sel: {}, confirm: false }, split: { key: null, sel: {}, confirm: false },
     optimizer: { key: null, sel: {}, confirm: false, libOf: {} } });  // (the optimizer's: a file's ticks by its path, over its libraries)
   function toolState(name) { return ((ST.tools || {})[name]) || { results: [], extra: {} }; }
   // the library tabs: the ones the tool can work on
@@ -5772,9 +5775,11 @@ PCI18N.ready.then(function () {
   // name on one line, its ↺ back to the default, and on the right what it finds in the library (yellow; green 0; grey while
   // it's off) — the rows in two columns where there's room. o: {help, title, label (html: the box or choice, the name),
   // revert (html), count (n, or null: none to say), on}
+  // (a check page's: sub — an option of the check above it, indented; chip — html in place of the count's, the page's own
+  // word on it; more — html after it: Fix All, a choice beside the check)
   function optionRow(o) {
     const n = o.count, b = n == null ? "" : !o.on ? (n ? badge("off", fmtNum(n)) : "") : n ? badge("warn", fmtNum(n)) : badge("pass", "0");
-    return '<div class="chk lhchk optrow">' + info(o.help, o.title) + "<label>" + o.label + "</label>" + (o.revert || "") + b + "</div>";
+    return '<div class="chk lhchk optrow' + (o.sub ? " lhsub" : "") + '">' + info(o.help, o.title) + "<label>" + o.label + "</label>" + (o.revert || "") + (o.chip != null ? o.chip : b) + (o.more || "") + "</div>";
   }
   function optionGrid(rows) { return '<div class="optgrid">' + rows.join("") + "</div>"; }
   // ---- The top of every tool's page and check page, one layout: the library tabs, and on their right what the last scan
@@ -5839,14 +5844,7 @@ PCI18N.ready.then(function () {
       risk: {
         merge: N("Merging would join another record to one that may hold a file of a different film: the film’s metadata over the wrong file, put back only by splitting the record apart again."),
         sync: N("Its files pair it with an item on the other side: with one of them another film’s, syncing could bring the wrong item in line, and carry the wrong grouping across.") },
-      fix: N("If these are different titles: split the record apart in Plex (its menu: Split Apart), then scan again."),
-      // (put right here where the check's Fix can — the block's "fix": a film's record, libhealth.can_fix — by the same route
-        // as the Fix under its chip on Plex Checks; else in Plex, by fix above)
-      fixHere: {
-        text: N("If these are different titles: Split Apart makes each of its files a record of its own, and Plex matches each afresh. The record is backed up first, and Revert on the <a href=\"/processes\" data-nav>Processes page</a> joins them again."),
-        parts: N("Each film then has a record of its own, {n} in all, once the files of one film are joined again (Merge Duplicates offers it, if Plex doesn’t):"),
-        label: N("Split Apart"), tip: N("Splits this record apart now, as a process: backed up first, then read back, with Revert after."),
-        ask: N("Split {title} into a record for each of its files?"), yes: N("Yes, Split Apart") },
+      fix: N("If these are different titles: <a href=\"/split\" data-nav>Split Apart</a> shows this record as it is and the records it becomes — which file goes on which — and splits it there. A show’s record: split it apart in Plex (its menu: Split Apart)."),
       ok: N("If the files are right — one film named in two languages, say — ignore it."),
       ignored: N("Its files are named dissimilarly, but that’s ignored: they’re taken as right.") },
     // Mirror Checks' findings on an item's files (mirrorhealth.BLOCKS: they aren't the same at the two sites, so the items
@@ -5889,34 +5887,11 @@ PCI18N.ready.then(function () {
         btn("lh-restore", H("Bring Back"), H("Stops this row again until it’s put right or ignored.")) :
       "<strong>" + H("Why it’s stopped:") + "</strong> " + bt.found(x) + " " + H("Found by {page}.", { page: "\u0001" }).replace("\u0001", where) +
       "<br><br><strong>" + H("What could go wrong:") + "</strong> " + risk +
-      "<br><br><strong>" + H("To fix it:") + "</strong> " + blockFix(name, key, x, bt) +
+      "<br><br><strong>" + H("To fix it:") + "</strong> " + H(bt.fix) +
       "<br><br><strong>" + H("Or ignore it:") + "</strong> " + H(bt.ok) + " " + H("The row can then go ahead; it shows as ignored on {page} too.", { page: "\u0001" }).replace("\u0001", where) +
         btn("lh-ignore", H("Ignore"), H("Lets this row go ahead as it is. It can be brought back."));
     BLOCKS_SAID[name + ":" + x.id + (x.ignored ? ":ignored" : "")] = out;
     return out;
-  }
-  // How a block is put right (its "To fix it"): the words for doing it elsewhere (bt.fix), or — where its check's Fix can put
-  // it right here (the block's "fix": libhealth.can_fix) — what the fix does, what it ends up as, and its button, which asks
-  // first (FIX_CONFIRM: the block waiting for a yes) and runs the check's Fix (the same route as Fix under its chip on the
-  // check's page: a process on the Processes page, backed up first, with Revert)
-  let FIX_CONFIRM = null;
-  function blockFix(name, key, x, bt) {
-    const f = x.fix && bt.fixHere;
-    if (!f) return H(bt.fix);
-    const id = name + ":" + key + ":" + x.key + ":" + x.id, parts = x.parts || [];
-    const busy = fixBusy(key, x.id) || scanBusy(key, [x.id]);
-    const data = ' data-key="' + esc(key) + '" data-item="' + esc(x.key) + '" data-check="' + esc(x.id) + '"';
-    let out = H(f.text);
-    if (parts.length) {
-      out += "<br><br>" + H(f.parts, { n: fmtNum(parts.length) }) + " " + parts.map(function (p) {
-        return H("{name} ({files})", { name: p.name, files: P(p.files.length, "{n} file", "{n} files", { n: fmtNum(p.files.length) }) });
-      }).join("; ") + ".";
-    }
-    if (FIX_CONFIRM === id) {
-      return out + '<div class="det">' + H(f.ask, { title: x.title || "" }) + " " + '<button class="btn sm" type="button" data-act="block-fix-yes"' + data + busyAttr(busy, "") + ">" + H(f.yes) + "</button> " +
-        '<button class="link" type="button" data-act="block-fix-no">' + H("Cancel") + "</button></div>";
-    }
-    return out + '<div class="det"><button class="btn sm" type="button" data-act="block-fix"' + data + ' data-confirm="' + esc(id) + '"' + busyAttr(busy, H(f.tip)) + ">" + H(f.label) + "</button></div>";
   }
   // a row's blocks as red chips (grey once ignored) on the side of their record
   function recordBlocks(name, key, r) {
@@ -5966,11 +5941,11 @@ PCI18N.ready.then(function () {
       const status = chipStatus(name, c);
       const says = (c.text || "") + (c.lines || []).map(function (l) { return '<div class="det">' + l + "</div>"; }).join("");
       if (pop) {
-        out += '<button type="button" class="badge b-' + esc(status) + ' sschip" data-info="' + infoId(says || esc(c.label)) + '" aria-expanded="false" aria-controls="infopop">' + esc(c.label) + "</button>";
+        out += chipButton({ status: status, pre: 'data-info="' + infoId(says || esc(c.label)) + '"', attrs: 'aria-controls="infopop"', label: c.label });
         return;
       }
-      out += '<button type="button" class="badge b-' + esc(status) + " sschip" + (open ? " on" : "") + '" aria-expanded="' + open + '" data-act="tool-chip" data-tool="' + name + '" data-id="' + esc(id) +
-        '" data-card="' + esc(cardId) + '" data-group="' + esc(rowId) + '"' + (c.pair ? ' data-pair="' + esc(c.pair) + '"' : "") + ">" + esc(c.label) + "</button>";
+      out += chipButton({ status: status, on: open, label: c.label, attrs: 'data-act="tool-chip" data-tool="' + name + '" data-id="' + esc(id) + '" data-card="' + esc(cardId) + '" data-group="' + esc(rowId) + '"' +
+        (c.pair ? ' data-pair="' + esc(c.pair) + '"' : "") });
       if (open) shown += '<div class="ssval">' + says + "</div>";
     });
     return { buttons: out, shown: shown };
@@ -6012,10 +5987,8 @@ PCI18N.ready.then(function () {
       // (a side drawn by the tool, ``body``, carries its checks among its own chips — in its slots, never greyed — or, with
       // none, under it)
       const parts = sd.body != null && sd.checks && sd.checks.length ? chipParts(c.tool, c.id + "/s" + n, sd.checks, c.id) : { buttons: "", shown: "" }; let own = "";
-      let inner = sd.body != null ? cmpQuiet(sd.body) : '<div class="sscard"><div class="ssbody">' +
-        imgOrNone(sd.poster ? "/api/poster?path=" + encodeURIComponent(sd.poster) : "", "ssposter", sd.poster ? "" : sd.noPoster) +
-        '<div class="ssinfo"><div class="what">' + (sd.what || "") + "</div>" + (sd.lines || []).map(function (l) { return '<div class="det">' + cmpQuiet(l) + "</div>"; }).join("") +
-        (sd.checks && sd.checks.length ? chips(c.tool, c.id + "/s" + n, sd.checks, c.id) : "") + "</div></div></div>";
+      let inner = sd.body != null ? cmpQuiet(sd.body) : recordCard({ poster: imgOrNone(sd.poster ? "/api/poster?path=" + encodeURIComponent(sd.poster) : "", "ssposter", sd.poster ? "" : sd.noPoster), what: sd.what || "",
+        body: (sd.lines || []).map(function (l) { return '<div class="det">' + cmpQuiet(l) + "</div>"; }).join("") + (sd.checks && sd.checks.length ? chips(c.tool, c.id + "/s" + n, sd.checks, c.id) : "") });
       if (sd.body != null) {
         if (inner.indexOf(CHIP_SLOT) >= 0) inner = inner.replace(CHIP_SLOT, parts.buttons).replace(SHOWN_SLOT, parts.shown);
         else if (parts.buttons) own = '<div class="mgchecks"><div class="sschips">' + parts.buttons + "</div>" + parts.shown + "</div>";
@@ -6078,11 +6051,32 @@ PCI18N.ready.then(function () {
   // so the only yellow or red on a card is a check's
   function cmpQuiet(html) { return String(html).replace(/\bb-(warn|fail)\b/g, "b-grey"); }
   // the Scan button (with a tool's own options before it), and what the last scan found
+  // ---- The parts every tool's page and every check page draw alike, one drawer each (test_tool_and_check_pages_share_their_parts):
+  // Scan / Scan Again (scanButton), a chip (chipButton), an item's card (recordCard) and a question before acting (askFirst).
+  // Scan, Scan Again or Scanning…, and when the last scan was. o: {attrs (its data-act and the rest), disabled, scanning, at,
+  // more (html after it on its row: the optimizer's)}
+  function scanButton(o) {
+    return '<div class="row s-aic_gap12_wrap"><button class="btn" type="button" ' + o.attrs + (o.disabled ? " disabled" : "") + ">" + (o.scanning ? H("Scanning…") : o.at ? H("Scan Again") : H("Scan")) + "</button>" +
+      (o.at && !o.scanning ? '<span class="det">' + H("Scanned {when}", { when: ago(o.at) }) + "</span>" : "") + (o.more || "") + "</div>";
+  }
+  // A chip: a badge in its check's colour that opens what it says (aria-expanded; ``on``: open). o: {status, label (text),
+  // on, pre (attributes before aria-expanded), attrs (after it: its data-act and the rest), title}
+  function chipButton(o) {
+    return '<button type="button" class="badge b-' + esc(o.status) + " sschip" + (o.on ? " on" : "") + '"' + (o.pre ? " " + o.pre : "") + ' aria-expanded="' + !!o.on + '"' + (o.attrs ? " " + o.attrs : "") +
+      (o.title ? ' title="' + esc(o.title) + '"' : "") + ">" + esc(o.label) + "</button>";
+  }
+  // An item as a card shows it: its poster, its name, then what the caller puts under (lines, chips, buttons). o: {poster
+  // (html: imgOrNone's), what (html), body (html), cls (the card's own class: "src")}
+  function recordCard(o) {
+    return '<div class="sscard' + (o.cls ? " " + o.cls : "") + '"><div class="ssbody">' + o.poster + '<div class="ssinfo"><div class="what">' + o.what + "</div>" + (o.body || "") + "</div></div></div>";
+  }
+  // Asked before acting (a tool's Apply, a check's Fix All): the question, Yes, Do It and Cancel. yes / no: their buttons' attributes
+  function askFirst(ask, yes, no) {
+    return "<span>" + ask + "</span>" + '<button class="btn pri" type="button" ' + yes + ">" + H("Yes, Do It") + "</button>" + '<button class="btn" type="button" ' + no + ">" + H("Cancel") + "</button>";
+  }
   function toolScanBar(name, t) {
     const sc = t.scan, u = TOOL[name], mine = sc && String(sc.library) === String(u.key), scanning = toolScanning(name, t);
-    return '<div class="row s-aic_gap12_wrap">' +
-      '<button class="btn" type="button" data-act="tool-scan" data-tool="' + name + '"' + (t.running || scanning ? " disabled" : "") + ">" + (scanning ? H("Scanning…") : mine ? H("Scan Again") : H("Scan")) + "</button>" +
-      (mine && !scanning ? '<span class="det">' + H("Scanned {when}", { when: ago(sc.at) }) + "</span>" : "") + "</div>" +
+    return scanButton({ attrs: 'data-act="tool-scan" data-tool="' + name + '"', disabled: t.running || scanning, scanning: scanning, at: mine && sc.at }) +
       (scanning && !(t.running && t.progress) ? '<div class="migprog"><div class="meter thin busy" role="progressbar" aria-label="' + esc(T("Progress")) + '" aria-busy="true"><div></div></div></div>' : "") +
       (t.error && !scanning ? '<p class="bad">' + esc(msg(t.error)) + "</p>" : "");
   }
@@ -6109,7 +6103,7 @@ PCI18N.ready.then(function () {
   // Before files change: two lights — room for what's written, and a recent snapshot (or a backup you made) — both
   // green (or grey) before Apply opens. The tools that change files (peers.py FILE_TOOLS) and what each writes.
   // the tools that change only Plex's records (no files): their Apply backs the records up first, per the Backup preference
-  const PLEX_TOOLS = { merge: true, sync: true, agents: true, declared: true };
+  const PLEX_TOOLS = { merge: true, sync: true, agents: true, declared: true, split: true };
   // Before an Apply that changes Plex's records (Merge Duplicates, Sync Libraries): what's backed up first — the records,
   // or none where you back up yourself (plexbackup.py, ST.plex_backup) — as one line, for the box above the Apply button
   function plexBackupText() { const pb = ST.plex_backup || {}; return pb.text ? links(msg(pb.text)) : ""; }
@@ -6209,9 +6203,7 @@ PCI18N.ready.then(function () {
     if (!gate.ready) u.confirm = false;
     const label = gate.label === "none" ? H("Apply to {n} Selected Without Backing Up", { n: fmtNum(n) }) : FILE_TOOLS[name] || PLEX_TOOLS[name] ? H("Backup and Apply to {n} Selected", { n: fmtNum(n) }) : H("Apply to {n} Selected", { n: fmtNum(n) });
     if (u.confirm && n) {
-      out += '<span>' + esc(what(n)) + "</span>" +
-        '<button class="btn pri" type="button" data-act="tool-apply-yes" data-tool="' + name + '">' + H("Yes, Do It") + "</button>" +
-        '<button class="btn" type="button" data-act="tool-apply-no" data-tool="' + name + '">' + H("Cancel") + "</button>";
+      out += askFirst(esc(what(n)), 'data-act="tool-apply-yes" data-tool="' + name + '"', 'data-act="tool-apply-no" data-tool="' + name + '"');
     } else {
       out += '<button class="btn pri" type="button" data-act="tool-apply" data-tool="' + name + '"' + (!n || busy || !gate.ready ? " disabled" : "") + ">" + label + "</button>" +
         (!gate.ready && n ? ' <span class="det">' + H("Apply opens once both lights above are green or grey.") + "</span>" : "");
@@ -6378,6 +6370,47 @@ PCI18N.ready.then(function () {
     return { warn: warn,
       does: H("Each ticked film’s records become one, with Plex’s own Merge: the kept record’s metadata stays, and the others’ files become its versions."),
       changes: H("Only this server’s Plex records. No file is touched, so the folder sync carries nothing.") + (there ? " " + there : "") };  // (the backup: the Plex records', from the gate)
+  }
+  // ---- Split Apart (tools/split.py): a film's record holding files named for different films, as it is and as the records it
+  // becomes — one per file, as Plex's Split Apart makes them — side by side: which file goes on which new record, the film
+  // each is named for, and which of them are one film (Merge Duplicates offers to join those after). Which new record keeps
+  // this record's metadata is Plex's choice, said under the card.
+  const SPLIT_HELP = N("A film’s Plex record can end up holding another film’s file — a version merged into the wrong record, or two files Plex matched alike: the wrong poster and metadata over one of them, and Merge Duplicates and Sync Libraries stopped on it (Plex Checks: Dissimilar file versions). This finds them: films’ records whose files are named for different titles or years.<br><br>Each card shows the record as it is, and the records it becomes: Plex’s own Split Apart makes a record of each file, so each file is shown on its new record with the film it’s named for. Files named for the same film are two records after the split; <a href=\"/merge\" data-nav>Merge Duplicates</a> then offers to join them as one film with versions. One of the new records keeps this record’s own metadata — its edits, poster and watched state — Plex chooses which; the others are matched afresh by Plex.<br><br>The record is backed up first. After the split, the library is read back until each file is on a record and none holds files named for different films; Revert joins them again and puts the record’s metadata back. If the files are right — one film named in two languages, say — ignore it here or on Plex Checks. Only this server’s records: no file is touched.");
+  function pageSplit() {
+    return toolPage({ name: "split", title: "Split Apart", types: ["movie"],
+      help: SPLIT_HELP,
+      stale: function (sc) { return sc.rows.some(function (r) { return !r.after || !r.paths; }); },
+      read: function (sc) { return sc.records == null ? null : { n: sc.records, text: P(sc.records, "{n} record read", "{n} records read", { n: fmtNum(sc.records) }) }; },
+      empty: H("No film’s record holds files named for different films."),
+      card: function (r) { return splitCard(r); },
+      confirm: function (n) { return P(n, "Split {n} record apart in Plex, a record for each of its files?", "Split {n} records apart in Plex, a record for each of their files?", { n: n }); },
+      applies: function (sc) {
+        const m = sc.mirror;
+        return { warn: false,
+          does: H("Each ticked record is split apart with Plex’s own Split Apart — a record for each of its files, as its card shows — then the library is read back until each file is on a record and none holds files named for different films."),
+          changes: H("Only this server’s Plex records. No file is touched, so the folder sync carries nothing.") +
+            (m ? " " + H("{name}’s Plex keeps its own records: split them there too, or let <a href=\"/sync\" data-nav>Sync Libraries</a> carry the grouping across.", { name: m.name }) : "") };
+      } });
+  }
+  function splitCard(r) {
+    const after = r.after || [], paths = r.paths || [];
+    const name = function (p) { return String(p).split("/").pop(); };
+    const fileChip = function (k, text) { return { id: "f" + k, pair: "file" + k, status: "grey", label: T("File {n}", { n: k + 1 }), lines: ['<span class="mono">' + esc(name(paths[k])) + "</span>"], text: text }; };
+    const now = { kind: "drop", label: T("This record now"), poster: r.poster, what: esc(r.title),
+      lines: [esc(P(paths.length, "{n} file on one record", "{n} files on one record", { n: fmtNum(paths.length) }))],
+      checks: after.map(function (a, k) { return fileChip(k, H("Named for {film}. After the split, it’s new record {n}.", { film: a.film, n: k + 1 })); }) };
+    const becomes = after.map(function (a, k) {
+      /** @type {Row[]} */ const checks = [fileChip(k, H("This file becomes a record of its own: new record {n}, named for {film}.", { n: k + 1, film: a.film }))];
+      if ((a.same || []).length) checks.push({ id: "same", status: "info", label: T("Same film as record {list}", { list: a.same.join(", ") }),
+        text: H("Named for the same film as new record {list}: <a href=\"/merge\" data-nav>Merge Duplicates</a> offers to join them after the split, as one film with versions.", { list: a.same.join(", ") }) });
+      return { kind: "keep", label: T("New record {n}", { n: k + 1 }), poster: "", noPoster: T("Matched by Plex"), what: esc(a.film),
+        lines: ['<span class="mono">' + esc(name(a.file)) + "</span>"], checks: checks };
+    });
+    const films = after.map(function (a) { return a.film; }).filter(function (f, k, all) { return all.indexOf(f) === k; });
+    /** @type {Row[]} */ const checks = [{ id: "issue", issue: "named", label: T("Files of different films"),
+      text: H("This record holds files named for {n} different films: {films}. A version added to the wrong record, most likely.", { n: fmtNum(films.length), films: films.join("; ") }) }];
+    return { checks: checks, left: [now], right: becomes, files: paths,
+      notes: [{ status: "info", html: H("Plex’s Split Apart makes a record of each file. One of the new records keeps this record’s own metadata — its edits, poster and watched state — and Plex chooses which; the others are matched afresh by Plex, by their names.") }] };
   }
   const VERSIONS_HELP = N("One Plex record can hold the same file twice — a copy that slipped in, or a second path to one file (a link). This finds them: versions of one record with the same running time and size. It also finds the copies Plex doesn’t list at all — a second path to a listed file, or an identical copy of one (the same size and bytes at both ends): Plex’s scanner skips a file it already has under another path, so these only show on disk, taking space and getting cached and optimized twice. The copy kept is the one in a folder of its own, then the newest, then the first Plex lists — or the one you choose with the arrow between them; the others are set aside in the library’s own trash folder (on the same dataset: no copying) and Plex asked to scan. They’re deleted for good only once Plex here no longer lists them — and, with a mirror, once its Plex no longer does either (the synced folder carries the change there) — then after the hold below. Until then, each can be put back.<br><br><strong>Run <a href=\"/merge\" data-nav>Merge Duplicates</a> first.</strong> A film on two records isn’t one item holding its file twice yet: merging makes its files versions of one record, and only then can this tell an extra copy for sure. Rows whose record is still to be merged are marked in red. A copy that’s the only file of a Plex record here would take the record with it (its metadata and watched state): it’s marked Record destroyed, in red, and can’t be ticked until Merge Duplicates has made it a version of the record kept. One that’s the only file of a record on the mirror — where the synced folder carries the deletion — is marked Record destroyed there, in grey: it can still be done, and that record goes; merge the records there first to keep it.");
   // Duplicate Versions' rows, on the comparison card: the file kept and the files deleted, as Merge Duplicates shows a
@@ -6830,6 +6863,23 @@ PCI18N.ready.then(function () {
   // is more than the page can scroll back by (its top, or its end, in the way), so the redraw waits — the page as it was,
   // until the next refresh after HOLD_BACK, or one that can keep the button still. A click's own redraw always goes ahead.
   const HOLD_BACK = 3000;  // ms after a click
+  // A setting's field being typed in, as it was before the page is drawn again (typingNow); then its focus and cursor put
+  // back on that field, or on the same setting's field drawn anew (keepTyping), whose value is the drawer's draft
+  function typingNow() {
+    const el = /** @type {Field | null} */ (document.activeElement), key = el && main.contains(el) ? el.getAttribute("data-set-field") : null;
+    if (!el || !key) return null;
+    /** @type {(number | null)[] | null} */
+    let caret = null;
+    try { caret = [el.selectionStart, el.selectionEnd]; } catch { /* (a number field has no cursor to read) */ }
+    return { el: el, key: key, caret: caret };
+  }
+  function keepTyping(/** @type {{el: Field, key: string, caret: (number | null)[] | null} | null} */ t) {
+    if (!t || (document.activeElement === t.el && main.contains(t.el))) return;
+    const f = main.contains(t.el) ? t.el : /** @type {Field | null} */ (Array.prototype.find.call(main.querySelectorAll("[data-set-field]"), function (/** @type {Element} */ x) { return x.getAttribute("data-set-field") === t.key; }) || null);
+    if (!f) return;
+    f.focus({ preventScroll: true });
+    try { if (t.caret && t.caret[0] !== null && t.caret[1] !== null) f.setSelectionRange(t.caret[0], t.caret[1]); } catch { /* (a number field has none to put back) */ }
+  }
   function render(refresh) {
     if (!ST) return;
     drawMenu();
@@ -6842,19 +6892,12 @@ PCI18N.ready.then(function () {
     // back in place of the one drawn now)
     const heldCard = refresh && accessHeld() ? main.querySelector("#access") : null;
     const heldAt = heldCard ? { parent: heldCard.parentNode, next: heldCard.nextSibling } : null;
-    // (a setting's field being typed in, drawn anew, keeps the focus and where the cursor was: its value is the drawer's draft)
-    const typing = /** @type {Field | null} */ (document.activeElement), typingKey = typing && main.contains(typing) ? typing.getAttribute("data-set-field") : null;
-    let caret = null;
-    try { caret = typingKey && typing ? [typing.selectionStart, typing.selectionEnd] : null; } catch { /* (a number field has no cursor to read) */ }
+    const typing = typingNow();   // (a setting's field being typed in: drawn anew, it keeps the focus and the cursor)
     setHtml(main, PAGES[page]());
     const fresh = heldCard && main.querySelector("#access");
     if (fresh) fresh.replaceWith(heldCard);
     fillRows(main);
-    const refocus = typingKey && !main.contains(typing) ? /** @type {Field | null} */ (Array.prototype.find.call(main.querySelectorAll("[data-set-field]"), function (/** @type {Element} */ f) { return f.getAttribute("data-set-field") === typingKey; }) || null) : null;
-    if (refocus) {
-      refocus.focus({ preventScroll: true });
-      try { if (caret && caret[0] !== null) refocus.setSelectionRange(caret[0], caret[1]); } catch { /* (a number field has none to put back) */ }
-    }
+    keepTyping(typing);
     fitBars();
     fitPosters();
     reattachInfo();
@@ -6866,7 +6909,7 @@ PCI18N.ready.then(function () {
     if (keep && again && Math.abs(again.getBoundingClientRect().top - held.at) > 1) {  // (couldn't be kept still: as it was, for now)
       if (fresh && heldAt && heldAt.parent) heldAt.parent.insertBefore(heldCard, heldAt.next);   // (the held card back in the page as it was)
       main.replaceChildren.apply(main, keep);
-      if (refocus && typing && main.contains(typing)) typing.focus({ preventScroll: true });   // (the field typed in is back: so is its focus)
+      keepTyping(typing);   // (the field typed in is back: so is its focus)
       window.scrollTo(window.scrollX, y);
       reattachInfo();
       if (window.PCDECOR) window.PCDECOR.paint(main);
@@ -6888,7 +6931,7 @@ PCI18N.ready.then(function () {
         if (onTools && sub.dataset.for !== page) {
           sub.dataset.for = page;
           setHtml(sub, TOOL_GROUPS.map(function (g) {
-            return '<div class="grp">' + esc(T(g.menu)) + "</div>" + groupTools(g).map(function (t) { return '<a class="subnav' + (page === t.page ? " on" : "") + '" href="/' + t.page + '" data-nav' + (page === t.page ? ' aria-current="page"' : "") + ">" + icon(t.page) + esc(T(t.short || t.name)) + "</a>"; }).join("");
+            return '<div class="grp">' + esc(T(g.name)) + "</div>" + groupTools(g).map(function (t) { return '<a class="subnav' + (page === t.page ? " on" : "") + '" href="/' + t.page + '" data-nav' + (page === t.page ? ' aria-current="page"' : "") + ">" + icon(t.page) + esc(T(t.short || t.name)) + "</a>"; }).join("");
           }).join(""));
         }
       }
@@ -7253,9 +7296,6 @@ PCI18N.ready.then(function () {
     "tool-history": actToolHistory,
     "tool-apply-no": actToolApplyNo,
     "tool-apply-yes": actToolApplyYes,
-    "block-fix": actBlockFix,
-    "block-fix-no": actBlockFix,
-    "block-fix-yes": actBlockFixYes,
     "trash": actTrash,
     "conv": actConv,
     "optimize-covers": actOptimizeCovers,
@@ -7536,13 +7576,6 @@ PCI18N.ready.then(function () {
     ids.forEach(function (id) { if (au.keep && au.keep[id]) choices[id] = { keep_key: au.keep[id] }; });
     au.sel = {}; au.confirm = false; au.history = true; au.openLatest = true;
     api("/api/tools/" + el.dataset.tool, { action: "apply", ids: ids, choices: choices }).then(function () { PROC = null; load(); }).catch(function (e) { toast(e.message, true); load(); });
-  }
-  function actBlockFix(el) {  // a red chip's Fix (blockFix): asked first; Cancel forgets the ask
-    FIX_CONFIRM = el.dataset.confirm || null; render();
-  }
-  function actBlockFixYes(el) {  // the check's Fix on the record, by the route Fix under its chip takes (actLhAction)
-    FIX_CONFIRM = null;
-    actLhAction(el);
   }
   function actTrash(el) {
     // a file a tool set aside: deleted now, put back, or kept set aside (trash.py)
