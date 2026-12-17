@@ -78,8 +78,8 @@ class Offered:
 
 class Servers(MediaServer):
     """The media servers set up here, asked as one. ``clients``: {id: its client}, the first server (MAIN) among them
-    when it's set up; ``names``: {id: how the pages call it}. ``errors`` holds, after sessions(), the servers that
-    couldn't be asked ({id: (its name, why)}) while another could."""
+    when it's set up; ``names``: {id: how the pages call it}. ``errors`` holds, after sessions() or libraries(), the
+    servers that couldn't be asked ({id: (its name, why)}) while another could."""
     kind = "servers"
     product = "Media servers"
 
@@ -125,8 +125,19 @@ class Servers(MediaServer):
 
     def libraries(self) -> list[Library]:
         """Every server's libraries, each key naming its server. Two libraries titled alike on different servers say
-        whose they are: "Movies (Jellyfin)"."""
-        got = [(sid, lib) for sid, c in self.clients.items() for lib in c.libraries()]
+        whose they are: "Movies (Jellyfin)". A server that can't be asked while another can is left out and said in
+        ``errors`` (as for sessions()); when none can, the first one's error is raised."""
+        got: list[tuple[str, Library]] = []
+        self.errors = {}
+        first: MediaServerError | None = None
+        for sid, c in self.clients.items():
+            try:
+                got += [(sid, lib) for lib in c.libraries()]
+            except MediaServerError as e:
+                self.errors[sid] = (self.name(sid), msg(e))
+                first = first or e
+        if first is not None and len(self.errors) == len(self.clients):
+            raise first
         titles: dict[str, set] = {}
         for sid, lib in got:
             titles.setdefault(lib.title, set()).add(sid)

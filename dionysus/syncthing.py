@@ -85,6 +85,8 @@ DISCOVER_EVERY = 3600           # seconds between looks for one while no address
 HOT_HOLD, CALM_HOLD = 30, 60     # the throttle: seconds the disks must be busy before Syncthing is held back, and calm before it's let go
 NET_GRACE = 60                   # the give-way: seconds after the last remote stream before the internet devices are let go
 TAILNET = _ipaddress.ip_network("100.64.0.0/10")  # Tailscale's range (CGNAT): a tailnet device is reached over the internet, whatever its address looks like
+UPLOAD_FILE = "upload.json"      # the fastest upload seen (remote playback and Syncthing's internet devices together): Auto's last resort
+PLEX_UPLOAD_FOR = 3600           # seconds Plex's Internet upload speed (its WanTotalMaxUploadRate, kbps) is kept before it's asked again
 THROTTLE_FILE = "syncthing-throttle.json"  # what was held back and the limits it had, so a restart lets go of it too
 # Every call the app makes, by what it's for (as truenas.METHODS): checked against this Syncthing when it's connected
 # (API compatibility light), each tried as the app would make it; a 404 or 405 means this release hasn't got it.
@@ -119,6 +121,8 @@ class SyncthingError(Exception):
 class SyncthingClient:
     """Syncthing's REST API (https://docs.syncthing.net/dev/rest.html): the few calls the app makes."""
 
+    this_machine = False   # its address is this machine's though not loopback (App.on_this_machine: the TrueNAS host the app runs on), so plain http never leaves it
+
     def __init__(self, url: str, api_key: str, timeout: float = 10, tls: ssl.SSLContext | None = None):
         """``tls``: the context the connection is verified with (tlspin, through Syncthing.client: the pin, or full
         verification); without one, a keyless probe's certificate isn't checked (there's nothing to take), and a keyed client
@@ -135,7 +139,7 @@ class SyncthingClient:
             self.ctx.verify_mode = ssl.CERT_NONE
 
     def _req(self, method: str, path: str, params: dict | None = None, body=None):
-        if self.key and self.url.lower().startswith("http://") and not tlspin.on_this_machine(self.url):
+        if self.key and self.url.lower().startswith("http://") and not (tlspin.on_this_machine(self.url) or self.this_machine):
             # the key signs every request: over the network it goes only on an encrypted connection
             raise SyncthingError(M("Syncthing’s API key isn’t sent over plain http across the network: use an https:// address (Syncthing answers on one), or a localhost address."), "reach")
         q = ("?" + urllib.parse.urlencode(params)) if params else ""
@@ -486,6 +490,9 @@ class Syncthing:
         self._calm_since: float | None = None
         self._disk_on = False
         self._net_last: float | None = None
+        self.seen_up: dict = (load(UPLOAD_FILE) if load else None) or {}   # {"kbps" (kilobits a second), "at"}: the fastest upload seen
+        self._plex_up: tuple[float, int] = (0.0, 0)   # (when asked, Plex's Internet upload speed in kbps; 0: not set)
+        self._out_prev: dict[str, tuple[int, float]] = {}   # each internet device's bytes sent, when last read: how fast it sends
         self._cert_id: tuple[float, str | None] = (0.0, None)  # the device ID read from the sync port's certificate, hourly
         self._mounts: tuple[float, dict] = (0.0, {})  # the apps' volume mounts from TrueNAS (host path, path in the container), hourly
 
@@ -503,6 +510,8 @@ class Syncthing:
         s = self.settings()
         make = getattr(self.app, "tls_context", None)  # (tests' fakes have no TLS machinery)
         c = SyncthingClient(s.get("url") or "", s.get("api_key") or "", timeout, tls=make("syncthing", s) if make else None)
+        here = getattr(self.app, "on_this_machine", None)
+        c.this_machine = callable(here) and here(c.url) is True
         if make is not None:
             c.after_tls = lambda ok, x=c.ctx: (self.app.tls_ok("syncthing", x) if ok else self.app.tls_refused("syncthing", x))
         return c
@@ -613,11 +622,13 @@ class Syncthing:
                                 "devices": [{"id": d, "name": str((devs.get(d) or {}).get("name") or d[:7]), "connected": bool((conns.get(d) or {}).get("connected")),
                                              "address": str((conns.get(d) or {}).get("address") or ""), "type": str((conns.get(d) or {}).get("type") or ""),
                                              "addresses": [str(a) for a in (devs.get(d) or {}).get("addresses") or []],
-                                             "max_recv": int((devs.get(d) or {}).get("maxRecvKbps") or 0), "max_send": int((devs.get(d) or {}).get("maxSendKbps") or 0)} for d in shared],
+                                             "max_recv": int((devs.get(d) or {}).get("maxRecvKbps") or 0), "max_send": int((devs.get(d) or {}).get("maxSendKbps") or 0),
+                                             "out_bytes": int((conns.get(d) or {}).get("outBytesTotal") or 0)} for d in shared],
                                 "state": None, "need_files": None, "need_bytes": None, "ignores": None, "libraries": []})
             for row in folders:
                 row["host_path"] = self.host_of(row["path"], "syncthing")  # (where its path is on the host, from TrueNAS's mounts of the Syncthing app)
             got["folders"] = folders
+            self._note_upload(folders)
             opts = cfg.get("options") or {}
             got["options"] = {k: bool(opts.get(k, True)) for k in ("globalAnnounceEnabled", "localAnnounceEnabled", "relaysEnabled", "natEnabled")}
             byid = {f["id"]: f for f in folders}
@@ -1172,6 +1183,11 @@ class Syncthing:
         for u in out:
             if u not in seen:
                 seen.append(u)
+        own = getattr(self.app, "on_this_machine", None)
+
+        def here(u: str) -> bool:
+            return callable(own) and own(u) is True
+        seen.sort(key=lambda u: tlspin.reach(u, here))   # (nearest first: this machine, the home network, the internet)
         return seen
 
     def app_candidates(self, tn_host: str) -> tuple[list[str], M]:
@@ -1281,13 +1297,14 @@ class Syncthing:
         """Every half minute (App.run), Syncthing's devices held to a rate for two reasons, each with its own setting, the
         lower rate winning where both apply (Syncthing's per-device limits, their own kept to put back):
 
-        * **the disks** ("throttle"): while someone watches and the media pool's disks have been busier than the setting for
-          HOT_HOLD seconds, every device the mirrored folders are shared with, both ways; let go once nobody watches or the
+        * **the disks** ("throttle"): while something plays (on any media server set up) and the media pool's disks have been busier than the setting for
+          HOT_HOLD seconds, every device the mirrored folders are shared with, both ways; let go once nothing plays or the
           disks have been calmer than the lower setting for CALM_HOLD seconds;
-        * **the internet** ("giveway"): while a stream plays to a player Plex calls remote (it leaves over your connection),
-          the devices reached over the internet (not on this NAS's own networks), sending — and receiving too with
-          "giveway_both" — held to your upload less the streams' bandwidth and a fifth of headroom (a fixed floor when the
-          upload isn't known); let go NET_GRACE seconds after the last remote stream ends, so a pause doesn't flap it.
+        * **the internet** ("giveway"): while something plays to a player away from home, on any media server (it leaves
+          over your connection), the devices reached over the internet (not on this NAS's own networks), sending — and
+          receiving too with "giveway_both" — held to your upload (upload: typed in, Plex's or the fastest seen) less the
+          streams' bandwidth and a fifth of headroom, never under the floor (net_floor); let go NET_GRACE seconds after the
+          last remote stream ends, so a pause doesn't flap it.
 
         Pausing a folder would also stop the small .plexcache files, and a rate limit is Syncthing's own, applied at once,
         so that's the lever. What's held is kept on disk (THROTTLE_FILE), so a restart lets go of it too."""
@@ -1304,7 +1321,7 @@ class Syncthing:
             self._hot_since = self._calm_since = self._net_last = None
             self._apply({}, [])
             return
-        # the disks: latched after HOT_HOLD over the mark, released after CALM_HOLD under the lower one or when nobody watches
+        # the disks: latched after HOT_HOLD over the mark, released after CALM_HOLD under the lower one or when nothing plays
         if s.get("throttle"):
             if playing and busy is not None and busy >= s["throttle_busy"]:
                 self._hot_since, self._calm_since = self._hot_since or now, None
@@ -1336,20 +1353,106 @@ class Syncthing:
                 if s.get("giveway_both"):
                     t["recv"] = min(rate, t["recv"]) if t["recv"] else rate
             if remote:
+                up = self.upload(s, ask=False)[0]
                 reasons.append(M("{n} remote streams at {mbps} Mbit/s", one="{n} remote stream at {mbps} Mbit/s", n=len(remote), mbps=f"{remote_kbps / 1000:.1f}")
-                               + ((" " + M("of your {up} Mbit/s up", up=str(s["giveway_up_mbps"]))) if s.get("giveway_up_mbps") else ""))
+                               + ((" " + M("of your {up} Mbit/s up", up=f"{up:g}")) if up else ""))
             else:
                 reasons.append(M("a remote stream ended a moment ago"))
         self._apply(target, reasons)
 
-    def net_rate(self, s: dict, remote_kbps: int) -> int:
-        """What Syncthing may send over the internet while remote streams play (KB/s): the upload less the streams and a fifth
-        of headroom, never under the floor; the floor alone when the upload isn't known."""
-        floor = int(s.get("giveway_floor_kbps") or 500)
-        up = int(s.get("giveway_up_mbps") or 0)
+    def upload(self, s: dict | None = None, ask: bool = True) -> tuple[float, str]:
+        """Your upload in Mbit/s and where that came from: "set" (typed in), "plex" (Plex's Internet upload speed, in its
+        Remote Access settings), "seen" (the fastest upload seen here: remote playback and Syncthing's internet devices
+        together, a lower bound that only rises), or (0, "") — not known. ``ask``: Plex asked when its answer is over an hour
+        old (the throttle's tick, in the background); without, what it last said (the page's lights)."""
+        s = self.settings() if s is None else s
+        if int(s.get("giveway_up_mbps") or 0) > 0:
+            return float(s["giveway_up_mbps"]), "set"
+        plex = self._plex_upload() if ask else self._plex_up[1]
+        if plex > 0:
+            return plex / 1000, "plex"
+        seen = int(self.seen_up.get("kbps") or 0)
+        return (seen / 1000, "seen") if seen > 0 else (0.0, "")
+
+    def _plex_upload(self) -> int:
+        """Plex's Internet upload speed (Settings → Remote Access; its WanTotalMaxUploadRate, kbps; 0: not set), kept an
+        hour: 0 where there's no first Plex, or it can't be asked."""
+        at, got = self._plex_up
+        if time.time() - at < PLEX_UPLOAD_FOR:
+            return got
+        got = 0
+        try:
+            if (self.app.settings.section("plex") or {}).get("token"):
+                got = max(0, int(float(self.app.plex(timeout=8).prefs().get("WanTotalMaxUploadRate") or 0)))
+        except Exception:  # noqa: BLE001 — no Plex, no answer: not known from there
+            got = 0
+        self._plex_up = (time.time(), got)
+        return got
+
+    def _note_upload(self, folders: list) -> None:
+        """The upload seen now — what Syncthing sends to the devices reached over the internet since the last look, and the
+        remote streams playing — kept when it's the fastest yet (seen_up): what Auto goes by with no speed given or Plex's."""
+        now, sent = time.time(), 0.0
+        prev, self._out_prev = self._out_prev, {}
+        for d in {d["id"]: d for f in folders for d in f.get("devices") or []}.values():
+            if self.is_lan(d.get("address") or "") or not d.get("connected"):
+                continue
+            self._out_prev[d["id"]] = (int(d.get("out_bytes") or 0), now)
+            was = prev.get(d["id"])
+            if was and now > was[1] and d["out_bytes"] >= was[0]:
+                sent += (d["out_bytes"] - was[0]) * 8 / 1000 / (now - was[1])   # (kbit/s)
+        kbps = int(sent + int((self.reading or {}).get("remote_kbps") or 0))
+        if kbps > int(self.seen_up.get("kbps") or 0):
+            self.seen_up = {"kbps": kbps, "at": now}
+            save = getattr(self.app, "_save_json", None)
+            if save:
+                save(UPLOAD_FILE, self.seen_up)
+
+    def net_floor(self, s: dict, up_mbps: float) -> int:
+        """The least Syncthing keeps while it gives way (KB/s): the setting, or with 0 (Auto) a tenth of the upload, never
+        under 100 — 500 while the upload isn't known."""
+        if int(s.get("giveway_floor_kbps") or 0) > 0:
+            return int(s["giveway_floor_kbps"])
+        return max(100, int(up_mbps * 125 / 10)) if up_mbps else 500
+
+    def net_rate(self, s: dict, remote_kbps: int, ask: bool = True) -> int:
+        """What Syncthing may send over the internet while remote streams play (KB/s): the upload (upload: typed in, Plex's,
+        or the fastest seen) less the streams and a fifth of headroom, never under the floor; the floor alone when the
+        upload isn't known."""
+        up, _ = self.upload(s, ask)
+        floor = self.net_floor(s, up)
         if not up:
             return floor
         return max(floor, int(up * 125 - remote_kbps / 8 * 1.2))
+
+    def giveway_lights(self) -> dict:
+        """Keep remote playback smooth's three lights (System → Syncthing, under its switch): {"upload", "remote", "held"},
+        each {"status", "text", "detail"} — the upload it goes by and where from, what plays to players away from home now,
+        and what the internet devices are held to."""
+        s, r = self.settings(), self.reading or {}
+        off = {"status": "off", "text": M("Off"), "detail": ""}
+        if not s.get("giveway"):
+            return {"upload": off, "remote": off, "held": off}
+        up, src = self.upload(s, ask=False)
+        mbps = f"{up:g}" if up >= 10 else f"{up:.1f}"
+        upload = {"set": {"status": "ok", "text": M("Upload {mbps} Mbit/s, as you set it", mbps=mbps), "detail": M("Set to 0 to have it worked out on its own.")},
+                  "plex": {"status": "ok", "text": M("Upload {mbps} Mbit/s, from Plex", mbps=mbps), "detail": M("Plex’s Internet upload speed, in its Remote Access settings.")},
+                  "seen": {"status": "warn", "text": M("Upload about {mbps} Mbit/s, the fastest seen so far", mbps=mbps),
+                           "detail": M("Neither you nor Plex has said how fast your connection uploads, so this is the fastest it has seen: it only rises. Give your speed below, or Plex’s Internet upload speed, for an exact one.")}}.get(src) \
+            or {"status": "warn", "text": M("Upload speed not known yet"),
+                "detail": M("Until it’s known, Syncthing is held to {kbps} KB/s while someone plays from away. Give your speed below, or fill in Plex’s Internet upload speed in its Remote Access settings.", kbps=str(self.net_floor(s, 0)))}
+        n, kbps = int(r.get("remote") or 0), int(r.get("remote_kbps") or 0)
+        remote = {"status": "ok", "text": M("{n} playing from away, {mbps} Mbit/s", one="{n} playing from away, {mbps} Mbit/s", n=n, mbps=f"{kbps / 1000:.1f}"),
+                  "detail": M("Players away from home, on any of your media servers: what they get leaves over your upload.")} if n \
+            else {"status": "off", "text": M("Nobody is playing from away"), "detail": M("Players on your home network don’t use your upload.")}
+        giving = self._net_last is not None and time.time() - self._net_last < NET_GRACE
+        net = [d for d in ((self.throttled or {}).get("devices") or {}).values() if d.get("send")] if giving else []
+        held = {"status": "ok", "text": M("Syncthing held to {kbps} KB/s for {n} internet devices", one="Syncthing held to {kbps} KB/s for {n} internet device",
+                                          kbps=str(min(int(d.get("send") or 0) for d in net)), n=len(net)),
+                "detail": M("Let go a minute after the last player away from home stops. Devices on your home network keep full speed.")} if net \
+            else {"status": "off", "text": M("Syncthing not held back"),
+                  "detail": M("While someone plays from away, the devices it reaches over the internet get {kbps} KB/s at most now.", kbps=str(self.net_rate(s, kbps, ask=False)))}
+        return {"upload": upload, "remote": remote, "held": held}
 
     def own_networks(self) -> list:
         """This NAS's own networks (/24 around each address it's reached at, loopback and the tailnet's range left out): a device
@@ -1426,7 +1529,7 @@ class Syncthing:
             with self.lock:
                 self.throttled = None
             self.app.activity.event("sync", M("Syncthing let go ({names} back to their own limits): {why}", names=", ".join(v.get("name") or k for k, v in (held.get("devices") or {}).items()),
-                                             why=reasons[0] if reasons else (M("nobody is watching") if not self.reading.get("playing") else M("the disks are calm and no remote stream plays"))))
+                                             why=reasons[0] if reasons else (M("nothing is playing") if not self.reading.get("playing") else M("the disks are calm and no remote stream plays"))))
         self._save_throttle()
 
     def _save_throttle(self) -> None:
@@ -1447,7 +1550,7 @@ class Syncthing:
         if s.get("throttle"):
             what.append(M("held to {kbps} KB/s once something plays and the disks pass {busy}% busy", kbps=str(s["throttle_kbps"]), busy=str(s["throttle_busy"])))
         if s.get("giveway"):
-            what.append(M("the devices over the internet held to {rate} KB/s while a remote stream plays", rate=str(self.net_rate(s, int(r.get("remote_kbps") or 0)))))
+            what.append(M("the devices over the internet held to {rate} KB/s while a remote stream plays", rate=str(self.net_rate(s, int(r.get("remote_kbps") or 0), ask=False))))
         detail = M("{what}.", what="; ".join(str(w) for w in what))
         if not r.get("playing"):
             return {"status": "ok", "text": M("Watching: nobody is playing"), "detail": detail}
@@ -1532,6 +1635,7 @@ class Syncthing:
         return {"wanted": self.wanted(), "busy": self.busy, "at": st.get("at"), "ok": bool(st.get("ok")), "error": st.get("error"), "version": st.get("version"),
                 "device": st.get("device") or {}, "identity": self.identity(), "lights": self.lights(), "found": dict(self.found), "api": st.get("api") or {}, "options": st.get("options") or {},
                 "throttle": {"on": bool(self.settings().get("throttle")), "active": dict(self.throttled) if self.throttled else None, "reading": dict(self.reading)},
+                "giveway": self.giveway_lights(),
                 "folders": [{k: v for k, v in f.items() if k not in ("ignores", "need", "remote_need")} | {"need_n": len(f.get("need") or []), "out_n": sum(len(v) for v in (f.get("remote_need") or {}).values()),
                              "ignores_plexcache": bool(f.get("ignores") and any(ignored_by(f["ignores"], mark_in(e["rel"]))
                                                                                                                                  for es in (st.get("libraries") or {}).values() for e in es if e["folder"] == f["id"]))}

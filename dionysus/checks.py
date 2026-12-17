@@ -3,7 +3,7 @@
 import os
 import time
 
-from . import howto, zfs
+from . import howto, servers, zfs
 from .i18n import Fixed, M, join
 from .optimizing import HEALTHCHECK_YAML
 from .warmup import recommend_recordsize
@@ -46,6 +46,21 @@ def _servers(app) -> list[dict]:
     return (servers() if servers else None) or [{"id": "plex", "kind": "plex", "product": "Plex", "name": "Plex", "configured": True}]
 
 
+def listed_servers(app) -> tuple[list[dict], list[dict]]:
+    """The media servers set up here, split in two: those whose libraries the app holds (App.servers_listed, and any
+    server a library held is on), which the checks judge by their own library folders; and those not connected yet,
+    whose libraries no check knows, so nothing is said of what they'd use."""
+    held = set(getattr(app, "servers_listed", None) or ())
+    held |= {servers.split(str(lib["key"]))[0] for lib in getattr(app, "libraries", None) or []}
+    every = _servers(app)
+    return [sv for sv in every if sv["id"] in held], [sv for sv in every if sv["id"] not in held]
+
+
+def server_list(svs: list[dict], word: str = "and"):
+    """Media servers named as a message says them: "Plex", "Plex and Books", "Plex or Books" (``word``) — each name once."""
+    return join(list(dict.fromkeys(sv["name"] for sv in svs)), word)
+
+
 def check_plex(app) -> dict:
     """The media servers' group of checks: each server and its sign-in (Plex's token, another server's key), then the
     libraries and the feed of what's playing."""
@@ -63,7 +78,10 @@ def check_plex(app) -> dict:
     if any(signed):
         if app.scan_error:
             items.append(item("fail", M("Couldn’t list libraries"), app.scan_error))
-        elif app.libraries:
+        for sid, (name, why) in (getattr(app, "library_errors", None) or {}).items():
+            sv = next((x for x in _servers(app) if x["id"] == sid), None)
+            items.append(item("warn", M("Couldn’t list {server}’s libraries", server=name), why, server_card(app, sv) if sv else ""))
+        if not app.scan_error and app.libraries:
             n = sum(1 for lib in app.libraries if lib["kind"] and not lib["excluded"])
             items.append(item("pass", M("Libraries found"), M("{n} libraries, {files} media files", one="{n} library, {files} media files",
                                                              n=n, files=len(app.files))))
@@ -125,7 +143,8 @@ def check_media(app) -> dict:
     for row in rows:
         row["record"] = library_record(app, row["key"])
     if not rows:
-        items.append(item("info", M("No libraries checked yet"), M("Connect {server} first.")))
+        unlisted = listed_servers(app)[1]
+        items.append(item("info", M("No libraries checked yet"), M("Connect {server} first.", server=server_list(unlisted)) if unlisted else M("Connect {server} first.")))
     return {"id": "media", "title": M("Libraries"),
             "hint": M("For each library folder, a real file is opened through this app’s mounts."),
             "items": items, "table": rows}
@@ -164,10 +183,18 @@ def _dataset_row(app, d: dict, pools: dict, tn_ok: bool) -> dict:
         # Its record size still does: that affects how well Plex itself reads the files.
         row["in_use"] = cell("info", M("{list} · caching off", list=d["off"]))
     else:
-        row["in_use"] = cell("warn", M("No {server} library"))
-        fixes.append(item("warn", M("{name} isn’t used by any {server} library", name=name),
-                          M("It’s mounted in this app at {path}, but none of {server}’s library folders are in it, "
-                            "so nothing there is ever cached.", path=d["mountpoint"]),
+        # Each server is judged by its own libraries: a mount is unused only when no library of any server uses it.
+        # While a server isn't connected its libraries aren't known, so the mount is left unchecked, not called unused.
+        listed, unlisted = listed_servers(app)
+        if unlisted:
+            row["in_use"] = cell("info", M("Not checked"))
+            row["unchecked"] = True
+            return row
+        said = server_list(listed, "or")
+        row["in_use"] = cell("warn", M("No {server} library", server=said))
+        fixes.append(item("warn", M("{name} isn’t used by any {server} library", name=name, server=said),
+                          M("It’s mounted in this app at {path}, but no {server} library folder is in it, "
+                            "so nothing there is ever cached.", path=d["mountpoint"], server=said),
                           howto.say("truenas.remove_mount")))
         return row
     libs = _libs(d) if d["libraries"] else M("{list}", list=d["off"])
@@ -314,12 +341,23 @@ def check_datasets(app) -> dict:
     datasets = z.get("datasets") or []
     rows = [_dataset_row(app, d, pools, tn_ok) for d in datasets]
     items = []
+    unlisted = listed_servers(app)[1]
     if not any(d["keys"] for d in datasets):
+        waiting = unlisted or _servers(app)  # (the servers not connected yet, named: each one's card is where to connect it)
         why = (M("Can’t check — no library folder is readable yet, so there’s nothing to check.")
-               if app.libraries else M("Can’t check — {server} isn’t connected yet."))
+               if app.libraries else M("Can’t check — {server} aren’t connected yet.", one="Can’t check — {server} isn’t connected yet.",
+                                       n=len(waiting), server=server_list(waiting)))
         items.append(item("info", M("Media Datasets: not checked yet"), why,
-                          M("Fix the problems under [Libraries](/health#media) first ([System → Media Mappings](/system#mappings)).") if app.libraries else server_card(app)))
-    elif not tn_ok:
+                          M("Fix the problems under [Libraries](/health#media) first ([System → Media Mappings](/system#mappings)).") if app.libraries
+                          else server_card(app, waiting[0])))
+    elif unlisted and any(r.get("unchecked") for r in rows):
+        mounts = [r["dataset"] for r in rows if r.get("unchecked")]
+        items.append(item("info", M("Mounts not checked for {server}", server=server_list(unlisted)),
+                          M("{server} aren’t connected yet, so whether their libraries use {mounts} isn’t known.",
+                            one="{server} isn’t connected yet, so whether its libraries use {mounts} isn’t known.",
+                            n=len(unlisted), server=server_list(unlisted), mounts=join(mounts)),
+                          server_card(app, unlisted[0])))
+    if any(d["keys"] for d in datasets) and not tn_ok:
         items.append(item("info", M("Dataset settings: not checked"),
                           M("Cache settings, record size and L2ARC devices need the TrueNAS API (see TrueNAS & ZFS).") if tn_set
                           else M("Cache settings, record size and L2ARC devices need the TrueNAS API."),

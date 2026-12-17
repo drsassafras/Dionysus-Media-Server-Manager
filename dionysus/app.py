@@ -283,6 +283,10 @@ class App:
         self.libraries_read = False  # (Plex's libraries read once: until then no count says a page doesn't apply)
         self.stats = LibraryStats()
         self.scan_error: str | None = None
+        # The servers (their ids in servers()) whose libraries are held, and those the last scan couldn't list while
+        # another could ({id: (its name, why)}): a server not held has libraries no check knows (checks.listed_servers).
+        self.servers_listed: set[str] = set()
+        self.library_errors: dict[str, tuple] = {}
         self.scanning = False
         # ZFS / TrueNAS
         self.zfs: dict = {}
@@ -462,6 +466,7 @@ class App:
                 raise PlexError(M("Plex isn’t set up here: {server} is.", server=join(others)))
         ctx = self.tls_context("plex", p)
         client = PlexClient(p["url"], p["token"], timeout=timeout, tls=ctx)
+        client.this_machine = self.on_this_machine(p["url"])
         client.before_change = lambda c, op, keys: plexbackup.guard(self, c, "here", op, keys)  # (each change to its records backed up first)
         client.after_tls = lambda ok, c=ctx: (self.tls_ok("plex", c) if ok else self.tls_refused("plex", c))
         return client
@@ -511,7 +516,9 @@ class App:
         name = f"server:{server}"
         ctx = self.tls_context(name, sv)
         if cls is PlexClient:
-            client: MediaServer = PlexClient(sv["url"], sv["api_key"], timeout=timeout, tls=ctx)
+            plex = PlexClient(sv["url"], sv["api_key"], timeout=timeout, tls=ctx)
+            plex.this_machine = self.on_this_machine(sv["url"])
+            client: MediaServer = plex
         elif issubclass(cls, RestServer):
             client = cls(sv["url"], sv["api_key"], timeout=timeout, tls=ctx, plain_http=bool(sv.get("plain_http")), this_machine=self.on_this_machine(sv["url"]))
         else:
@@ -593,6 +600,9 @@ class App:
         threading.Thread(target=self._startup, name="startup", daemon=True).start()
 
     def _startup(self):
+        # whether this app runs on its TrueNAS first: until then no address is known to be this machine's, and a server
+        # on it reached over plain http (Audiobookshelf) refuses its key — the first scan would lose every library
+        self.refresh_this_nas()
         self.scan_library()
         self.run_checks()
         self.optimizing.resume_job()   # a file job that was running before a restart, started again where it was
@@ -646,7 +656,7 @@ class App:
                 threading.Thread(target=self.publish_peers, name="peers", daemon=True).start()
             self.peerlinks.tick_async()  # the Dionysus at each mirror's site: found, paired, asked how its side is (every few minutes)
             self.syncthing.tick_async()  # Syncthing asked how it is, every couple of minutes while it's set up (syncthing.py)
-            self.syncthing.throttle_tick()  # (and held back while people watch and the disks are busy, if asked: Syncthing.throttle_tick)
+            self.syncthing.throttle_tick()  # (and held back while something plays and the disks are busy, if asked: Syncthing.throttle_tick)
             self.evaluator.kick()  # (what's due again: Mirror Checks every few hours)
             if self.libdata.started:  # the library data layer: a changed library (Plex's stamp, a folder's mtime) gathered again
                 threading.Thread(target=self.libdata.tick, name="libdata-tick", daemon=True).start()
@@ -689,6 +699,8 @@ class App:
         try:
             client = self.media_server(timeout=120)
             libs = client.libraries()
+            # a server that couldn't be listed while another could: what was held of it is kept until it answers again
+            failed = dict(getattr(client, "errors", None) or {}) if isinstance(client, servers.Servers) else {}
             excluded = set(self.settings.section("general")["excluded_libraries"])
             files, lib_info = [], []
             for lib in libs:
@@ -706,6 +718,12 @@ class App:
                     files.extend(lf)
                 lib_info.append(info)
             with self.lock:
+                kept = {sid for sid in failed if sid in self.servers_listed}
+                lib_info += [i for i in self.libraries if servers.split(str(i["key"]))[0] in kept]
+                files += [f for f in self.files if servers.split(str(f.library_key))[0] in kept]
+                asked = set(client.clients) if isinstance(client, servers.Servers) else {servers.MAIN}
+                self.servers_listed = (asked - set(failed)) | kept
+                self.library_errors = failed
                 self.files, self.libraries = files, lib_info
                 self.libraries_read = True
                 self.stats = LibraryStats.from_files(files, {i["key"]: i["title"] for i in lib_info})
@@ -768,8 +786,9 @@ class App:
             res["key"] = {"status": "off", "text": M("API key: waiting for the server"), "detail": M("The key is checked once the server is found.")}
             return res
         if not sv["api_key"]:
-            res["key"] = {"status": "fail", "text": M("{server} API key needed", server=cls.product),
-                          "detail": M("Nothing works until the app has a key: {server} only shares your libraries and what’s playing with apps that have one.", server=cls.product)}
+            why = M("Nothing works until the app has a key: {server} only shares your libraries and what’s playing with apps that have one.", server=cls.product)
+            steps = cls.key_steps(sv["url"])
+            res["key"] = {"status": "fail", "text": M("{server} API key needed", server=cls.product), "detail": M("{why} {steps}", why=why, steps=steps) if steps else why}
             return res
         try:
             client = self.server_client(sid, timeout=10)
@@ -779,7 +798,8 @@ class App:
         except MediaServerError as e:
             bad = e.code == 401
             res["key"] = {"status": "fail", "text": M("{server} API key rejected", server=cls.product) if bad else M("Couldn’t check the {server} API key", server=cls.product),
-                          "detail": M("{server} doesn’t accept the saved key. Paste a new one.", server=cls.product) if bad else msg(e)}
+                          "detail": (M("{why} {steps}", why=M("{server} doesn’t accept the saved key. Paste a new one.", server=cls.product), steps=cls.key_steps(sv["url"]))
+                                     if cls.key_steps(sv["url"]) else M("{server} doesn’t accept the saved key. Paste a new one.", server=cls.product)) if bad else msg(e)}
             return res
         res["name"] = info["name"]
         if not self.settings.section("plex")["url"]:
@@ -1439,7 +1459,7 @@ class App:
                 urls += [f"http://{truenas_mod.bracket(h)}:{port}" for port in cls.ports]
         taken = {netloc_of(u) for u in [s["plex"]["url"]] + [x["url"] for k, x in s["servers"].items() if k != sid] if u}
         places = [n for n in dict.fromkeys(netloc_of(u) for u in urls) if n and n not in taken]
-        places.sort(key=lambda n: not self.on_this_machine(f"http://{n}"))   # (this machine's first: it never leaves it, and it's quicker)
+        places.sort(key=lambda n: tlspin.reach(f"http://{n}", self.on_this_machine))   # (nearest first: this machine, the home network, the internet)
         found, plain = "", []
         for place in places:
             for scheme in ("https", "http"):

@@ -2468,6 +2468,53 @@ class AppTests(unittest.TestCase):
         self.assertIsNone(rows["tank/spare"]["cache"])                 # nothing cached from it, so not checked
         self.assertIn("tank/spare isn’t used by any Plex library", dataset_fixes(groups["datasets"]))
 
+    def test_mounts_are_judged_by_each_servers_own_libraries(self):
+        """With several media servers, each is judged by its own library folders: a mount is unused only when no library
+        of any server uses it, said naming the servers ("any Plex or Books library"). A server not connected yet has
+        libraries nothing knows, so a mount no other server uses is left unchecked (not called unused), and what isn't
+        checked names that server, not all of them as one."""
+        from dionysus import checks
+        plex = {"id": "plex", "kind": "plex", "product": "Plex", "name": "Plex", "configured": True}
+        books = {"id": "s1", "kind": "audiobookshelf", "product": "Audiobookshelf", "name": "Books", "configured": True}
+        # its own mounts, whatever ran before: the fixture's, and a spare one no library is on
+        spare = {"dataset": "tank/spare", "pool": "tank", "mountpoint": "/mnt/tank/spare", "fstype": "zfs", "libraries": [], "keys": [],
+                 "off": [], "off_keys": [], "folders": [], "off_folders": [], "props": None, "unused": True}
+        own = [d for d in self.app.zfs["datasets"] if d["dataset"] != "tank/spare"] + [spare]
+
+        def run(listed, libraries=None, datasets=None):
+            saved = self.app.zfs
+            with mock.patch.object(self.app, "servers", lambda settings=None: [plex, books]), \
+                    mock.patch.object(self.app, "servers_listed", set(listed)), \
+                    mock.patch.object(self.app, "libraries", self.app.libraries if libraries is None else libraries):
+                try:
+                    self.app.zfs = zfs_with(saved, datasets=own if datasets is None else datasets)
+                    return checks.check_datasets(self.app)
+                finally:
+                    self.app.zfs = saved
+
+        # both listed: the spare mount is no library's on either, named with "or"; the rest are used
+        g = run({"plex", "s1"})
+        rows = {r["dataset"]: r for r in g["datasets"]}
+        self.assertEqual(en(rows["tank/spare"]["in_use"]["text"]), "No Plex or Books library")
+        fix = dataset_fixes(g)["tank/spare isn’t used by any Plex or Books library"]
+        self.assertIn("no Plex or Books library folder is in it", en(fix["detail"]))
+        self.assertEqual(rows["tank/plexfiles"]["in_use"]["status"], "pass")
+        # Books not connected: the mount another server may use is unchecked, and what's unchecked names Books alone
+        g = run({"plex"})
+        rows = {r["dataset"]: r for r in g["datasets"]}
+        self.assertEqual((rows["tank/spare"]["in_use"]["status"], en(rows["tank/spare"]["in_use"]["text"])), ("info", "Not checked"))
+        self.assertFalse(any("isn’t used by any" in t for t in dataset_fixes(g)))
+        said = {en(i["title"]): i for i in g["items"]}
+        self.assertEqual(en(said["Mounts not checked for Books"]["detail"]), "Books isn’t connected yet, so whether its libraries use tank/spare isn’t known.")
+        self.assertIn("System → Books", en(said["Mounts not checked for Books"]["fix"]))
+        # no library held: "not checked yet" names the servers not connected, each by its name, the verb agreeing
+        g = run(set(), libraries=[], datasets=[])
+        why = {en(i["title"]): en(i["detail"]) for i in g["items"]}["Media Datasets: not checked yet"]
+        self.assertEqual(why, "Can’t check — Plex and Books aren’t connected yet.")
+        g = run({"plex"}, libraries=[], datasets=[])
+        why = {en(i["title"]): en(i["detail"]) for i in g["items"]}["Media Datasets: not checked yet"]
+        self.assertEqual(why, "Can’t check — Books isn’t connected yet.")
+
     def test_benchmark_goes_one_dataset_at_a_time(self):
         import dionysus.app as appmod
         seen = []
@@ -7082,6 +7129,23 @@ class OtherServerTests(unittest.TestCase):
         again = config.Settings(app.settings.dir)
         self.assertEqual(list(again.section("servers")), ["s1", "s2"])
 
+    def test_what_plays_on_an_added_server_holds_syncthing_back(self):
+        """The Syncthing hold ("throttle") counts what plays on every media server set up, not the first Plex's alone: an
+        audiobook playing on an added Audiobookshelf counts, and so does one paused (not heard from in a while), as a
+        paused Plex stream does."""
+        app, books = self._app("audiobookshelf", alone=False)
+        b1, b2, _pod = list(books.items)
+        books.play(b1, 10)
+        app.monitor.poll(app.settings.get())
+        app.syncthing.throttle_tick()
+        self.assertEqual(app.syncthing.reading["playing"], 1)
+        books.play(b2, 10, updatedAt=1)                                               # (paused: quiet for long)
+        app.monitor.poll(app.settings.get())
+        app.syncthing.throttle_tick()
+        self.assertEqual(app.syncthing.reading["playing"], 2)
+        for j in app.monitor._bg_queue:
+            j.cancel = True
+
     def test_several_servers_are_read_as_one(self):
         """With servers added beside the first Plex, all are read together (servers.Servers): each added server's
         libraries, files, players and posters carry its id before their keys, the first Plex's stay as they were, and
@@ -7159,6 +7223,37 @@ class OtherServerTests(unittest.TestCase):
         app.settings.remove_server("s2")
         app.settings.remove_server(third)
         self.assertEqual(list(cast(servers.Servers, app.media_server()).clients), ["plex", "s1"])
+
+    def test_a_server_that_cant_be_listed_leaves_the_others(self):
+        """A server whose libraries can't be listed while another's can is left out and said (servers.Servers.errors,
+        App.library_errors), not the whole scan failed: the others are listed, and what was held of it is kept until it
+        answers again. Health names it."""
+        from dionysus import checks, servers
+        from dionysus.audiobookshelf import AudiobookshelfClient
+        app, _ = self._app("audiobookshelf", alone=False)
+        app.scan_library()
+        self.assertEqual((app.servers_listed, app.library_errors), ({"plex", "s1"}, {}))
+        had = sorted(str(i["key"]) for i in app.libraries if servers.split(str(i["key"]))[0] == "s1")
+        self.assertTrue(had)
+        with mock.patch.object(AudiobookshelfClient, "libraries", side_effect=mediaserver.MediaServerError("books gone")):
+            app.scan_library()
+            self.assertIsNone(app.scan_error)
+            self.assertEqual((app.servers_listed, set(app.library_errors)), ({"plex", "s1"}, {"s1"}))
+            self.assertEqual(sorted(str(i["key"]) for i in app.libraries if servers.split(str(i["key"]))[0] == "s1"), had)
+            app.test_connections()
+            items = {en(i["title"]): i for i in checks.check_plex(app)["items"]}
+            self.assertEqual(en(items["Couldn’t list Audiobookshelf’s libraries"]["detail"]), "books gone")
+        # one never listed that can't be now: not held, so the checks take it as not connected yet
+        fresh, _ = self._app("audiobookshelf", alone=False)
+        with mock.patch.object(AudiobookshelfClient, "libraries", side_effect=mediaserver.MediaServerError("books gone")):
+            fresh.scan_library()
+        self.assertEqual(fresh.servers_listed, {"plex"})
+        self.assertEqual([x["id"] for x in checks.listed_servers(fresh)[1]], ["s1"])
+        # every server failing is the scan failing, as before
+        with mock.patch.object(AudiobookshelfClient, "libraries", side_effect=mediaserver.MediaServerError("books gone")), \
+                mock.patch.object(type(app.plex()), "libraries", side_effect=mediaserver.MediaServerError("plex gone")):
+            app.scan_library()
+        self.assertEqual(en(str(app.scan_error)), "plex gone")
 
     def test_what_names_no_server_is_the_first_servers(self):
         """What's asked of the servers together with no key (who the server is, whether it answers, what of its API
@@ -7411,15 +7506,15 @@ class OtherServerTests(unittest.TestCase):
                     cast(Any, client)._json("/api/libraries")
                 self.assertEqual(opened.called, mine)   # (the key sent only where it never leaves the machine)
                 self.assertEqual(app.settings.page()["states"][f"server_plain_http|{ab}"]["shown"], not mine)   # (no switch needed there)
-        # looked for there first (the TrueNAS host here is loopback: taken as elsewhere, so the order shows)
+        # looked for nearest first: this machine (loopback, this NAS's address), then the home network
         other = app.settings.add_server("audiobookshelf")
-        app.settings.update({"plex": {"url": "http://192.168.1.10:32400"}})
-        app.host = None
+        app.settings.update({"plex": {"url": "http://192.168.1.20:32400"}})
+        app.host = "192.168.1.10"
         with mock.patch.object(app, "truenas", side_effect=OSError("no apps")), mock.patch.object(AudiobookshelfClient, "ports", (9,)), \
-                mock.patch.object(app, "on_this_machine", side_effect=lambda u: "192.168.1.10" in u), \
+                mock.patch.object(app, "on_this_machine", side_effect=lambda u: "192.168.1.10" in u), mock.patch("dionysus.app._this_machines_address", return_value=True), \
                 mock.patch.object(AudiobookshelfClient, "identity", side_effect=mediaserver.MediaServerError("nothing")):
             app.find_server(other)
-        self.assertEqual(app.server_looks[other]["tried"], ["192.168.1.10:9", "127.0.0.1:9"])
+        self.assertEqual(app.server_looks[other]["tried"], ["127.0.0.1:9", "192.168.1.10:9", "192.168.1.20:9"])
         # its card says the key stays on the NAS
         with truenas_with(app, [me]), mock.patch.object(zfs_mod, "own_container_id", return_value=me):
             app.refresh_this_nas()
@@ -7427,6 +7522,72 @@ class OtherServerTests(unittest.TestCase):
                 mock.patch.object(AudiobookshelfClient, "ping", side_effect=mediaserver.MediaServerError("stop here")):
             said = en(app._test_server(ab, app.settings.get()["servers"][ab])["server"]["detail"])
         self.assertEqual(said, f"Audiobookshelf 2.30.0 at {nas} (3 ms), on this NAS: its key never leaves it")
+
+    def test_the_first_scan_knows_this_nas_first(self):
+        """At start, whether the app runs on its TrueNAS is asked before the libraries are first read: a server on this NAS
+        reached over plain http (Audiobookshelf) takes its key only once its address is known to be this machine's, so a
+        scan before that lost its libraries until the next one."""
+        app = _new_app()
+        order: list[str] = []
+        with mock.patch.object(app, "refresh_this_nas", side_effect=lambda: order.append("this nas")), \
+                mock.patch.object(app, "scan_library", side_effect=lambda: order.append("scan")), \
+                mock.patch.object(app, "run_checks"), mock.patch.object(app.optimizing, "resume_job"), \
+                mock.patch.object(app, "warmup_schedules", return_value={}):
+            app._startup()
+        self.assertEqual(order, ["this nas", "scan"])
+
+    def test_every_service_goes_nearest_first_and_trusts_this_nas(self):
+        """Every service's addresses are tried nearest first (tlspin.reach): this machine — loopback, or the TrueNAS host
+        the app runs on (App.on_this_machine) — then the home network, then the internet. And each keyed service that may
+        go over plain http (Plex, Syncthing, MQTT's login, the media servers) takes this NAS's address as this machine's."""
+        from dionysus import tlspin
+        from dionysus.mqttclient import MQTTClient
+        from dionysus.plex import rank_connections
+        from dionysus.syncthing import SyncthingClient, SyncthingError
+
+        def here(u):
+            return "192.168.1.10" in u
+        self.assertEqual([tlspin.reach(u, here) for u in ("http://127.0.0.1:1", "http://192.168.1.10:8384", "http://192.168.1.20:8384", "http://100.64.0.9",
+                                                          "http://[fd7a::1]:1", "http://nas.local:1", "http://nas:1", "https://8.8.8.8", "https://example.com")],
+                         [0, 0, 1, 1, 1, 1, 1, 2, 2])
+        self.assertEqual(tlspin.reach("http://192.168.1.10:1"), tlspin.HOME_NETWORK)   # (not proven: the home network's)
+        conns = [{"uri": "https://8.8.8.8:32400"}, {"uri": "https://192.168.1.20:32400"}, {"uri": "https://192.168.1.10:32400"}, {"uri": "https://relay.example:1", "relay": True}]
+        self.assertEqual([c["uri"] for c in rank_connections(conns, here)], ["https://192.168.1.10:32400", "https://192.168.1.20:32400", "https://8.8.8.8:32400", "https://relay.example:1"])
+        # the secret over plain http: refused across the network, sent where it stays on this machine
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("not sent")) as opened:
+            for this in (False, True):
+                plex = PlexClient("http://192.168.1.10:32400", "tok")
+                plex.this_machine = this
+                with self.assertRaises(PlexError):
+                    plex.libraries()
+                st = SyncthingClient("http://192.168.1.10:8384", "key")
+                st.this_machine = this
+                with self.assertRaises(SyncthingError):
+                    st.version()
+            self.assertEqual(opened.call_count, 2)   # (one each, with this machine's)
+        broker = MQTTClient("192.168.1.10", 1883, username="u", password="p")
+        with mock.patch("socket.create_connection", side_effect=OSError("not reached")) as dialled:
+            for this in (False, True):
+                broker.this_machine = this
+                with contextlib.suppress(Exception):
+                    broker.open()
+            self.assertEqual(dialled.call_count, 1)
+
+    def test_audiobookshelf_s_card_says_where_its_key_is_made(self):
+        """Audiobookshelf's "API key needed" light (and a rejected key's) says where its key is made, step by step, at its
+        own address: Settings, then API Keys (2.26 and later), a key acting for an admin, shown once. Other kinds keep
+        the settings' help."""
+        from dionysus.jellyfin import JellyfinClient
+        app = self._added("audiobookshelf", url=self.abs.url)
+        said = en(app._test_server("s1", app.settings.get()["servers"]["s1"])["key"]["detail"])
+        self.assertTrue(said.startswith("Nothing works until the app has a key: Audiobookshelf only shares"), said)
+        self.assertIn(f"open Settings, then API Keys ({self.abs.url}/config/api-keys). Press Add API Key", said)
+        self.assertIn("Leave “Expires in (seconds)” empty, so the key never expires", said)
+        self.assertIn("Under “Act on behalf of user”, choose an admin or the root user", said)
+        app.settings.update({"servers": {"s1": {"api_key": "wrong-key"}}})
+        said = en(app._test_server("s1", app.settings.get()["servers"]["s1"])["key"]["detail"])
+        self.assertTrue(said.startswith("Audiobookshelf doesn’t accept the saved key. Paste a new one. In Audiobookshelf,"), said)
+        self.assertIsNone(JellyfinClient.key_steps("http://x:8096"))
 
     def test_audiobookshelf_s_key_goes_over_plain_http_only_when_asked(self):
         """Audiobookshelf has no https of its own: its card offers "Send the key over plain http" for an http:// address
@@ -21467,10 +21628,25 @@ class SyncthingTests(unittest.TestCase):
         html = got["html"][got["html"].index('id="syncthing"'):]
         html = html[:html.index("</section>")]
         self.assertIn('<svg class="brandmark"', html)
-        for t in ("Syncthing’s address set by hand", "Syncthing answers", "Syncthing API key accepted", "API compatibility: all 14 calls known", "Watching: nobody is playing", "Hold Syncthing back while people watch", 'data-set-field="syncthing_throttle_kbps"', "1 mirrored library without a Syncthing folder", "Connected to Cottage NAS", "Test Again", "How to find the API key"):
+        for t in ("Syncthing’s address set by hand", "Syncthing answers", "Syncthing API key accepted", "API compatibility: all 14 calls known", "Watching: nobody is playing", "Hold Syncthing back while something plays", 'data-set-field="syncthing_throttle_kbps"', "1 mirrored library without a Syncthing folder", "Connected to Cottage NAS", "Test Again", "How to find the API key"):
             self.assertIn(t, html)
         self.assertIn('data-set-field="syncthing_url"', html)
         self.assertIn('data-set-field="syncthing_api_key"', html)
+        # keep remote playback smooth: the switch first, its three lights, the floor and receiving-too in a fold, then the disks
+        self.assertLess(html.index('data-set-field="syncthing_giveway"'), html.index('data-set-field="syncthing_throttle"'))
+        self.assertIn("Keep remote playback smooth on your internet upload", html)
+        for t in ("Upload speed not known yet", "Nobody is playing from away", "Syncthing not held back", "More settings"):
+            self.assertIn(t, html)
+        fold = html[html.index("More settings"):html.index('data-set-field="syncthing_throttle"')]
+        self.assertIn('data-set-field="syncthing_giveway_floor_kbps"', fold)
+        self.assertIn('data-set-field="syncthing_giveway_both"', fold)
+        app.settings.update({"syncthing": {"giveway": False}})
+        got = pages._render(jsonable(app.state()), "system")
+        off = got["html"][got["html"].index('id="syncthing"'):]
+        off = off[:off.index("</section>")]
+        for t in ("Upload speed not known yet", "More settings", 'data-set-field="syncthing_giveway_floor_kbps"'):
+            self.assertNotIn(t, off)
+        app.settings.update({"syncthing": {"giveway": True}})
         self.assertIn('data-act="syncthing-test"', html)
         mark = re.search(r'<div class="fpmark own"><div class="fpstack"><svg class="identicon"[^>]*><g fill="currentColor">(.*?)</g></svg><span class="fpcode" title="[^"]+">AAAAAAA</span><span class="fpname">Starlit NAS</span>', html)
         self.assertIsNotNone(mark)
@@ -21771,6 +21947,69 @@ class SyncthingTests(unittest.TestCase):
         self.assertIsNone(sy.throttled)
         self.assertEqual((st.devices[1]["maxSendKbps"], st.devices[1]["maxRecvKbps"]), (0, 50000))  # (its own limits back)
         self.assertTrue(any("remote stream" in m for m in (str(e["message"]) for e in app.activity.snapshot()["events"])))
+
+    def test_keeping_remote_playback_smooth_works_out_the_upload(self):
+        """Keep remote playback smooth on its own: the upload is the one typed in, else Plex's Internet upload speed (asked
+        once an hour), else the fastest upload seen (remote playback and the internet devices' sending, kept on disk); the
+        floor is a tenth of it on Auto; and its three lights say which, who plays from away and what's held."""
+        app = _new_app()
+        sy = app.syncthing
+        s = {"giveway": True, "giveway_up_mbps": 0, "giveway_floor_kbps": 0}
+        self.assertEqual(config.DEFAULTS["syncthing"]["giveway_floor_kbps"], 0)
+        self.assertEqual(config.DEFAULTS["syncthing"]["giveway_up_mbps"], 0)
+        # nothing known: the floor alone, 500 KB/s
+        sy.seen_up = {}
+        with mock.patch.object(sy, "_plex_upload", return_value=0):
+            self.assertEqual(sy.upload(s), (0.0, ""))
+            self.assertEqual(sy.net_rate(s, 4000), 500)
+        # Plex's Internet upload speed (kbps), asked once and kept an hour
+        app.settings.update({"plex": {"token": "tok"}})
+        plex = mock.Mock()
+        plex.prefs.return_value = {"WanTotalMaxUploadRate": "20000"}
+        with mock.patch.object(app, "plex", return_value=plex):
+            self.assertEqual(sy.upload(s), (20.0, "plex"))
+            self.assertEqual(sy.upload(s), (20.0, "plex"))
+        self.assertEqual(plex.prefs.call_count, 1)
+        self.assertEqual(sy.net_floor(s, 20.0), 250)  # (a tenth of 2500 KB/s)
+        self.assertEqual(sy.net_rate(s, 4000), 1900)  # (2500 less 4000 kbit/s x 1.2 / 8)
+        self.assertEqual(sy.net_rate(s, 19000), 250)  # (never under the floor)
+        # typed in wins; a floor typed in wins
+        self.assertEqual(sy.upload(dict(s, giveway_up_mbps=50)), (50.0, "set"))
+        self.assertEqual(sy.net_floor(dict(s, giveway_floor_kbps=700), 20.0), 700)
+        self.assertEqual(sy.net_floor(s, 1.0), 100)  # (at least 100)
+        # the fastest seen: an internet device's sending plus remote playback; only rises; kept on disk
+        sy._plex_up = (time.time(), 0)
+        sy.reading = {"remote_kbps": 3000}
+        dev = {"id": "D", "connected": True, "address": "100.64.1.2:22000", "out_bytes": 0}
+        with mock.patch.object(sy, "is_lan", return_value=False):
+            sy._note_upload([{"devices": [dev]}])
+            self.assertEqual(sy.seen_up["kbps"], 3000)
+            was = sy._out_prev["D"]
+            sy._out_prev["D"] = (0, was[1] - 10)
+            sy._note_upload([{"devices": [dict(dev, out_bytes=10_000_000)]}])  # (10 MB in 10 s: 8000 kbit/s)
+        self.assertAlmostEqual(sy.seen_up["kbps"], 11000, delta=50)
+        self.assertEqual(some(app._load_json("upload.json"))["kbps"], sy.seen_up["kbps"])
+        sy.reading = {"remote_kbps": 0}
+        with mock.patch.object(sy, "is_lan", return_value=True):  # (home-network devices don't count)
+            sy._note_upload([{"devices": [dict(dev, out_bytes=90_000_000)]}])
+        self.assertAlmostEqual(sy.seen_up["kbps"], 11000, delta=50)
+        self.assertEqual(sy.upload(s, ask=False)[1], "seen")
+        # the lights
+        app.settings.update({"syncthing": {"giveway": True, "giveway_up_mbps": 0, "giveway_floor_kbps": 0}})
+        sy.reading = {"remote": 1, "remote_kbps": 4000}
+        lights = sy.giveway_lights()
+        self.assertEqual((lights["upload"]["status"], lights["remote"]["status"], lights["held"]["status"]), ("warn", "ok", "off"))
+        self.assertIn("the fastest seen so far", en(lights["upload"]["text"]))
+        self.assertEqual(en(lights["remote"]["text"]), "1 playing from away, 4.0 Mbit/s")
+        sy._plex_up = (time.time(), 20000)
+        sy._net_last = time.time()
+        sy.throttled = {"devices": {"D": {"name": "Far", "send": 1900, "recv": 0}}}
+        lights = sy.giveway_lights()
+        self.assertEqual(en(lights["upload"]["text"]), "Upload 20 Mbit/s, from Plex")
+        self.assertEqual((lights["held"]["status"], en(lights["held"]["text"])), ("ok", "Syncthing held to 1900 KB/s for 1 internet device"))
+        app.settings.update({"syncthing": {"giveway": False}})
+        self.assertEqual({k: v["status"] for k, v in sy.giveway_lights().items()}, {"upload": "off", "remote": "off", "held": "off"})
+        self.assertIn("giveway", jsonable(sy.snapshot()))
 
     def test_the_links_talking_is_any_link_talking(self):
         """PeerLinks.talking: whether any mirror's Dionysus answers now (none mirrored: no)."""
@@ -27195,7 +27434,7 @@ class CountStandardTests(unittest.TestCase):
         st = self._forced(base, cases[0][1])
         html = drawn._render(st, "library")["html"]
         lines = re.findall(r'<div class="chk lhchk lhtool[^"]*">.*?</div>', html)
-        self.assertGreaterEqual(len(lines), len(pages) - 2, html[:3000])                           # (every tool, and the check pages, but the dataset's and the optimizer's)
+        self.assertGreaterEqual(len(lines), len(pages) - 3, html[:3000])                           # (every tool, and the check pages, but the dataset's, the optimizer's and Unlink Files' — its rows are Linked file's findings, counted on File Checks' line)
         for line in lines:
             self.assertIn('class="count busy spinning"', line)
             self.assertNotRegex(line, r'class="badge b-(?:warn|pass)">\d')
@@ -28943,7 +29182,7 @@ class PeerLinkEdgeTests(unittest.TestCase):
         a.settings.update({"plex2": {"account_token": "tok"}})
         link._hosts = (0.0, [])
         with mock.patch("dionysus.plex.servers", return_value=[{"id": "plexB", "connections": [{"relay": True, "address": "1.1.1.1"}, {"address": "10.0.0.9"}, {"uri": "http://10.0.0.10:32400"}]}]), \
-                mock.patch("dionysus.plex.rank_connections", side_effect=list):
+                mock.patch("dionysus.plex.rank_connections", side_effect=lambda conns, here=None: list(conns)):
             self.assertEqual(link._mirror_hosts(), ["127.0.0.1", "10.0.0.9", "10.0.0.10"])          # (the one that answers, then plex.tv's, no relay)
         link.paired = {"url": "http://10.0.0.3:8642", "instance": "x", "public": link.public(), "name": "X"}
         with mock.patch.object(link, "_markers", return_value={"i": {"peer": {"port": 9001, "addresses": ["10.0.0.5", "fd00::1"]}}, "j": {}}):

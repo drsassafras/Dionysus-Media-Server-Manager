@@ -174,6 +174,12 @@ class MediaServer:
     ports: tuple[int, ...] = ()   # where one of its kind usually answers (TrueNAS's app's web port, then its own): looked at when it's added with no address (App.find_server)
 
     @classmethod
+    def key_steps(cls, url: str) -> M | None:
+        """Where to make the key this app needs on a server of this kind at ``url`` (its card's "API key needed" light),
+        step by step; None where the settings' help says it well enough."""
+        return None
+
+    @classmethod
     def can(cls, capability: str) -> bool:
         """Whether the server has ``capability``."""
         return capability in cls.capabilities

@@ -89,6 +89,14 @@ class AudiobookshelfClient(RestServer):
              "an item": "/api/items/{item}?expanded=1", "what's playing": "/api/sessions/open"}
     OPEN = ("/status",)
 
+    @classmethod
+    def key_steps(cls, url: str) -> M | None:
+        """Its API Keys page (2.26 and later: Settings, then API Keys, an admin's alone): a key acting for an admin, since
+        only an admin is told what's playing; with no expiry (its "Expires in (seconds)" left empty: none, the server's
+        ApiKeyController); shown once, when it's made."""
+        return M("In Audiobookshelf, sign in as an admin and open Settings, then API Keys ({page}). Press Add API Key and name it Dionysus. Leave “Expires in (seconds)” empty, so the key never expires, and keep Enable on. Under “Act on behalf of user”, choose an admin or the root user (on a new install, root is the only one; only an admin is told what’s playing), then press Submit. Copy the key at once, since it’s shown only once, and paste it under API key or token below.",
+                 page=(url.rstrip("/") + "/config/api-keys") if url else "/config/api-keys")
+
     def _auth(self) -> tuple[str, str]:
         """The key: a bearer token (an API key, or a user's token on a release before those)."""
         return "Authorization", f"Bearer {self.key}"

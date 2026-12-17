@@ -65,7 +65,7 @@ DEFAULTS: dict = {
     # unverified; the pins themselves are in the "tls" section below, written by the app, never by the page)
     # keep_atime: "Keep access times" — no Health warning about atime=on on a media dataset (checks.atime_cell)
     "truenas": {"url": "", "api_key": "", "verify_tls": CATALOGUED, "pin_tls": True, "keep_atime": CATALOGUED},
-    # The folder sync on this server, read through its API (syncthing.py: System → Syncthing). "throttle": while people watch and
+    # The folder sync on this server, read through its API (syncthing.py: System → Syncthing). "throttle": while something plays and
     # the media pool's disks are busier than "throttle_busy" %, the devices the mirrored folders are shared with are held to
     # "throttle_kbps" (Syncthing's per-device rate limits), until the disks are calmer than "throttle_calm" % or nobody plays.
     # "folders": per library (its key) -> {"folder": the Syncthing folder id chosen by hand}, where the folder over a library

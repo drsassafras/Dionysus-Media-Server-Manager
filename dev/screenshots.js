@@ -88,7 +88,7 @@ const card = (title) => async (page) => {
   await shot(b, { url: MAIN + "/tools", name: "tools-dark", scheme: "dark", full: true });
   await shot(b, { url: MAIN + "/tools", name: "tools-classic", theme: "classic", full: true });
   await shot(b, { url: MAIN + "/tools", name: "tools-classic-dark", theme: "classic", scheme: "dark", full: true });
-  await shot(b, { url: MAIN + "/health", name: "health", height: 1500 });
+  await shot(b, { url: MAIN + "/health", name: "health", full: true });
   await shot(b, { url: MAIN + "/library", name: "library", full: true });
   await shot(b, { url: MAIN + "/caching", name: "features", full: true });
   await shot(b, { url: MAIN + "/activity", name: "activity", height: 1600 });

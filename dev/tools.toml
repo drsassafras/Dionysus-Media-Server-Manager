@@ -33,7 +33,7 @@ major = 2
 # (an option of Python Validation's, a project's to tick: [types] mypy = true. Its majors are its breaking releases)
 [mypy]
 name = "mypy"
-version = "2.4.1"
+version = "2.5.0"
 get = "pip"
 package = "mypy"
 module = "mypy"

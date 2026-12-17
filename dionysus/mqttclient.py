@@ -316,6 +316,7 @@ class MQTTClient:
         self.tls, self.verify_tls = tls, verify_tls
         self.tls_context = tls_context  # what start_tls verifies with (App.tls_context: the pin, or full verification)
         self.allow_plain = allow_plain  # the login may go without TLS: the user's own choice
+        self.this_machine = False  # the broker's host is this machine's though not loopback (App.on_this_machine): the login never leaves it
         self.keepalive, self.will, self.timeout = keepalive, will, timeout
         self.protocol = protocol
         self.will_delay, self.session_expiry = will_delay, max(session_expiry, will_delay)  # (the will waits at most as long as the session [MQTT5-3.1.2-8])
@@ -342,7 +343,7 @@ class MQTTClient:
     def open(self) -> None:
         """Step 1: reach the broker (a TCP connection). Refused first when the login would then go unencrypted across the
         network, unless the user chose that (allow_plain)."""
-        if (self.username or self.password) and not self.tls and not self.allow_plain and not tlspin.host_on_this_machine(self.host):
+        if (self.username or self.password) and not self.tls and not self.allow_plain and not (tlspin.host_on_this_machine(self.host) or self.this_machine):
             raise MQTTError(M("The broker login isn’t sent unencrypted across the network: turn on Use TLS (the broker’s TLS port, usually 8883), or tick “Send the login unencrypted”."), "tls")
         try:
             self.sock = socket.create_connection((self.host, self.port), timeout=self.timeout)

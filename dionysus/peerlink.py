@@ -935,7 +935,8 @@ class PeerLink:
                 try:
                     from .plex import rank_connections, servers
                     found = next((x for x in servers(self.app.settings.section("general")["client_id"], token) if x["id"] == self.server), None)
-                    for c in rank_connections((found or {}).get("connections") or []):
+                    own = getattr(self.app, "on_this_machine", None)
+                    for c in rank_connections((found or {}).get("connections") or [], lambda u: callable(own) and own(u) is True):
                         if c.get("relay"):
                             continue
                         h = c.get("address") or _host_of(c.get("uri") or "")

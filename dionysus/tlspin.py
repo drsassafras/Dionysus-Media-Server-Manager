@@ -25,6 +25,7 @@ import hashlib
 import ipaddress
 import ssl
 import urllib.parse
+from collections.abc import Callable
 
 from .i18n import M
 
@@ -67,6 +68,24 @@ class Context(ssl.SSLContext):
                 raise CertChanged(str(M("The server’s certificate changed: {new} answered where {old} is pinned. If the service really has "
                                         "a new certificate, trust it on [the System page](/system).", new=short(got), old=short(self.pin))))
         return s
+
+
+THIS_MACHINE, HOME_NETWORK, INTERNET = 0, 1, 2   # where an address is, nearest first (reach)
+LOCAL_NAME_SUFFIXES = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain")
+
+
+def reach(url: str, here: Callable[[str], bool] | None = None) -> int:
+    """Where an address is, the order every service's addresses are tried in — the nearest first, the quickest and the
+    safest: THIS_MACHINE (loopback, or what ``here`` says is — App.on_this_machine: the TrueNAS host the app runs on,
+    where nothing goes onto the network), HOME_NETWORK (a private, link-local or VPN address such as Tailscale's
+    100.64/10, or a name only a home network has: nas.local), else INTERNET."""
+    if on_this_machine(url) or (here is not None and here(url) is True):
+        return THIS_MACHINE
+    host = (urllib.parse.urlsplit(url).hostname or "").strip("[]").lower()
+    try:
+        return HOME_NETWORK if not ipaddress.ip_address(host).is_global else INTERNET
+    except ValueError:
+        return HOME_NETWORK if host.endswith(LOCAL_NAME_SUFFIXES) or (host and "." not in host) else INTERNET
 
 
 def on_this_machine(url: str) -> bool:

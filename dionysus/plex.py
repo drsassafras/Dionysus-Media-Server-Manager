@@ -158,6 +158,8 @@ class PlexClient(MediaServer):
     # set by App.plex() and Mirrors.client())
     before_change: Callable[..., None] | None = None
 
+    this_machine = False   # its address is this machine's though not loopback (App.on_this_machine: the TrueNAS host the app runs on), so plain http never leaves it
+
     def __init__(self, url: str, token: str, timeout: float = 30, tls: ssl.SSLContext | None = None, direct_name: str = ""):
         """An https connection that carries the token is always verified (tlspin): for the server's plex.direct name
         where one is known — ``direct_name`` when the address is the bare one that name stands for (direct_uri), or the
@@ -196,7 +198,7 @@ class PlexClient(MediaServer):
         req.add_header("User-Agent", f"{PRODUCT}/{__version__}")
         req.add_header("X-Plex-Product", PRODUCT)
         req.add_header("X-Plex-Version", __version__)
-        if self.token and url.lower().startswith("http://") and not tlspin.on_this_machine(url):
+        if self.token and url.lower().startswith("http://") and not (tlspin.on_this_machine(url) or self.this_machine):
             # the token is the owner's whole account on this server: a client that holds one talks across the network only on an encrypted connection
             raise PlexError(M("Plex’s token isn’t sent over plain http across the network: use an https:// address (Plex answers on one), or a localhost address."))
         if self.token and auth:
@@ -782,8 +784,9 @@ def is_relay(server: dict, url: str) -> bool:
     return any(c.get("relay") and c.get("uri") == url for c in server.get("connections") or [])
 
 
-def rank_connections(connections: list[dict]) -> list[dict]:
-    """A server's addresses in the order to try them: the ones that last — addresses on a local network
+def rank_connections(connections: list[dict], here: Callable[[str], bool] | None = None) -> list[dict]:
+    """A server's addresses in the order to try them: this machine's first (``here``: App.on_this_machine, tlspin.reach —
+    nothing goes onto the network), then the ones that last — addresses on a local network
     (private IPs: this NAS's, or over a VPN) first, then names (your own: they follow the server when its
     public address changes), then other IPs (a public address that may change), Plex's relay last (slow,
     and limited); within each, https before http, IPv4 before IPv6. A plex.direct name counts as the
@@ -800,7 +803,7 @@ def rank_connections(connections: list[dict]) -> list[dict]:
             v6 = ip.version == 6
         except ValueError:
             kind, v6 = 1, False  # a name
-        return (bool(c.get("relay")), kind, not c["uri"].lower().startswith("https://"), v6)
+        return (bool(c.get("relay")), tlspin.reach(c["uri"], here) != tlspin.THIS_MACHINE, kind, not c["uri"].lower().startswith("https://"), v6)
     return sorted(connections, key=key)
 
 

@@ -3375,7 +3375,8 @@ PCI18N.ready.then(function () {
     out += '<div class="stack"><section class="card">';
     if (!LIB.key) {  // (until the first scan: Plex's libraries are still being read)
       const plexSet = serverSet();
-      return out + '<p class="muted">' + ((ST.library || {}).scanning || plexSet ? H("Reading your libraries from {server}…")
+      const lib0 = ST.library || {};
+      return out + '<p class="muted">' + (lib0.error ? esc(lib0.error) : lib0.scanning || plexSet ? H("Reading your libraries from {server}…")
         : H("No libraries yet. Connect {server} in <a href=\"/system\" data-nav>System</a>.")) + "</p></section></div>";
     }
     out += '<div class="lctl"><div class="seg small strong" role="tablist" aria-label="' + H("Library") + '">' + libs.map(function (l) {
@@ -4399,6 +4400,12 @@ PCI18N.ready.then(function () {
   // over every mirrored library, the devices those are shared with), this device's name and ID with Syncthing's own
   // picture of it at the card's top right (stMark), and the address and key it's reached with. Its checks are Mirror
   // Checks' (mirror_syncthing_*); Convert Folder to Child Dataset pauses and resumes the folder through it.
+  // Keep remote playback smooth's lights, under its switch: the upload it goes by, who plays from away, what Syncthing is
+  // held to (syncthing.giveway_lights) — drawn as every light is, none while it's off
+  function giveLights(g) {
+    if (!g || !g.upload || g.upload.status === "off") return "";
+    return '<div class="lights">' + ["upload", "remote", "held"].map(function (k) { const x = g[k] || {}; return light(x.status, x.text, x.detail); }).join("") + "</div>";
+  }
   function syncthingCard() {
     const sy = ST.syncthing || {}, lt = sy.lights || {}, testing = !!sy.busy || !!ST.testing;  // (asked again with the other connections; the lights: integrationLights)
     const out = '<section class="card' + (integrationMark("syncthing", "Syncthing") ? " hasfp" : "") + '" id="syncthing">' + integrationMark("syncthing", "Syncthing") + "<h2>" + brand("syncthing") + 'Syncthing <span class="muted s-fw400_fs14">· ' + H("optional") + "</span></h2>" +
@@ -4418,7 +4425,9 @@ PCI18N.ready.then(function () {
         "<li>" + H("Paste it above.") + "</li></ol>",
         !!(S.syncthing || {}).url && !(lt.key && lt.key.status === "ok")) +
       '<div class="s-mt12">' + setRow("syncthing_verify_tls") + "</div>" +   // (shown for an https:// address alone: settings.toml's shown_when)
-      '<div class="s-mt12">' + setRow("syncthing_throttle") + setRow("syncthing_giveway") + setRow("syncthing_giveway_both") + "</div>" +   // (each with its own under it: syncthing_throttle_kbps…, syncthing_giveway_up_mbps…; Hold Receiving Too a switch of its own, with its own ⓘ, shown while giving way is on)
+      '<div class="s-mt12">' + setRow("syncthing_giveway") + giveLights(sy.giveway) +   // (Keep remote playback smooth first, its upload under it, then its three lights: syncthing.giveway_lights)
+      ((S.syncthing || {}).giveway ? details("st-giveway-more", H("More settings"), setRow("syncthing_giveway_floor_kbps") + setRow("syncthing_giveway_both"), false) : "") +
+      setRow("syncthing_throttle") + "</div>" +   // (the disks' hold after: its own settings under it, syncthing_throttle_kbps…)
       '<div class="acts"><button class="btn' + (testing ? " spinning" : "") + '" type="button" data-act="syncthing-test"' + (testing ? " disabled" : "") + ">" + (testing ? H("Testing…") : H("Test Again")) + "</button></div>";
     return out + "</section>";
   }
@@ -5657,7 +5666,7 @@ PCI18N.ready.then(function () {
   function toolLibs(name, types) {
     const u = TOOL[name], libs = ((ST.library || {}).libraries || []).filter(function (l) { return l.kind && (!types || types.indexOf(l.type) >= 0); });
     if (!u.key || !libs.some(function (l) { return String(l.key) === String(u.key); })) u.key = libs.length ? String(libs[0].key) : null;
-    if (!libs.length) return '<p class="muted">' + (librariesPending() ? H("Reading your libraries from {server}…") : H("No library of the kind this tool works on.")) + "</p>";
+    if (!libs.length) return '<p class="muted">' + ((ST.library || {}).error ? esc(ST.library.error) : librariesPending() ? H("Reading your libraries from {server}…") : H("No library of the kind this tool works on.")) + "</p>";
     return libTabs({ tool: name, libs: libs, key: u.key, attrs: function (l) { return 'data-act="tool-lib" data-tool="' + name + '" data-key="' + esc(l.key) + '"'; } });
   }
   // ---- The library tabs, drawn one way on every tool's page and the check pages: a tab per library — its icon, its name,

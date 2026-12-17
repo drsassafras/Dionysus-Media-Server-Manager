@@ -814,6 +814,9 @@ class HomeAssistantBridge:
         c = MQTTClient(cfg["host"], cfg["port"], client_id=mqtt_client_id(node), username=cfg["username"], password=cfg["password"],
                        tls=cfg["tls"], verify_tls=cfg["verify_tls"], will=(avail, "offline", True), tls_context=ctx, allow_plain=cfg["allow_plain"],
                        will_delay=WILL_DELAY, session_expiry=SESSION_EXPIRY)
+        here = getattr(self.app, "on_this_machine", None)
+        host = str(cfg["host"])
+        c.this_machine = callable(here) and here("mqtt://" + (f"[{host}]" if ":" in host else host)) is True   # (the broker on the NAS this app runs on: the login never leaves it)
         self.status.update(state="connecting", error=None, steps=self._steps("testing"))
         if not cfg["tls"]:
             self._step("tls", "off", M("Not used — the connection isn’t encrypted."))

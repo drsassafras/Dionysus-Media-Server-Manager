@@ -366,7 +366,7 @@ revert = false
 revert_why = "An address is yours to give, or found by itself: there is none to go back to."
 
 [settings.syncthing_url.info]
-does = "Tells the app where Syncthing's API is, so it can see which folders carry your mirrored libraries and hold Syncthing back while people watch."
+does = "Tells the app where Syncthing's API is, so it can see which folders carry your mirrored libraries and hold Syncthing back while something plays."
 when = "It is filled in by itself when Syncthing is found among TrueNAS's apps or on port 8384; give it by hand when Syncthing runs elsewhere or behind a proxy."
 config = "Its web UI's address on this server, such as http://192.168.1.10:8384. Port 8384 is added when you leave the port off."
 
@@ -400,7 +400,7 @@ does = "Checks Syncthing's certificate against the certificate authorities your 
 when = "Turn it on behind a reverse proxy with a real certificate. Leave it off for Syncthing's own certificate, which is self-signed by design and is pinned on first use instead."
 
 [settings.syncthing_throttle]
-label = "Hold Syncthing back while people watch and the disks are busy"
+label = "Hold Syncthing back while something plays and the disks are busy"
 summary = "The mirrored folders' devices are held to a rate"
 kind = "switch"
 group = "syncthing"
@@ -408,8 +408,8 @@ saved = { file = "settings", key = "syncthing.throttle" }
 default = true
 
 [settings.syncthing_throttle.info]
-does = "Holds the devices the mirrored folders are shared with to a rate while something plays and the media pool's disks are busy, through Syncthing's own per-device limits, and puts their limits back afterwards."
-when = "Keep it on so a season arriving while someone watches doesn't leave the disks serving three things at once. Turn it off if the mirror must keep up during viewing whatever it costs playback."
+does = "Holds the devices the mirrored folders are shared with to a rate while something plays on any of your media servers and the media pool's disks are busy, through Syncthing's own per-device limits, and puts their limits back afterwards."
+when = "Keep it on so a season or an audiobook arriving while something plays doesn't leave the disks serving three things at once. Turn it off if the mirror must keep up during playback whatever it costs."
 
 [settings.syncthing_throttle_kbps]
 label = "Held to (KB/s)"
@@ -457,20 +457,20 @@ does = "Sets how calm the disks must be, for a minute, before Syncthing is let g
 config = "A share from 0 to 100 percent, kept below the hold mark so Syncthing isn't held and let go over and over."
 
 [settings.syncthing_giveway]
-label = "Give way to remote streams on your internet connection"
-summary = "Devices reached over the internet are held to what's left of your upload"
+label = "Keep remote playback smooth on your internet upload"
+summary = "While someone plays from away, Syncthing's internet devices get only what's left of your upload"
 kind = "switch"
 group = "syncthing"
 saved = { file = "settings", key = "syncthing.giveway" }
 default = true
 
 [settings.syncthing_giveway.info]
-does = "While a stream plays to a player away from home, holds the devices Syncthing reaches over the internet to what is left of your upload, and lets them go a minute after the last remote stream ends."
-when = "Keep it on when remote viewers and the mirror share one upload, often right at its limit. Devices on your own networks keep full speed throughout, so it only matters for the internet."
+does = "While someone plays from away from home, on any of your media servers, holds the devices Syncthing reaches over the internet to what that playback leaves of your upload, and lets them go a minute after the last one stops. Devices on your home network keep full speed."
+when = "Keep it on: an upload is usually the narrowest part of a home connection, and a mirror catching up would otherwise take it from the people playing. The lights under it say the upload it goes by, who plays from away and what Syncthing is held to."
 
 [settings.syncthing_giveway_up_mbps]
 label = "Your upload speed (Mbit/s)"
-summary = "0: not known"
+summary = "0: Auto, from Plex or the fastest seen"
 kind = "number"
 min = 0
 max = 100000
@@ -480,23 +480,25 @@ saved = { file = "settings", key = "syncthing.giveway_up_mbps" }
 default = 0
 
 [settings.syncthing_giveway_up_mbps.info]
-does = "Tells the app how fast your connection uploads, so the rate left to Syncthing is your upload less the streams' bandwidth and a fifth of headroom."
-config = "Megabits a second, from 0 to 100000, as your provider or a speed test says. With 0 the floor below is used as the rate."
+does = "Tells the app how fast your connection uploads, so what Syncthing may send is your upload less what remote playback uses and a fifth of headroom."
+config = "Megabits a second, from 0 to 100000. Leave it at 0 (Auto) to take Plex's Internet upload speed from its Remote Access settings, or failing that the fastest upload the app has seen. Type your speed, as your provider or a speed test says, to set it yourself."
 
 [settings.syncthing_giveway_floor_kbps]
 label = "Never under (KB/s)"
-summary = "What Syncthing keeps whatever plays"
+summary = "0: Auto, a tenth of your upload"
 kind = "number"
-min = 50
+min = 0
 max = 1000000
 unit = "KB/s"
-under = "syncthing_giveway"
+group = "syncthing"
 saved = { file = "settings", key = "syncthing.giveway_floor_kbps" }
-default = 500
+default = 0
+shown_when = { setting = "syncthing_giveway", is = true }
 
 [settings.syncthing_giveway_floor_kbps.info]
-does = "Sets the least Syncthing keeps while it gives way to remote streams, however many play, so the mirror never stops altogether."
-config = "Kilobytes a second, from 50 to 1000000. Without your upload speed, this is the rate Syncthing is held to."
+does = "Sets the least Syncthing keeps while it gives way to remote playback, however much plays, so the mirror and its small .plexcache files never stop altogether."
+when = "Leave it at 0 (Auto). Set it yourself only if the mirror falls too far behind while people play from away, or if remote playback still stutters with it on Auto."
+config = "Kilobytes a second, from 0 to 1000000. 0 (Auto) keeps a tenth of your upload, at least 100, and 500 while the upload isn't known."
 
 [settings.syncthing_giveway_both]
 label = "Hold receiving too (my ISP pools upload and download)"
@@ -509,7 +511,7 @@ shown_when = { setting = "syncthing_giveway", is = true }
 
 [settings.syncthing_giveway_both.info]
 does = "Holds what Syncthing receives as well as what it sends while it gives way, for an internet connection whose upload and download share one limit."
-when = "Turn it on when your provider counts upload and download against one shared cap, so a season arriving still slows remote viewers. Leave it off for an ordinary line, where downloading doesn't take from the upload."
+when = "Turn it on when your provider counts upload and download against one shared cap, so a season arriving still slows remote playback. Leave it off for an ordinary line, where downloading doesn't take from the upload."
 
 [settings.general_page_size]
 label = "Entries per Library page"

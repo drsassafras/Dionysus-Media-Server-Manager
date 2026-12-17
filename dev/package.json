@@ -87,7 +87,7 @@
     "@eslint/js": "10.0.1",
     "autoprefixer": "10.7.1",
     "axe-core": "4.14.1",
-    "caniuse-lite": "1.0.30001834",
+    "caniuse-lite": "1.0.30001835",
     "cssnano": "10.1.1",
     "eslint": "10.17.0",
     "eslint-plugin-compat": "7.0.2",
@@ -103,7 +103,7 @@
     "typescript": "7.0.2"
   },
   "dependencies": {
-    "@mdn/browser-compat-data": "8.1.13",
+    "@mdn/browser-compat-data": "8.1.14",
     "browserslist": "4.29.6",
     "html-minifier-terser": "7.2.0",
     "html-validate": "11.29.0",
