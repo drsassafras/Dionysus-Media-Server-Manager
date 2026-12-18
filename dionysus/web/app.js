@@ -1720,7 +1720,7 @@ PCI18N.ready.then(function () {
         passNow: some ? nf - (sm.todo || 0) : null, passAll: sm.clean_all,
         extra: conf ? [statChip("grey", P(conf, "{n} Syncthing conflict copy", "{n} Syncthing conflict copies", { n: fmtNum(conf) }), T("Copies the folder sync made when two systems wrote a file at once: optimizing the whole library (All) deletes the ones the optimizer made that are the same as the file."))] : [] } });
     if (!c.sync && !c.mkv) return out + '<p class="muted toolempty">' + badge("info", T("Nothing chosen")) + " " + H("Tick what the optimizer should do for this library above.") + "</p></section>" + jobCard(true) + queueCard() + "</div>";
-    if (!sm) return out + (countDone(cnt) ? loadingBar(T("Looking at this library’s files…")) : countBox(cnt)) + "</section>" + jobCard(true) + queueCard() + "</div>";
+    if (!sm) return out + (countDone(cnt) ? loadingBar(T("Looking at this library’s files…")) : countBox(cnt, function (k) { return 'data-act="tool-lib" data-tool="optimizer" data-key="' + esc(k) + '"'; })) + "</section>" + jobCard(true) + queueCard() + "</div>";
     if (!sm.todo) return out + '<p class="muted toolempty">' + badge("pass", T("Nothing to optimize")) + " " + H("Every file is optimized as chosen.") + "</p></section>" + jobCard(true) + queueCard() + "</div>";
     const d = optFiles(key, sm.todo);
     if (!d && optState(key).error) return out + '<p class="bad">' + H("The files to optimize couldn’t be read: {why}", { why: esc(optState(key).error) }) +
@@ -3479,7 +3479,7 @@ PCI18N.ready.then(function () {
     const cnt = countOf(only ? checkPage(only)[0] : "library", key), ready = countDone(cnt), partial = !ready && cnt.s === "pending" && cnt.partial != null;
     d = healthGot();
     if (d && d.error) return head + '<p class="bad">' + H("The checks couldn’t be loaded.") + ' <button class="btn sm" type="button" data-act="lh-retry">' + H("Try Again") + "</button></p>";
-    if (!d) return head + (ready || !only ? loadingBar(T("Running the checks…")) : countBox(cnt));
+    if (!d) return head + (ready || !only ? loadingBar(T("Running the checks…")) : countBox(cnt, function (k) { return 'data-act="lib-tab" data-key="' + esc(k) + '"'; }));
     // (a check page's category: its ⓘ on the Library page)
     /** @type {Row} */
     const cats = { file: T("What’s in each file, as inspected: its tracks."), plex: T("How Plex has each item."), mirror: T("Whether the two sites of a mirror hold the same files, and each Plex lists them.") };
@@ -3604,7 +3604,7 @@ PCI18N.ready.then(function () {
     }).join("");
     if (only) {
       checkPageTop();
-      if (!ready) { out += countBox(cnt); if (!partial) return out; }
+      if (!ready) { out += countBox(cnt, function (k) { return 'data-act="lib-tab" data-key="' + esc(k) + '"'; }); if (!partial) return out; }
     } else {
       healthChips();
     }
@@ -6159,9 +6159,14 @@ PCI18N.ready.then(function () {
   // got; with a partial count, what's been found so far — the rows found so far drawn under it) — or, where the page doesn't
   // apply or couldn't be worked out, why
   /** @param {Row} c */
-  function countBox(c) {
+  // tab: the attributes of a library tab's button on this page (its data-act…), for a count that stands in another
+  // library's (twin: a Shared Folder's files, counted once) — offered as a button that opens that tab
+  /** @param {Row | null | undefined} c @param {(key: string) => string} [tab] */
+  function countBox(c, tab) {
     c = c || { s: "pending" };
     const why = c.why ? links(msg(c.why)) : esc(T("Counting…"));
+    if (c.s === "na" && c.twin) return '<p class="muted toolempty countbox">' + badge("info", T("Shared Folder")) + " " + why +
+      (tab ? ' <button class="btn sm" type="button" ' + tab(c.twin) + ">" + H("Show It") + "</button>" : "") + "</p>";
     if (c.s === "na") return '<p class="muted toolempty countbox">' + badge("off", T("Doesn’t apply")) + " " + why + "</p>";
     if (c.s === "failed") return '<p class="muted toolempty countbox">' + badge("fail", T("Couldn’t be worked out")) + " " + why + "</p>";
     const p = c.progress, pct = p && p.total ? Math.round(100 * (p.done || 0) / p.total) : null;
@@ -6277,7 +6282,7 @@ PCI18N.ready.then(function () {
       toolTop({ tabs: tabs, options: toolOptions(name, t, sc, spec), scan: toolScanBar(name, t) + toolRun(t, !ready),
         stats: sc && cards && { last: toolScanning(name, t), read: read && read.n, readText: read && read.text, issues: cards.shown.length,
           passNow: read && read.n - sum(cards.rows), passAll: read && read.n - sum(sc.rows), extra: spec.extra ? spec.extra(sc) : [] } });
-    if (!ready) out += countBox(cnt);  // (what it waits for — the mirror not read yet, say — or why it doesn't apply: countBox, as every page's)
+    if (!ready) out += countBox(cnt, function (k) { return 'data-act="tool-lib" data-tool="' + name + '" data-key="' + esc(k) + '"'; });  // (what it waits for — the mirror not read yet, say — or why it doesn't apply: countBox, as every page's)
     else if (sc && cards) {   // (cards: the scan's, there wherever it is)
       if (!sc.rows.length) out += '<p class="muted toolempty">' + badge("pass", T("Nothing found")) + " " + spec.empty + "</p>";
       else if (!cards.shown.length) out += '<p class="muted toolempty">' + badge("info", T("Nothing to do")) + " " + H("What was found is about an issue switched off above.") + "</p>";

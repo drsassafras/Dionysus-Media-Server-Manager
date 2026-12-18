@@ -6,8 +6,8 @@ added beside it (settings "servers": Plex, Jellyfin, Emby or Audiobookshelf, eac
 servers that count their libraries from 1 never answer for each other: "s2_3" is library 3 of the server s2. Every call
 that takes a key goes to the server the key names, with the key as that server knows it.
 
-What an added server gives is what every server has, the play order, and the two capabilities that take nothing but a
-key or a path (ADDED: a folder scanned, a poster fetched). The tools that work on Plex's own records (its versions, its
+What an added server gives is what every server has, the play order, and the capabilities that take nothing but a
+key or a path (ADDED: a folder scanned, a poster fetched, its audiobooks read and set). The tools that work on Plex's own records (its versions, its
 edits, its preferences, its mirrors) read records whose keys the tools hand back, and so work on the first Plex alone:
 asked of an added server's key they refuse (Unsupported), never reach another server with it.
 """
@@ -19,6 +19,7 @@ import re
 
 from .i18n import M, msg
 from .mediaserver import (
+    BOOKS,
     CALLS_OF,
     NAMES,
     POSTERS,
@@ -32,7 +33,7 @@ from .mediaserver import (
 )
 
 MAIN = "plex"          # the first server's id: the plex section's, its keys its own
-ADDED = frozenset({SCAN, POSTERS})   # the capabilities an added server gives through here, where its class has them
+ADDED = frozenset({SCAN, POSTERS, BOOKS})   # the capabilities an added server gives through here, where its class has them
 _KEY = re.compile(r"(s[1-9][0-9]{0,3})_(.+)", re.S)
 
 
@@ -224,6 +225,24 @@ class Servers(MediaServer):
         """A small copy of an image a server keeps, from the server its path names."""
         client, _, native = self._of(path, POSTERS)
         return client.thumb(native, width, height)
+
+    # ------------------------------------------------------------ BOOKS
+    def books(self, section_key: str, pause=None) -> list[dict]:
+        """A library's audiobooks, from its server, each book's key naming it."""
+        client, sid, native = self._of(section_key, BOOKS)
+        got = client.books(native, pause)
+        return got if sid == MAIN else [dict(b, key=join(sid, b.get("key") or ""), thumb=join(sid, b.get("thumb") or "")) for b in got]
+
+    def book(self, key: str) -> dict | None:
+        """One audiobook, from its server."""
+        client, sid, native = self._of(key, BOOKS)
+        got = client.book(native)
+        return got if got is None or sid == MAIN else dict(got, key=join(sid, got.get("key") or ""), thumb=join(sid, got.get("thumb") or ""))
+
+    def edit_book(self, section_key: str, key: str, values: dict) -> None:
+        """An audiobook's fields set, on its server."""
+        client, _, native = self._of(key, BOOKS)
+        client.edit_book(split(section_key)[1], native, values)
 
     # ------------------------------------------------------------ the first server's alone
     def __getattr__(self, name: str):

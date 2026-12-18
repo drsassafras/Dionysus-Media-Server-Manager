@@ -10,9 +10,11 @@ What's playing (/api/sessions/open, an admin's to ask) is told in the book's tim
 made the file that's playing and how far into that file, which is what the cache goes by. The server doesn't say that
 something is paused: a session it hasn't heard from in a while is taken as paused.
 
-What it gives of the layer: the core, the play order (album_tracks, artist_albums) and POSTERS (a book's cover). Not
-SCAN — it watches its folders itself, and has no scan of one folder to ask for — nor RECORDS, VERSIONS, EDITS, PREFS or
-MIRRORS: the tools built on those count "doesn't apply" here, the standard way. It holds no id of its own for the
+What it gives of the layer: the core, the play order (album_tracks, artist_albums), POSTERS (a book's cover) and BOOKS
+(its books' details, read and set: Sync Audiobooks — each written through its own editor's call, so it keeps them over a
+rescan as it keeps its editor's; never into the audio files). Not SCAN — it watches its folders itself, and has no scan
+of one folder to ask for — nor RECORDS, VERSIONS, EDITS, PREFS or MIRRORS: the tools built on those count "doesn't apply"
+here, the standard way. It holds no id of its own for the
 install; the oldest library's stands for it (ping).
 """
 
@@ -22,7 +24,7 @@ from typing import ClassVar
 
 from . import mediaserver
 from .i18n import M
-from .mediaserver import POSTERS, Library, MediaFile, MediaServerError, Session
+from .mediaserver import BOOKS, POSTERS, Library, MediaFile, MediaServerError, Session
 from .restserver import RestServer, kbps_of, local_address, number, quoted
 
 PAGE_SIZE = 200   # a page of a library's listing (ids only: the files come with the batch)
@@ -69,6 +71,23 @@ def title_of(item: dict) -> str:
     return str(((item.get("media") or {}).get("metadata") or {}).get("title") or "")
 
 
+def book_of(item: dict) -> dict:
+    """A library item as books.py has a book: its Fiction or Non-fiction a genre there (books.genres_in); its abridged
+    switch "not said" when it's off — off is what every book has until it's set."""
+    from . import books
+    meta = (item.get("media") or {}).get("metadata") or {}
+    genres, fiction = books.genres_in([str(g) for g in meta.get("genres") or []])
+    names = lambda xs: [str(x.get("name") if isinstance(x, dict) else x or "") for x in xs or [] if (x.get("name") if isinstance(x, dict) else x)]  # noqa: E731
+    return {"key": str(item.get("id") or ""), "title": str(meta.get("title") or ""), "authors": names(meta.get("authors")), "narrators": [str(n) for n in meta.get("narrators") or [] if n],
+            "genres": genres, "tags": [str(t) for t in (item.get("media") or {}).get("tags") or [] if t], "description": str(meta.get("description") or ""),
+            "publisher": str(meta.get("publisher") or ""), "year": str(meta.get("publishedYear") or ""), "date": str(meta.get("publishedDate") or ""),
+            "abridged": True if meta.get("abridged") else None, "fiction": fiction,
+            "series": [(str(x.get("name") or "") + (f" #{x['sequence']}" if x.get("sequence") else "")) if isinstance(x, dict) else str(x) for x in meta.get("series") or []],
+            "isbn": str(meta.get("isbn") or ""), "asin": str(meta.get("asin") or ""), "language": str(meta.get("language") or ""),
+            "files": [(t["path"], t["size"]) for t in tracks_of(item)], "thumb": cover_of(item), "edited": [], "unsaid": [] if meta.get("abridged") else ["abridged"],
+            "all_genres": [str(g) for g in meta.get("genres") or []]}  # (as they are: where edit_book keeps its Fiction's spelling)
+
+
 def cover_of(item: dict) -> str:
     """The server's cover for a book or podcast (a path on it, with a stamp that changes when the item does), or ""."""
     if not item.get("id") or not (item.get("media") or {}).get("coverPath"):
@@ -82,7 +101,7 @@ class AudiobookshelfClient(RestServer):
     kind = "audiobookshelf"
     poster_path = COVER
     product = "Audiobookshelf"
-    capabilities = frozenset((POSTERS,))
+    capabilities = frozenset((POSTERS, BOOKS))
     ports = (30067, 13378)   # TrueNAS's Audiobookshelf app's web port, then its own
     # As released it serves plain http alone, so its key may go so on the home network, once asked. One that answers https
     # (behind a reverse proxy, or a build that serves it itself, with a certificate of its own made) is found at https first
@@ -190,6 +209,49 @@ class AudiobookshelfClient(RestServer):
             if len(ids) < PAGE_SIZE or page * PAGE_SIZE >= number(got.get("total"), page * PAGE_SIZE + 1):
                 break
         return out[:limit] if limit else out
+
+    # -------------------------------------------------------------- BOOKS
+    def books(self, section_key: str, pause=None) -> list[dict]:
+        """A library's books (book_of; a podcast library's none): listed a page at a time, then asked whole a batch at a time."""
+        out: list[dict] = []
+        page = 0
+        while True:
+            got = self._json(f"/api/libraries/{quoted(section_key)}/items", {"limit": PAGE_SIZE, "page": page, "minified": 1}) or {}
+            ids = [str(i["id"]) for i in got.get("results") or [] if isinstance(i, dict) and i.get("id")]
+            out += [book_of(item) for item in self._whole(ids) if item.get("mediaType") == "book"]
+            page += 1
+            if len(ids) < PAGE_SIZE or page * PAGE_SIZE >= number(got.get("total"), page * PAGE_SIZE + 1):
+                return out
+
+    def book(self, key: str) -> dict | None:
+        """One book, read now."""
+        item = self._item(key)
+        return book_of(item) if item and item.get("mediaType") == "book" else None
+
+    def edit_book(self, section_key: str, key: str, values: dict) -> None:
+        """A book's fields set through the server's own editor's call (PATCH /api/items/<id>/media: it saves them in its
+        database and its metadata.json, never in the audio files): a list given whole; Fiction or Non-fiction among its genres."""
+        from . import books
+        now = self.book(key)
+        if now is None:
+            raise MediaServerError(M("{server} has no book {key} now.", server=self.product, key=key), 404)
+        meta: dict = {}
+        for f, name in (("title", "title"), ("description", "description"), ("publisher", "publisher"), ("year", "publishedYear")):
+            if f in values:
+                meta[name] = str(values[f] or "") or None
+        if "year" in values and values.get("date") and str(values["date"])[:4] == str(values["year"]):
+            meta["publishedDate"] = str(values["date"])
+        if "narrators" in values:
+            meta["narrators"] = books.merged(values["narrators"])
+        if "genres" in values or "fiction" in values:
+            meta["genres"] = books.genres_out(now["all_genres"], values.get("genres", now["genres"]), values.get("fiction", now["fiction"]))
+        if "abridged" in values and values["abridged"] is not None:
+            meta["abridged"] = bool(values["abridged"])
+        body: dict = {"metadata": meta} if meta else {}
+        if "tags" in values:
+            body["tags"] = books.merged(values["tags"])
+        if body:
+            self._json(f"/api/items/{quoted(key)}/media", method="PATCH", body=body)
 
     # -------------------------------------------------------------- playback
     def sessions(self) -> list[Session]:

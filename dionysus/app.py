@@ -72,6 +72,7 @@ from .scheduler import TIMED, due, next_run
 from .sync import Sync
 from .syncthing import Syncthing
 from .tools.agents import UpgradeAgents
+from .tools.audiobooks import SyncAudiobooks
 from .tools.convert import ConvertToMkv
 from .tools.declared import MatchDeclared
 from .tools.folders import OrganizeFolders
@@ -348,7 +349,7 @@ class App:
         self.mirror_health = MirrorHealth(self)  # Tools → Mirror Checks: the two sites' files and Plexes compared (mirrorhealth.py)
         self.syncthing = Syncthing(self)  # System → Syncthing: the folder sync on this server, read through its API (syncthing.py)
         self.libdata = libdata.Gatherer(self)  # the library data layer: records and files, gathered once, read by every check and tool
-        self.tools = {t.name: t for t in (MergeDuplicates(self), DuplicateVersions(self), OrganizeFolders(self), UnlinkFiles(self), ConvertToMkv(self), UpgradeAgents(self), MatchDeclared(self), SplitApart(self), SyncLibraries(self))}  # the Tools pages
+        self.tools = {t.name: t for t in (MergeDuplicates(self), DuplicateVersions(self), OrganizeFolders(self), UnlinkFiles(self), ConvertToMkv(self), UpgradeAgents(self), MatchDeclared(self), SplitApart(self), SyncLibraries(self), SyncAudiobooks(self))}  # the Tools pages
         from .tools import ToolJob
         self.jobs.register("tool", lambda args, saved: ToolJob(self, args, saved))  # a tool's Apply: the backup, then the rows (Processes)
         from .checkfix import FixJob
@@ -546,6 +547,24 @@ class App:
         same files, the folders compared as they're seen here (map_path). {key: [{"key", "title", "server", "folder"}]}."""
         libs = list(self.libraries) if libraries is None else libraries
         return servers.shared_folders(libs, self.map_path, lambda key: self.server_offers(library=key).product)
+
+    def shared_twin(self, key: str) -> dict | None:
+        """The library whose files a library's file checks and file tools show (a Shared Folder: two servers' libraries over
+        the same folders here): the first of the libraries — in the order they're listed — whose folders here are the
+        same as this one's, when it isn't this one; {"key", "title", "server"}. None for a library of its own folders, or
+        one that only shares some of them (its own files then need checking)."""
+        libs = [x for x in list(self.libraries) if x.get("kind") and not x.get("excluded")]
+
+        def folders(lib: dict) -> frozenset:
+            return frozenset(self.map_path(str(loc).rstrip("/") or "/", str(lib["key"])) for loc in lib.get("locations") or [])
+        me = next((x for x in libs if str(x["key"]) == str(key)), None)
+        if me is None or not folders(me):
+            return None
+        mine = folders(me)
+        first = next(x for x in libs if folders(x) == mine)
+        if str(first["key"]) == str(key):
+            return None
+        return {"key": str(first["key"]), "title": str(first.get("title") or ""), "server": self.server_offers(library=str(first["key"])).product}
 
     def server_client(self, server: str, timeout: float = 30) -> MediaServer:
         """A client for one media server set up here (its id in servers()), its keys as the server itself has them."""

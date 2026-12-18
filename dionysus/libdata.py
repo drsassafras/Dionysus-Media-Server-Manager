@@ -12,7 +12,9 @@ Four kinds of data, each with its own way of learning it changed:
   whenever something is added, removed or renamed in them — says when to read the files again.
 * **Details** — each file's item page in Plex (plex.item_detail): the streams as Plex probed them — a
   track's bitrate, channels, bit depth, and Atmos or DTS:X in its name — and the fields you locked. Read
-  after the records and files, one request per item, and again when the library's stamp moves.
+  after the records and files, one request per item, and again when the library's stamp moves. With them, for a
+  library of audiobooks whose folders another server's library shares (books.partner), both libraries' books
+  (``books``: the BOOKS capability) — what Sync Audiobooks compares.
 * **The mirror** — with the library paired with one on its mirror (the Mirror page): both servers' items of
   the kind the two compare by (films; shows, seasons and episodes; artists, albums and tracks), each one's own page
   where the two differ, and the other site's files on disk, through the Dionysus there when it's talking. What Sync
@@ -53,6 +55,7 @@ RECORDS_TTL = 6 * 3600   # records read again this often even without a change s
 FILES_TTL = 6 * 3600     # the files, likewise, besides what the folders' mtimes say
 MIRROR_TTL = 6 * 3600    # the mirror's side, likewise, besides its library's change stamp
 TICK_EVERY = 300         # how often tick() looks for changes
+SHARED_FRESH = 600        # a Shared Folder's files read for one library this recently are taken as they are for the other
 PACE = 0.02              # between item pages (details): a big library's read spread out, Plex left room to breathe
 LOCAL = ("records", "files", "details")  # what's read of this server and its disk: what most tools read
 ALL = LOCAL + ("mirror",)
@@ -121,6 +124,7 @@ class LibraryData:
         self.mirror_at = 0.0
         self.mirror_for = ""       # the pairing read: "<the mirror's machine id>/<its library>" ("" with none)
         self.mirror_changed = ""   # the library there's change stamp when it was read
+        self.books: dict | None = None  # with a Shared Folder of books: {"library", "title", "server" (the other library), "here", "there": each one's books (books.py), with "local": their files here}
         self.stamp = 0             # raised at every change: what the tools' cached analyses are keyed by
         self.errors: dict[str, str] = {}
         self.reading_details: set[str] = set()  # (the item pages read this round, when it was broken off for another library)
@@ -198,7 +202,7 @@ class LibraryData:
         return {"v": VERSION, "key": self.key, "records": self.records, "records_at": self.records_at, "plex_changed": self.plex_changed,
                 "files": self.files, "unlisted": self.unlisted, "tree": self.tree, "dirs": self.dirs, "roots": self.roots,
                 "files_at": self.files_at, "details": self.details, "details_at": self.details_at, "stamp": self.stamp,
-                "mirror": self.mirror, "mirror_at": self.mirror_at, "mirror_for": self.mirror_for, "mirror_changed": self.mirror_changed}
+                "mirror": self.mirror, "mirror_at": self.mirror_at, "mirror_for": self.mirror_for, "mirror_changed": self.mirror_changed, "books": self.books}
 
     @classmethod
     def from_json(cls, d: object) -> LibraryData | None:
@@ -213,6 +217,7 @@ class LibraryData:
         x.details, x.details_at = d.get("details") or {}, float(d.get("details_at") or 0)
         x.mirror = d.get("mirror") if isinstance(d.get("mirror"), dict) else None
         x.mirror_at, x.mirror_for, x.mirror_changed = float(d.get("mirror_at") or 0), str(d.get("mirror_for") or ""), str(d.get("mirror_changed") or "")
+        x.books = d.get("books") if isinstance(d.get("books"), dict) else None
         return x
 
 
@@ -413,9 +418,11 @@ class Gatherer:
                 self._gather_files(d, lib, step)
                 changed = changed or first or (d.files, d.unlisted, d.tree) != old
             elif w == "details":
-                old = dict(d.details)
+                old, old_books = dict(d.details), d.books
                 whole = self._gather_details(d, step, yield_now)
-                changed = changed or first or d.details != old
+                if whole:
+                    self._gather_books(d, step)
+                changed = changed or first or d.details != old or d.books != old_books
                 if not whole:
                     break  # (the rest of the pages read after the other library)
             else:
@@ -440,7 +447,11 @@ class Gatherer:
         when it picks up."""
         rks = sorted({f["rk"] for f in d.files if f.get("rk")})
         if self.app.server_lacks((mediaserver.RECORDS,), library=str(d.key)) is not None:
-            return True  # (no item pages to read on this server: the files are known as they are on disk)
+            # (no item pages to read on this server — Audiobookshelf: the files are known as they are on disk. Said read,
+            # none, so nothing waits on them: left unread, the tools' counts waited for them for good)
+            d.details, d.details_at, d.reading_details = {}, time.time(), set()
+            d.errors.pop("details", None)
+            return True
         client = self.app.media_server(timeout=60)
         for i, rk in enumerate(rks):
             if i % 10 == 0:
@@ -467,9 +478,62 @@ class Gatherer:
         step("details", len(rks), len(rks))
         return True
 
+    def _gather_books(self, d: LibraryData, step) -> None:
+        """Both libraries' books, where the library's folders are a Shared Folder of books (books.partner: this the first of
+        the two), each book's files where they are here ("local"); none otherwise. One that can't be read keeps what was."""
+        from . import books
+        pair = books.partner(self.app, d.key)
+        if pair is None or not pair["first"]:
+            d.books = None
+            d.errors.pop("books", None)
+            return
+        try:
+            step("books", 0, 0)
+            ms = self.app.media_server(timeout=120)
+            sides = {}
+            for side, key in (("here", d.key), ("there", pair["key"])):
+                got = ms.books(key, lambda: time.sleep(PACE))
+                for b in got:
+                    b["local"] = [self.app.map_path(str(p), key) for p, _size in b.get("files") or []]
+                sides[side] = got
+        except Exception as e:  # noqa: BLE001 — a server away: said, and what was read kept
+            d.errors["books"] = str(e)
+            return
+        d.books = {"library": pair["key"], "title": pair["title"], "server": pair["server"], "here": sides["here"], "there": sides["there"]}
+        d.errors.pop("books", None)
+        step("books", 1, 1)
+
+    def _shared_read(self, d: LibraryData, roots: list[tuple[str, str]]) -> tuple[dict, dict]:
+        """What another library over the same folders here (a Shared Folder: two servers' libraries over the same files)
+        read of them lately (SHARED_FRESH), so the files aren't read twice: ({local path: its row}, {local folder: that
+        library's walk of it, as (tree, dirs, unlisted)} for each of these folders it walked whole)."""
+        now = time.time()
+        mine = {local for _loc, local in roots}
+        rows: dict[str, dict] = {}
+        walks: dict[str, tuple] = {}
+        with self.lock:
+            others = [o for k, o in self.libs.items() if k != d.key and o.files_at and now - o.files_at < SHARED_FRESH]
+        for o in others:
+            theirs = {local for _loc, local in o.roots}
+            if not any(a == b or a.startswith(b.rstrip("/") + "/") or b.startswith(a.rstrip("/") + "/") for a in mine for b in theirs):
+                continue
+            for r in o.files + o.unlisted:
+                rows.setdefault(r["local"], r)
+            for local in mine & theirs:
+                if local not in walks:
+                    inside = local.rstrip("/") + "/"
+                    walks[local] = ({p: n for p, n in o.tree.items() if p == local or p.startswith(inside)},
+                                    {p: m for p, m in o.dirs.items() if p == local or p.startswith(inside)},
+                                    # (every media file on disk under it, listed there or not: what this one doesn't list is its unlisted)
+                                    [r for r in o.files + o.unlisted if not r.get("missing") and not r.get("symlink")
+                                     and r["local"].startswith(inside) and r["local"].lower().endswith(MEDIA)
+                                     and not any(part.startswith(".") for part in r["local"][len(inside):].split("/"))])
+        return rows, walks
+
     def _gather_files(self, d: LibraryData, lib: dict, step) -> None:
         app = self.app
         roots = [(loc.rstrip("/"), app.map_path(loc.rstrip("/"), d.key)) for loc in lib.get("locations") or []]
+        seen, walked = self._shared_read(d, roots)
         files = []
         mine = [f for f in list(app.files) if str(f.library_key) == d.key]
         for i, f in enumerate(mine):
@@ -480,6 +544,11 @@ class Gatherer:
             row = {"path": f.path, "local": local, "rk": getattr(f, "rating_key", "") or "", "title": getattr(f, "title", "") or "", "poster": getattr(f, "poster", "") or "",
                    "item": getattr(f, "item", "") or "", "item_title": getattr(f, "item_title", "") or "",
                    "kbps": getattr(f, "kbps", 0) or 0, "duration": getattr(f, "duration_ms", 0) or 0, "kind": getattr(f, "kind", "") or "", "root": root[1] if root else ""}
+            other = seen.get(local)
+            if other is not None and not other.get("missing"):   # (read for the other library over this folder just now: as it found it)
+                row.update({k: other[k] for k in ("size", "mtime", "mtime_ns", "ino", "dev", "nlink", "symlink", "target") if k in other}, missing=False)
+                files.append(row)
+                continue
             try:
                 st = os.lstat(local)
                 sym = os.path.islink(local)
@@ -496,6 +565,14 @@ class Gatherer:
         listed = {f["local"] for f in files}
         tree, dirs, unlisted = {}, {}, []
         for loc, local_root in roots:
+            if local_root in walked:   # (walked for the other library over this folder just now: its walk, in this server's paths)
+                t, dm, un = walked[local_root]
+                tree.update(t)
+                dirs.update(dm)
+                unlisted += [{"local": u["local"], "path": loc + u["local"][len(local_root):], "size": u["size"], "mtime": u["mtime"], "mtime_ns": u.get("mtime_ns", 0),
+                              "ino": u["ino"], "dev": u["dev"], "nlink": u["nlink"], "symlink": False, "root": local_root}
+                             for u in un if u["local"] not in listed]
+                continue
             for dirpath, subdirs, names in os.walk(local_root):
                 subdirs[:] = [x for x in subdirs if not x.startswith(".")]  # (not the trash, nor .plexcache)
                 tree[dirpath] = sorted(subdirs + names)

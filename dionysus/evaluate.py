@@ -63,9 +63,15 @@ def pending(why, progress: dict | None = None, partial: int | None = None) -> di
 # (a pending count's "last": True — its partial is what was found last time, shown while it's worked out again)
 
 
-def na(why) -> dict:
-    """A count that doesn't apply to the library: why not."""
-    return {"s": "na", "why": why}
+def na(why, twin: str = "") -> dict:
+    """A count that doesn't apply to the library: why not — ``twin``: the library whose count stands for it (a Shared
+    Folder's other library, the files' own: App.shared_twin), the page offering to show it."""
+    return {"s": "na", "why": why, "twin": twin} if twin else {"s": "na", "why": why}
+
+
+# The pages whose findings are in the files themselves, the same whichever server lists them: a Shared Folder's files
+# counted once, under the first of its libraries (App.shared_twin). Those of the servers' records stay each library's own.
+FILE_PAGES = frozenset({"filechecks", "unlink", "convert", "optimizer"})
 
 
 def failed(why) -> dict:
@@ -673,6 +679,11 @@ class Evaluator:
             return na(M("Dionysus doesn’t work on this kind of library."))
         if lib.get("excluded"):
             return na(M("This library is left out ([System → Media Mappings](/system#mappings))."))
+        if page in FILE_PAGES:
+            twin = app.shared_twin(key)
+            if twin:
+                return na(M("The same files as {library} on {server}: what’s found in them is counted under that library.",
+                            library=twin["title"], server=twin["server"]), twin["key"])
         if page == "dataset":
             return self._dataset_count(key)
         if page == "library":  # (the Library page's Health view: the items flagged by every check and tool shown there)

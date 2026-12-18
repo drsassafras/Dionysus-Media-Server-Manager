@@ -104,7 +104,28 @@ def poster_of(item: ET.Element) -> str:
 # item's attribute of the same name
 EDIT_FIELDS = ("title", "titleSort", "originalTitle", "summary", "tagline", "year", "studio", "contentRating", "originallyAvailableAt")
 ART_FIELDS = ("thumb", "art")
-TAG_FIELDS = {"genre": "Genre", "writer": "Writer", "director": "Director", "producer": "Producer", "country": "Country", "collection": "Collection", "label": "Label"}
+TAG_FIELDS = {"genre": "Genre", "writer": "Writer", "director": "Director", "producer": "Producer", "country": "Country", "collection": "Collection", "label": "Label",
+              "mood": "Mood", "style": "Style"}
+# An audiobook's fields (books.py) as an album keeps them, and the locks that say you edited each one
+BOOK_FIELDS = {"title": "title", "description": "summary", "publisher": "studio"}
+BOOK_LOCKS = {"title": ("title",), "summary": ("description",), "studio": ("publisher",), "year": ("year",), "originallyAvailableAt": ("year",),
+              "genre": ("genres",), "mood": ("narrators",), "label": ("tags",), "style": ("tags", "abridged", "fiction")}
+
+
+def book_of(album: ET.Element, files: list) -> dict:
+    """An album as books.py has a book: its Moods the narrators, its Styles read for the fixed values they carry
+    (books.styles_in) and the rest of them, with its Labels, its tags. ``files``: its tracks' [(path, size)]."""
+    from . import books
+    tags = {f: [t.get("tag", "") for t in album.findall(tag) if t.get("tag")] for f, tag in TAG_FIELDS.items()}
+    abridged, fiction, style_tags = books.styles_in(tags["style"])
+    locked = {f.get("name") for f in album.findall("Field") if f.get("locked") in ("1", "true")}
+    edited = books.merged([n for f in locked for n in BOOK_LOCKS.get(f or "", ())])
+    return {"key": album.get("ratingKey", ""), "title": album.get("title", ""), "authors": [album.get("parentTitle", "")] if album.get("parentTitle") else [],
+            "narrators": tags["mood"], "genres": tags["genre"], "tags": books.merged(style_tags, tags["label"]),
+            "description": album.get("summary", ""), "publisher": album.get("studio", ""), "year": album.get("year", ""),
+            "date": album.get("originallyAvailableAt", ""), "abridged": abridged, "fiction": fiction, "series": [], "isbn": "", "asin": "", "language": "",
+            "files": list(files), "thumb": album.get("thumb", ""), "edited": edited, "unsaid": [],
+            "styles": tags["style"], "labels": tags["label"]}  # (as they are: what edit_book places a tag among)
 
 
 def item_summary(item: ET.Element) -> dict:
@@ -550,6 +571,80 @@ class PlexClient(MediaServer):
             raise
         items = list(root)
         return item_summary(items[0]) if items else None
+
+    # -------------------------------------------------------------- BOOKS
+    def _listed(self, section_key: str, type_no: int) -> list[ET.Element]:
+        out: list[ET.Element] = []
+        start = 0
+        while True:
+            root = self.get(f"/library/sections/{section_key}/all", {"type": type_no}, {"X-Plex-Container-Start": str(start), "X-Plex-Container-Size": str(PAGE_SIZE)})
+            items = list(root)
+            out += items
+            total = _int(root.get("totalSize"), -1)
+            start += len(items)
+            if not items or len(items) < PAGE_SIZE or (total >= 0 and start >= total):
+                return out
+
+    def books(self, section_key: str, pause: Callable[[], object] | None = None) -> list[dict]:
+        """A music library's albums as audiobooks (book): each album's own page and its tracks — the listing leaves its
+        Moods, Styles and locks out."""
+        out = []
+        for album in self._listed(section_key, 9):
+            got = self.book(album.get("ratingKey", ""))
+            if got is not None:
+                out.append(got)
+            if pause is not None:
+                pause()
+        return out
+
+    def book(self, key: str) -> dict | None:
+        """One album as an audiobook (book_of), read now: its page, and its tracks for their files."""
+        try:
+            album = next(iter(self.get(f"/library/metadata/{key}")), None)
+        except PlexError as e:
+            if "404" in str(e):
+                return None
+            raise
+        if album is None or album.get("type") != "album":
+            return None
+        tracks = self.get(f"/library/metadata/{key}/children")
+        return book_of(album, [(p.get("file"), _int(p.get("size"))) for t in tracks for m in t.findall("Media") for p in m.findall("Part") if p.get("file")])
+
+    def edit_book(self, section_key: str, key: str, values: dict) -> None:
+        """An album's fields set as Plex's own editor sets them, and locked (so its agent leaves them): the title, summary
+        and studio; the year (with the date, where it's given: an album's year is its release date's); the genres; the
+        narrators as its Moods; the tags, Abridged or Unabridged and Fiction or Non-fiction among its Styles and Labels
+        (books.styles_out) — a list given whole: what's to go taken off."""
+        from . import books
+        now = self.book(key)
+        if now is None:
+            raise PlexError(M("Plex has no album {key} now.", key=key), 404)
+        edit: dict = {}
+        for f, attr in BOOK_FIELDS.items():
+            if f in values:
+                edit[f"{attr}.value"], edit[f"{attr}.locked"] = str(values[f] or ""), 1
+        if "year" in values:
+            edit["year.value"], edit["year.locked"] = str(values["year"] or ""), 1
+            if str(values.get("date") or "")[:4] == str(values["year"] or "") and values.get("date"):
+                edit["originallyAvailableAt.value"], edit["originallyAvailableAt.locked"] = values["date"], 1
+        lists = {}
+        if "genres" in values:
+            lists["genre"] = books.merged(values["genres"])
+        if "narrators" in values:
+            lists["mood"] = books.merged(values["narrators"])
+        if any(f in values for f in ("tags", "abridged", "fiction")):
+            lists["style"], lists["label"] = books.styles_out(now["styles"], now["labels"], values.get("abridged", now["abridged"]), values.get("fiction", now["fiction"]),
+                                                              values.get("tags", now["tags"]))
+        had = {"genre": now["genres"], "mood": now["narrators"], "style": now["styles"], "label": now["labels"]}
+        for field, want in lists.items():
+            keep = {books.fold(t) for t in want}
+            edit.update({f"{field}[{i}].tag.tag": t for i, t in enumerate(want)})
+            gone = [t for t in had[field] if books.fold(t) not in keep]
+            if gone:
+                edit[f"{field}[].tag.tag-"] = ",".join(gone)
+            edit[f"{field}.locked"] = 1
+        if edit:
+            self.edit(section_key, 9, key, edit)
 
     # -------------------------------------------------------------- playback
     def sessions(self) -> list[Session]:

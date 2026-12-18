@@ -6654,7 +6654,7 @@ class OtherServerTests(unittest.TestCase):
         self.assertEqual({k: mediaserver.kind(k) for k in ("jellyfin", "emby", "audiobookshelf")},
                          {"jellyfin": JellyfinClient, "emby": EmbyClient, "audiobookshelf": AudiobookshelfClient})
         self.assertEqual((JellyfinClient.capabilities, EmbyClient.capabilities, AudiobookshelfClient.capabilities),
-                         (frozenset((mediaserver.SCAN, mediaserver.POSTERS)), frozenset((mediaserver.SCAN, mediaserver.POSTERS)), frozenset((mediaserver.POSTERS,))))
+                         (frozenset((mediaserver.SCAN, mediaserver.POSTERS)), frozenset((mediaserver.SCAN, mediaserver.POSTERS)), frozenset((mediaserver.POSTERS, mediaserver.BOOKS))))
         self.assertEqual((JellyfinClient.product, EmbyClient.product, AudiobookshelfClient.product), ("Jellyfin", "Emby", "Audiobookshelf"))
         for cls in (JellyfinClient, EmbyClient, AudiobookshelfClient):
             with self.subTest(server=cls.kind):
@@ -27066,6 +27066,88 @@ class ToolsTests(unittest.TestCase):
         cm.exception.close()
         self.assertFalse(post("/api/tools/merge", {"action": "apply", "ids": []})["started"])
 
+    def _audiobooks(self):
+        """The tools' app with an Audiobookshelf added beside its Plex ("s1"), whose library of books is over the same
+        folder as Plex's Audiobooks (a Shared Folder): (app, plex, its fake, cat, the books' ids there)."""
+        app, plex, _client, cat, _ = self._app()
+        app.run_checks_async = lambda *a, **k: None
+        abs_ = fakes.FakeAudiobookshelf(cat)
+        self.addCleanup(abs_.close)
+        sid = app.settings.add_server("audiobookshelf")
+        app.settings.update({"servers": {sid: {"url": abs_.url, "api_key": "abs-key", "plain_http": True}}})
+        app.scan_library()
+        return app, plex, abs_, cat, sorted(abs_.items)
+
+    def test_sync_audiobooks_compare_apply_and_revert(self):
+        """Sync Audiobooks: Plex's Audiobooks and Audiobookshelf's books over the same folder, each book paired by its files
+        and compared field by field in one shape (books.py) — Plex's Moods the narrators, its Styles Abridged or Unabridged,
+        Fiction or Non-fiction and tags of yours (High Bitrate left out), Audiobookshelf's Fiction a genre. Lists are merged
+        both ways and nothing's taken off; a field one side leaves empty is given the other's; two values that differ go to
+        the side you edited (Plex's lock), else to Audiobookshelf — or, the card's arrow turned, the other way. Applied as a
+        process, each side's book is changed through its own API and read back; Revert puts both back. The other library's
+        tab says where the two are compared."""
+        from dionysus import books
+        from dionysus.tools import revert_job
+        app, plex, abs_, _cat, (one, two) = self._audiobooks()
+        tool = app.tools["audiobooks"]
+        abs_key = next(str(lib["key"]) for lib in app.libraries if str(lib["key"]).startswith("s1_"))
+        self.assertEqual(books.partner(app, "3"), {"key": abs_key, "title": "Books", "server": "Audiobookshelf", "first": True})
+        self.assertIn("Synced from Audiobooks", en(tool.not_applicable(abs_key)))
+        self.assertIn("No library on another server", en(tool.not_applicable("4")))
+        # Book: narrators and genres split between the two, Plex's Styles saying Unabridged and Fiction (High Bitrate left
+        # out), the description and publisher Audiobookshelf's alone. Book 2: its title edited on Plex, another there.
+        plex.albums["600"].update(mood=["Andy Serkis"], style=["Unabridged", "High Bitrate", "Fiction", "Classic"], genre=["Fantasy"], label=["Favourite"], locked=["genre", "style"])
+        abs_.items[one]["media"]["metadata"].update(narrators=["Andy Serkis", "Rob Inglis"], genres=["Fantasy", "Adventure"], description="<p>There &amp; back.</p>",
+                                                    publisher="Recorded Books", publishedYear="1937")
+        plex.albums["601"].update(title="Book Two", locked=["title"])
+        abs_.items[two]["media"]["metadata"].update(title="Book 2: The Sequel")
+        sc = self._run(tool, tool.scan_async("3"))["scan"]
+        self.assertEqual((sc["records"], sc["matched"], sc["only"], sc["grouped"]), (2, 2, 0, 0))
+        rows = {r["rk"]: r for r in sc["rows"]}
+        got = {c["field"]: (c["to"], c["set"], c["conflict"]) for c in rows["600"]["changes"]}
+        self.assertEqual(got, {"description": ("There & back.", ["a"], False), "publisher": ("Recorded Books", ["a"], False), "year": ("1937", ["a"], False),
+                               "narrators": (["Andy Serkis", "Rob Inglis"], ["a"], False), "genres": (["Fantasy", "Adventure"], ["a"], False),
+                               "tags": (["Classic", "Favourite"], ["b"], False), "fiction": ("fiction", ["b"], False)})   # (Unabridged: Audiobookshelf's off says the same)
+        self.assertEqual(rows["600"]["issues"], ["details", "narrators", "tags"])
+        (title,) = rows["601"]["changes"]
+        self.assertEqual((title["field"], title["to"], title["winner"], title["set"]), ("title", "Book Two", "a", ["b"]))     # (edited on Plex: Plex's wins)
+        self.assertEqual(sc["flips"][rows["601"]["id"]]["changes"][0]["to"], "Book 2: The Sequel")                       # (the arrow: Audiobookshelf's)
+        # the other way round for every book: Audiobookshelf's value wins a conflict
+        app.settings.update({"tools": {"audiobooks": {"3": {"wins": "other"}}}})
+        tool.analysis(app.libdata.data("3"))
+        self.assertEqual(tool.analysis(app.libdata.data("3"))["rows"][1]["changes"][0]["to"], "Book 2: The Sequel")
+        app.settings.update({"tools": {"audiobooks": {"3": {"wins": "edited"}}}})
+        # applied: Book as found; Book 2 with its arrow turned
+        self._run(tool, tool.apply_async([rows["600"]["id"], rows["601"]["id"]], {rows["601"]["id"]: {"keep_key": "flip"}}))
+        job = app.jobs.log.jobs()[0]
+        self.assertEqual((job["kind"], job["tool"], job["status"]), ("tool", "audiobooks", "finished"))
+        files = {f["title"]: f for f in app.jobs.log.files(job["job"])["files"]}
+        self.assertEqual({t: f["result"] for t, f in files.items()}, {"Book": "done", "Book Two": "done"})
+        a = plex.albums["600"]
+        self.assertEqual((a["mood"], a["genre"], a["summary"], a["studio"], a["year"]), (["Andy Serkis", "Rob Inglis"], ["Fantasy", "Adventure"], "There & back.", "Recorded Books", "1937"))
+        self.assertEqual(sorted(a["style"]), ["Classic", "Fiction", "High Bitrate", "Unabridged"])                    # (its Styles as they were)
+        self.assertEqual(plex.albums["601"]["title"], "Book 2: The Sequel")
+        m = abs_.items[one]["media"]
+        self.assertEqual((m["metadata"]["genres"], sorted(m["tags"]), m["metadata"]["narrators"]), (["Fantasy", "Adventure", "Fiction"], ["Classic", "Favourite"], ["Andy Serkis", "Rob Inglis"]))
+        self.assertTrue(all(p.endswith("/media") for p, _ in abs_.patches))                                         # (its editor's call: never the files)
+        for _ in range(400):
+            if not tool.running:
+                break
+            time.sleep(0.05)
+        self.assertEqual(tool.snapshot()["scan"]["rows"], [])                                                        # (scanned again: in step)
+        # Revert: each side given back what it had
+        self.assertEqual(revert_job(app, job["job"]), {"reverted": 2, "failed": 0})
+        self.assertEqual((a["mood"], a["genre"], a.get("summary"), plex.albums["601"]["title"]), (["Andy Serkis"], ["Fantasy"], "", "Book Two"))
+        self.assertEqual((m["metadata"]["genres"], m["tags"], m["metadata"]["narrators"]), (["Fantasy", "Adventure"], [], ["Andy Serkis", "Rob Inglis"]))
+        # a book changed on a side since the scan isn't touched
+        sc = self._run(tool, tool.scan_async("3"))["scan"]
+        row = next(r for r in sc["rows"] if r["rk"] == "600")
+        abs_.items[one]["media"]["metadata"]["genres"] = ["Horror"]
+        self._run(tool, tool.apply_async([row["id"]]))
+        failed = app.jobs.log.files(app.jobs.log.jobs()[0]["job"])["files"][0]
+        self.assertEqual(failed["result"], "failed")
+        self.assertIn("Changed on Audiobookshelf since the scan (genres)", en(failed["reason"]))
+
     def test_sync_libraries_apply_and_revert(self):
         """Sync Libraries, applying: the rows ticked made true on the side whose edits don't win, through its Plex — edited
         fields (set and locked as on the winning side), the match, a poster chosen by hand (uploaded), collections, several
@@ -30636,6 +30718,70 @@ class LibDataEdgeTests(unittest.TestCase):
         d.files_at = 0.0
         ld.last_tick = time.time()
         self.assertEqual(ld.tick(), [])
+
+    def test_a_shared_folder_is_read_once(self):
+        """Two servers' libraries over one folder here (a Shared Folder): the second's files are taken as the first read
+        them just now — nothing stat'd or walked again — each in its own server's paths, a file only the first lists
+        being the second's unlisted; and a server with no item pages (Audiobookshelf) says its pages are read, none, so
+        nothing waits on them."""
+        from dionysus import libdata
+        from dionysus.mediaserver import MediaFile
+        app = _new_app()
+        root = tempfile.mkdtemp(dir=TMP)
+        os.makedirs(os.path.join(root, "Book"))
+        for n in ("a.m4b", "b.m4b"):
+            with open(os.path.join(root, "Book", n), "wb") as fh:
+                fh.write(b"x" * 10)
+        app.settings.update({"general": {"path_map": [{"server": "plex", "plex": "/data/Audiobooks", "local": root},
+                                                      {"server": "s1", "plex": "/audiobooks", "local": root}]}})
+        libs = [{"key": "1", "title": "Audiobooks", "kind": "audio", "excluded": False, "locations": ["/data/Audiobooks"]},
+                {"key": "s1_2", "title": "Audiobooks", "kind": "audio", "excluded": False, "locations": ["/audiobooks"]}]
+        files = [MediaFile("/data/Audiobooks/Book/a.m4b", 0, 10, "audio", "Audiobooks", "1"), MediaFile("/data/Audiobooks/Book/b.m4b", 0, 10, "audio", "Audiobooks", "1"),
+                 MediaFile("/audiobooks/Book/a.m4b", 0, 10, "audio", "Audiobooks", "s1_2")]
+        ld = app.libdata
+        with mock.patch.object(app, "libraries", libs), mock.patch.object(app, "files", files):
+            first = ld.data("1")
+            ld._gather_files(first, libs[0], lambda *a: None)
+            with mock.patch("os.walk", side_effect=AssertionError("walked again")), mock.patch("os.lstat", side_effect=AssertionError("stat'd again")):
+                second = ld.data("s1_2")
+                ld._gather_files(second, libs[1], lambda *a: None)
+        self.assertEqual([(f["path"], f["local"], f["size"], f["missing"]) for f in second.files],
+                         [("/audiobooks/Book/a.m4b", os.path.join(root, "Book", "a.m4b"), 10, False)])
+        self.assertEqual([(u["path"], u["local"]) for u in second.unlisted], [("/audiobooks/Book/b.m4b", os.path.join(root, "Book", "b.m4b"))])
+        self.assertEqual(second.tree, first.tree)
+        first.files_at -= libdata.SHARED_FRESH   # (read longer ago: read again)
+        with mock.patch.object(app, "libraries", libs), mock.patch.object(app, "files", files), mock.patch("os.walk", side_effect=AssertionError("walked")):
+            with self.assertRaisesRegex(AssertionError, "walked"):
+                ld._gather_files(ld.data("s1_2"), libs[1], lambda *a: None)
+        # no item pages on this server: read, none
+        with mock.patch.object(app, "server_lacks", lambda requires, server="", library="": "no records"):
+            self.assertTrue(ld._gather_details(second, lambda *a: None))
+        self.assertTrue(second.details_at)
+        from dionysus import evaluate
+        self.assertIsNone(evaluate.data_waiting(app, "s1_2", ("details",)))   # (the count no longer waits on them)
+
+    def test_a_shared_folders_files_are_counted_once(self):
+        """Two servers' libraries over the same folders here (a Shared Folder): the file checks and file tools count the
+        files under the first of them; the other's count stands in it (na, its twin: the page offers to show that tab),
+        and the pages of the servers' own records still count each library. A library that only shares some of its
+        folders counts its own."""
+        app = _new_app()
+        root = tempfile.mkdtemp(dir=TMP)
+        app.settings.update({"general": {"path_map": [{"server": "plex", "plex": "/data/Audiobooks", "local": root},
+                                                      {"server": "s1", "plex": "/audiobooks", "local": root}]}})
+        libs = [{"key": "1", "title": "Audiobooks (Plex)", "kind": "audio", "excluded": False, "locations": ["/data/Audiobooks"]},
+                {"key": "s1_2", "title": "Audiobooks (Audiobookshelf)", "kind": "audio", "excluded": False, "locations": ["/audiobooks"]},
+                {"key": "s1_3", "title": "More", "kind": "audio", "excluded": False, "locations": ["/audiobooks", "/more"]}]
+        with mock.patch.object(app, "libraries", libs):
+            self.assertIsNone(app.shared_twin("1"))
+            self.assertEqual(app.shared_twin("s1_2"), {"key": "1", "title": "Audiobooks (Plex)", "server": "Plex"})
+            self.assertIsNone(app.shared_twin("s1_3"))
+            for page in ("filechecks", "unlink", "convert", "optimizer"):
+                c = app.evaluator.count(page, "s1_2")
+                self.assertEqual((c["s"], c.get("twin")), ("na", "1"), page)
+                self.assertIn("The same files as Audiobooks (Plex) on Plex", en(c["why"]))
+                self.assertNotEqual(app.evaluator.count(page, "1").get("twin"), "1")
+            self.assertNotIn("twin", app.evaluator.count("plexchecks", "s1_2"))
 
     def test_mirror_pairing_when_the_mirror_cannot_be_read(self):
         app = _new_app()

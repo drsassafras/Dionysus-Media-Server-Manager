@@ -12,7 +12,7 @@ AudiobookshelfClient (audiobookshelf.py) — the last three asked the one way re
 * **The play order** — what plays after what (a show's episodes, an album's tracks, an artist's albums, a film's
   collections): Prefetch's ladders. A server with nothing to say answers with an empty list, and Prefetch reads less.
 * **Capabilities** — the rest, each a named group of calls a server either has or hasn't (SCAN, RECORDS, VERSIONS,
-  EDITS, POSTERS, PREFS, MIRRORS; CALLS_OF says which calls belong to which). A call of a capability the server lacks
+  EDITS, POSTERS, PREFS, MIRRORS, BOOKS; CALLS_OF says which calls belong to which). A call of a capability the server lacks
   raises Unsupported, and what's built on it says so before it gets that far: a tool names what it needs (Tool.requires)
   and its count is "doesn't apply" with the reason (evaluate.py) — the one standard way, the same on every page, so no
   tool is exempted from the shared code to leave a server out.
@@ -22,6 +22,7 @@ own id for the thing, whatever the server calls it, and they stay as they are �
 """
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from .i18n import M
@@ -34,8 +35,9 @@ EDITS = "edits"        # a record's fields, tags, match and chosen images change
 POSTERS = "posters"    # the server's artwork for an item, as it has it and as a thumbnail
 PREFS = "prefs"        # the server's own preferences read and set
 MIRRORS = "mirrors"    # the account's other servers listed, so a mirror can be chosen among them
+BOOKS = "books"        # a library's audiobooks with their metadata (books.py's shape), read and set: Sync Audiobooks
 
-CAPABILITIES = (SCAN, RECORDS, VERSIONS, EDITS, POSTERS, PREFS, MIRRORS)
+CAPABILITIES = (SCAN, RECORDS, VERSIONS, EDITS, POSTERS, PREFS, MIRRORS, BOOKS)
 
 # How each is said in a "doesn't apply" reason: what the server would have to be able to do
 NAMES = {
@@ -46,6 +48,7 @@ NAMES = {
     POSTERS: M("its artwork"),
     PREFS: M("its preferences"),
     MIRRORS: M("listing the account’s other servers"),
+    BOOKS: M("its audiobooks’ details, read and set"),
 }
 
 # The calls of each capability (MediaServer's methods): a server that declares one answers all of its calls
@@ -57,6 +60,7 @@ CALLS_OF = {
     POSTERS: ("image", "thumb"),
     PREFS: ("prefs", "set_pref"),
     MIRRORS: (),   # (not a call on the server: its account's list of servers — plex.servers, plex2.Mirrors)
+    BOOKS: ("books", "book", "edit_book"),
 }
 
 # What every server answers, whatever its capabilities
@@ -342,6 +346,21 @@ class MediaServer:
     def set_pref(self, pref: str, value: str) -> None:
         """One preference set."""
         raise self._unsupported(PREFS)
+
+    # ------------------------------------------------------------ BOOKS
+    def books(self, section_key: str, pause: Callable[[], object] | None = None) -> list[dict]:
+        """A library's audiobooks, each as books.py has a book (BOOK_KEYS), in the server's own keys. ``pause``: called
+        between the requests made one per book, where the server needs them (the data layer's pace)."""
+        raise self._unsupported(BOOKS)
+
+    def book(self, key: str) -> dict | None:
+        """One audiobook as books.py has it, read now; None if the server has no such book."""
+        raise self._unsupported(BOOKS)
+
+    def edit_book(self, section_key: str, key: str, values: dict) -> None:
+        """An audiobook's fields set (books.FIELDS, in books.py's shape: a list field given whole, as it's to be), each
+        written as the server keeps it — the rest left as they are."""
+        raise self._unsupported(BOOKS)
 
 
 # ---------------------------------------------------------------- the kinds of server there are

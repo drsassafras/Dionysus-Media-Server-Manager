@@ -20,7 +20,7 @@ from . import tlspin
 from .i18n import CODES, M
 from .settingslib import settingslib
 
-TOOL_NAMES = ("merge", "versions", "folders", "unlink", "convert", "agents", "declared", "split", "sync")  # the tools (tools/), as the "tools" section keys them
+TOOL_NAMES = ("merge", "versions", "folders", "unlink", "convert", "agents", "declared", "split", "sync", "audiobooks")  # the tools (tools/), as the "tools" section keys them
 
 SECRET_MASK = "__unchanged__"  # noqa: S105 — (what the page shows for a secret, not one)
 SECRET_PATHS = (("plex", "token"), ("truenas", "api_key"), ("syncthing", "api_key"), ("mqtt", "password"))

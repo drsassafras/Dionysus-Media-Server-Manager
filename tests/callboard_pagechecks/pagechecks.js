@@ -2603,5 +2603,5 @@ async function main(/** @type {string[]} */ argv) {
   return got.error || !got.findings ? 2 : got.findings.some((f) => f.severity === "error") ? 1 : 0;
 }
 
-module.exports = { run, startServer, PROBE_SAYS, NOT_SENT, headerProblems, featuresUnsaid, allowances, declaredAllow };
+module.exports = { run, startServer, inPage, PROBE_SAYS, NOT_SENT, headerProblems, featuresUnsaid, allowances, declaredAllow };
 if (require.main === module) main(process.argv.slice(2)).then((code) => { process.exitCode = code; }, (e) => { console.error(e.message || e); process.exitCode = 2; });

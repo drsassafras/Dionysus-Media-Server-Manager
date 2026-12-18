@@ -47,6 +47,7 @@ COLORS = {
     "line2": "lines between rows",
     "accent": "buttons, links and the open tab",
     "accent-ink": "text on an accent-coloured button",
+    "link": "links and accent-coloured text on a card or the page (the accent, unless that's too faint there to read)",
     "side": "the menu",
     "side-ink": "the menu's text",
     "ok-bg": "a green badge's background", "ok": "a green badge's text",
@@ -85,6 +86,7 @@ FOLLOWS = {
     "vine-leaf": "leaf",    # the leaves on a card's vine are the leaves'
     "info": "soft",         # a grey badge's text is the details' under a row's title
     "lost": "bad",          # what goes, beside what's kept, is red
+    "link": "accent",       # links are the accent's colour, where it's dark or light enough to read on a card
 }
 # colours a theme once set, for what's no longer drawn: a theme file that has them still uploads (they're left out)
 RETIRED = ("frame", "frame-leaf")   # the vine round the whole app, and its leaves
@@ -135,6 +137,7 @@ _DIONYSUS_LIGHT_OWN = {
 }
 _DIONYSUS_DARK_OWN = {
     "bg": "#111513", "muted": "#A3ABA6", "accent": "#B5558A", "accent-ink": "#FFFFFF",
+    "link": "#C86B99",   # (the wine, lighter: as a link on a card the accent is 3.7:1, short of the 4.5:1 text needs)
     "note-bg": "#2A2214", "note-line": "#5A4622", "guide-bg": "#1A201D", "guide-line": "#2E3632",
     "c-tv": "#D99BBB", "vine": "#2D6249",
     "lost": "#9AA19D",

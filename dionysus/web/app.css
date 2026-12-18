@@ -38,7 +38,7 @@
 @font-face{font-family:Cinzel;font-style:normal;font-weight:400 900;font-display:swap;src:url("/static/fonts/cinzel-latin-ext.woff2") format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.45}
-a{color:var(--accent)}
+a{color:var(--link)}
 .shell{display:flex;flex-wrap:wrap;min-height:100vh;position:relative}
 .side{flex:1 1 220px;max-width:260px;background:var(--side);color:#E7EAE6;padding:28px 18px;display:flex;flex-direction:column;gap:6px;position:sticky;top:0;align-self:flex-start;height:100vh;box-sizing:border-box;overflow-y:auto;transition:max-width .15s,flex-basis .15s,padding .15s}
 .brand{font-weight:700;font-size:15px;line-height:1.2;padding:0 10px 22px;display:flex;align-items:center;gap:12px}
@@ -80,7 +80,6 @@ a{color:var(--accent)}
   .shell.collapsed .brand{padding:4px 10px 8px;justify-content:flex-start}
   .brand img{width:28px;height:28px}
   .main{padding:20px 16px 48px}
-  .backto{width:44px;height:44px;margin-left:-12px}
 }
 h1{font-size:30px;margin:0;font-weight:700;letter-spacing:-.3px;font-family:var(--head)}
 h2{font-size:17px;margin:0 0 4px;font-weight:600;font-family:var(--head)}
@@ -89,6 +88,7 @@ h2{font-size:17px;margin:0 0 4px;font-weight:600;font-family:var(--head)}
 .titlerow{display:flex;align-items:center;gap:4px}
 .backto{display:inline-flex;align-items:center;justify-content:center;flex:none;width:36px;height:36px;margin-left:-40px;border-radius:8px;color:var(--ink);text-decoration:none}
 .backto:hover{background:var(--track)}
+@media (max-width:720px){.backto{width:44px;height:44px;margin-left:-12px}}
 .muted{color:var(--muted)}
 .mono{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
 .btn{font:inherit;font-size:14px;font-weight:600;border-radius:8px;padding:0 16px;min-height:44px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none}
@@ -397,7 +397,7 @@ h2 .info{vertical-align:2px}
 .langmenu button{display:block;width:100%;text-align:left;border:0;background:none;color:inherit;font:inherit;font-size:14px;padding:7px 10px;border-radius:6px;cursor:pointer}.seg.small button{font-size:13px;min-height:32px;padding:0 10px}
 .langmenu button[aria-checked="true"]::after{content:"✓";float:right;color:var(--accent)}
 .langmenu .orig{margin:6px 0;padding:4px;border-radius:8px;background:var(--guide-bg);border:1px solid var(--guide-line)}
-.langmenu .orig-head{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--accent);padding:4px 10px 2px}
+.langmenu .orig-head{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.06em;color:var(--link);padding:4px 10px 2px}
 .langnote{font-size:12px;color:var(--muted);margin:6px 10px 4px;line-height:1.35}
 .loginlang{position:absolute;top:12px;right:16px;color:var(--muted)}
 

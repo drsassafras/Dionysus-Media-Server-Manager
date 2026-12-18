@@ -133,6 +133,9 @@ class FakePlex:
         self.on_scan: Callable[[str], object] | None = None   # (a test's Plex "finding" files where a scan was asked for)
         self.agents: dict[str, str] = {}           # (a library's agent, by its key: Plex's own unless a test names an older one)
         self.found: dict[str, list[dict]] = {}     # (what Fix Match's search finds, by the title asked for: [{"guid", "name", "year", "score"}])
+        # (the Audiobooks library's books, its albums: their fields and tags, the fields locked — edited — and the tracks'
+        # files, from make_media; a test fills them in)
+        self.albums: dict[str, dict] = {"600": {"title": "Book", "tracks": "tracks"}, "601": {"title": "Book 2", "tracks": "tracks_b"}}
         root = cat["root"]
         self.libraries = [
             ("1", "Movies", "movie", os.path.join(root, "Movies")),
@@ -236,6 +239,23 @@ class FakePlex:
             for k, v in parse_qs(u.query, keep_blank_values=True).items():  # (a setting cleared: given as blank)
                 self.prefs[k] = v[0]
             return True
+        if u.path.startswith("/library/sections/") and u.path.endswith("/all") and q.get("id") and q["id"][0] in self.albums:  # an album edited
+            a = self.albums[q["id"][0]]
+            for k, v in parse_qs(u.query, keep_blank_values=True).items():  # (a field cleared: given as blank)
+                if k.endswith(".value"):
+                    a[k[:-6]] = v[0]
+                elif k.endswith(".locked") and "[" not in k:
+                    f, locked = k[:-7], set(a.get("locked", []))
+                    (locked.add if v[0] == "1" else locked.discard)(f)
+                    a["locked"] = sorted(locked)
+                elif k.endswith(("].tag.tag", "].tag.tag-")):
+                    lst = a.setdefault(k.split("[")[0], [])
+                    for t in v[0].split(","):
+                        if k.endswith("-"):
+                            [lst.remove(t) for _ in range(lst.count(t))]
+                        elif t not in lst:
+                            lst.append(t)
+            return True
         if u.path.startswith("/library/sections/") and u.path.endswith("/all") and q.get("id"):  # an edit
             m = next((m for m in self.cat["movies"] if m["key"] == q["id"][0]), None)
             if m is None:
@@ -296,6 +316,16 @@ class FakePlex:
             return True
         return len(parts) == 5 and parts[1:3] == ["library", "sections"] and parts[4] == "emptyTrash"
 
+    def _album_xml(self, key: str) -> str:
+        a = self.albums[key]
+        return (f'<Directory type="album" ratingKey="{key}" parentRatingKey="700" parentTitle={quoteattr(self.author)} title={quoteattr(a.get("title", ""))}'
+                + "".join(f" {f}={quoteattr(str(a[f]))}" for f in ("summary", "studio", "year", "originallyAvailableAt") if a.get(f))
+                + f' thumb="/library/metadata/{key}/thumb/1">'
+                + "".join(f'<Field locked="1" name="{n}"/>' for n in a.get("locked", []))
+                + "".join(f'<{tag} tag={quoteattr(t)}/>' for field, tag in (("genre", "Genre"), ("mood", "Mood"), ("style", "Style"), ("label", "Label"), ("collection", "Collection"))
+                          for t in a.get(field, []))
+                + "</Directory>")
+
     def _movie_xml(self, m):
         return (f'<Video type="movie" ratingKey="{m["key"]}" title={quoteattr(m.get("title", "Movie"))}'
                 + (f' year="{m["year"]}"' if m.get("year") else "") + (f' guid={quoteattr(m["guid"])}' if m.get("guid") else "")
@@ -347,6 +377,8 @@ class FakePlex:
                 items = [f'<Directory type="show" ratingKey="500" title={quoteattr(self.show_name)}/>'] if self.cat["episodes"] else []
             elif key == "3" and typ == "10":
                 items = [f'<Track type="track" ratingKey="{t["key"]}" title="Chapter">{self._part(t)}</Track>' for t in self.cat["tracks"]]
+            elif key == "3" and typ == "9":  # (the books)
+                items = [self._album_xml(k) for k in self.albums]
             elif key in ("3", "4") and typ == "8":  # (a music library's artists: a test's own, cat["artists"], each with its library "lib" — Music's by default)
                 items = [f'<Directory type="artist" ratingKey="{a["key"]}" title={quoteattr(a["title"])} guid={quoteattr(a["guid"])}/>'
                          for a in self.cat.get("artists", []) if a.get("lib", "4") == key]
@@ -371,6 +403,8 @@ class FakePlex:
             ep = next((e for e in self.cat["episodes"] if e["key"] == key), None)
             if ep:
                 return f"<MediaContainer>{self._episode_xml(ep)}</MediaContainer>"
+            if key in self.albums:  # a book's own page: its fields, tags and locks
+                return f"<MediaContainer>{self._album_xml(key)}</MediaContainer>"
             tr = next((t for t in self.cat["tracks"] + self.cat.get("tracks_b", []) if t["key"] == key), None)
             if tr:
                 return f'<MediaContainer><Track type="track" ratingKey="{tr["key"]}" title="Chapter">{self._part(tr)}</Track></MediaContainer>'
@@ -471,6 +505,7 @@ class _JsonFake:
     def __init__(self):
         self.requests: list[str] = []
         self.posts: list[tuple[str, dict]] = []   # (each POST: its path and its JSON body)
+        self.patches: list[tuple[str, dict]] = []  # (each PATCH: its path and its JSON body)
         self.headers_seen: list[dict] = []
         fake = self
 
@@ -483,10 +518,10 @@ class _JsonFake:
                 fake.headers_seen.append({k.lower(): v for k, v in self.headers.items()})
                 path, _, query = self.path.partition("?")
                 body = {}
-                if method == "POST":
+                if method in ("POST", "PATCH"):
                     raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                     body = json.loads(raw or b"{}")
-                    fake.posts.append((path, body))
+                    (fake.posts if method == "POST" else fake.patches).append((path, body))
                 if path not in fake.open_paths and not fake.allowed(self.headers):
                     self.send_response(401)
                     self.send_header("Content-Length", "0")
@@ -510,6 +545,9 @@ class _JsonFake:
 
             def do_POST(self):
                 self._answer("POST")
+
+            def do_PATCH(self):
+                self._answer("PATCH")
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
@@ -703,6 +741,15 @@ class FakeAudiobookshelf(_JsonFake):
             shown = mine[page * limit:(page + 1) * limit] if limit else mine
             return {"results": [{"id": i["id"], "mediaType": i["mediaType"], "media": {"metadata": {"title": i["media"]["metadata"]["title"]}}} for i in shown],
                     "total": len(mine), "limit": limit, "page": page}
+        if parts[:2] == ["api", "items"] and len(parts) == 4 and parts[3] == "media" and method == "PATCH":  # a book's details edited (its editor's call)
+            item = self.items.get(parts[2])
+            if item is None:
+                return None
+            item["media"]["metadata"].update({k: v for k, v in (body.get("metadata") or {}).items()})
+            if "tags" in body:
+                item["media"]["tags"] = list(body["tags"])
+            item["updatedAt"] += 1
+            return {"updated": True, "libraryItem": self._whole(item)}
         if parts[:2] == ["api", "items"] and len(parts) == 3:
             return self._whole(self.items[parts[2]]) if parts[2] in self.items else None
         if parts[:2] == ["api", "items"] and len(parts) == 4 and parts[3] == "cover":
