@@ -1115,13 +1115,19 @@
    "files": "kept again",
    "looks": 0,
    "on": "no look changed"
+  },
+  {
+   "date": "2026-12-17",
+   "sample": "df870b4b10a5ea2d325a0130c84f9590281ea609cdbc07fc7f67cef9099965d5",
+   "looks": 3,
+   "on": "review page"
   }
  ],
- "seal": "6d14dd855cdb1d316b0fdd7ef8c16922fea96de0ace485ad40618fe08a3eb44f",
+ "seal": "081753455f6e7688c8d8a902a7d2a492c74b0094653723941142bf044b4709df",
  "files": {
   "dionysus/themes.py": "3f960ca6813285c0be2d8a0f3f2a5d43d8995cb8",
-  "dionysus/web/app.css": "3eb89ef948382692732205ccbae585bbbf33a59f",
-  "dionysus/web/app.js": "fd3a030b141d4efaeaea09f0426f2c6a8f1903a9",
+  "dionysus/web/app.css": "b77666c1e96cc5af1bf5c89e7581d5d2841339cd",
+  "dionysus/web/app.js": "3b07754efac864939d9f0b1454d7eea112263ec0",
   "dionysus/web/apple-touch-icon.png": "5c81853ad26b960043b08ce08002ba01fc43e8c1",
   "dionysus/web/bubble.js": "4094964081f65862d4b70f971c0b7aa0a8ec1706",
   "dionysus/web/decor.js": "c3f1944193824bcfe4152a68584f746bb3b11076",
@@ -1693,6 +1699,8 @@
   "css .poster": "display:block;flex:none;width:46px;height:69px;object-fit:cover;border-radius:4px;background:var(--line2)",
   "css .posterbig": "flex:none;align-self:stretch;width:64px;min-height:96px;border-radius:6px;overflow:hidden;background:var(--line2)",
   "css .posterbig img": "display:block;width:100%;height:100%;object-fit:cover",
+  "css .posterzoom": "position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;padding:24px;border:0;background:rgb(0 0 0 / 75%);cursor:pointer",
+  "css .posterzoom img": "max-width:100%;max-height:100%;width:auto;height:auto;border-radius:8px;box-shadow:0 8px 24px rgb(0 0 0 / 40%)",
   "css .procfiles": "margin:4px 0 12px",
   "css .procfiles .hidelist": "font-size:12px;text-transform:none;letter-spacing:0;white-space:nowrap",
   "css .procfiles td .link": "text-align:left",
@@ -1914,6 +1922,7 @@
   "css .ssval": "font-size:13px;margin:2px 0;overflow-wrap:anywhere;cursor:default",
   "css .ssval.muted": "color:var(--muted)",
   "css .sswarn": "display:flex;flex-wrap:wrap;gap:6px;margin-left:auto",
+  "css .sszoom": "flex:none;display:block;padding:0;border:0;background:none;border-radius:4px;cursor:pointer;line-height:0",
   "css .stack": "display:flex;flex-direction:column;gap:20px",
   "css .sub": "color:var(--muted);font-size:14px;margin-top:6px;max-width:760px",
   "css .subh": "font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--soft);margin:18px 0 8px;display:flex;align-items:center;gap:4px",

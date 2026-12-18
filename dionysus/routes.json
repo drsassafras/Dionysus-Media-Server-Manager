@@ -241,9 +241,10 @@
   "GET /api/poster": {
    "query": {
     "path!": "text 200",
-    "server": "text 100"
+    "server": "text 100",
+    "size": "one of large"
    },
-   "serves": "a small poster from Plex"
+   "serves": "a small poster from Plex, or the larger copy a poster clicked on is enlarged to"
   },
   "GET /api/processes": {
    "serves": "the job running, the queue, and every job in the log"

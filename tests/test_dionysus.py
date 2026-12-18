@@ -1884,9 +1884,11 @@ class AppTests(unittest.TestCase):
         self.assertEqual(get("/api/processes/nope")[0], 404)
         # posters: only Plex's own paths, through the app
         self.assertEqual(get("/api/poster?path=/etc/passwd")[0], 404)
-        with mock.patch.object(app, "poster_thumb", lambda p, server="": b"jpeg"):
+        with mock.patch.object(app, "poster_thumb", lambda p, server="", large=False: b"JPEG" if large else b"jpeg"):
             code, body, headers = get("/api/poster?path=/library/metadata/5/thumb/17")
-        self.assertEqual((code, body, headers["Content-Type"]), (200, b"jpeg", "image/jpeg"))
+            self.assertEqual((code, body, headers["Content-Type"]), (200, b"jpeg", "image/jpeg"))
+            self.assertEqual(get("/api/poster?path=/library/metadata/5/thumb/17&size=large")[1], b"JPEG")  # (a record card's poster, enlarged)
+        self.assertEqual(get("/api/poster?path=/etc/passwd&size=large")[0], 404)
         with mock.patch.object(app, "poster_thumb", mock.Mock(side_effect=OSError("no"))):
             self.assertEqual(get("/api/poster?path=/library/metadata/5/thumb/17")[0], 404)
         # the job actions (no job running: nothing to do, but no errors)
@@ -1978,14 +1980,19 @@ class AppTests(unittest.TestCase):
             self.assertEqual(access()[2], "Devices on your local network can use it after signing in.")
 
     def test_poster_thumbnails_kept(self):
-        """Small posters from Plex, kept in memory: asked of Plex once each, the oldest dropped past 400."""
+        """Small posters from Plex, kept in memory: asked of Plex once each, the oldest dropped past 400. The large copy
+        a record card's poster is enlarged to (clicked) is asked of Plex at its own size, and kept apart from the small one."""
         from types import SimpleNamespace
         app = _new_app()
         asked = []
-        self.enterContext(mock.patch.object(app, "plex", lambda timeout=None: SimpleNamespace(thumb=lambda p: asked.append(p) or p.encode())))
-        self.assertEqual(app.poster_thumb("/library/metadata/1/thumb/1"), b"/library/metadata/1/thumb/1")
+        self.enterContext(mock.patch.object(app, "plex", lambda timeout=None: SimpleNamespace(thumb=lambda p, *size: asked.append((p, *size)) or p.encode() + bytes(str(size), "ascii"))))
+        self.assertEqual(app.poster_thumb("/library/metadata/1/thumb/1"), b"/library/metadata/1/thumb/1()")
         app.poster_thumb("/library/metadata/1/thumb/1")
-        self.assertEqual(asked, ["/library/metadata/1/thumb/1"])
+        self.assertEqual(asked, [("/library/metadata/1/thumb/1",)])
+        self.assertEqual(app.poster_thumb("/library/metadata/1/thumb/1", large=True), b"/library/metadata/1/thumb/1(480, 720)")
+        app.poster_thumb("/library/metadata/1/thumb/1", large=True)
+        self.assertEqual(asked, [("/library/metadata/1/thumb/1",), ("/library/metadata/1/thumb/1", 480, 720)])
+        app._thumbs.pop("L/library/metadata/1/thumb/1")
         for i in range(2, 403):
             app.poster_thumb(f"/library/metadata/{i}/thumb/1")
         self.assertEqual(len(app._thumbs), 400)
@@ -9603,6 +9610,39 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
             tick = re.search(r'<input type="checkbox" data-act="tool-sel"[^>]*>', seg[:top_end])
             out.append((tick.group(0) if tick else "", seg[:top_end], seg[top_end:]))
         return out
+
+    def test_a_record_cards_poster_enlarges_and_turning_a_row_ticks_it(self):
+        """A record card's poster (the comparison cards' sides, Library Health's items) is small: it's a button that shows it
+        large over the page (actPosterZoom) — Plex's poster at the larger size the server makes of it (/api/poster's
+        size=large), a match's image as it is — closed by a click, Esc, Enter or Space, the focus back on the poster. One
+        that couldn't be fetched is the empty box alone, nothing to enlarge. And a row's arrow turned round (the side kept,
+        Sync Libraries' direction) ticks the row: the way chosen is the one Apply is to take, unless turned it can't be ticked."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        js = _read(os.path.join(root, "dionysus", "web", "app.js"), encoding="utf-8")
+        app, _tt = self._tools_library(mirror=True)
+        st = copy.deepcopy(jsonable(app.state()))
+        seen = 0
+        for name in app.tools:
+            with self.subTest(page=name):
+                html = self._render(st, name)["html"]
+                for img in re.finditer(r'<img class="ssposter[^"]*"[^>]*src="([^"]*)"[^>]*>', html):
+                    seen += 1
+                    before = html[:img.start()]
+                    button = some(re.search(r'<button type="button" class="sszoom" data-act="poster-zoom" data-src="([^"]*)" aria-label="Enlarge the poster">$', before))
+                    src = img.group(1)
+                    self.assertEqual(button.group(1), src + "&amp;size=large" if src.startswith("/api/poster?") else src)
+                    self.assertTrue(html[img.end():].startswith("</button>"))
+                self.assertNotRegex(html, r'class="sszoom"[^>]*><div')   # (the empty box: no button round it)
+        self.assertGreater(seen, 0, "no poster drawn on any tool page")
+        zoom = js[js.index("  function actPosterZoom("):js.index("  // A library's icon")]
+        for mark in ('box.addEventListener("click", close);', 'e.key === "Escape"', 'box.type = "button"', "box.focus();", "el.focus();",
+                     'document.removeEventListener("keydown", key, true);', 'if (!small) return;', "img.src = small.src"):
+            self.assertIn(mark, zoom)
+        self.assertIn('"poster-zoom": actPosterZoom,', js)
+        self.assertIn('const zoom = t.parentElement && t.parentElement.classList.contains("sszoom") ? t.parentElement : null;', js)
+        swap = js[js.index("  function actToolSwap("):js.index("  function actMergeField(")]
+        self.assertLess(swap.index("toolPicks(wt).sel[el.dataset.id] = true;"), swap.index("render();"))
+        self.assertIn("if ((toolPicks(wt).can || []).indexOf(el.dataset.id) < 0) delete toolPicks(wt).sel[el.dataset.id];", swap[swap.index("render();"):])
 
     def test_a_picture_that_cant_be_drawn_says_no_image(self):
         """Every item's picture (a poster, a match's image) is drawn by the one shared code (imgOrNone): with no source, or

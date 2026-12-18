@@ -2303,7 +2303,12 @@ PCI18N.ready.then(function () {
   const BROKEN_IMG = {}, BROKEN_FOR = 60000;
   function imgOrNone(src, cls, tip, none) {
     if (!src || Date.now() - (BROKEN_IMG[src] || 0) < BROKEN_FOR) return noImage(cls, tip, none);  // (a failure tried again a minute later: a hiccup doesn't stick)
-    return '<img class="' + cls + '"' + (tip ? ' title="' + esc(tip) + '"' : "") + ' src="' + esc(src) + '" alt="" loading="lazy" data-img' + (none ? ' data-none="' + esc(none) + '"' : "") + ">";
+    const img = '<img class="' + cls + '"' + (tip ? ' title="' + esc(tip) + '"' : "") + ' src="' + esc(src) + '" alt="" loading="lazy" data-img' + (none ? ' data-none="' + esc(none) + '"' : "") + ">";
+    if (!/^ssposter\b/.test(cls)) return img;
+    // a record card's poster (ssposter: the comparison cards, Library Health's items) is a button that shows it large
+    // (actPosterZoom): the larger copy the server makes of a Plex poster (size=large), else the same picture
+    const big = src.indexOf("/api/poster?") === 0 ? src + "&size=large" : src;
+    return '<button type="button" class="sszoom" data-act="poster-zoom" data-src="' + esc(big) + '" aria-label="' + esc(T("Enlarge the poster")) + '">' + img + "</button>";
   }
   function noImage(cls, tip, none) {
     const t = tip ? ' title="' + esc(tip) + '"' : "", say = none ? esc(none) : H("No image");
@@ -2320,9 +2325,34 @@ PCI18N.ready.then(function () {
       box.className = (t.classList.contains("poster") ? "poster" : String(t.className).replace(/^ssposter\b/, "ssposter none")) + " noimg";
       if (t.title) box.title = t.title;
       box.textContent = t.getAttribute("data-none") || T("No image");
-      t.replaceWith(box);
+      const zoom = t.parentElement && t.parentElement.classList.contains("sszoom") ? t.parentElement : null;  // (nothing to enlarge: the box alone)
+      (zoom || t).replaceWith(box);
     } else if (t.hasAttribute("data-hide-broken")) t.style.visibility = "hidden";
   }, true);
+  // A record card's poster, clicked (its button, imgOrNone): shown large over the page until a click anywhere, Esc, Enter
+  // or Space; the focus held on it meanwhile, and back on the poster after. Where the large copy can't be fetched, the
+  // card's own picture is shown large instead.
+  function actPosterZoom(el) {
+    const small = el.querySelector("img");
+    if (!small) return;
+    const box = document.createElement("button"), img = document.createElement("img");
+    box.type = "button"; box.className = "posterzoom"; box.setAttribute("aria-label", T("Close"));
+    img.alt = ""; img.addEventListener("error", function () { if (img.src !== small.src) img.src = small.src; });
+    img.src = el.dataset.src || small.src;
+    box.appendChild(img);
+    document.body.appendChild(box);
+    box.focus();
+    const key = /** @param {KeyboardEvent} e */ function (e) {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } else if (e.key === "Tab") e.preventDefault();
+    };
+    function close() {
+      document.removeEventListener("keydown", key, true);
+      box.remove();
+      if (el.isConnected) el.focus();
+    }
+    box.addEventListener("click", close);
+    document.addEventListener("keydown", key, true);
+  }
   // A library's icon, like Plex's own (film, TV, music, photos), by its key or its name; nothing if it's not a library
   const LIB_ICONS = {
     movie: '<path d="M3 2h10v12H3z"/><path d="M5 2v12M11 2v12M3 5h2M3 8h2M3 11h2M11 5h2M11 8h2M11 11h2"/>',
@@ -5592,7 +5622,10 @@ PCI18N.ready.then(function () {
   function toolsNav(current) {
     return '<div class="lctl s-mb14"><div class="seg small" role="tablist" aria-label="' + H("Tools") + '">' +
       '<a role="tab" href="/tools" data-nav aria-selected="' + (current === "tools") + '">' + H("All tools") + "</a>" +
-      TOOLS.map(function (t) { return '<a role="tab" href="/' + t.page + '" data-nav aria-selected="' + (current === t.page) + '">' + esc(T(t.short || t.name)) + "</a>"; }).join("") + "</div></div>";
+      // a section's tools a line of their own (TOOL_GROUPS: the media file tools, then the media server's), All tools first
+      TOOL_GROUPS.map(function (g) {
+        return groupTools(g).map(function (t) { return '<a role="tab" href="/' + t.page + '" data-nav aria-selected="' + (current === t.page) + '">' + esc(T(t.short || t.name)) + "</a>"; }).join("");
+      }).join('<span class="segbreak" aria-hidden="true"></span>') + "</div></div>";
   }
   // ---- Counts: every number a page shows of what's been found, one standard (evaluate.py). The state's "counts" give every
   // page of the Tools menu — and the Library page — its count for each library and over them all ("tools": the menu's),
@@ -7361,6 +7394,7 @@ PCI18N.ready.then(function () {
     "updates-check": actUpdatesCheck,
     "tool-lib": actToolLib,
     "tool-swap": actToolSwap,
+    "poster-zoom": actPosterZoom,
     "merge-field": actMergeField,
     "sync-field": actSyncField,
     "agents-field": actAgentsField,
@@ -7539,7 +7573,11 @@ PCI18N.ready.then(function () {
       const keys = SWAP_KEYS[wt](wrow), kept = toolPicks(wt).keep[el.dataset.id] || keys[0];
       toolPicks(wt).keep[el.dataset.id] = keys[(keys.indexOf(kept) + 1) % keys.length];
       toolPicks(wt).confirm = false;
+      // turned round, the row is ticked: the way chosen is the one Apply is to take — unless, drawn turned, it can't be
+      // ticked (a red chip: toolCards' can), when it's left unticked
+      toolPicks(wt).sel[el.dataset.id] = true;
       render();
+      if ((toolPicks(wt).can || []).indexOf(el.dataset.id) < 0) delete toolPicks(wt).sel[el.dataset.id];
     }
   }
   function actMergeField(el) {

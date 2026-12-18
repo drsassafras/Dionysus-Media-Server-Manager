@@ -870,13 +870,14 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(200, got, "image/jpeg", {"Cache-Control": "private, max-age=86400"})
             return self._json(got)
         if path == "/api/poster":
-            # a small poster beside a file or what plays (from Plex, through this app: the browser has no Plex token)
+            # a small poster beside a file or what plays (from Plex, through this app: the browser has no Plex token);
+            # size=large, the bigger copy a record card's poster is enlarged to when clicked
             qs = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
             p = (qs.get("path") or [""])[0]
             if not self.app.poster_known(p, (qs.get("server") or [""])[0]):
                 return self._error("not found", 404)
             try:
-                data = self.app.poster_thumb(p, (qs.get("server") or [""])[0])
+                data = self.app.poster_thumb(p, (qs.get("server") or [""])[0], large=(qs.get("size") or [""])[0] == "large")
             except Exception:  # noqa: BLE001 — Plex unreachable, or no such poster: no thumbnail
                 return self._error("not found", 404)
             return self._send(200, data, "image/jpeg", {"Cache-Control": "private, max-age=86400"})

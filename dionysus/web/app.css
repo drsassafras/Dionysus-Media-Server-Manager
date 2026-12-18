@@ -279,6 +279,7 @@ input.secret{font-family:var(--mono)}
 .seg button{font:inherit;font-size:14px;font-weight:600;border:0;background:transparent;color:var(--soft);border-radius:8px;padding:0 14px;min-height:36px;cursor:pointer}
 .seg button[aria-selected="true"]{background:var(--panel);color:var(--ink);box-shadow:0 1px 2px rgb(0 0 0 / 12%)}
 .seg.small{margin:0}
+.seg .segbreak{flex-basis:100%;margin-top:-2px}
 .chartcard .head{flex-wrap:wrap;gap:10px}
 .chartwrap{position:relative;margin-top:14px}
 .chart{width:100%;height:auto;display:block;overflow:visible}
@@ -720,6 +721,11 @@ h2 .mode-ic{vertical-align:-3px}
 .ssbody{display:flex;gap:10px;align-items:flex-start}
 .ssposter{flex:none;width:48px;height:72px;border-radius:4px;object-fit:cover;background:var(--line2)}
 .ssposter.none{border:1px dashed var(--line)}
+
+/* a record card's poster is a button that shows it large (app.js actPosterZoom): over the page, a click or Esc closes it */
+.sszoom{flex:none;display:block;padding:0;border:0;background:none;border-radius:4px;cursor:pointer;line-height:0}
+.posterzoom{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;padding:24px;border:0;background:rgb(0 0 0 / 75%);cursor:pointer}
+.posterzoom img{max-width:100%;max-height:100%;width:auto;height:auto;border-radius:8px;box-shadow:0 8px 24px rgb(0 0 0 / 40%)}
 .noimg{display:flex;align-items:center;justify-content:center;text-align:center;font-size:10px;line-height:1.2;color:var(--ink)}
 .ssinfo{min-width:0}
 .ssarrow{align-self:center;font-size:26px;color:var(--muted);padding:0 4px}

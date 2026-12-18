@@ -1505,16 +1505,18 @@ class App:
         cls = PlexClient if server else self.server_offers(library=path).cls
         return bool(cls.poster_path and cls.poster_path.fullmatch(servers.split(path)[1] if not server else path))
 
-    def poster_thumb(self, path: str, server: str = "") -> bytes:
+    def poster_thumb(self, path: str, server: str = "", large: bool = False) -> bytes:
         """A small poster for lists (the Processes page), kept in memory: the last few hundred.
-        ``server``: a mirror's machine id for one of its (Sync Libraries' rows), else this server's."""
-        key = (server or "") + path
+        ``server``: a mirror's machine id for one of its (Sync Libraries' rows), else this server's.
+        ``large``: the bigger copy a poster clicked on is enlarged to (a record card's), kept the same way."""
+        key = ("L" if large else "") + (server or "") + path
         with self.lock:
             hit = self._thumbs.pop(key, None)
             if hit is not None:
                 self._thumbs[key] = hit
                 return hit
-        data = (self.mirrors.client(server, timeout=15) if server else self.media_server(timeout=15)).thumb(path)
+        client = self.mirrors.client(server, timeout=15) if server else self.media_server(timeout=15)
+        data = client.thumb(path, 480, 720) if large else client.thumb(path)
         with self.lock:
             self._thumbs[key] = data
             while len(self._thumbs) > 400:
