@@ -753,7 +753,7 @@ PCI18N.ready.then(function () {
         S = r.settings; if (ST) ST.settings = S; saved();
         toast(T("Saved"));
         return Promise.all([load(), loadCatalog()]);
-      }).catch(function (e) { load(); throw e; });
+      }).catch(function (e) { void load(); throw e; });
     }
     const v = value === undefined ? ((ST.defaults || {})[p[0]] || {})[p[1]] : value;   // (undefined: back to its default)
     body[p[0]] = {};
@@ -763,7 +763,7 @@ PCI18N.ready.then(function () {
       S = r.settings; if (ST) ST.settings = S; saved();
       toast(T("Saved"));
       return Promise.all([load(), loadCatalog()]);
-    }).catch(function (e) { load(); throw e; });
+    }).catch(function (e) { void load(); throw e; });
   }
   function loadCatalog() {
     return api("/api/settings/catalog").then(function (c) {
@@ -1865,7 +1865,7 @@ PCI18N.ready.then(function () {
   // conversion under way looks at its checks again at once
   /** @param {string} key @param {string} state @param {string} [server] @param {string} [their] */
   function mirrorChoose(key, state, server, their) {
-    return api("/api/plex2/choose", { key: key, state: state, server: server || "", their_key: their || "" }).then(migRecheck).then(load).catch(function (e) { toast(e.message, true); load(); });
+    return api("/api/plex2/choose", { key: key, state: state, server: server || "", their_key: their || "" }).then(migRecheck).then(load).catch(function (e) { toast(e.message, true); void load(); });
   }
   // a mirror chosen or ignored: a conversion under way looks at its checks again at once, not in 30 seconds
   function migRecheck() {
@@ -2247,7 +2247,7 @@ PCI18N.ready.then(function () {
   }
   /** @param {string} id @param {number} offset */
   function procFilesFetch(id, offset) {
-    api("/api/processes/files?job=" + encodeURIComponent(id) + "&offset=" + (offset || 0) + "&limit=" + perPage() + (procSort[id] ? "&sort=" + encodeURIComponent(procSort[id]) : "")).then(function (d) {
+    void api("/api/processes/files?job=" + encodeURIComponent(id) + "&offset=" + (offset || 0) + "&limit=" + perPage() + (procSort[id] ? "&sort=" + encodeURIComponent(procSort[id]) : "")).then(function (d) {
       procFiles[id] = d; procOffset[id] = offset || 0; if ((page === "processes" || TOOL_PAGES[page]) && !editing()) render();
     });
   }
@@ -2786,7 +2786,7 @@ PCI18N.ready.then(function () {
     if (!acts.length || (sig === LIB_DRIVE.last && Date.now() - LIB_DRIVE.at < 15000)) return;
     LIB_DRIVE.at = Date.now(); LIB_DRIVE.last = sig;
     acts.forEach(function (a) {
-      if (a === "inspect:start") api("/api/library/survey", { library: key }).then(function () { load(); }).catch(function () {});
+      if (a === "inspect:start") api("/api/library/survey", { library: key }).then(function () { void load(); }).catch(function () {});
     });
   }
   // @testable: libAutoPlan — pure: the actions for the library opened, given the view ("health" | "caching") and each
@@ -2821,7 +2821,7 @@ PCI18N.ready.then(function () {
       LIB.detail[path] = d;
       // one block of each run is enough: the run's others hold the same
       const bm = d.blocks, ns = bm ? libRuns(bm.start).concat(libRuns(bm.end)).map(function (r) { return r.b.n; }).slice(0, 32) : [];
-      if (ns.length) api("/api/library/blocks?path=" + encodeURIComponent(path) + "&n=" + ns.join(",")).then(function (e) {
+      if (ns.length) void api("/api/library/blocks?path=" + encodeURIComponent(path) + "&n=" + ns.join(",")).then(function (e) {
         /** @type {Row} */
         const by = {};
         (e.blocks || []).forEach(function (/** @type {Row} */ b) { by[b.n] = b; });
@@ -3410,7 +3410,7 @@ PCI18N.ready.then(function () {
     LH_NEXT[key] = 1;
     LH_ASKED[key] = rev;  // (asked once for each answer the state names: an answer newer than the state isn't asked for again)
     if (LIB.health[key] === undefined) LIB.health[key] = null;
-    api("/api/library/health?key=" + encodeURIComponent(key)).then(function (got) { LIB.health[key] = got; })
+    void api("/api/library/health?key=" + encodeURIComponent(key)).then(function (got) { LIB.health[key] = got; })
       .catch(function () { if (!LIB.health[key]) LIB.health[key] = { error: true }; })  // (said, with Try Again)
       .then(function () { delete LH_NEXT[key]; if (HEALTH_PAGES[page]) render(); });
   }
@@ -5198,7 +5198,7 @@ PCI18N.ready.then(function () {
   function checkTrust() {
     if (trustAsking) return;
     trustAsking = true;
-    trustsThisPage().catch(function () { return null; }).then(function (seen) {
+    void trustsThisPage().catch(function () { return null; }).then(function (seen) {
       trustSeen = seen;
       const fp = (ST.https || {}).fingerprint;
       if (seen === true && fp) try { localStorage.setItem(TRUSTED_CA, fp); } catch { /* storage unavailable */ }
@@ -5293,7 +5293,7 @@ PCI18N.ready.then(function () {
   /** @param {Row} au @param {Row} tls @param {string} act @param {string} label @param {string} [id] @param {string} [extra] */
   function challenge(au, tls, act, label, id, extra) {
     const ways = proofWays(au, tls), asks = !!au.signs && !(act === "passkey-add" && PROVED);
-    if (asks && ways.passkey && !proofAsking && Date.now() - proofAt > 240000) proofReady();
+    if (asks && ways.passkey && !proofAsking && Date.now() - proofAt > 240000) void proofReady();
     const unusable = asks && !ways.passkey && (au.passkeys || []).length > 0;
     const typed = ways.password || ways.code || ways.recovery;
     return ((asks && typed) || extra ? ACCT_USER : "") + (extra || "") + (asks ? '<p class="hint">' + H("Confirm it’s you: any one of these.") + "</p>" : "") +
@@ -5478,7 +5478,7 @@ PCI18N.ready.then(function () {
   /** @param {Row} au @param {Row} tls */
   function passkeyForm(au, tls) {
     const can = passkeyCan(tls), keys = au.passkeys || [];
-    if (can && !passkeyAsking && Date.now() - passkeyAt > 240000) passkeyReady();
+    if (can && !passkeyAsking && Date.now() - passkeyAt > 240000) void passkeyReady();
     let out = '<fieldset class="sub"><legend>' + H("Passkeys") + '</legend><div class="lights">' +
       light(keys.length ? "ok" : "off", T("Passkey (fingerprint or Face ID)"), keys.length ? T("Signing in can use your fingerprint or Face ID in place of your password and code.")
         : T("Sign in with your fingerprint or Face ID in place of your password and code: your device keeps the passkey, and Dionysus keeps no secret of it."));
@@ -6028,7 +6028,7 @@ PCI18N.ready.then(function () {
   // --------------------------------------------------------------- render
   /** @type {Row} */
   const PAGES = { health: pageHealth, caching: pageCaching, ssd: pageSsd, library: pageLibrary, tools: pageTools, optimizer: pageOptimizer, convert: pageConvert, dataset: pageDataset,
-    merge: pageMerge, split: pageSplit, agents: pageAgents, declared: pageDeclared, versions: pageVersions, folders: pageFolders, unlink: pageUnlink, sync: pageSync, filechecks: pageFilechecks, plexchecks: pagePlexchecks, mirrorchecks: pageMirrorchecks,
+    merge: pageMerge, split: pageSplit, agents: pageAgents, declared: pageDeclared, versions: pageVersions, folders: pageFolders, unlink: pageUnlink, sync: pageSync, audiobooks: pageAudiobooks, filechecks: pageFilechecks, plexchecks: pagePlexchecks, mirrorchecks: pageMirrorchecks,
     processes: pageProcesses, mirrors: pageMirrors, activity: pageActivity, system: pageSystem };
   // The tools, under the Tools entry in the menu — each one's definition: its page, its name, the short name the menu and
   // the tabs use, the shorter name its card on the Tools page uses (card, where there is one), its icon (its drawing,
@@ -6079,6 +6079,8 @@ PCI18N.ready.then(function () {
       blurb: N("How Plex has each item: its versions, their names and lengths, the fields you locked. Each check can be turned off."), group: "server", part: "checks" },
     { page: "sync", name: N("Sync Libraries"), icon: '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16M16 16h5v5"/>',
       blurb: N("Makes a library on its mirror the same as here, or here the same as there — the files it doesn’t list, versions, matches, edited fields, posters, collections and editions — one way, from the side whose edits win."), group: "server", part: "fixes" },
+    { page: "audiobooks", name: N("Sync Audiobooks"), icon: '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/><path d="m9 10 2 2 4-4"/>',
+      blurb: N("Brings an audiobook library and the same books on another server — Plex’s and Audiobookshelf’s, over one folder — in line, field by field and both ways, as you choose. No audio file is touched."), group: "server", part: "fixes" },
     { page: "merge", name: N("Merge Duplicates"), icon: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
       blurb: N("Finds the same film on several Plex records and makes them versions of one, keeping its edits, poster and watched state. No file is touched."), group: "server", part: "fixes" },
     { page: "split", name: N("Split Apart"), icon: '<circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="19" r="2.5"/><circle cx="19" cy="19" r="2.5"/><path d="M12 7.5V11l-5.5 5.5M12 11l5.5 5.5"/>',
@@ -6090,7 +6092,7 @@ PCI18N.ready.then(function () {
   /** @param {string} name */
   function toolOf(name) { return TOOLS.filter(function (t) { return t.page === name; })[0]; }
   /** @type {Record<string, number>} */
-  const TOOL_PAGES = { optimizer: 1, convert: 1, dataset: 1, merge: 1, split: 1, agents: 1, declared: 1, versions: 1, folders: 1, unlink: 1, sync: 1, filechecks: 1, plexchecks: 1, mirrorchecks: 1 };
+  const TOOL_PAGES = { optimizer: 1, convert: 1, dataset: 1, merge: 1, split: 1, agents: 1, declared: 1, versions: 1, folders: 1, unlink: 1, sync: 1, audiobooks: 1, filechecks: 1, plexchecks: 1, mirrorchecks: 1 };
   // the Tools page and the menu's tools in two sections (a tool's group: its definition's): what changes or reports on the
   // media files, then what works on the media server's records and libraries; in each, the checks first, then the fixes and
   // changes (a tool's part)
@@ -6187,7 +6189,7 @@ PCI18N.ready.then(function () {
   }
   function pageTools() {
     let out = top(T("Tools"), H("What Dionysus can do to your library beyond caching it. Each tool has a page of its own; none changes anything until you ask it to. The number on a card is what the tool has found to do, across your libraries."), "");
-    out += '<div class="stack">' + TOOL_GROUPS.map(function (g) {
+    out += '<div class="stack">' + toolsNav("tools") + TOOL_GROUPS.map(function (g) {
       return '<section><h2 class="toolgrp">' + esc(T(g.name)) + '</h2><p class="sub">' + esc(T(g.about)) + "</p>" + TOOL_PARTS.map(function (part) {
         const tools = groupTools(g).filter(function (t) { return t.part === part.id; });
         return tools.length ? '<h3 class="subh">' + esc(T(part.name)) + '</h3><div class="grid s-mt0">' + tools.map(function (t) {
@@ -6200,7 +6202,7 @@ PCI18N.ready.then(function () {
   }
   // ---- the tools that scan a library and do the rows you tick (tools/): Merge Duplicates, Duplicate Versions, Organize Folders…
   /** @type {Record<string, Row>} */
-  const TOOL = { merge: { key: null, sel: {}, confirm: false, keep: {} }, versions: { key: null, sel: {}, confirm: false, keep: {} }, folders: { key: null, sel: {}, confirm: false }, unlink: { key: null, sel: {}, confirm: false }, sync: { key: null, sel: {}, confirm: false, keep: {} }, convert: { key: null, sel: {}, confirm: false }, agents: { key: null, sel: {}, confirm: false }, declared: { key: null, sel: {}, confirm: false }, split: { key: null, sel: {}, confirm: false, keep: {} },
+  const TOOL = { merge: { key: null, sel: {}, confirm: false, keep: {} }, versions: { key: null, sel: {}, confirm: false, keep: {} }, folders: { key: null, sel: {}, confirm: false }, unlink: { key: null, sel: {}, confirm: false }, sync: { key: null, sel: {}, confirm: false, keep: {} }, audiobooks: { key: null, sel: {}, confirm: false, keep: {} }, convert: { key: null, sel: {}, confirm: false }, agents: { key: null, sel: {}, confirm: false }, declared: { key: null, sel: {}, confirm: false }, split: { key: null, sel: {}, confirm: false, keep: {} },
     optimizer: { key: null, sel: {}, confirm: false, libOf: {} } };  // (the optimizer's: a file's ticks by its path, over its libraries)
   // a tool's own picks on the page (TOOL's): there for every tool there is, so one by a name the page drew is checked, never taken on trust
   /** @param {string | undefined} name @returns {Row} */
@@ -6717,7 +6719,7 @@ PCI18N.ready.then(function () {
     u.tried = u.tried || {};
     if (toolAutoPlan(u.key, t, u.tried, stale) === "scan") {
       u.tried[u.key] = true; u.scanAt = Date.now() / 1000;
-      api("/api/tools/" + name, { action: "scan", library: u.key, refresh: false }).then(function () { load(); }).catch(function () { u.scanAt = 0; });  // (the data as gathered: instant)
+      api("/api/tools/" + name, { action: "scan", library: u.key, refresh: false }).then(function () { void load(); }).catch(function () { u.scanAt = 0; });  // (the data as gathered: instant)
     }
   }
   // @testable: toolAutoPlan — pure: what a tool page does by itself for library `key`. "scan" when the
@@ -6735,7 +6737,7 @@ PCI18N.ready.then(function () {
   // green (or grey) before Apply opens. The tools that change files (peers.py FILE_TOOLS) and what each writes.
   // the tools that change only Plex's records (no files): their Apply backs the records up first, per the Backup preference
   /** @type {Record<string, boolean>} */
-  const PLEX_TOOLS = { merge: true, sync: true, agents: true, declared: true, split: true };
+  const PLEX_TOOLS = { merge: true, sync: true, audiobooks: true, agents: true, declared: true, split: true };
   // Before an Apply that changes Plex's records (Merge Duplicates, Sync Libraries): what's backed up first — the records,
   // or none where you back up yourself (plexbackup.py, ST.plex_backup) — as one line, for the box above the Apply button
   function plexBackupText() { const pb = ST.plex_backup || {}; return pb.text ? links(msg(pb.text)) : ""; }
@@ -6879,7 +6881,8 @@ PCI18N.ready.then(function () {
     merge: function (r) { return [r.keep.key].concat((r.others || []).map(function (/** @type {Row} */ o) { return o.key; })); },
     /** @param {Row} r */
     versions: function (r) { return [r.keep.path].concat((r.extras || []).map(function (/** @type {Row} */ x) { return x.path; })); },
-    sync: function () { return ["", "flip"]; },  // (the item synced the way the library's choice says, or the other way round)
+    sync: function () { return ["", "flip"]; },
+    audiobooks: function () { return ["", "flip"]; },  // (the book's conflicts won as the library's choice says, or by the other side)  // (the item synced the way the library's choice says, or the other way round)
     /** @param {Row} r */
     split: function (r) { return [r.stays].concat((r.groups || []).map(function (/** @type {Row} */ g) { return g.key; }).filter(function (/** @type {number} */ k) { return k !== r.stays; })); } };  // (which film's files stay on the record)
   // what merging does to each file, on its chip: the kept record's own files stay, the others' come over as its versions
@@ -7470,6 +7473,87 @@ PCI18N.ready.then(function () {
       /** @param {Row} sc */
       applies: function (sc) { return syncApplies(sc); } });
   }
+  // ---- Sync Audiobooks (tools/audiobooks.py): a book on two servers over the same files, each field they differ on
+  // brought in line — the card's left, each server's book as it is now; its right, the book on both after syncing; its
+  // arrow turns the book's conflicts round (the scan's "flips": the other side's value winning each)
+  /** @type {Record<string, string>} */
+  const BOOK_FIELDS = { title: N("Title"), description: N("Description"), publisher: N("Publisher"), year: N("Year"), narrators: N("Narrators"), genres: N("Genres"), tags: N("Tags"), abridged: N("Abridged"), fiction: N("Fiction or non-fiction") };
+  /** @type {Record<string, string>} */
+  const BOOK_ISSUES = { details: N("Details"), narrators: N("Narrators"), tags: N("Genres and tags") };
+  /** @param {string} f @param {unknown} v */
+  function bookValue(f, v) {
+    if (Array.isArray(v)) return v.length ? v.join(", ") : "—";
+    if (f === "abridged") return v === true ? T("Abridged") : v === false ? T("Unabridged") : "—";
+    if (f === "fiction") return v === "fiction" ? T("Fiction") : v === "nonfiction" ? T("Non-fiction") : "—";
+    return v == null || v === "" ? "—" : String(v);
+  }
+  /** @param {Row} c @param {string} v */
+  function bookLine(c, v) { return "<strong>" + esc(T(BOOK_FIELDS[c.field] || c.field)) + "</strong> " + esc(v.length > 160 ? v.slice(0, 160) + "…" : v); }
+  /** @param {Row} r @param {Row} sc */
+  function audiobooksCard(r, sc) {
+    const nm = sc.names || {}, server = /** @param {string} s */ function (s) { return s === "a" ? nm.this : nm.other; }, changes = r.changes || [];
+    // the files: each side's, numbered over both, the same names once (the pair's own files: nothing done to them)
+    const files = /** @type {string[]} */ ([]);
+    ((r.a || {}).files || []).concat((r.b || {}).files || []).forEach(function (/** @type {string} */ f) { if (files.indexOf(f) < 0) files.push(f); });
+    /** @param {string} s */
+    const side = function (s) {
+      const x = r[s] || {};
+      return { kind: "drop", label: T("{name} now", { name: server(s) }), poster: x.thumb || "", what: esc(x.title || r.title),
+        lines: changes.map(function (/** @type {Row} */ c) { return bookLine(c, bookValue(c.field, c[s])); }),
+        checks: (x.files || []).map(function (/** @type {string} */ f) { const n = files.indexOf(f) + 1; return { id: "f" + n, pair: "f" + n, status: "grey", label: T("File {n}", { n: n }), text: H("The audio file itself: syncing changes only what each server keeps about the book, never the file."), lines: ['<span class="mono">' + esc(f) + "</span>"] }; }) };
+    };
+    const title = (changes.filter(function (/** @type {Row} */ c) { return c.field === "title"; })[0] || {}).to;
+    const right = [{ kind: "keep", label: T("Both after syncing"), poster: r.poster || "", what: esc(title || r.title),
+      lines: changes.map(function (/** @type {Row} */ c) { return bookLine(c, bookValue(c.field, c.to)) + ' <span class="det">' + esc(T("set on {servers}", { servers: (c.set || []).map(server).join(", ") })) + "</span>"; }) }];
+    // the row's checks: each kind of difference, yellow while its option is on, with what it changes; then the conflicts (grey)
+    const checks = (r.issues || []).map(function (/** @type {string} */ k) {
+      const mine = changes.filter(function (/** @type {Row} */ c) { return (BOOK_ISSUE_OF[c.field] || "") === k; });
+      return { id: "k-" + k, issue: k, label: T(BOOK_ISSUES[k] || k), text: H("Each side given what the other has: lists merged, nothing taken off either; a field one side leaves empty given the other’s."),
+        lines: mine.map(function (/** @type {Row} */ c) { return esc(server("a")) + ": " + esc(bookValue(c.field, c.a)) + " · " + esc(server("b")) + ": " + esc(bookValue(c.field, c.b)); }) };
+    });
+    const conflicts = changes.filter(function (/** @type {Row} */ c) { return c.conflict; });
+    if (conflicts.length) checks.push({ id: "conflict", status: "info", label: P(conflicts.length, "{n} value differs", "{n} values differ", { n: conflicts.length }),
+      text: H("Both servers fill these in, differently: each takes the value of the side that wins — the arrow turns it round for this book."),
+      lines: conflicts.map(function (/** @type {Row} */ c) { return bookLine(c, bookValue(c.field, c.to)) + " (" + esc(server(c.winner)) + ")"; }) });
+    return { checks: checks, left: [side("a"), side("b")], right: right, files: files };
+  }
+  /** @type {Record<string, string>} */
+  const BOOK_ISSUE_OF = { title: "details", description: "details", publisher: "details", year: "details", narrators: "narrators", genres: "tags", tags: "tags", abridged: "tags", fiction: "tags" };
+  function pageAudiobooks() {
+    const sc0 = toolRows("audiobooks", toolState("audiobooks")) || {}, n0 = sc0.names || {};
+    return toolPage({ name: "audiobooks", title: "Sync Audiobooks", types: ["artist"],
+      help: H("Two libraries of audiobooks over the same folder (a Shared Folder): Plex’s and Audiobookshelf’s, say. Each book is paired with its twin by its files, and each field they differ on is listed: lists (narrators, genres, tags) are merged on both sides and nothing is taken off either; a field one side leaves empty is given the other’s; where both fill it in, differently, the side that wins gives its value — as chosen above: the one where you edited it (Plex locks a field you edit), else the other server, unless you pick a side. On Plex the narrators are the album’s Moods, and its Styles carry Abridged or Unabridged and Fiction or Non-fiction.") +
+        "<br><br>" + H("Why: each server keeps its own metadata for the same files, so what you fill in on one never reaches the other. Nothing changes until you press Apply; each server is changed through its own API, never the audio files, and Revert puts both back."),
+      /** @param {Row} sc */
+      stale: function (sc) { return !sc.names || sc.rows.some(function (/** @type {Row} */ r) { return !r.changes || !r.a || !r.b; }); },
+      /** @param {Row} sc */
+      read: function (sc) { return sc.records == null ? null : { n: sc.records, text: P(sc.records, "{n} book read", "{n} books read", { n: fmtNum(sc.records) }) }; },
+      /** @param {Row} sc */
+      extra: function (sc) {
+        const nm = sc.names || {}, out = [statChip("grey", T("{n} on {name} too", { n: fmtNum(sc.matched || 0), name: nm.other || "" }), T("Books found on both servers, by their files."))];
+        if (sc.only) out.push(statChip("grey", P(sc.only, "{n} on one server only", "{n} on one server only", { n: fmtNum(sc.only) }), T("Books whose files the other library has no book for: nothing to compare.")));
+        if (sc.grouped) out.push(statChip("grey", P(sc.grouped, "{n} grouped otherwise", "{n} grouped otherwise", { n: fmtNum(sc.grouped) }), T("Books whose files are one book on one server and several on the other: left as they are.")));
+        return out;
+      },
+      empty: H("Nothing to bring in line: the two servers have these books the same."),
+      /** @param {Row} r @param {Row} sc */
+      card: function (r, sc) {
+        const other = (sc.flips || {})[r.id], row = toolPicks("audiobooks").keep[r.id] === "flip" && other ? other : r, c = /** @type {Row} */ (audiobooksCard(row, sc));
+        if (other) {
+          c.swap = 'data-act="tool-swap" data-tool="audiobooks" data-id="' + esc(r.id) + '"';
+          c.swapTitle = T("Turn this book’s differing values round: the other side’s win");
+        }
+        return c;
+      },
+      /** @param {number} n */
+      confirm: function (n) { return P(n, "Bring {n} book in line on {a} and {b}?", "Bring {n} books in line on {a} and {b}?", { n: n, a: n0.this || "", b: n0.other || "" }); },
+      /** @param {Row} sc */
+      applies: function (sc) {
+        const nm = sc.names || {};
+        return { warn: false, does: H("Each ticked book is given, on {a} and on {b}, the fields listed on its card, each through its own server’s API, and read back.", { a: nm.this, b: nm.other }),
+          changes: H("Only the two servers’ records of the books: the Plex albums are backed up first. No audio file is touched, and nothing is deleted.") };
+      } });
+  }
   // the two check pages: Library Health's view, one category of checks at a time, over the library chosen (the same tabs)
   /** @param {string} name @param {string} only @param {string} title @param {string} help */
   function checksPage(name, only, title, help) {
@@ -7754,7 +7838,7 @@ PCI18N.ready.then(function () {
           setHtml(who, '<button type="button" class="signout" title="' + H("Sign Out") + '" aria-label="' + H("Sign Out") + '">' +
             '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z"/></svg></button>');
           who.className = "whobox";
-          sole("button", who).addEventListener("click", function () { api("/logout", {}).then(function () { location.reload(); }); });
+          sole("button", who).addEventListener("click", function () { void api("/logout", {}).then(function () { location.reload(); }).catch(function (e) { toast(e.message, true); }); });
           bar.appendChild(who);
         }
         sole(".shell").appendChild(bar);
@@ -7882,7 +7966,7 @@ PCI18N.ready.then(function () {
     const compared = sy.compared || [], now = Date.now() / 1000;
     if (sy.discovered_at && now - sy.discovered_at < 3600 && !libs.some(function (/** @type {Row} */ l) { return compared.indexOf(String(l.key)) < 0; })) return;
     LOOKED = Date.now();
-    try { api("/api/sync/discover", {}).then(function () { load(); }).catch(function () {}); } catch { /* (the page drawn offline: nothing to ask) */ }
+    try { api("/api/sync/discover", {}).then(function () { void load(); }).catch(function () {}); } catch { /* (the page drawn offline: nothing to ask) */ }
   }
 
   // --------------------------------------------------------------- events
@@ -8016,7 +8100,7 @@ PCI18N.ready.then(function () {
       delete svs[orv.dataset.peerurlRevert];
       queueSave("peer", "servers", svs, true);
     } else {
-      mirrorChoose(orv.dataset.p2libRevert || "", "unset");  // (the Mirror page's row: back to not decided)
+      void mirrorChoose(orv.dataset.p2libRevert || "", "unset");  // (the Mirror page's row: back to not decided)
     }
     render();
   }
@@ -8185,7 +8269,7 @@ PCI18N.ready.then(function () {
     api("/api/themes/remove", { id: el.dataset.id }).then(function (r) { S = r.settings; if (ST) ST.settings = S; toast(T("Removed")); return load(); }).catch(function (e) { toast(e.message, true); });
   }
   function actRecheck() {
-    api("/api/checks", { rescan: true }).then(function () { toast(T("Checking…")); ST.checking = true; render(); });
+    api("/api/checks", { rescan: true }).then(function () { toast(T("Checking…")); ST.checking = true; render(); }).catch(function (e) { toast(e.message, true); });
   }
   /** @param {Row} el */
   function actOptimizeSel(el) {
@@ -8201,7 +8285,7 @@ PCI18N.ready.then(function () {
     api("/api/optimize/library", picked.length === opaths.length ? { library: ok } : { library: ok, files: picked }).then(function (r) {
       picked.forEach(function (/** @type {string} */ p) { delete ou.sel[p]; });
       toast(r.started ? T("Optimizing…") : r.queued ? T("Added to the queue") : T("Already queued, or the optimizer isn’t set up"));
-      optState(ok).at = 0; load();
+      optState(ok).at = 0; void load();
     }).catch(function (e) { toast(e.message, true); render(); });
   }
   /** @param {Row} el @param {string} act */
@@ -8237,7 +8321,7 @@ PCI18N.ready.then(function () {
   /** @param {Row} el */
   function actOptimizerCheck(el) {
     el.disabled = true;
-    api("/api/optimizer/check", {}).then(function () { load(); }).catch(function (e) { toast(e.message, true); load(); });
+    api("/api/optimizer/check", {}).then(function () { void load(); }).catch(function (e) { toast(e.message, true); void load(); });
   }
   /** @param {Row} el */
   function actUpdatesApply(el) {
@@ -8251,7 +8335,7 @@ PCI18N.ready.then(function () {
   }
   /** @param {Row} el */
   function actToolLib(el) {  // (load: the library opened is worked out first)
-    OPT_CONFIRM = null; toolPicks(el.dataset.tool).key = el.dataset.key; toolPicks(el.dataset.tool).sel = {}; toolPicks(el.dataset.tool).confirm = false; toolPicks(el.dataset.tool).offset = 0; render(); load();
+    OPT_CONFIRM = null; toolPicks(el.dataset.tool).key = el.dataset.key; toolPicks(el.dataset.tool).sel = {}; toolPicks(el.dataset.tool).confirm = false; toolPicks(el.dataset.tool).offset = 0; render(); void load();
   }
   /** @param {Row} el */
   function actToolSwap(el) {  // the comparison card's arrow: the next side of the row kept instead (round and round)
@@ -8304,13 +8388,13 @@ PCI18N.ready.then(function () {
   /** @param {Row} el */
   function actLhScan(el) {  // Scan Again on a check page whose findings are worked out in the background (Mirror Checks)
     el.disabled = true;
-    api("/api/library/health/scan", { library: el.dataset.key, category: el.dataset.cat }).then(function (r) { if (!r.started) toast(T("Already running")); load(); })
-      .catch(function (e) { toast(e.message, true); load(); });
+    api("/api/library/health/scan", { library: el.dataset.key, category: el.dataset.cat }).then(function (r) { if (!r.started) toast(T("Already running")); void load(); })
+      .catch(function (e) { toast(e.message, true); void load(); });
   }
   /** @param {Row} el */
   function actLhAction(el) {  // a finding's action, under its chip (Mirror Checks' Scan Folder, a check's Fix)
     el.disabled = true;
-    api("/api/library/health/action", { library: el.dataset.key, item: el.dataset.item, check: el.dataset.check }).then(function (r) { toast(msg(r.said)); load(); })
+    api("/api/library/health/action", { library: el.dataset.key, item: el.dataset.item, check: el.dataset.check }).then(function (r) { toast(msg(r.said)); void load(); })
       .catch(function (e) { toast(e.message, true); render(); });
   }
   /** @param {Row} el */
@@ -8323,7 +8407,7 @@ PCI18N.ready.then(function () {
   /** @param {Row} el */
   function actLhFixAllYes(el) {  // every live finding of the check fixed, as one process (the same route as each finding's Fix)
     el.disabled = true; LH_FIX_CONFIRM = null;
-    api("/api/library/health/action", { library: el.dataset.key, check: el.dataset.check, all: true }).then(function (r) { toast(msg(r.said)); load(); })
+    api("/api/library/health/action", { library: el.dataset.key, check: el.dataset.check, all: true }).then(function (r) { toast(msg(r.said)); void load(); })
       .catch(function (e) { toast(e.message, true); render(); });
   }
   /** @param {Row} el */
@@ -8355,7 +8439,7 @@ PCI18N.ready.then(function () {
     const su = toolPicks(el.dataset.tool);
     su.sel = {}; su.confirm = false; (su.tried = su.tried || {})[su.key] = true; su.scanAt = Date.now() / 1000;
     render();
-    api("/api/tools/" + el.dataset.tool, { action: "scan", library: su.key, refresh: true }).then(function () { load(); }).catch(function (e) { su.scanAt = 0; toast(e.message, true); load(); });
+    api("/api/tools/" + el.dataset.tool, { action: "scan", library: su.key, refresh: true }).then(function () { void load(); }).catch(function (e) { su.scanAt = 0; toast(e.message, true); void load(); });
   }
   /** @param {Row} el */
   function actToolApply(el) {
@@ -8372,14 +8456,14 @@ PCI18N.ready.then(function () {
   /** @param {Row} el */
   function actJobRevert(el) {  // a tool's run undone from its backup: the files it changed put back
     el.disabled = true; el.textContent = T("Reverting…");
-    api("/api/job", { action: "revert", job: el.dataset.job }).then(function (r) { toast(T("Reverted: {ok} put back, {failed} not", { ok: r.reverted, failed: r.failed })); PROC = null; load(); })
-      .catch(function (e) { toast(e.message, true); PROC = null; load(); });
+    api("/api/job", { action: "revert", job: el.dataset.job }).then(function (r) { toast(T("Reverted: {ok} put back, {failed} not", { ok: r.reverted, failed: r.failed })); PROC = null; void load(); })
+      .catch(function (e) { toast(e.message, true); PROC = null; void load(); });
   }
   /** @param {Row} el */
   function actPlexRevert(el) {  // Plex's records put back from a backup of them (plexbackup.py)
     el.disabled = true; el.textContent = T("Reverting…");
-    api("/api/job", { action: "plex_revert", id: el.dataset.id }).then(function (r) { toast(T("Put back: {ok} records, {failed} not", { ok: r.restored, failed: r.failed })); PROC = null; load(); })
-      .catch(function (e) { toast(e.message, true); PROC = null; load(); });
+    api("/api/job", { action: "plex_revert", id: el.dataset.id }).then(function (r) { toast(T("Put back: {ok} records, {failed} not", { ok: r.restored, failed: r.failed })); PROC = null; void load(); })
+      .catch(function (e) { toast(e.message, true); PROC = null; void load(); });
   }
   /** @param {Row} el */
   function actJobRollbackAsk(el) {
@@ -8391,8 +8475,8 @@ PCI18N.ready.then(function () {
   /** @param {Row} el */
   function actJobRollback(el) {  // the whole dataset rolled back to the run's snapshot
     el.disabled = true; el.textContent = T("Rolling back…"); ROLLBACK_CONFIRM = null;
-    api("/api/job", { action: "rollback", job: el.dataset.job }).then(function (r) { toast(T("Rolled back to {names}", { names: (r.rolled_back || []).join(", ") })); PROC = null; load(); })
-      .catch(function (e) { toast(e.message, true); PROC = null; load(); });
+    api("/api/job", { action: "rollback", job: el.dataset.job }).then(function (r) { toast(T("Rolled back to {names}", { names: (r.rolled_back || []).join(", ") })); PROC = null; void load(); })
+      .catch(function (e) { toast(e.message, true); PROC = null; void load(); });
   }
   /** @param {Row} el */
   function actToolChip(el) {  // the one chip open on its card (and its pair on the other sides): another closes it
@@ -8417,26 +8501,26 @@ PCI18N.ready.then(function () {
     const au = toolPicks(el.dataset.tool), ids = Object.keys(au.sel).filter(function (k) { return au.sel[k]; }), choices = /** @type {Row} */ ({});
     ids.forEach(function (id) { if (au.keep && au.keep[id]) choices[id] = { keep_key: au.keep[id] }; });
     au.sel = {}; au.confirm = false; au.history = true; au.openLatest = true;
-    api("/api/tools/" + el.dataset.tool, { action: "apply", ids: ids, choices: choices }).then(function () { PROC = null; load(); }).catch(function (e) { toast(e.message, true); load(); });
+    api("/api/tools/" + el.dataset.tool, { action: "apply", ids: ids, choices: choices }).then(function () { PROC = null; void load(); }).catch(function (e) { toast(e.message, true); void load(); });
   }
   /** @param {Row} el */
   function actTrash(el) {
     // a file a tool set aside: put back, or (once held) deleted now (trash.py)
     el.disabled = true;
-    api("/api/trash", { path: el.dataset.path, action: el.dataset.trash }).then(function () { load(); }).catch(function (e) { toast(e.message, true); load(); });
+    api("/api/trash", { path: el.dataset.path, action: el.dataset.trash }).then(function () { void load(); }).catch(function (e) { toast(e.message, true); void load(); });
   }
   /** @param {Row} el */
   function actConv(el) {
     // a converted file's original: delete now, keep both, or ask Plex again (converting.py)
     el.disabled = true;
-    api("/api/conversions", { original: el.dataset.orig, action: el.dataset.conv }).then(function () { load(); })
-      .catch(function (e) { toast(e.message, true); load(); });
+    api("/api/conversions", { original: el.dataset.orig, action: el.dataset.conv }).then(function () { void load(); })
+      .catch(function (e) { toast(e.message, true); void load(); });
   }
   /** @param {Row} el */
   function actOptimizeCovers(el) {
     api("/api/optimize/library", { library: el.dataset.key, mode: "covers" }).then(function (r) {
-      toast(r.started ? T("Syncing cover art…") : r.queued ? T("Added to the queue") : T("Already queued, or the optimizer isn’t set up")); load();
-    });
+      toast(r.started ? T("Syncing cover art…") : r.queued ? T("Added to the queue") : T("Already queued, or the optimizer isn’t set up")); void load();
+    }).catch(function (e) { toast(e.message, true); });
   }
   /** @param {Row} el */
   function actMig(el) {
@@ -8454,7 +8538,7 @@ PCI18N.ready.then(function () {
   /** @param {Row} el */
   function actQueueRemove(el) {
     el.disabled = true;
-    api("/api/job", { action: "remove", id: el.dataset.id }).then(function () { toast(T("Removed from the queue")); load(); procFetch(true); });
+    api("/api/job", { action: "remove", id: el.dataset.id }).then(function () { toast(T("Removed from the queue")); void load(); procFetch(true); }).catch(function (e) { toast(e.message, true); });
   }
   function actMigNodelete() {
     MIG_CONFIRM_DELETE = false; render();
@@ -8484,7 +8568,7 @@ PCI18N.ready.then(function () {
   function actProcRetry(el) {
     el.disabled = true;
     api("/api/job", { action: "retry", job: el.dataset.job, file: el.dataset.file }).then(function (r) {
-      toast(r.ok ? T("It’s tried again after the file in hand") : T("Already waiting to be tried again")); load(); procFetch(true);
+      toast(r.ok ? T("It’s tried again after the file in hand") : T("Already waiting to be tried again")); void load(); procFetch(true);
     }).catch(function (e) { toast(e.message); el.disabled = false; });
   }
   /** @param {Row} el */
@@ -8510,24 +8594,24 @@ PCI18N.ready.then(function () {
   function actLhIgnore(el, act) {
     el.disabled = true;
     api("/api/library/health/ignore", { library: el.dataset.key, item: el.dataset.item, action: act === "lh-ignore" ? "ignore" : "restore", ids: (el.dataset.ids || "").split(",").filter(Boolean) })
-      .then(function () { LIB.health = {}; render(); load(); }).catch(function (e) { toast(e.message); });  // (a tool's rows freed or stopped at once: the state again)
+      .then(function () { LIB.health = {}; render(); void load(); }).catch(function (e) { toast(e.message); });  // (a tool's rows freed or stopped at once: the state again)
   }
   /** @param {Row} el */
   function actSyncDiscover(el) {
     el.disabled = true;
-    api("/api/sync/discover", {}).then(function () { load(); }).catch(function (e) { toast(e.message, true); load(); });
+    api("/api/sync/discover", {}).then(function () { void load(); }).catch(function (e) { toast(e.message, true); void load(); });
   }
   /** @param {Row} el */
   function actMirrorSet(el) {
     // a library's mirror (the dataset page's buttons): a library of a server, or none — plex2.choose, as the Mirror page's list
     el.disabled = true;
-    mirrorChoose(el.dataset.key, el.dataset.state, el.dataset.server || "", el.dataset.their || "");
+    void mirrorChoose(el.dataset.key, el.dataset.state, el.dataset.server || "", el.dataset.their || "");
   }
   /** @param {Row} el */
   function actLibTab(el) {
     // the library opened is worked out first — its counts, and the inspector reads its files first (focusQuery: load)
     LIB.key = el.dataset.key; LIB.offset = 0; LIB.healthOffset = 0; LIB.open = null; LIB.data = null; LIB.hold.inspect[LIB.key || ""] = false;
-    libFetch(true); render(); load();
+    libFetch(true); render(); void load();
   }
   /** @param {Row} el */
   function actLibPage(el) {
@@ -8557,7 +8641,7 @@ PCI18N.ready.then(function () {
     el.disabled = true;
     const ask = el.dataset.how;
     LIB.hold.inspect[LIB.key || ""] = ask === "pause";  // (paused by hand: not started again by itself until Resume)
-    api("/api/library/survey", ask === "pause" ? { library: LIB.key, pause: true } : { library: LIB.key, force: ask === "again" }).then(function () { load(); });
+    api("/api/library/survey", ask === "pause" ? { library: LIB.key, pause: true } : { library: LIB.key, force: ask === "again" }).then(function () { void load(); }).catch(function (e) { toast(e.message, true); });
   }
   /** @param {Row} el */
   function actProcSort(el) {
@@ -8572,25 +8656,25 @@ PCI18N.ready.then(function () {
     // the file job running now: pause, resume or cancel (jobs.py)
     const ja = el.dataset.job;
     api("/api/job", { action: ja }).then(function () {
-      if (ja !== "dismiss") toast(/** @type {Row} */ ({ pause: T("Pausing"), resume: T("Resuming"), cancel: T("Cancelling") })[ja]); load();
-    });
+      if (ja !== "dismiss") toast(/** @type {Row} */ ({ pause: T("Pausing"), resume: T("Resuming"), cancel: T("Cancelling") })[ja]); void load();
+    }).catch(function (e) { toast(e.message, true); });
   }
   function actBenchmark() {
-    api("/api/benchmark", {}).then(function () { toast(T("Measuring disk speed…")); ST.benchmark.running = true; render(); });
+    api("/api/benchmark", {}).then(function () { toast(T("Measuring disk speed…")); ST.benchmark.running = true; render(); }).catch(function (e) { toast(e.message, true); });
   }
   function actWarmupRun() {
-    api("/api/warmup/run", {}).then(function (r) { toast(r.started ? T("Warm-up started") : T("Already running")); load(); });
+    api("/api/warmup/run", {}).then(function (r) { toast(r.started ? T("Warm-up started") : T("Already running")); void load(); }).catch(function (e) { toast(e.message, true); });
   }
   function actLastsReset() {
-    api("/api/cachelog/reset", {}).then(function () { toast(T("Started again")); load(); });
+    api("/api/cachelog/reset", {}).then(function () { toast(T("Started again")); void load(); }).catch(function (e) { toast(e.message, true); });
   }
   function actWarmupStop() {
-    api("/api/warmup/stop", {}).then(function () { toast(T("Stopping…")); });
+    api("/api/warmup/stop", {}).then(function () { toast(T("Stopping…")); }).catch(function (e) { toast(e.message, true); });
   }
   function actMqttRetry() {
     flush().then(function () { return api("/api/mqtt/reconnect", {}); }).then(function () {
       ST.mqtt = Object.assign({}, ST.mqtt, { state: "connecting", next_retry: null }); render(); setTimeout(load, 1500);
-    });
+    }).catch(function (e) { toast(e.message, true); });
   }
   /** @param {Row} el */
   function actHttpsAdd(el) {
@@ -8599,8 +8683,8 @@ PCI18N.ready.then(function () {
     el.disabled = true;
     api("/api/https/remake", { name: el.dataset.name || "" }).then(function (r) {
       if (!r.ok) toast(T("The certificate couldn’t be made for {name}.", { name: el.dataset.name || "" }), true);
-      load();
-    }).catch(function (e) { toast(e.message, true); load(); });
+      void load();
+    }).catch(function (e) { toast(e.message, true); void load(); });
   }
   /** @param {Row} el */
   function actHttpsRemake(el) {
@@ -8610,8 +8694,8 @@ PCI18N.ready.then(function () {
     api("/api/https/remake", { name: el.dataset.name || "" }).then(function (r) {
       const name = el.dataset.name || "";
       if (r.ok && name) location.href = "http://" + name + (location.port ? ":" + location.port : "") + "/system#access";
-      else { toast(T("A new certificate authority couldn’t be made for {name}.", { name: name }), true); load(); }
-    }).catch(function (e) { toast(e.message, true); load(); });
+      else { toast(T("A new certificate authority couldn’t be made for {name}.", { name: name }), true); void load(); }
+    }).catch(function (e) { toast(e.message, true); void load(); });
   }
   /** @param {Row} el */
   function actAcctStep(el) {
@@ -8632,7 +8716,7 @@ PCI18N.ready.then(function () {
     // (Use a Passkey in a step: the browser's box straight from the press, its challenge fetched ahead; its answer the proof)
     const o = proofAsk && Date.now() - proofAt < 240000 ? proofAsk : null;
     proofAsk = null; proofAt = 0;
-    if (!o) { toast(T("Can’t reach Dionysus."), true); proofReady(); return; }
+    if (!o) { toast(T("Can’t reach Dionysus."), true); void proofReady(); return; }
     el.disabled = true;
     const step = STEP, id = STEP_ID;
     // (adding a passkey opens a box of its own: the proof given first, held by the server for its press)
@@ -8644,7 +8728,7 @@ PCI18N.ready.then(function () {
     PCPROVE.passkey(o).then(done).catch(function (/** @type {Row} */ e) {
       if (!e || (e.name !== "NotAllowedError" && e.name !== "AbortError")) toast(String(e && e.message || e), true);
       el.disabled = false;
-      proofReady();
+      void proofReady();
     });
   }
   /** @param {Row} el @param {string} act */
@@ -8748,7 +8832,7 @@ PCI18N.ready.then(function () {
     PCI18N.save(new Blob([T("Dionysus recovery key: if you forget your password or lose your phone, type it on the sign-in page to sign in, once.") + "\n\n" + RKEY.key + "\n"], { type: "text/plain" }), "dionysus-recovery-key.txt");
   }
   function actRetest() {
-    flush().then(function () { return api("/api/test", {}); }).then(function () { ST.testing = true; render(); load(); });
+    flush().then(function () { return api("/api/test", {}); }).then(function () { ST.testing = true; render(); void load(); }).catch(function (e) { toast(e.message, true); });
   }
   /** @param {Row} el */
   function actPlexSignin(el) {  // (the first Plex's, or an added Plex's own)
@@ -8757,22 +8841,22 @@ PCI18N.ready.then(function () {
   /** @param {Row} el */
   function actPlexLan(el) {  // System → Plex: Add Subnets to Plex LAN — the networks Plex answers on into its LAN Networks
     el.disabled = true;
-    api("/api/plex/lan", {}).then(function () { ST.testing = true; render(); setTimeout(load, 1500); }).catch(function (e) { toast(e.message, true); load(); });
+    api("/api/plex/lan", {}).then(function () { ST.testing = true; render(); setTimeout(load, 1500); }).catch(function (e) { toast(e.message, true); void load(); });
   }
   /** @param {Row} el */
   function actPlexIface(el) {  // System → Plex: Answer on All Networks — Plex's Preferred network interface set to any
     el.disabled = true;
-    api("/api/plex/interface", {}).then(function () { ST.testing = true; render(); setTimeout(load, 1500); }).catch(function (e) { toast(e.message, true); load(); });
+    api("/api/plex/interface", {}).then(function () { ST.testing = true; render(); setTimeout(load, 1500); }).catch(function (e) { toast(e.message, true); void load(); });
   }
   /** @param {Row} el */
   function actPlexUrls(el) {  // System → Plex: Add URLs to Plex — this NAS's tailnet address among the custom access URLs
     el.disabled = true;
-    api("/api/plex/urls", {}).then(function () { ST.testing = true; render(); setTimeout(load, 1500); }).catch(function (e) { toast(e.message, true); load(); });
+    api("/api/plex/urls", {}).then(function () { ST.testing = true; render(); setTimeout(load, 1500); }).catch(function (e) { toast(e.message, true); void load(); });
   }
   /** @param {Row} el */
   function actSyncthingAddress(el) {  // System → Syncthing: Add Its Address — the mirror's host on its device
     el.disabled = true;
-    api("/api/syncthing/address", { device: el.dataset.device }).then(function () { if (ST.syncthing) ST.syncthing.busy = true; render(); setTimeout(load, 2500); }).catch(function (e) { toast(e.message, true); load(); });
+    api("/api/syncthing/address", { device: el.dataset.device }).then(function () { if (ST.syncthing) ST.syncthing.busy = true; render(); setTimeout(load, 2500); }).catch(function (e) { toast(e.message, true); void load(); });
   }
   function actPlex2Signin() {
     signIn("plex2");
@@ -8781,7 +8865,7 @@ PCI18N.ready.then(function () {
   function actPlex2Address(el) {  // an address for a mirror this NAS can reach, by hand
     const inp = document.querySelector('[data-p2addr="' + el.dataset.server + '"]');
     el.disabled = true;
-    api("/api/plex2/address", { server: el.dataset.server, url: inp ? inp.value.trim() : "" }).then(function () { load(); }).catch(function (e) { toast(e.message, true); load(); });
+    api("/api/plex2/address", { server: el.dataset.server, url: inp ? inp.value.trim() : "" }).then(function () { void load(); }).catch(function (e) { toast(e.message, true); void load(); });
   }
   /** @param {Row} el */
   function actFoldAll(el) {  // System → Connections: every card opened or folded
@@ -8804,7 +8888,7 @@ PCI18N.ready.then(function () {
       S = r.settings; if (ST) ST.settings = S;
       const card = serverCardId(r.id);
       return Promise.all([load(), loadCatalog()]).then(function () { scrollToSoon(card); });
-    }).catch(function (e) { toast(e.message, true); load(); });
+    }).catch(function (e) { toast(e.message, true); void load(); });
   }
   /** @param {Row} el */
   function actServerRemove(el) {  // its card's Remove: the server, its key and its pin out of the settings (the first Plex too)
@@ -8814,29 +8898,29 @@ PCI18N.ready.then(function () {
       S = r.settings; if (ST) ST.settings = S;
       toast(T("Removed"));
       return Promise.all([load(), loadCatalog()]);
-    }).catch(function (e) { toast(e.message, true); load(); });
+    }).catch(function (e) { toast(e.message, true); void load(); });
   }
   /** @param {Row} el */
   function actTlsTrust(el) {  // a service's new certificate pinned in the old one's place (tlspin.py)
     el.disabled = true;
     api("/api/tls/trust", { service: el.dataset.service, fingerprint: el.dataset.fp || "" }).then(function (got) {
-      if (got.error) { toast(msg(got.error), true); load(); return; }
+      if (got.error) { toast(msg(got.error), true); void load(); return; }
       toast(T("New certificate trusted"));
       ST.testing = true; render(); setTimeout(load, 1500);
-    }).catch(function (e) { toast(e.message, true); load(); });
+    }).catch(function (e) { toast(e.message, true); void load(); });
   }
   /** @param {Row} el */
   function actSyncthingTest(el) {  // System → Syncthing: asked again now
     el.disabled = true;
     flush().then(function () { return api("/api/syncthing/test", {}); }).then(function () { (ST.syncthing || {}).busy = true; render(); setTimeout(load, 2500); })
-      .catch(function (e) { toast(e.message, true); load(); });
+      .catch(function (e) { toast(e.message, true); void load(); });
   }
   /** @param {Row} el @param {string} act */
   function actPeerPair(el, act) {  // System → Mirror Dionysus, per mirror's server
     el.disabled = true;
     const codeInp = act === "peer-pair" ? document.querySelector('[data-paircode="' + (el.dataset.server || "") + '"]') : null;  // (the code read off the other side's page, if typed)
     flush().then(function () { return api("/api/peer/" + act.slice(5), { server: el.dataset.server || "", code: codeInp ? codeInp.value.trim() : "" }); }).then(function (got) { ST.peer = got; render(); setTimeout(load, 2000); })
-      .catch(function (e) { toast(e.message, true); load(); });
+      .catch(function (e) { toast(e.message, true); void load(); });
   }
 
   // navigator.clipboard only works on https:// or localhost; this app is usually
@@ -8903,7 +8987,7 @@ PCI18N.ready.then(function () {
           if (r.done) {
             clearInterval(timer);
             if (win) try { win.close(); } catch { /* ignore */ }   // (one still on a page of the app's: at plex.tv it closes itself, as above)
-            toast(T("Signed in with Plex")); load();
+            toast(T("Signed in with Plex")); void load();
           }
         }).catch(function () { /* keep polling */ });
       }, 2000);
@@ -9021,7 +9105,7 @@ PCI18N.ready.then(function () {
     if (!el.dataset || el.dataset.p2lib === undefined) return;
     const v = el.value, i = v.indexOf(":");
     el.disabled = true;
-    if (i < 0) mirrorChoose(el.dataset.p2lib, v); else mirrorChoose(el.dataset.p2lib, "mirror", v.slice(0, i), v.slice(i + 1));
+    if (i < 0) void mirrorChoose(el.dataset.p2lib, v); else void mirrorChoose(el.dataset.p2lib, "mirror", v.slice(0, i), v.slice(i + 1));
   });
   // System → Mirror Dionysus: the other Dionysus's address by hand, per mirror's server (peer.servers)
   document.addEventListener("change", /** @param {On<Event>} e */ function (e) {
@@ -9167,7 +9251,7 @@ PCI18N.ready.then(function () {
     }
     if (Object.keys(pending).length) {
       clearTimeout(saveTimer);
-      try { fetch("/api/settings", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify(pending) }); } catch { /* (gone with the page) */ }
+      try { void fetch("/api/settings", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify(pending) }); } catch { /* (gone with the page) */ }
       pending = {};
     }
     try {
@@ -9202,7 +9286,7 @@ PCI18N.ready.then(function () {
   // back as it was, its fields there to hold what was typed; a catalog that's slow (3 s) or fails holds nothing up: its
   // rows are drawn when it comes
   const catalogIn = loadCatalog().catch(function () {});
-  Promise.all([load(), Promise.race([catalogIn, new Promise(function (ok) { setTimeout(ok, 3000); })])]).then(function () {
+  void Promise.all([load(), Promise.race([catalogIn, new Promise(function (ok) { setTimeout(ok, 3000); })])]).then(function () {
     go(page, false);
     // (a reload goes back to the place scrolled to, #card or not; only a visit goes to the card)
     const nav = /** @type {PerformanceNavigationTiming | undefined} */ (window.performance ? performance.getEntriesByType("navigation")[0] : undefined);
@@ -9213,5 +9297,5 @@ PCI18N.ready.then(function () {
     const target = !back && location.hash && document.getElementById(location.hash.slice(1));
     if (target) { unfold(target); target.scrollIntoView({ block: "start" }); }
   });
-  setInterval(function () { if (!document.hidden && (!loadAsked || Date.now() - loadAsked > LOAD_WAIT)) load(); }, 4000);
+  setInterval(function () { if (!document.hidden && (!loadAsked || Date.now() - loadAsked > LOAD_WAIT)) void load(); }, 4000);
 });

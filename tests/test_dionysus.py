@@ -3850,6 +3850,15 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(conn.getresponse().status, 413)
         conn.close()
 
+    def test_every_page_is_a_route(self):
+        """Every address the app's page is served at is a route the table declares (routes.json): one that isn't is
+        refused before the page is served (404 "no such route"), and the page never draws."""
+        from dionysus import server
+        for page in sorted(server.PAGES):
+            self.assertTrue(server.TABLE.knows(page), f"{page}: not in routes.json")
+            status, _body, _ = self.req("GET", page, None)
+            self.assertEqual(status, 200, page)
+
     def test_action_routes(self):
         for path, sent in (("/api/test", {}), ("/api/checks", {"rescan": False}), ("/api/benchmark", {})):   # (each with the body its table declares)
             status, body, _ = self.req("POST", path, sent)
@@ -7951,7 +7960,8 @@ class DataLayerTests(unittest.TestCase):
         """Every tool's options work the one way: a scan finds everything the tool could do whatever the options say, and each
         row names the issues it's about (option ids); a switch, per library, says whether rows about its issue are live — counted,
         flagged on Library Health and open to Apply — with no scan; a library has only the options for its kind; and the
-        settings keep a library's options apart from another's."""
+        settings keep a library's options apart from another's. Each tool on a library of its kind: Sync Audiobooks on Plex's
+        Audiobooks, an Audiobookshelf's books over the same folder."""
         from dionysus import libhealth
         tt = ToolsTests()
         app, plex, _client, cat, _ = tt._app(mirror=True)                                               # (Sync Libraries: a mirror to compare with)
@@ -7969,10 +7979,17 @@ class DataLayerTests(unittest.TestCase):
         plex.cat["movies"].append({"path": avi, "size": 100, "kbps": 1, "key": "301", "title": "Old Film", "year": 2001, "guid": "com.plexapp.agents.imdb://tt0000301?lang=en", "duration": 5400000})  # (matched by an older agent: Upgrade Agents' row)
         old_film_found(app)
         named_film(app, plex, rootd)
+        abs_ = fakes.FakeAudiobookshelf(cat)
+        self.addCleanup(abs_.close)
+        sid = app.settings.add_server("audiobookshelf")
+        app.settings.update({"servers": {sid: {"url": abs_.url, "api_key": "abs-key", "plain_http": True}}})
+        abs_.items[min(abs_.items)]["media"]["metadata"].update(narrators=["Rob Inglis"], publisher="Recorded Books")
         app.scan_library()
-        data = app.libdata.gather("1", wait=True, refresh=True)
+        gathered = {lib: app.libdata.gather(lib, wait=True, refresh=True) for lib in ("1", "3")}
         for name, tool in app.tools.items():
             with self.subTest(tool=name):
+                lib, kind = ("3", "audio") if "movie" not in tool.applies else ("1", "movie")
+                data = gathered[lib]
                 ids = {o["id"] for o in tool.options}
                 switches = {o["id"] for o in tool.options if not o.get("choices")}
                 rows = tool.analysis(data)["rows"]
@@ -7980,28 +7997,28 @@ class DataLayerTests(unittest.TestCase):
                 for r in rows:
                     self.assertTrue(r.get("issues") and set(r["issues"]) <= ids, f"a row without its issues (option ids): {r.get('id')}")
                 stamp = data.stamp
-                on, other = tool.enabled("1"), tool.enabled("2")
-                self.assertEqual(set(on), {o["id"] for o in tool.options_for("movie")})
-                live = tool.live("1", rows)
-                self.assertEqual(tool.counts()["libraries"]["1"], len(live))
+                on, other = tool.enabled(lib), tool.enabled("2")
+                self.assertEqual(set(on), {o["id"] for o in tool.options_for(kind)})
+                live = tool.live(lib, rows)
+                self.assertEqual(tool.counts()["libraries"][lib], len(live))
                 self.assertEqual(set(tool.flags(data)), {rk for r in live for rk in (r.get("rks") or [r.get("rk")])})
                 # every switch off for this library: the rows as found, none live, nothing counted or flagged, Apply refuses them —
                 # without a scan (the data's stamp hasn't moved); another library's switches are untouched
-                app.settings.update({"tools": {name: {"1": dict.fromkeys(switches, False)}}})
+                app.settings.update({"tools": {name: {lib: dict.fromkeys(switches, False)}}})
                 self.assertEqual(tool.analysis(data)["rows"], rows)
                 self.assertEqual(data.stamp, stamp)
-                self.assertEqual((tool.live("1", rows), tool.counts()["libraries"]["1"], tool.flags(data)), ([], 0, {}))
+                self.assertEqual((tool.live(lib, rows), tool.counts()["libraries"][lib], tool.flags(data)), ([], 0, {}))
                 self.assertEqual(tool.enabled("2"), other)                                           # (another library's options: untouched)
-                tool.scan_result = {"library": "1", "rows": rows, "v": tool.scan_version, "at": time.time()}
+                tool.scan_result = {"library": lib, "rows": rows, "v": tool.scan_version, "at": time.time()}
                 self.assertFalse(tool.apply_async([r["id"] for r in rows]))
-                self.assertNotIn("tool_" + name, {c["id"] for it in libhealth.library_health(app, "1")["items"] for c in it["results"]})
+                self.assertNotIn("tool_" + name, {c["id"] for it in libhealth.library_health(app, lib)["items"] for c in it["results"]})
                 # one switch back on: just its rows are live again
                 first = rows[0]["issues"][0]
-                app.settings.update({"tools": {name: {"1": {i: i == first for i in switches}}}})
-                self.assertEqual([r["id"] for r in tool.live("1", rows)], [r["id"] for r in rows if first in r["issues"]])
+                app.settings.update({"tools": {name: {lib: {i: i == first for i in switches}}}})
+                self.assertEqual([r["id"] for r in tool.live(lib, rows)], [r["id"] for r in rows if first in r["issues"]])
                 # "*" sets every library; a library's own setting wins over it
-                app.settings.update({"tools": {name: {"*": {first: False}, "1": {first: True}}}})
-                self.assertEqual((tool.enabled("1")[first], tool.enabled("2").get(first, False)), (True, False))
+                app.settings.update({"tools": {name: {"*": {first: False}, lib: {first: True}}}})
+                self.assertEqual((tool.enabled(lib)[first], tool.enabled("2").get(first, False)), (True, False))
                 app.settings.update({"tools": {name: {}}})
                 # a kind the option isn't for doesn't have it
                 for o in tool.options:
@@ -9743,9 +9760,16 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         old_film_found(app)
         named_film(app, plex, rootd)
         split_film(plex, rootd)
+        # an Audiobookshelf beside Plex, its books over Plex's Audiobooks' folder, one of them told otherwise: Sync Audiobooks' row
+        abs_ = fakes.FakeAudiobookshelf(cat)
+        self.addCleanup(abs_.close)
+        sid = app.settings.add_server("audiobookshelf")
+        app.settings.update({"servers": {sid: {"url": abs_.url, "api_key": "abs-key", "plain_http": True}}})
+        plex.albums["600"].update(mood=["Andy Serkis"], studio="HarperCollins")
+        abs_.items[min(abs_.items)]["media"]["metadata"].update(narrators=["Rob Inglis"], publisher="Recorded Books")
         app.scan_library()
-        for _name, tool in app.tools.items():
-            tt._run(tool, tool.scan_async("1"))
+        for name, tool in app.tools.items():
+            tt._run(tool, tool.scan_async("3" if name == "audiobooks" else "1"))
         evaluated(app)  # (the scans' refreshes move the data on: the earlier tools' counts worked out again, every library's)
         return app, tt
 
@@ -9897,7 +9921,8 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         here, fixed; Convert to MKV: Original file deleted / New MKV created, fixed; Unlink Files: File kept / what's done to
         the link (This hardlink deleted, Hardlink replaced with file, Symlink replaced with file), fixed; the Optimizer, a
         card per file: File as it is now / File after optimizing, fixed (nothing it does is turned back but by the backup).
-        Sync Libraries: the side brought in line as it is now / after syncing, fixed.
+        Sync Libraries: the side brought in line as it is now / after syncing, fixed. Sync Audiobooks: each server's book now
+        / both after syncing, the arrow a button (the book's differing values won by the other side).
         Each card lists its files under it, numbered as its File n chips — grey, each opening to what happens to the file."""
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         js = _read(os.path.join(root, "dionysus", "web", "app.js"), encoding="utf-8")
@@ -9921,7 +9946,8 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
                   "folders": ("Folder moved here", "Original folder", False), "convert": ("New MKV created", "Original file deleted", False),
                   "unlink": ("File kept", "This hardlink deleted|Hardlink replaced with file|Symlink replaced with file", False),
                   "sync": ("Starlit after syncing", "Starlit now", False), "agents": ("With Plex’s own agent", "Its match now", False),
-                  "declared": ("As its name declares", "Its match now", False), "split": ("Stays on this record|New record \\d+", "This record now", True)}
+                  "declared": ("As its name declares", "Its match now", False), "split": ("Stays on this record|New record \\d+", "This record now", True),
+                  "audiobooks": ("Both after syncing", "Plex now|Audiobookshelf now", True)}
         self.assertEqual(set(labels), set(app.tools))
         for name, (keep, drop, turns) in labels.items():
             with self.subTest(page=name):
@@ -10978,10 +11004,11 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         st = app.state()
         cards = dict(re.findall(r'<section class="card toolcard"><h2><a href="/(\w+)" data-nav>.*?</h2><p>(.*?)</p></section>', self._render(st, "tools")["html"]))
         self.assertEqual(set(cards), nav)
-        # the Tools page is under no page: no arrow back, and no tabs (its cards list every tool)
+        # the Tools page is under no page: no arrow back; its tools' tabs are there, with no "All tools" tab
         tools_html = self._render(st, "tools")["html"]
         self.assertNotIn('class="backto"', tools_html)
-        self.assertNotIn('role="tablist" aria-label="Tools"', tools_html)
+        self.assertIn('role="tablist" aria-label="Tools"', tools_html)
+        self.assertNotIn(">All tools<", tools_html)
         for name in sorted(nav):
             with self.subTest(page=name):
                 html = self._render(st, name)["html"]
@@ -25133,6 +25160,10 @@ class CheckToolTests(unittest.TestCase):
 
     WRAPPERS = ("typecheck.py", "buildcheck.py")   # (each check tool's section on callboard's board, run through dev/checks.py)
     USERS = ("cves.py",)   # (callboard's too, run as a part of another section: Trivy, in the dependency check's — fetched the same way)
+    # (callboard's DHTML check: its tools are dev/package.json's own install, but for typescript-eslint, pinned here —
+    # js_promises reads the scripts' types with it, and the TypeScript it reads isn't dev/package.json's 7)
+    PACKAGES = ("webcheck.py",)
+    OWN_NPM = ("stylelint", "eslint", "typescript", "htmlvalidate", "axe", "pages")   # (dev/package.json's own install of each)
 
     def test_every_check_tool_runs_through_the_shared_code(self):
         from callboard import checks
@@ -25149,6 +25180,10 @@ class CheckToolTests(unittest.TestCase):
             self.assertIn("from callboard import checks", text, f"callboard/{name} isn't on callboard/checks.py")
             self.assertNotRegex(text, r'"npx"|"pip"|Progress\(', f"callboard/{name} fetches or reports a tool its own way")
             used |= set(re.findall(r'checks\.command\("([\w-]+)"\)', text))
+        for name in self.PACKAGES:   # (a package Node loads, fetched at its pin the same way)
+            text = _read(os.path.join(DEVLIB, name), encoding="utf-8")
+            self.assertIn("from callboard import checks", text, f"callboard/{name} isn't on callboard/checks.py")
+            used |= set(re.findall(r'checks\.packages\("([\w-]+)"\)', text)) - set(self.OWN_NPM)
         # (a linter of another language — PMD, RuboCop… — runs only where the project has that language's code: callboard's
         # own toggle for it, read by its shared code, says whether this project has; one it hasn't needs no pin here)
         from callboard import policy
@@ -25156,7 +25191,7 @@ class CheckToolTests(unittest.TestCase):
         used -= other
         self.assertEqual(used - set(checks.TOOLCHAIN), set(table), "every tool in dev/tools.toml is run by a check, and only those")   # (a toolchain's own, go vet, is the project's Go's: never pinned there)
         for key, tool in table.items():
-            self.assertIn(tool["get"], ("npx", "pip", "release"), key)
+            self.assertIn(tool["get"], ("npx", "pip", "release", "npm"), key)
             self.assertTrue(tool.get("name") and tool.get("version") and tool.get("upstream"), key)
             if tool["get"] == "release":
                 self.assertEqual(set(tool["assets"]), set(tool["sha256"]), f"{key}: a sha256 for every platform it has")
@@ -27056,7 +27091,7 @@ class ToolsTests(unittest.TestCase):
         self.assertTrue(got["started"])
         self._run(app.tools["merge"], True)
         st = json.loads(_fetch(base + "/api/state", timeout=10))
-        self.assertEqual(sorted(st["tools"]), ["agents", "convert", "declared", "folders", "merge", "split", "sync", "unlink", "versions"])
+        self.assertEqual(sorted(st["tools"]), ["agents", "audiobooks", "convert", "declared", "folders", "merge", "split", "sync", "unlink", "versions"])
         self.assertEqual((st["tools"]["merge"]["scan"]["library"], st["trash"]["items"], st["trash"]["hold_days"]), ("1", [], 30))  # (the hold: the backup length)
         with self.assertRaises(urllib.error.HTTPError) as cm:
             post("/api/tools/nothing", {"action": "scan", "library": "1"})
@@ -27977,7 +28012,9 @@ class CountStandardTests(unittest.TestCase):
         st = self._forced(base, cases[0][1])
         html = drawn._render(st, "library")["html"]
         lines = re.findall(r'<div class="chk lhchk lhtool[^"]*">.*?</div>', html)
-        self.assertGreaterEqual(len(lines), len(pages) - 3, html[:3000])                           # (every tool, and the check pages, but the dataset's, the optimizer's and Unlink Files' — its rows are Linked file's findings, counted on File Checks' line)
+        here = [p for p in pages if base["counts"][p]["libraries"]["1"]["s"] != "na"]                 # (the pages that work on the films the page shows: not Sync Audiobooks)
+        self.assertLess(len(here), len(pages))
+        self.assertGreaterEqual(len(lines), len(here) - 3, html[:3000])                            # (every tool, and the check pages, but the dataset's, the optimizer's and Unlink Files' — its rows are Linked file's findings, counted on File Checks' line)
         for line in lines:
             self.assertIn('class="count busy spinning"', line)
             self.assertNotRegex(line, r'class="badge b-(?:warn|pass)">\d')

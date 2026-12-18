@@ -64,7 +64,7 @@
   function lookAgain() {
     if (looking || setup.hidden || document.hidden) return;
     looking = true;
-    probe()
+    void probe()
       .then(function (said) { if (said.seen) onward(); })
       .catch(function () { return null; })
       .then(function () { looking = false; });
@@ -81,7 +81,7 @@
     byId("notcovered").hidden = false;
     ["untrusted", "secure-why", "secure", "again"].forEach(function (id) { byId(id).hidden = true; });
   }
-  fetch("/trust/name", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
+  void fetch("/trust/name", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
     .then(function (r) { return r.json(); })
     .then(function (said) {
       // (a name, not an address, that the certificate isn't for and can't be made for unasked)

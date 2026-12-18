@@ -3,6 +3,7 @@
 # here by itself and makes a major a prompt (``major``: how many leading numbers make one, as its Dep says).
 #
 #   get = "npx"      run through npx at the version (``package``: its npm name)
+#   get = "npm"      a package Node loads, installed with ``with`` (the packages beside it) into a folder of its own
 #   get = "pip"      installed by pip into a venv of its own in the cache (``package``: its PyPI name; ``binary``: the
 #                    command, if not the package's name; ``module``: a tool written in Python, run as python -m <module>)
 #   ``config`` names the project file the tool reads its own settings from (shown by the UI).
@@ -121,3 +122,18 @@ binary = "trivy"
 "darwin-x86_64" = "80418b41b3371b2013a28d438f6051e0d430ba6619a71efb4bcb423b367fdfd7"
 "linux-x86_64" = "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
 "linux-arm64" = "fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595"
+
+# typescript-eslint: the parser and plugin a standard whose rules read the scripts' types (js_promises) has ESLint use,
+# with the TypeScript they read. A folder of their own beside dev/package.json's ESLint: dev/package.json keeps
+# TypeScript 7, which has no API of the kind they call.
+[tseslint]
+name = "typescript-eslint"
+version = "8.76.0"
+get = "npm"
+package = "@typescript-eslint/parser"
+upstream = "npm"
+how = "the parser and rules ESLint reads the scripts' types with, for a standard whose rules need them (js_promises)"
+
+[tseslint.with]
+"@typescript-eslint/eslint-plugin" = "8.76.0"
+"typescript" = "6.0.3"

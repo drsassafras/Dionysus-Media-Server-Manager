@@ -745,7 +745,7 @@ class FakeAudiobookshelf(_JsonFake):
             item = self.items.get(parts[2])
             if item is None:
                 return None
-            item["media"]["metadata"].update({k: v for k, v in (body.get("metadata") or {}).items()})
+            item["media"]["metadata"].update(dict(body.get("metadata") or {}))
             if "tags" in body:
                 item["media"]["tags"] = list(body["tags"])
             item["updatedAt"] += 1

@@ -39,7 +39,7 @@
       PCI18N.ready.then(function () { link.textContent = T("Download the Profile"); });
     }
     // (the fingerprint as the trust page's probe answers it: no probe of its own, so no word asked after)
-    fingerprint().then(function (fp) {
+    void fingerprint().then(function (fp) {
       byId("fingerprint").textContent = fp;
       // (a new authority since this browser last trusted one: said first, and the steps opened)
       let was = "";
@@ -70,7 +70,7 @@
   function untrusted(/** @type {boolean} */ sure) {
     byId("untrusted").hidden = false;
     trusted = false;
-    Promise.resolve().then(draw);   // (once the script has run: this can be said before the form's state is set up)
+    void Promise.resolve().then(draw);   // (once the script has run: this can be said before the form's state is set up)
     unsure = !sure;
     PCI18N.ready.then(info);
     trustSteps();
@@ -89,8 +89,8 @@
       if (!navigator.serviceWorker) throw new Error("no service workers");
       if (window.trustedTypes) url = window.trustedTypes.createPolicy("dionysus-trust", { createScriptURL: function () { return "/trust/sw.js"; } }).createScriptURL("/trust/sw.js");
       navigator.serviceWorker.register(url, { scope: "/trust/" }).then(function (reg) {
-        trusted = true; draw(); passkeyReady();
-        fingerprint().then(function (fp) { if (fp) try { localStorage.setItem(TRUSTED_CA, fp); } catch { /* storage unavailable */ } });
+        trusted = true; draw(); void passkeyReady();
+        void fingerprint().then(function (fp) { if (fp) try { localStorage.setItem(TRUSTED_CA, fp); } catch { /* storage unavailable */ } });
         return reg.unregister().catch(function () { return null; });
       },
         function (e) { untrusted(refused(e)); }).catch(function () { return null; });
@@ -304,7 +304,7 @@
       // (the box closed without a fingerprint or face — NotAllowedError, AbortError — says nothing: the password's still there)
       if (!e || (e.name !== "NotAllowedError" && e.name !== "AbortError")) { err.textContent = String(e && e.message || e); err.hidden = false; }
       btn.disabled = false;
-      passkeyReady();
+      void passkeyReady();
     });
   }
   PCI18N.ready.then(draw);

@@ -53,13 +53,13 @@ class SyncAudiobooks(Tool):
     options: ClassVar[list[Any]] = [
         {"id": "wins", "name": M("When both have a value"), "kinds": KINDS, "default": "edited", "finds": True,
          "choices": [("edited", M("Where you edited it, else the other server")), ("this", M("This library’s server")), ("other", M("The other library’s server"))],
-         "help": M("A field both servers fill in, differently, takes the value of this side. Where you edited it: the server where you edited the field (Plex locks a field you edit), else the other library’s server. Each book’s card can turn this round for that book alone.")},
+         "help": M("A field both servers fill in, differently, takes the value of this side. Where you edited it: the server where you edited the field (a server that locks a field you edit), else the other library’s server. Each book’s card can turn this round for that book alone.")},
         {"id": "details", "name": M("Title, description, publisher and year"), "kinds": KINDS, "default": True,
          "help": M("A book’s title, description, publisher and year: one side’s given the other’s where it has none, or where they differ, the value of the side that wins.")},
         {"id": "narrators", "name": M("Narrators"), "kinds": KINDS, "default": True,
-         "help": M("The narrators: on Plex, the album’s Moods. Each side given the narrators the other has; nothing is taken off either.")},
+         "help": M("The narrators, wherever each server keeps them. Each side given the narrators the other has; nothing is taken off either.")},
         {"id": "tags", "name": M("Genres, tags and styles"), "kinds": KINDS, "default": True,
-         "help": M("Genres and tags, merged: nothing is taken off either side. On Plex a tag is a Label or a Style; Abridged or Unabridged and Fiction or Non-fiction are Styles there, and High Bitrate is left out. On Audiobookshelf, Abridged is its switch, and Fiction or Non-fiction a genre.")},
+         "help": M("Genres and tags, merged: nothing is taken off either side. Abridged or Unabridged and Fiction or Non-fiction go where each server keeps them, and High Bitrate is left out.")},
     ]
     flag_help = M("The book’s details differ from the same book on the other server: Sync Audiobooks brings them in line.")
     history: ClassVar[list[Any]] = [("what", M("Brought in line")), ("differed", M("What differed"))]
@@ -232,7 +232,7 @@ class SyncAudiobooks(Tool):
                 got = plexbackup.revert(self.app, backup["plex"]["id"], keys=[book_key])
                 if got["failed"] and not got["restored"]:
                     raise ValueError(M("{title} not put back: {why}", title=row.get("title") or row["id"], why="; ".join(str(x) for x in got["left"])))
-                log(M("{title} put back on Plex from the backup", title=row.get("title") or row["id"]))
+                log(M("{title} put back from the backup", title=row.get("title") or row["id"]))
                 continue
             ms = ms or self.app.media_server(timeout=120)
             ms.edit_book(str(lib), str(book_key), dict(was))

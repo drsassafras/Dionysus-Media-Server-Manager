@@ -54,8 +54,8 @@ def merged(*lists) -> list[str]:
     """Lists merged, in order, each value once (compared folded: the first spelling kept)."""
     out, seen = [], set()
     for lst in lists:
-        for v in lst or []:
-            v = str(v or "").strip()
+        for raw in lst or []:
+            v = str(raw or "").strip()
             if v and fold(v) not in seen:
                 seen.add(fold(v))
                 out.append(v)
@@ -190,8 +190,9 @@ def flipped(changes: list[dict]) -> list[dict]:
     for c in changes:
         if c.get("conflict"):
             w = "b" if c["winner"] == "a" else "a"
-            c = dict(c, winner=w, to=c[w], set=["b" if w == "a" else "a"])
-        out.append(c)
+            out.append(dict(c, winner=w, to=c[w], set=["b" if w == "a" else "a"]))
+        else:
+            out.append(c)
     return out
 
 

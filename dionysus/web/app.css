@@ -88,6 +88,7 @@ h2{font-size:17px;margin:0 0 4px;font-weight:600;font-family:var(--head)}
 .titlerow{display:flex;align-items:center;gap:4px}
 .backto{display:inline-flex;align-items:center;justify-content:center;flex:none;width:36px;height:36px;margin-left:-40px;border-radius:8px;color:var(--ink);text-decoration:none}
 .backto:hover{background:var(--track)}
+
 @media (max-width:720px){.backto{width:44px;height:44px;margin-left:-12px}}
 .muted{color:var(--muted)}
 .mono{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
