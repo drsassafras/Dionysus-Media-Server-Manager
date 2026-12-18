@@ -139,6 +139,15 @@ async function startServer(name, spec, root, guard = {}) {
 //   focus_holds         the field in use keeps the focus while the page updates itself
 //   no_surprise_scroll  what's on screen doesn't move while the page updates itself and nobody's touching it
 //   keeps_selection     text selected (to copy it) stays selected while the page updates itself
+//   keyboard_reach      every control shown that can take the focus is reached by pressing Tab from the top of the page
+//                       (a radio button's group by one of them; one with tabindex=-1, which arrow keys reach, aside)
+//   focus_visible       each control Tab reaches looks different while it has the focus: an outline, a shadow, a border,
+//                       its background, colour or underline (WCAG 2.2's 2.4.7)
+//   narrow_fits         drawn 320px wide, the page doesn't scroll sideways: nothing runs past its right edge but inside a
+//                       box that scrolls or clips sideways (WCAG 2.2's reflow, 1.4.10)
+//   motion_reduced      drawn as for a person who asked for less motion (prefers-reduced-motion: reduce), nothing shown
+//                       animates for more than MOTION_MOST ms or over and over, as drawn and as its first few controls
+//                       open and close (WCAG 2.2's 2.3.3)
 //   all_pages           every page the project's own menu reaches (a link in a <nav> to the same server) is one the
 //                       checks draw: named in pagechecks.json, so none goes unchecked (a tool page added later too)
 //   info_buttons        each setting has a button that tells what it is (info, help, ?)
@@ -370,6 +379,9 @@ const PROBE_SAYS = {
   survives_reload: "was lost on a reload", keeps_typing: "lost what was typed", search_holds: "was cut off while typing",
   focus_holds: "lost the focus while the page updated", no_surprise_scroll: "moved while nobody touched the page",
   keeps_selection: "lost the selection while the page updated",
+  keyboard_reach: "can't be reached with Tab", focus_visible: "doesn't show it has the focus when Tab reaches it",
+  narrow_fits: "runs past the side of a 320px-wide screen, so the page scrolls sideways",
+  motion_reduced: "moves where the person asked for less motion (prefers-reduced-motion: reduce)",
   all_pages: "is reached from the menu but isn't in pagechecks.json, so no check draws it", info_buttons: "has no info button",
   info_popovers: "has an info button that doesn't open a browser popover (the popover attribute)",
   info_paragraphs: "has an info bubble that doesn't say each part in a paragraph of its own, led by its label and a colon",
@@ -674,6 +686,9 @@ const SOURCE_KIND = { script: "script", stylesheet: "style", image: "img", font:
 /** @type {Record<string, string>} */
 const PROBE_SEVERITY = { info_buttons: "warning", info_popovers: "warning", revert_buttons: "warning", no_default_words: "warning", nothing_spare: "warning", signin_said: "warning" };
 const MOVED = 4;   // px: more than this is a move a person sees
+const NARROW = 320;   // px: the width a page is read at with no sideways scrolling (WCAG 2.2's reflow, 1.4.10: 320 CSS px)
+const TAB_MOST = 200;   // Tab presses at most to go round a page (four times its controls, where it has more)
+const MOTION_MOST = 200;   // ms: the longest an animation or transition runs once where motion is reduced (one that repeats never is)
 
 // In the page: the controls a check works on, each with a fingerprint that finds it again after the page draws it anew
 /** @typedef {{ tag: string, w: string, k: string, n?: number }} Print */
@@ -1142,6 +1157,99 @@ async function run(plan, opts = {}) {
   const where = (/** @type {string} */ url) => { const u = new URL(url); return (named.has(u.origin) ? `{${named.get(u.origin)}}` : u.origin) + u.pathname + u.hash; };
   const listed = new Set();
 
+  // Tab pressed from the top of the page till its end, or till the focus comes round again (TAB_MOST at most): what
+  // was reached, and of each control shown that can take the focus, whether it was (keyboard_reach: a radio button
+  // stands for its group, as Tab reaches one of them; one a composite widget moves its focus to by arrow keys, tabindex=-1,
+  // isn't one Tab reaches); and of each reached, whether it looked any different with the focus than without it
+  // (focus_visible: its outline, shadow, border, background, colour or underline)
+  /** @param {Pw} p @param {string} label @param {string} which */
+  async function tabbed(p, label, which) {
+    // (each control known by what it is, its id or data- attributes and its words, not by the element: a page that draws
+    // itself anew as it updates has the same control again, as a new element)
+    await p.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      // (Tab goes on from where the focus was last, which a page that focuses its main part as it's drawn has put part
+      // way down: started from the top, as a person opening the page with the keyboard does)
+      const start = document.createElement("span");
+      start.tabIndex = -1;
+      start.id = "cb-tab-start";
+      document.body.prepend(start);
+      start.focus();
+      window.__cbTabbed = new Map();
+      window.__cbTabFirst = null;
+      window.__cbTabId = (/** @type {HTMLElement} */ el) => `${el.tagName}|${window.__cb.key(el)}|${window.__cb.words(el)}|${el instanceof HTMLInputElement ? el.type + el.name : ""}`;
+      window.__cbTabLook = (/** @type {HTMLElement} */ el) => { const c = getComputedStyle(el); return [c.outlineStyle !== "none" && parseFloat(c.outlineWidth) > 0 ? c.outlineStyle + c.outlineWidth + c.outlineColor : "", c.boxShadow, c.borderColor, c.backgroundColor, c.color, c.textDecorationLine].join("|"); };
+    });
+    // (where the focus is: the control's name, null where it's on no control — before the first Tab, or lost)
+    const at = () => p.evaluate(() => {
+      const el = document.activeElement;
+      if (!el || el === document.body || !(el instanceof HTMLElement)) return null;
+      const id = window.__cbTabId(el);
+      window.__cbTabEl = el;
+      if (window.__cbTabFirst === el) return "\u0000round";   // (the first control reached, reached again: gone round)
+      if (!window.__cbTabFirst) window.__cbTabFirst = el;
+      if (!window.__cbTabbed.has(id)) window.__cbTabbed.set(id, window.__cbTabLook(el));
+      return id;
+    });
+    // (as many presses as there are controls that could take the focus, four times over — a page that loses the focus
+    // part way is gone round again — and TAB_MOST at least; gone round once the focus is back on the first control reached,
+    // that element itself: two controls alike, one in the menu and one on the page, are two)
+    const most = Math.max(TAB_MOST, 4 * await p.evaluate(() => document.querySelectorAll("a[href], button, input, select, textarea, summary, [tabindex], [contenteditable=true]").length));
+    let last = /** @type {string | null} */ (null), again = false;
+    const lost = new Set();
+    for (let i = 0; i < most; i++) {
+      await p.keyboard.press("Tab");
+      const id = await at().catch(() => null);
+      // (past the page's last control the focus leaves the page, that control still in it: the way round, not a loss)
+      if (id === null && last !== null && !(await p.evaluate(() => !!window.__cbTabEl && !window.__cbTabEl.isConnected).catch(() => false))) continue;
+      if (id === null && last !== null) {
+        // (the focus gone from the control it was on, with nobody touching the page but to press Tab, and the control
+        // gone from the page: the page drew itself anew and dropped it, and a person using the keyboard is sent back to the start — said, and the focus
+        // put back where it was to go on from there)
+        let back = false;
+        for (let tries = 0; tries < 3 && !back; tries++) {   // (a page part way through drawing itself has it again a moment later)
+          if (tries) await p.waitForTimeout(300);
+          back = await p.evaluate((/** @type {string} */ was) => {
+            const el = /** @type {HTMLElement[]} */ ([...document.querySelectorAll("*")]).find((x) => window.__cbTabId(x) === was);
+            if (!el) return false;
+            el.focus();
+            return document.activeElement === el;
+          }, last).catch(() => false);
+        }
+        const [tag = "", , words = ""] = last.split("|");
+        lost.add(words || tag.toLowerCase());
+        if (!back) again = true;   // (gone for good: on from the top, past the first control again)
+        continue;
+      }
+      if (id === "\u0000round" && again) { again = false; continue; }
+      if (id === "\u0000round") break;
+      if (id !== null) last = id;
+    }
+    const out = await p.evaluate(() => {
+      const C = window.__cb, seen = window.__cbTabbed;
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      const idOf = window.__cbTabId, look = window.__cbTabLook;
+      const name = (/** @type {Element} */ el) => C.words(el) ? `"${C.words(el).slice(0, 40)}"` : `a ${el.tagName.toLowerCase()}${el.getAttribute("type") ? ` (${el.getAttribute("type")})` : ""}`;
+      const all = /** @type {HTMLElement[]} */ ([...document.querySelectorAll("a[href], button, input, select, textarea, summary, [tabindex], [contenteditable=true]")]).filter((el) => C.shown(el));
+      const unmarked = all.filter((el) => seen.has(idOf(el)) && seen.get(idOf(el)) === look(el)).map(name);
+      const groups = new Set(all.filter((el) => el instanceof HTMLInputElement && el.type === "radio" && seen.has(idOf(el))).map((el) => /** @type {HTMLInputElement} */ (el).name));
+      const missed = all.filter((el) => {
+        if (seen.has(idOf(el)) || el.tabIndex < 0 || el.closest("[inert]")) return false;
+        if (/** @type {any} */ (el).disabled || (el instanceof HTMLInputElement && el.type === "hidden")) return false;
+        if (el instanceof HTMLInputElement && el.type === "radio" && el.name && groups.has(el.name)) return false;
+        return true;
+      }).map(name);
+      const start = document.getElementById("cb-tab-start");
+      if (start) start.remove();
+      return { unmarked, missed, reached: seen.size };
+    });
+    // (a control reached by Tab and then lost as the page updated itself: the focus not held, said as focus_holds says it)
+    if (which === "keyboard_reach" && want.has("focus_holds")) for (const what of lost) say("focus_holds", `"${what.slice(0, 40)}", reached by Tab,`, label);
+    const said = which === "keyboard_reach" ? out.missed : out.unmarked;
+    for (const what of [...new Set(said)].slice(0, 10)) say(which, what, label);
+    if (new Set(said).size > 10) say(which, `and ${new Set(said).size - 10} more`, label);
+  }
+
   const CHECKS = {
     async all_pages(/** @type {Pw} */ p, /** @type {string} */ label) {
       const here = new URL(p.url()).origin;
@@ -1405,6 +1513,48 @@ async function run(plan, opts = {}) {
       if (!text) return;
       await p.waitForTimeout(live);
       if ((await p.evaluate(() => String(getSelection() || ""))) !== text) say("keeps_selection", `"${text.trim().slice(0, 40)}"`, label);
+    },
+    // Tab from the top of the page to its end (or until the focus comes round again): each control a person can use
+    // is reached (keyboard_reach), and each one reached shows it has the focus (focus_visible)
+    async keyboard_reach(/** @type {Pw} */ p, /** @type {string} */ label) { await tabbed(p, label, "keyboard_reach"); },
+    async focus_visible(/** @type {Pw} */ p, /** @type {string} */ label) { await tabbed(p, label, "focus_visible"); },
+    async narrow_fits(/** @type {Pw} */ p, /** @type {string} */ label) {
+      await p.setViewportSize({ width: NARROW, height: 640 });
+      await p.reload();
+      await drawn(p);
+      for (const [what, by] of await p.evaluate((/** @type {number} */ w) => {
+        const C = window.__cb, out = /** @type {Array<[string, number]>} */ ([]);
+        if ((document.scrollingElement || document.documentElement).scrollWidth <= w + 1) return out;
+        // (what runs past the right edge, but not inside a box that scrolls or clips it sideways: the outermost of each)
+        const clipped = (/** @type {Element} */ el) => { for (let x = el.parentElement; x && x !== document.body; x = x.parentElement) if (/(auto|scroll|hidden|clip)/.test(getComputedStyle(x).overflowX)) return true; return false; };
+        const past = [...document.querySelectorAll("body *")].filter((el) => C.shown(el) && el.getBoundingClientRect().right > w + 1 && !clipped(el));
+        for (const el of past) if (!past.some((x) => x !== el && x.contains(el))) out.push([C.words(el) ? `"${C.words(el).slice(0, 40)}"` : `a ${el.tagName.toLowerCase()}`, Math.round(el.getBoundingClientRect().right - w)]);
+        return out.slice(0, 5);
+      }, NARROW)) say("narrow_fits", `${what}, by ${by}px`, label);
+    },
+    async motion_reduced(/** @type {Pw} */ p, /** @type {string} */ label) {
+      await p.emulateMedia({ reducedMotion: "reduce" });
+      await p.reload();
+      await drawn(p);
+      const seen = new Map();
+      const look = async () => { for (const [k, v] of await p.evaluate((/** @type {number} */ most) => document.getAnimations().map((a) => {
+        const t = a.effect ? a.effect.getComputedTiming() : {}, el = a.effect && /** @type {KeyframeEffect} */ (a.effect).target;
+        const long = t.iterations === Infinity || Number(t.duration) * Number(t.iterations || 1) > most;
+        if (!long || !el || !window.__cb.shown(el)) return null;
+        const what = /** @type {any} */ (a).animationName || /** @type {any} */ (a).transitionProperty || "an animation";
+        const who = window.__cb.words(el) ? `"${window.__cb.words(el).slice(0, 40)}"` : `a ${el.tagName.toLowerCase()}`;
+        return [`${who} (${what})`, t.iterations === Infinity ? "over and over" : `${Math.round(Number(t.duration))}ms`];
+      }).filter(Boolean), MOTION_MOST)) seen.set(k, v); };
+      await look();
+      for (const f of (await p.evaluate(() => window.__cb.list("toggle"))).slice(0, 5)) {
+        await p.evaluate((/** @type {[Print]} */ [x]) => { const el = window.__cb.find("toggle", x); if (el) el.click(); }, [f]);
+        await p.waitForTimeout(30);
+        await look();
+        await p.evaluate((/** @type {[Print]} */ [x]) => { const el = window.__cb.find("toggle", x); if (el && window.__cb.open(el)) el.click(); }, [f]);
+        await p.waitForTimeout(30);
+        await look();
+      }
+      for (const [what, long] of seen) say("motion_reduced", `${what}, ${long}`, label);
     },
   };
   // A setting's row: the page's own selector where the plan names one, else around each field the largest box that has

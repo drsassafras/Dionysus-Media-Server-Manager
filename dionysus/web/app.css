@@ -155,7 +155,7 @@ fieldset.sub>legend{padding:0 8px;font-weight:600;color:var(--ink);font-size:15p
 
 /* Nothing in a page may make it wider than the window: grid cells and flex items can shrink below
    their content, and a long path or name without spaces wraps anywhere */
-.tiles>*,.grid>*,.cols2>*,.guide>*,.libmodes>*,.pflib-grid>*,.estgrid>*,.stack>*{min-width:0}
+.tiles>*,.grid>*,.cols2>*,.guide>*,.libmodes>*,.pflibs>*,.pflib-grid>*,.estgrid>*,.stack>*{min-width:0}
 .det,.what,.note,.help{overflow-wrap:anywhere}
 .fix{margin-top:10px;background:var(--code-bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;font-size:13px}
 .cmd{display:flex;gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap}
@@ -242,7 +242,7 @@ summary{cursor:pointer;font-weight:600;color:var(--accent);min-height:32px;displ
 @media (prefers-reduced-motion: reduce){.l-testing{animation:none}}
 
 /* System's connections, together under one heading, each card folding to its heading and one light (app.js foldCard) */
-.connhead{display:flex;align-items:center;gap:8px;margin:6px 2px -8px}
+.connhead{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:6px 2px -8px}
 .connhead h2{margin:0 8px 0 0}
 .card.fold{padding:0}
 .card.fold>details{margin:0;font-size:inherit}
@@ -444,7 +444,7 @@ h2 .mode-ic{vertical-align:-3px}
 .pflib{border:1px solid var(--line);border-radius:10px;padding:12px 14px}
 .pflib-head{font-weight:600;font-size:15px;margin-bottom:8px}
 .pflib-head .muted{font-weight:400}
-.pflib-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.pflib-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:12px}
 .sublbl{display:block;font-size:13px;color:var(--soft);margin-bottom:6px}
 .pf-end{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px}
 .pf-end .pick{flex:none;max-width:100%}
@@ -485,7 +485,7 @@ h2 .mode-ic{vertical-align:-3px}
 .lsub.lsamp{text-align:left}
 
 /* Fresh vs stale: a bar folded at the middle; each side is its own 100%, hits beside the fold */
-.fslider{display:flex;align-items:center;gap:12px}
+.fslider{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
 .fslider label{font-size:14px;color:var(--soft);white-space:nowrap}
 .fslider input{flex:1}
 .login .fld input{font:inherit;font-size:15px;width:100%;min-height:44px;border:1px solid var(--line);border-radius:8px;padding:0 12px;background:var(--panel);color:var(--ink)}
@@ -752,7 +752,7 @@ h2 .mode-ic{vertical-align:-3px}
 .ssitem .ssclose{position:static}
 .sscard{border:1px solid var(--line);border-radius:8px;padding:10px;background:var(--panel);min-width:0}
 .sschips{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0}
-.sschip{cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px}
+.sschip{cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px;max-width:100%;white-space:normal;text-align:left}
 .sschip.on{border-color:currentcolor}
 
 @media (max-width:760px){.sshdr{display:none}}

@@ -6458,13 +6458,14 @@ class MediaServerLayerTests(unittest.TestCase):
         return server
 
     def test_plex_is_a_server_of_the_layer_with_every_capability(self):
-        """Plex is registered under its kind with every capability there is, gives every call of the layer itself, and has
+        """Plex is registered under its kind with every capability there is but FOLDER_ITEMS (a file moved is a new record
+        to Plex, never the same item: Organize Folders merges it back itself), gives every call of the layer itself, and has
         no call to its server that the layer doesn't know: a new one is given a capability (or the play order), so
         what's built on it can say it doesn't apply elsewhere."""
         self.assertIs(mediaserver.KINDS["plex"], PlexClient)
         self.assertIs(mediaserver.kind("plex"), PlexClient)
         self.assertIs(mediaserver.kind(""), PlexClient)   # (an install from before the layer: no kind saved)
-        self.assertEqual(PlexClient.capabilities, frozenset(mediaserver.CAPABILITIES))
+        self.assertEqual(PlexClient.capabilities, frozenset(mediaserver.CAPABILITIES) - {mediaserver.FOLDER_ITEMS})
         self.assertEqual(sorted(mediaserver.CALLS_OF), sorted(mediaserver.CAPABILITIES))
         self.assertEqual(sorted(mediaserver.NAMES), sorted(mediaserver.CAPABILITIES))
         layer = [*mediaserver.CORE, *mediaserver.PLAY_ORDER, *(c for calls in mediaserver.CALLS_OF.values() for c in calls)]
@@ -6517,7 +6518,8 @@ class MediaServerLayerTests(unittest.TestCase):
         self.assertEqual(en(jsonable(mediaserver.missing(server, (mediaserver.VERSIONS, mediaserver.SCAN)))),
                          "Fakeflix doesn’t offer several versions on one record, which this needs.")
         self.assertIsNone(mediaserver.missing(server, ()))
-        self.assertIsNone(mediaserver.missing(PlexClient, mediaserver.CAPABILITIES))
+        self.assertIsNone(mediaserver.missing(PlexClient, tuple(c for c in mediaserver.CAPABILITIES if c != mediaserver.FOLDER_ITEMS)))
+        self.assertIn("keeping a book when its folder is renamed", en(jsonable(mediaserver.missing(PlexClient, (mediaserver.FOLDER_ITEMS,)))))
 
     def test_the_core_is_each_servers_to_give(self):
         """The layer gives none of the core itself: a server that left a core call out (register refuses one) would answer
@@ -6681,7 +6683,7 @@ class OtherServerTests(unittest.TestCase):
         self.assertEqual({k: mediaserver.kind(k) for k in ("jellyfin", "emby", "audiobookshelf")},
                          {"jellyfin": JellyfinClient, "emby": EmbyClient, "audiobookshelf": AudiobookshelfClient})
         self.assertEqual((JellyfinClient.capabilities, EmbyClient.capabilities, AudiobookshelfClient.capabilities),
-                         (frozenset((mediaserver.SCAN, mediaserver.POSTERS)), frozenset((mediaserver.SCAN, mediaserver.POSTERS)), frozenset((mediaserver.POSTERS, mediaserver.BOOKS))))
+                         (frozenset((mediaserver.SCAN, mediaserver.POSTERS)), frozenset((mediaserver.SCAN, mediaserver.POSTERS)), frozenset((mediaserver.POSTERS, mediaserver.BOOKS, mediaserver.FOLDER_ITEMS))))
         self.assertEqual((JellyfinClient.product, EmbyClient.product, AudiobookshelfClient.product), ("Jellyfin", "Emby", "Audiobookshelf"))
         for cls in (JellyfinClient, EmbyClient, AudiobookshelfClient):
             with self.subTest(server=cls.kind):
@@ -27138,6 +27140,79 @@ class ToolsTests(unittest.TestCase):
         app.scan_library()
         return app, plex, abs_, cat, sorted(abs_.items)
 
+    def test_organize_folders_finds_audiobooks_out_of_place(self):
+        """Organize Folders on Audiobookshelf's books (a server that keeps a book by its folder: FOLDER_ITEMS), as its
+        scanner groups files into books: a book whose folders don't name its author, series and title, a book loose in
+        the library folder, one book split across Part folders, and books lumped into one. A path that already names its
+        book, however it's written, is no row. Found and counted; moving them isn't built yet, so Apply says so and
+        changes nothing. Plex's Audiobooks over the same folder doesn't apply: Plex doesn't keep a book by its folder."""
+        from dionysus.tools import folders as fo
+        app, _plex, abs_, cat, (one, _two) = self._audiobooks()
+        tool = app.tools["folders"]
+        root = os.path.join(cat["root"], "Audiobooks")
+        lib = abs_.libraries[0]["id"]
+
+        def book(n, title, author, paths, series=None):
+            iid = f"22222222-bbbb-4bbb-8bbb-0000000001{n:02d}"
+            files = [{"index": i + 1, "ino": f"i{n}{i}", "metadata": {"filename": os.path.basename(p), "path": os.path.join(root, p), "size": 1000}, "duration": 60, "bitRate": 64000, "exclude": False}
+                     for i, p in enumerate(paths)]
+            meta = {"title": title, "authors": [{"id": "a", "name": author}], "series": [series] if series else []}
+            abs_.items[iid] = {"id": iid, "ino": f"9{n}", "libraryId": lib, "path": os.path.dirname(os.path.join(root, paths[0])), "mediaType": "book", "updatedAt": 1700000100000,
+                               "media": {"id": f"m{n}", "coverPath": None, "audioFiles": files, "metadata": meta}}
+            return iid
+        abs_.items[one]["media"]["metadata"]["series"] = [{"name": "Saga", "sequence": "1"}]                       # Author/Book: no series in its path
+        _part1 = book(1, "Long Book", "Writer", ["Writer/Long Book/Part 1/a.mp3"])
+        _part2 = book(2, "Long Book", "Writer", ["Writer/Long Book/Part 2/b.mp3", "Writer/Long Book/Part 2/c.mp3"])
+        _lumped = book(3, "Lumped", "Writer2", ["Writer2/x.mp3", "Writer2/Other Book/y.mp3", "Writer2/Third/z.mp3"])
+        _loose = book(4, "Loose One", "Someone", ["loose.mp3"])
+        book(5, "Title Y", "Reader Writer", ["Reader Writer/Series X/Vol 2 - 2001 - Title Y {Narrator}/CD 1/a.mp3", "Reader Writer/Series X/Vol 2 - 2001 - Title Y {Narrator}/CD 2/b.mp3"],
+             series={"name": "Series X", "sequence": "2"})                                                         # (named for it, disc folders and all: no row)
+        book(6, "Nameless", "", ["Nobody/Nameless/a.mp3", "Elsewhere/b.mp3"])                                        # (no author, and files in two places: no row)
+        app.scan_library()
+        key = next(str(x["key"]) for x in app.libraries if str(x["key"]).startswith("s1_"))
+        self.assertIsNone(app.evaluator.units()["folders"].applies(key))
+        self.assertIn("Audiobookshelf", en(app.server_names(tool.requires_for(key))))
+        why = app.evaluator.units()["folders"].applies("3")                                                         # (Plex's Audiobooks: an "audio" library)
+        self.assertIn("Plex doesn’t offer keeping a book when its folder is renamed", en(jsonable(why)))
+        self.assertEqual(set(tool.requires_any()), {mediaserver.RECORDS, mediaserver.SCAN, mediaserver.VERSIONS, mediaserver.BOOKS, mediaserver.FOLDER_ITEMS})
+        sc = self._run(tool, tool.scan_async(key))["scan"]
+        rows = {r["kind"]: r for r in sc["rows"]}
+        self.assertEqual([r["kind"] for r in sc["rows"]], ["separate", "join", "loose_book", "layout"])
+        self.assertEqual((sc["records"], sc["total"], sc["books"]), (8, 4, True))
+        self.assertEqual((rows["layout"]["rk"].removeprefix("s1_"), rows["layout"]["from_folder"], rows["layout"]["folder"]), (one, "Author/Book", "Author/Saga/Book 1 - Book"))
+        self.assertEqual(rows["layout"]["moves"], [{"from": os.path.join(root, "Author/Book"), "to": os.path.join(root, "Author/Saga/Book 1 - Book"), "media": True}])
+        self.assertEqual(rows["join"]["folder"], "Writer/Long Book")
+        self.assertEqual([(p["from"], p["to"]) for p in rows["join"]["parts"]], [("Writer/Long Book/Part 1", "Writer/Long Book/Disc 1"), ("Writer/Long Book/Part 2", "Writer/Long Book/Disc 2")])
+        self.assertEqual(len(rows["join"]["rks"]), 2)
+        self.assertEqual((rows["separate"]["from_folder"], rows["separate"]["folder"], rows["separate"]["subs"]), ("Writer2", "Writer2/Lumped", ["Other Book", "Third"]))
+        self.assertEqual((rows["loose_book"]["from_folder"], rows["loose_book"]["folder"]), ("loose.mp3", "Someone/Loose One"))
+        self.assertEqual({r["kind"]: r["issues"] for r in sc["rows"]}, {"separate": ["separate"], "join": ["join"], "loose_book": ["books"], "layout": ["books"]})
+        self.assertEqual(len(tool.live(key, sc["rows"])), 4)                                                        # (each fix on by default)
+        lines = [en(x) for x in tool.flag_lines(sc["rows"])]
+        self.assertEqual(lines, ["Writer2 holds 2 other books’ folders: each a book of its own again", "Long Book is split across 2 folders in Writer/Long Book: joined as one book",
+                                 "loose.mp3 is loose in the library folder: to Someone/Loose One", "Folder Author/Book doesn’t name its book: to Author/Saga/Book 1 - Book"])
+        self.assertEqual(tool.plex_keys(sc["rows"]), [])                                                            # (no Plex record backed up for a book)
+        self.assertEqual(en(tool.history_row(rows["join"], {})["what"]), "Book moved")
+        # nothing is moved yet: Apply says so, and every file is where it was
+        snap = self._run(tool, tool.apply_async([rows["layout"]["id"]]))
+        self.assertEqual(snap["results"][-1]["result"], "failed")
+        self.assertIn("Moving books isn’t built yet", en(snap["results"][-1]["reason"]))
+        self.assertTrue(os.path.isdir(os.path.join(root, "Author", "Book")) and not os.path.exists(os.path.join(root, "Author", "Saga")))
+        # the pieces: where the server has a book, and what it reads from a path
+        self.assertEqual(fo.book_place(["A/B/1.mp3", "A/B/Disc 2/2.mp3"]), ("A/B", []))
+        self.assertEqual(fo.book_place(["A/1.mp3", "A/X/2.mp3", "A/X/CD 1/3.mp3"]), ("A", ["X"]))
+        self.assertEqual((fo.book_place(["1.mp3", "2.mp3"]), fo.book_place([]), fo.book_place(["A/1.mp3", "B/2.mp3"])), (None, None, None))
+        self.assertEqual(fo.read_path("T Goodkind/Sword of Truth/Vol 1 - 1994 - Wizards First Rule {Sam} [B0ABCDEFGH]"),
+                         {"author": "T Goodkind", "series": "Sword of Truth", "title": "Wizards First Rule"})
+        self.assertEqual(fo.read_path("Author/101 Dalmatians"), {"author": "Author", "series": "", "title": "101 Dalmatians"})
+        self.assertEqual(fo.read_path("Extra/Author/Series/101 Dalmatians")["title"], "101 Dalmatians")   # ("101 Dalmatians" a title, not book 101)
+        self.assertEqual(fo.read_path("Author/Series/101. Dalmatians")["title"], "Dalmatians")
+        self.assertEqual(fo.book_series({"series": ["Saga #1-3"]}), ("Saga", ""))
+        self.assertEqual(fo.book_folder({"authors": ["A"], "title": "T: {x}", "series": []}), "A/T x")
+        self.assertEqual(fo.book_folder({"authors": [], "title": "T"}), "")
+        self.assertFalse(fo.named_for("Someone Else/Book", {"authors": ["Author"], "title": "Book"}))
+        self.assertTrue(fo.named_for("Author/Book - A Subtitle", {"authors": ["Author"], "title": "Book"}))
+
     def test_sync_audiobooks_compare_apply_and_revert(self):
         """Sync Audiobooks: Plex's Audiobooks and Audiobookshelf's books over the same folder, each book paired by its files
         and compared field by field in one shape (books.py) — Plex's Moods the narrators, its Styles Abridged or Unabridged,
@@ -28578,7 +28653,7 @@ class BlockStandardTests(unittest.TestCase):
                 with self.subTest(tool=name, ignored=ignored):
                     st2 = copy.deepcopy(st)
                     rows = st2["tools"][name]["scan"]["rows"]
-                    row = next(r for r in rows if app.tools[name].live("1", [r]))
+                    row = next(r for r in rows if app.tools[name].live(tool_library(app.tools[name]), [r]))
                     rk = str(row.get("rk") or (row.get("rks") or [""])[0])
                     row["blocks"] = [{"key": rk, "id": i, "title": "x", "text": "Only on one side: Film.mkv", "on": True, "ignored": ignored} for i in ids]
                     st2["tools"][name]["scan"]["rows"] = [row]
@@ -28588,7 +28663,7 @@ class BlockStandardTests(unittest.TestCase):
                     for i in ids:
                         said = got["blocks"].get(name + ":" + i + (":ignored" if ignored else ""))
                         self.assertTrue(said, f"{name}: {i} isn't explained")
-                        button = 'data-key="1" data-item="' + rk + '" data-ids="' + i + '"'
+                        button = 'data-key="' + tool_library(app.tools[name]) + '" data-item="' + rk + '" data-ids="' + i + '"'
                         if ignored:
                             self.assertTrue(said.startswith("<strong>Ignored:</strong> "), said)
                             self.assertIn('data-act="lh-restore" ' + button, said)

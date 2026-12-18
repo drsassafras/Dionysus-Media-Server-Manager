@@ -7278,9 +7278,10 @@ PCI18N.ready.then(function () {
   });
   /** @param {Row} r */
   function bookCard(r) {
-    const k = BOOK_ROWS[r.kind], root = r.root || "", at = function (/** @type {string} */ rel) { return '<span class="mono">' + esc(shownPath(rel ? root + "/" + rel + "/" : T("the library folder"), libRoot())) + "</span>"; };
+    const k = /** @type {Row} */ (BOOK_ROWS[r.kind]), root = r.root || "", at = function (/** @type {string} */ rel) { return '<span class="mono">' + esc(shownPath(rel ? root + "/" + rel + "/" : T("the library folder"), libRoot())) + "</span>"; };
     const issue = { id: "kind", issue: k.issue, label: T(k.label), text: H(k.text) };
-    /** @type {Row[]} */ let was = [], now = [];
+    /** @type {Row[]} */ const was = [];
+    /** @type {Row[]} */ const now = [];
     if (r.kind === "join") {
       (r.parts || []).forEach(function (/** @type {Row} */ x, /** @type {number} */ i) {
         was.push({ id: "p" + (i + 1), pair: "p" + (i + 1), status: "grey", label: T("Part {n}", { n: i + 1 }), lines: [at(x.from)], text: H("A book of its own to Audiobookshelf now: {title}", { title: x.book }) });
@@ -7761,19 +7762,30 @@ PCI18N.ready.then(function () {
   // until the next refresh after HOLD_BACK, or one that can keep the button still. A click's own redraw always goes ahead.
   const HOLD_BACK = 3000;  // ms after a click
   // A setting's field being typed in, as it was before the page is drawn again (typingNow); then its focus and cursor put
-  // back on that field, or on the same setting's field drawn anew (keepTyping), whose value is the drawer's draft
+  // back on that field, or on the same setting's field drawn anew (keepTyping), whose value is the drawer's draft. Any
+  // other control with the focus (a button, a link reached by Tab) is found again as the same kind of element saying the
+  // same words, and which of those it was, so a person using the keyboard isn't sent back to the top of the page each
+  // time it's drawn anew (the page checks' focus_holds)
+  /** @param {Element} el */
+  function sayingOf(el) { return el.tagName + "|" + (el.getAttribute("aria-label") || el.textContent || "").replace(/\s+/g, " ").trim(); }
   function typingNow() {
     const el = /** @type {Field | null} */ (document.activeElement), key = el && main.contains(el) ? el.getAttribute("data-set-field") : null;
-    if (!el || !key) return null;
+    if (!el || el === main || !main.contains(el)) return null;
     /** @type {(number | null)[] | null} */
     /** @type {[number | null, number | null] | null} */
     let caret = null;
     try { caret = [el.selectionStart, el.selectionEnd]; } catch { /* (a number field has no cursor to read) */ }
-    return { el: el, key: key, caret: caret };
+    const said = sayingOf(el), nth = Array.prototype.filter.call(main.querySelectorAll(el.tagName), function (/** @type {Element} */ x) { return sayingOf(x) === said; }).indexOf(el);
+    return { el: el, key: key || "", caret: caret, said: said, nth: nth };
   }
-  /** @param {{el: Field, key: string, caret: [number | null, number | null] | null} | null} t */
+  /** @param {{el: Field, key: string, caret: [number | null, number | null] | null, said: string, nth: number} | null} t */
   function keepTyping(t) {
     if (!t || (document.activeElement === t.el && main.contains(t.el))) return;
+    if (!t.key) {
+      const same = /** @type {Field | undefined} */ (Array.prototype.filter.call(main.querySelectorAll(t.el.tagName), function (/** @type {Element} */ x) { return sayingOf(x) === t.said; })[t.nth]);
+      if (same && document.activeElement !== same) same.focus({ preventScroll: true });
+      return;
+    }
     const f = main.contains(t.el) ? t.el : /** @type {Field | null} */ (Array.prototype.find.call(main.querySelectorAll("[data-set-field]"), function (/** @type {Element} */ x) { return x.getAttribute("data-set-field") === t.key; }) || null);
     if (!f) return;
     f.focus({ preventScroll: true });

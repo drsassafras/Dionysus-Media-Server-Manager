@@ -1175,13 +1175,37 @@
    "sample": "0fdca711acd2812d6a8e78aefcee7aadcab2d8cec4e337bddb72bc6e504b1b73",
    "looks": 5,
    "on": "review page"
+  },
+  {
+   "date": "2026-12-18",
+   "sample": "a7aecbfdd27177002b0855bf853c73012071743dfcd821d1b8f3791b4eb6a7fb",
+   "looks": 3,
+   "on": "drew the same"
+  },
+  {
+   "date": "2026-12-18",
+   "sample": "853be0b26c43b47558e9ae4b4d6a2c3f6758dc1332bdc068ea1d6da7f731af51",
+   "looks": 1,
+   "on": "review page"
+  },
+  {
+   "date": "2026-12-18",
+   "sample": "022e8ba0011d3dfa2762a7da04c5e72f28dde722e49b2a49bfc42b91d11803e0",
+   "looks": 1,
+   "on": "review page"
+  },
+  {
+   "date": "2026-12-18",
+   "sample": "74d84a8cff6bbb68fb6ed89a5292302d6aecbffae3140af9f3f00f3ca6490c52",
+   "looks": 1,
+   "on": "review page"
   }
  ],
- "seal": "fc7157d6b45ba496f292450ccde362ba965dd9fc204a31329f10697a5fd21e19",
+ "seal": "cc1600c8a4c163b1441c874481122d1f7ef77568c79bac1d2aa4a0e2cab65335",
  "files": {
   "dionysus/themes.py": "a4978d17af5c47459092a466958f22576c741d3e",
-  "dionysus/web/app.css": "61b1b1e4826ebd3a8ce17cc63bcd2de55213468e",
-  "dionysus/web/app.js": "f286e3866b7d0298a2e10ed65fd1d2827703eca9",
+  "dionysus/web/app.css": "e3d78fe16551b27e17c7309fe2d1318b82955dec",
+  "dionysus/web/app.js": "4ce1f92708e5bcd6402f97c4acf67e938d47803e",
   "dionysus/web/apple-touch-icon.png": "5c81853ad26b960043b08ce08002ba01fc43e8c1",
   "dionysus/web/bubble.js": "c2acc88277a755b9f10dd035eb5b02a311936174",
   "dionysus/web/decor.js": "1e1b53d27f4fa570b6ac9bb1951bccbad6e87765",
@@ -1313,7 +1337,7 @@
   "css .cols>.wide": "flex:999 1 520px;min-width:0",
   "css .comet": "position:absolute;left:0;top:0;overflow:visible;pointer-events:none",
   "css .comet rect": "fill:none;stroke:currentcolor;stroke-linecap:round;animation:comet var(--period)linear infinite",
-  "css .connhead": "display:flex;align-items:center;gap:8px;margin:6px 2px -8px",
+  "css .connhead": "display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:6px 2px -8px",
   "css .connhead h2": "margin:0 8px 0 0",
   "css .convtype": "display:flex;align-items:center;gap:4px;font-size:14px",
   "css .convtype label": "display:inline-flex;align-items:center;gap:6px",
@@ -1421,7 +1445,7 @@
   "css .fpstack": "display:flex;flex-direction:column;align-items:center;gap:3px;min-width:96px",
   "css .frows": "display:grid;grid-template-columns:120px minmax(0,1fr);align-items:center",
   "css .frows .lname": "padding-top:0",
-  "css .fslider": "display:flex;align-items:center;gap:12px",
+  "css .fslider": "display:flex;flex-wrap:wrap;align-items:center;gap:12px",
   "css .fslider input": "flex:1",
   "css .fslider label": "font-size:14px;color:var(--soft);white-space:nowrap",
   "css .fslider strong": "min-width:80px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums",
@@ -1734,7 +1758,7 @@
   "css .pf-end .pick": "flex:none;max-width:100%",
   "css .pf-word": "color:var(--soft);font-size:14px",
   "css .pflib": "border:1px solid var(--line);border-radius:10px;padding:12px 14px",
-  "css .pflib-grid": "display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px",
+  "css .pflib-grid": "display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:12px",
   "css .pflib-head": "font-weight:600;font-size:15px;margin-bottom:8px",
   "css .pflib-head .muted": "font-weight:400",
   "css .pflibs": "display:grid;gap:12px;margin-top:6px",
@@ -1934,7 +1958,7 @@
   "css .ssarrow.mgarrow.fixed": "border:1px solid var(--line);border-radius:8px;padding:6px 8px;cursor:default",
   "css .ssbody": "display:flex;gap:10px;align-items:flex-start",
   "css .sscard": "border:1px solid var(--line);border-radius:8px;padding:10px;background:var(--panel);min-width:0",
-  "css .sschip": "cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px",
+  "css .sschip": "cursor:pointer;border:1px solid transparent;font:inherit;font-size:12px;max-width:100%;white-space:normal;text-align:left",
   "css .sschip.on": "border-color:currentcolor",
   "css .sschips": "display:flex;flex-wrap:wrap;gap:4px;margin:4px 0",
   "css .ssclose": "position:absolute;right:0;top:12px;font-size:12px",
@@ -2003,7 +2027,7 @@
   "css .themerow": "align-items:center;flex-wrap:wrap",
   "css .tile": "padding:18px 20px",
   "css .tiles": "display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin-bottom:22px",
-  "css .tiles>*,.grid>*,.cols2>*,.guide>*,.libmodes>*,.pflib-grid>*,.estgrid>*,.stack>*": "min-width:0",
+  "css .tiles>*,.grid>*,.cols2>*,.guide>*,.libmodes>*,.pflibs>*,.pflib-grid>*,.estgrid>*,.stack>*": "min-width:0",
   "css .titlerow": "display:flex;align-items:center;gap:4px",
   "css .toast": "position:fixed;right:20px;bottom:20px;background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:8px;font-size:14px;opacity:0;transform:translateY(8px);transition:all .2s;pointer-events:none;max-width:420px",
   "css .toast.err": "background:var(--bad-bg);color:var(--bad);border:1px solid var(--bad);pointer-events:auto",

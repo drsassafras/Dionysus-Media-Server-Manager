@@ -340,6 +340,12 @@ _say(f"read in{'' if _still >= 3 else ' as far as it got'}")
 # check, after the demo's "warm", reads its page: cachelog.json and coverage.json changed under a page only read.
 app.record_coverage()
 app.cachelog.save()
+# And the fastest upload seen (upload.json): Syncthing's first look above came before the pretend remote stream played,
+# so the next one, two minutes on (REFRESH), found the stream's bitrate the fastest yet and saved it, under whatever page
+# a check was reading then (seen as GET /api/library/survey on /tools). Looked at again now the stream plays, it's saved
+# before the demo answers; the stream's bitrate is steady and the fake sends nothing, so no later look finds it faster.
+app.syncthing.throttle_tick()
+app.syncthing.refresh()
 # And no hour recorded after this one: the coverage is recorded once an hour, on the hour (Coverage.due), and an hour
 # that began while the demo answered had the scheduler's next look save coverage.json by itself, under whatever page a
 # check was reading then (seen on /ssd, /filechecks and /plexchecks together, each on a demo of its own, as the clock
