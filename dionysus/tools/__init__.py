@@ -248,7 +248,7 @@ class Tool:
                 rec = recs.get(rk)
                 if not rec:
                     continue
-                item = {"files": [f[0] if isinstance(f, (list, tuple)) else f for f in rec.get("files") or []], "durations": list(rec.get("durations") or [])}
+                item = {"files": list(rec.get("files") or []), "durations": list(rec.get("durations") or [])}
                 for c in libhealth.plex_checks(item, on):
                     if c["id"] in self.blocking_checks:
                         row["blocks"].append({"key": rk, "id": c["id"], "title": rec.get("label") or rec.get("title") or "", "text": c["text"]})

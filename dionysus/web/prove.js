@@ -99,7 +99,7 @@
   function b64url(buf) {
     const bytes = new Uint8Array(buf);
     let text = "";
-    for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
+    for (const byte of bytes) text += String.fromCharCode(byte);
     return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
   function unb64url(text) {

@@ -189,12 +189,15 @@ PCI18N.ready.then(function () {
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
   }
+  // a list's item that is there by how the list was made (an index in range): checked, never taken on trust
+  /** @template T @param {ArrayLike<T>} list @param {number} i @returns {T} */
+  function nthOf(list, i) { const v = list[i]; if (v === undefined) throw new RangeError("no item " + i + " of " + list.length); return v; }
   // A number with exactly `d` decimals, written the reader's way (1.5 / 1,5).
   function dec(x, d) { return Number(x).toLocaleString(LOCALE, { minimumFractionDigits: d, maximumFractionDigits: d }); }
   function fmtBytes(n) {
     if (n == null) return T("unknown");
-    const u = [[1e12, N("{n} TB")], [1e9, N("{n} GB")], [1e6, N("{n} MB")], [1e3, N("{n} KB")]];
-    for (let i = 0; i < u.length; i++) if (n >= u[i][0]) return T(u[i][1], { n: dec(n / u[i][0], n < 10 * u[i][0] ? 1 : 0) });
+    const u = /** @type {Array<[number, string]>} */ ([[1e12, N("{n} TB")], [1e9, N("{n} GB")], [1e6, N("{n} MB")], [1e3, N("{n} KB")]]);
+    for (const [size, words] of u) if (n >= size) return T(words, { n: dec(n / size, n < 10 * size ? 1 : 0) });
     return T("{n} B", { n: Math.round(n) });
   }
   function fmtNum(n) { return (n || 0).toLocaleString(LOCALE); }
@@ -290,7 +293,7 @@ PCI18N.ready.then(function () {
   function foldCard(html) {
     const m = /^<section class="card([^"]*)" id="([^"]+)">([\s\S]*?)<h2>([\s\S]*?)<\/h2>([\s\S]*)<\/section>$/.exec(html);
     if (!m) return html;
-    const seen = (m[5].match(/class="light l-[a-z]+"(?! data-each)/g) || []).map(function (x) { return x.slice(15, -1); });
+    const seen = ((m[5] || "").match(/class="light l-[a-z]+"(?! data-each)/g) || []).map(function (x) { return x.slice(15, -1); });
     const st = FOLD_RANK.filter(function (r) { return seen.indexOf(r) >= 0; })[0] || "off";
     const head = '<span class="chev" aria-hidden="true"></span><h2>' + m[4] + '</h2><span class="foldstat"><span class="light l-' + st + '" aria-hidden="true"></span>' + esc(foldWord(st)) + "</span>";
     if (st !== "testing") FOLD_DEF[m[2]] = st === "fail" || st === "warn";
@@ -311,8 +314,7 @@ PCI18N.ready.then(function () {
   function comets() {
     if (typeof document === "undefined" || !document.querySelectorAll) return;
     const els = document.querySelectorAll(".spinning");
-    for (let i = 0; i < els.length; i++) {
-      const el = els[i];
+    for (const el of els) {
       if (el.querySelector("svg.comet")) continue;
       const w = el.offsetWidth, h = el.offsetHeight;
       if (!w || !h) continue;
@@ -327,8 +329,8 @@ PCI18N.ready.then(function () {
       const lens = [0], solid = function (d) { return COMET_FADE * Math.pow(Math.max(0, 1 - d / tail), COMET_CURVE); };
       for (let k = 1; k < COMET_LAYERS; k++) lens.push(tail * Math.pow(k / (COMET_LAYERS - 1), 1.6));
       for (let k = 0; k < COMET_LAYERS; k++) {
-        const head = k === 0, f = k / (COMET_LAYERS - 1), len = head ? 0.1 : lens[k], front = head ? 0 : COMET_HEAD / 2, width = head ? COMET_HEAD : COMET_HEAD * (0.75 - 0.65 * f),
-          here = head ? 1 : solid(lens[k - 1]), after = head || k === COMET_LAYERS - 1 ? 0 : solid(lens[k]), alpha = head ? 1 : (here - after) / (1 - after);
+        const head = k === 0, f = k / (COMET_LAYERS - 1), len = head ? 0.1 : nthOf(lens, k), front = head ? 0 : COMET_HEAD / 2, width = head ? COMET_HEAD : COMET_HEAD * (0.75 - 0.65 * f),
+          here = head ? 1 : solid(nthOf(lens, k - 1)), after = head || k === COMET_LAYERS - 1 ? 0 : solid(nthOf(lens, k)), alpha = head ? 1 : (here - after) / (1 - after);
         svg += '<rect x="0" y="0" width="' + w + '" height="' + h + '" rx="' + r.toFixed(2) + '" data-css="--front:' + (len + front).toFixed(2) + 'px;stroke-width:' + width.toFixed(2) + ';opacity:' + alpha.toFixed(3) +
           ';stroke-dasharray:' + len.toFixed(2) + ' ' + (edge - len).toFixed(2) + '"/>';
       }
@@ -336,7 +338,7 @@ PCI18N.ready.then(function () {
       // every comet's animation started at the document's time zero: its place on the edge is the clock's, so one drawn
       // again (or drawn later, on another element) is where the last one was
       const drawn = el.lastElementChild, anims = drawn && drawn.getAnimations ? drawn.getAnimations({ subtree: true }) : [];
-      for (let j = 0; j < anims.length; j++) anims[j].startTime = 0;
+      for (const anim of anims) anim.startTime = 0;
     }
   }
   // spinning: the badge's border turns — something being worked out (a step completing by itself; always for "running")
@@ -631,22 +633,33 @@ PCI18N.ready.then(function () {
   let CATALOG = /** @type {SettingsCatalog} */ (/** @type {unknown} */ (null)), DRAW = /** @type {SettingsDrawer} */ (/** @type {unknown} */ (null));
   const SWITCHES = { nowplaying: "nowplaying_enabled" };   // (the switches drawn in a card's heading, by their card)
 
-  function savedAt(id) { const said = CATALOG.settings[id].saved_says; if (!said) throw new Error(id + " isn't saved anywhere"); return said.key.split("."); }
+  // a setting's definition, by an id the catalog gave: checked, never taken on trust
+  /** @param {string | null | undefined} id @returns {SettingDef} */
+  function settingDef(id) { const def = id ? CATALOG.settings[id] : undefined; if (!def) throw new Error("no setting " + id); return def; }
+  // where a setting is saved, its key's parts: a section and a name in it ("plex.url"), or a set's, its member between
+  // ("servers.<server>.url")
+  /** @returns {[string, string, ...string[]]} */
+  function savedAt(id) {
+    const said = settingDef(id).saved_says; if (!said) throw new Error(id + " isn't saved anywhere");
+    const [sec, name, ...rest] = said.key.split(".");
+    if (sec === undefined || name === undefined) throw new Error(id + " is saved in no section: " + said.key);
+    return [sec, name, ...rest];
+  }
   // a setting that's one for each member of a set (an added media server's: settings.toml's servers set): the member it's
   // drawn for ("" for a setting in no set), and what's saved for that member — S.servers[member]
   function memberOf(member) { return Array.isArray(member) ? String(member[0] || "") : member ? String(member) : ""; }
   function memberSaved(id, member) { const p = savedAt(id); return ((S && S[p[0]]) || {})[memberOf(member)] || {}; }
   function settingValue(id, member) {
     const p = savedAt(id), sec = S && S[p[0]];
-    if (memberOf(member)) return CATALOG.settings[id].kind === "secret" ? undefined : memberSaved(id, member)[p[p.length - 1]];
-    return !sec || CATALOG.settings[id].kind === "secret" ? undefined : sec[p[1]];   // (a secret: never on the page, only whether one is set)
+    if (memberOf(member)) return settingDef(id).kind === "secret" ? undefined : memberSaved(id, member)[nthOf(p, p.length - 1)];
+    return !sec || settingDef(id).kind === "secret" ? undefined : sec[p[1]];   // (a secret: never on the page, only whether one is set)
   }
   function saveSetting(id, member, value) {
     const p = savedAt(id), m = memberOf(member), body = {};
     if (m) {   // (one server's setting: sent under its id, the rest of it kept)
-      const k = p[p.length - 1], mv = value === undefined ? (CATALOG.settings[id].default === undefined ? "" : CATALOG.settings[id].default) : value;
+      const k = nthOf(p, p.length - 1), mv = value === undefined ? (settingDef(id).default === undefined ? "" : settingDef(id).default) : value;
       body[p[0]] = {}; body[p[0]][m] = {}; body[p[0]][m][k] = mv;
-      if (S[p[0]][m] && CATALOG.settings[id].kind !== "secret") S[p[0]][m][k] = mv;
+      if (S[p[0]][m] && settingDef(id).kind !== "secret") S[p[0]][m][k] = mv;
       return api("/api/settings", body).then(function (r) {
         S = r.settings; if (ST) ST.settings = S; saved();
         toast(T("Saved"));
@@ -698,9 +711,9 @@ PCI18N.ready.then(function () {
         value: function (id, member) { return settingValue(id, member); },
         state: function (id, member) {
           const p = savedAt(id);
-          if (memberOf(member)) return CATALOG.settings[id].kind === "secret" && S ? { set: !!memberSaved(id, member)[p[p.length - 1] + "_set"] } : null;
+          if (memberOf(member)) return settingDef(id).kind === "secret" && S ? { set: !!memberSaved(id, member)[nthOf(p, p.length - 1) + "_set"] } : null;
           if (id === "warmup_pacing_percent" && S && ST) return { shown: !S.warmup.pacing_auto || !ST.l2arc_rate };   // (automatic pacing that can't read ZFS's rate falls back to it)
-          return CATALOG.settings[id].kind === "secret" && S ? { set: !!S[p[0]][p[1] + "_set"] } : null;
+          return settingDef(id).kind === "secret" && S ? { set: !!S[p[0]][p[1] + "_set"] } : null;
         },
       });
       if (ST && !editing()) render();
@@ -760,11 +773,11 @@ PCI18N.ready.then(function () {
   function markDefaults(root) {
     if (!CATALOG || !S) return;
     root.querySelectorAll("[data-setting]").forEach(function (r) {
-      const def = CATALOG.settings[r.getAttribute("data-setting")];
+      const def = settingDef(r.getAttribute("data-setting"));
       if (!def) return;
       const m = r.getAttribute("data-member") || "";
       const at = [def.id].concat(def.subs || []).every(function (id) {
-        const p = savedAt(id), d = m ? CATALOG.settings[id].default : ((ST.defaults || {})[p[0]] || {})[p[1]];
+        const p = savedAt(id), d = m ? settingDef(id).default : ((ST.defaults || {})[p[0]] || {})[p[1]];
         return d !== undefined && String(settingValue(id, m)) === String(d);
       });
       r.classList.toggle("set-at-default", at);
@@ -892,7 +905,7 @@ PCI18N.ready.then(function () {
     const l2 = ST.zfs.l2_total, need = tot.your.bytes + buffer; let head = "";
     if (ST.l2arc === "absent" || !l2) {
       const ssd = SSD_SIZES.filter(function (g) { return g * GB >= need; })[0];
-      const drive = ssd >= 1000 ? T("{n} TB", { n: ssd / 1000 }) : T("{n} GB", { n: ssd });
+      const drive = ssd === undefined ? "" : ssd >= 1000 ? T("{n} TB", { n: ssd / 1000 }) : T("{n} GB", { n: ssd });
       head = ssd ? T("For the Lead-in Cache as it is, add an L2ARC of at least {size}: a {drive} SSD.", { size: fmtBytes(need), drive: drive })
         : T("For the Lead-in Cache, add an L2ARC of at least {size}.", { size: fmtBytes(need) });
     }
@@ -1382,10 +1395,10 @@ PCI18N.ready.then(function () {
       o.loading = true; o.asked = o.offset; o.todo = todo; o.at = Date.now();
       api("/api/optimizer/files?key=" + encodeURIComponent(key) + "&offset=" + o.offset + "&limit=" + cardsPer()).then(function (d) {
         o.loading = false; o.data = d; o.error = null;
-        const sel = TOOL.optimizer.sel, paths = {};  // (a file done since, or no longer to do: no longer ticked)
+        const sel = toolPicks("optimizer").sel, paths = {};  // (a file done since, or no longer to do: no longer ticked)
         (d.paths || []).forEach(function (p) { paths[p] = true; });
-        Object.keys(sel).forEach(function (p) { if (sel[p] && (TOOL.optimizer.libOf[p] === key) && !paths[p]) delete sel[p]; });
-        (d.paths || []).forEach(function (p) { TOOL.optimizer.libOf[p] = key; });
+        Object.keys(sel).forEach(function (p) { if (sel[p] && (toolPicks("optimizer").libOf[p] === key) && !paths[p]) delete sel[p]; });
+        (d.paths || []).forEach(function (p) { toolPicks("optimizer").libOf[p] = key; });
         render();
       }).catch(function (e) { o.loading = false; o.error = e.message || "?"; render(); });  // (said, with Try Again)
     }
@@ -1493,7 +1506,7 @@ PCI18N.ready.then(function () {
   // the ticks and Optimize Selected, as every tool's Apply: the readiness lights first (room, and the backup plan), what it
   // does, then All — every file of the library to optimize, on every page — and This page
   function optApply(key, sm, c, op, d, cards) {
-    const u = TOOL.optimizer, can = op.configured ? (d.paths || []) : [];
+    const u = toolPicks("optimizer"), can = op.configured ? (d.paths || []) : [];
     if (!can.length) return "";
     const n = can.filter(function (p) { return u.sel[p]; }).length, all = n === can.length;
     const pageIds = cards.filter(function (x) { return x.sev.live && !x.sev.blocked; }).map(function (x) { return x.id; }), pageAll = pageIds.length && pageIds.every(function (p) { return u.sel[p]; });
@@ -1521,7 +1534,7 @@ PCI18N.ready.then(function () {
   }
   // the library tabs, as every tool's (toolLibs): each library with its count of files to optimize
   function optLibTabs(libs) {
-    const u = TOOL.optimizer;
+    const u = toolPicks("optimizer");
     if (!u.key || !libs.some(function (l) { return String(l.key) === String(u.key); })) u.key = libs.length ? String(libs[0].key) : null;
     return libTabs({ tool: "optimizer", libs: libs, key: u.key, attrs: function (l) { return 'data-act="tool-lib" data-tool="optimizer" data-key="' + esc(l.key) + '"'; } });
   }
@@ -1551,7 +1564,7 @@ PCI18N.ready.then(function () {
       return out + '<p class="muted">' + why + "</p></section></div>";
     }
     const tabs = optLibTabs(libs);
-    const key = String(TOOL.optimizer.key), l = libs.filter(function (x) { return String(x.key) === key; })[0], c = optChoices(key), cnt = countOf("optimizer", key);
+    const key = String(toolPicks("optimizer").key), l = libs.filter(function (x) { return String(x.key) === key; })[0], c = optChoices(key), cnt = countOf("optimizer", key);
     const sm = countDone(cnt) ? sums[key] : null;  // (what the scan found, once the library's count is done: until then the placeholder)
     const some = sm && (c.sync || c.mkv), nf = sm ? sm.files || 0 : null, conf = sm ? (sm.conflicts || []).length : 0;
     out += toolTop({ tabs: tabs, options: optOptions(l, key, c, sm) + optPeers(key), scan: optScanBar(op, optCovers(key, c, sm, op)),
@@ -2206,8 +2219,9 @@ PCI18N.ready.then(function () {
   }
   // The item a run has in hand, said one way everywhere it shows — its run's list (toolFilesTable, the optimizer's),
   // every tool's card (toolCards) and every check page's item: Processing (the optimizer's word: Optimizing), or Paused
-  // while the run is, whatever the log or the last scan has for it yet. ``job``: the run (ST.job), running
-  function inHandBadge(job, word) { return badge("info", job.paused || job.paused_by ? T("Paused") : word || T("Processing")); }
+  // while the run is, whatever the log or the last scan has for it yet. ``job``: the run (ST.job), running. At work it's
+  // yellow (the theme's warn look) so it stands out from the grey of the list around it; Paused stays grey.
+  function inHandBadge(job, word) { return job.paused || job.paused_by ? badge("info", T("Paused")) : badge("warn", word || T("Processing")); }
   // The run that has row or item ``id`` in hand (the job's current_id: Tool.run_rows', a check's Fix's), when ``mine(job)``
   // says the run is this page's (its tool, its library) — else null
   function runInHand(mine, id) {
@@ -2252,7 +2266,7 @@ PCI18N.ready.then(function () {
   // has it (toolPage), so the ways back travel with the card.
   function toolHistory(name) {
     procFetch();
-    const u = TOOL[name];
+    const u = toolPicks(name);
     const mine = ((PROC || {}).jobs || []).filter(function (j) { return j.kind === "tool" && j.tool === name; });
     const live = ST.job && ST.job.kind === "tool" && ST.job.tool === name && (ST.job.running || ST.job.waiting) ? ST.job : null;
     const queued = (ST.queue || []).some(function (q) { return q.kind === "tool" && (q.args || {}).tool === name; });
@@ -2490,7 +2504,7 @@ PCI18N.ready.then(function () {
         if (page === "library") libAutoDrive();  // (the files to inspect are known now)
         const q = document.activeElement && document.activeElement.id === "lib-q" ? /** @type {Field} */ (document.activeElement) : null;
         if (page === "library" && (q || !editing())) {
-          const at = q ? [q.selectionStart, q.selectionEnd] : null;
+          const at = q ? /** @type {[number | null, number | null]} */ ([q.selectionStart, q.selectionEnd]) : null;
           render();
           const nq = at && document.getElementById("lib-q");
           if (nq) { nq.focus(); nq.setSelectionRange(at[0], at[1]); }
@@ -2841,8 +2855,8 @@ PCI18N.ready.then(function () {
   let fitPending = false;
   new MutationObserver(function (muts) {
     if (fitPending) return;
-    for (let i = 0; i < muts.length; i++) {
-      const t = /** @type {Element} */ (muts[i].target);
+    for (const mut of muts) {
+      const t = /** @type {Element} */ (mut.target);
       if (t.nodeType !== 1 || !t.closest(".lcbar")) {
         fitPending = true;
         requestAnimationFrame(function () { fitPending = false; fitBars(document.body); });
@@ -3092,10 +3106,10 @@ PCI18N.ready.then(function () {
   // "busy"; the server refuses them the same way, libhealth.scanning) — else "". busyAttr: a button's, disabled saying why
   function scanBusy(key, ids) {
     const sc = ST.health_scans || {}, cats = Object.keys(sc);
-    for (let i = 0; i < cats.length; i++) {
-      const s = sc[cats[i]];
+    for (const cat of cats) {
+      const s = sc[cat];
       if ((s.busy || []).map(String).indexOf(String(key)) >= 0 && (ids || []).some(function (id) { return (s.checks || []).indexOf(id) >= 0; }))
-        return T("{page} is scanning this library: wait for it to finish.", { page: CHECK_PAGES[cats[i]] ? toolTitle(CHECK_PAGES[cats[i]][0]) : cats[i] });
+        return T("{page} is scanning this library: wait for it to finish.", { page: CHECK_PAGES[cat] ? toolTitle(CHECK_PAGES[cat][0]) : cat });
     }
     return "";
   }
@@ -5661,10 +5675,13 @@ PCI18N.ready.then(function () {
   // ---- the tools that scan a library and do the rows you tick (tools/): Merge Duplicates, Duplicate Versions, Organize Folders…
   const TOOL = /** @type {Record<string, Row>} */ ({ merge: { key: null, sel: {}, confirm: false, keep: {} }, versions: { key: null, sel: {}, confirm: false, keep: {} }, folders: { key: null, sel: {}, confirm: false }, unlink: { key: null, sel: {}, confirm: false }, sync: { key: null, sel: {}, confirm: false, keep: {} }, convert: { key: null, sel: {}, confirm: false }, agents: { key: null, sel: {}, confirm: false }, declared: { key: null, sel: {}, confirm: false }, split: { key: null, sel: {}, confirm: false, keep: {} },
     optimizer: { key: null, sel: {}, confirm: false, libOf: {} } });  // (the optimizer's: a file's ticks by its path, over its libraries)
+  // a tool's own picks on the page (TOOL's): there for every tool there is, so one by a name the page drew is checked, never taken on trust
+  /** @param {string | undefined} name @returns {Row} */
+  function toolPicks(name) { const u = name === undefined ? undefined : TOOL[name]; if (!u) throw new Error("no tool " + name); return u; }
   function toolState(name) { return ((ST.tools || {})[name]) || { results: [], extra: {} }; }
   // the library tabs: the ones the tool can work on
   function toolLibs(name, types) {
-    const u = TOOL[name], libs = ((ST.library || {}).libraries || []).filter(function (l) { return l.kind && (!types || types.indexOf(l.type) >= 0); });
+    const u = toolPicks(name), libs = ((ST.library || {}).libraries || []).filter(function (l) { return l.kind && (!types || types.indexOf(l.type) >= 0); });
     if (!u.key || !libs.some(function (l) { return String(l.key) === String(u.key); })) u.key = libs.length ? String(libs[0].key) : null;
     if (!libs.length) return '<p class="muted">' + ((ST.library || {}).error ? esc(ST.library.error) : librariesPending() ? H("Reading your libraries from {server}…") : H("No library of the kind this tool works on.")) + "</p>";
     return libTabs({ tool: name, libs: libs, key: u.key, attrs: function (l) { return 'data-act="tool-lib" data-tool="' + name + '" data-key="' + esc(l.key) + '"'; } });
@@ -5681,7 +5698,7 @@ PCI18N.ready.then(function () {
   // whether the tool is scanning this library: said by the server, or asked for from this page and not yet answered
   // (a scan is kicked off, then the state read: the page says Scanning… across that gap too)
   function toolScanning(name, t) {
-    const u = TOOL[name];
+    const u = toolPicks(name);
     if (t.running && t.progress && t.progress.what === "scan") return true;
     if (!u.scanAt) return false;
     if ((t.error_at || 0) >= u.scanAt || (t.scan && String(t.scan.library) === String(u.key) && (t.scan.at || 0) >= u.scanAt)) { u.scanAt = 0; return false; }
@@ -5718,7 +5735,7 @@ PCI18N.ready.then(function () {
     const name = spec.name, t = toolState(name); let out = top(T(spec.title), toolBlurb(name), "");
     // the library's count (countOf): until it's done, what the tool found there isn't drawn — not its stats, its options'
     // counts nor its rows — and the placeholder says what it waits for (countBox)
-    const tabs = toolLibs(name, spec.types), key = TOOL[name].key, cnt = key ? countOf(name, key) : null, ready = !key || countDone(cnt);  // (the tabs first: they pick the library)
+    const tabs = toolLibs(name, spec.types), key = toolPicks(name).key, cnt = key ? countOf(name, key) : null, ready = !key || countDone(cnt);  // (the tabs first: they pick the library)
     let sc = toolRows(name, t); const stale = !!(sc && spec.stale && spec.stale(sc));
     if (ready) toolAutoScan(name, stale);  // (the rows of a count that's done: instant, the evaluator's analysis)
     if (stale || !ready) sc = null;  // (a scan from an older version: not shown, and scanned again by itself)
@@ -5737,7 +5754,7 @@ PCI18N.ready.then(function () {
       else if (!cards.shown.length) out += '<p class="muted toolempty">' + badge("info", T("Nothing to do")) + " " + H("What was found is about an issue switched off above.") + "</p>";
       else {
         // a page of cards at a time (cardsPer), the pages told by what's on them; All ticks every row on every page
-        const u = TOOL[name]; let off = Math.max(0, Math.min(u.offset || 0, cards.shown.length - 1));
+        const u = toolPicks(name); let off = Math.max(0, Math.min(u.offset || 0, cards.shown.length - 1));
         const per = cardsPer();
         off -= off % per;
         const onPage = cards.shown.slice(off, off + per), canIds = {};
@@ -5770,7 +5787,7 @@ PCI18N.ready.then(function () {
   }
   // A tool's rows as cards (spec.card), each with its severity, and only the ones to show — those with something to do
   // (a yellow chip) or a red chip that stops it: the ones that can be done first, then the ones stopped, each in the scan's
-  // order. ``can``: the rows that can be ticked (a yellow chip and no red one: Apply, and All — every page's — TOOL[name].can).
+  // order. ``can``: the rows that can be ticked (a yellow chip and no red one: Apply, and All — every page's — toolPicks(name).can).
   function toolCards(name, sc, spec) {
     const todo = [], stopped = [], can = []; let hidden = 0; const rows = [];
     sc.rows.forEach(function (r) {
@@ -5783,11 +5800,11 @@ PCI18N.ready.then(function () {
       rows.push(r);
       if (c.sev.live && !c.sev.blocked) { todo.push(c); can.push(r); } else stopped.push(c);
     });
-    TOOL[name].can = can.map(function (r) { return r.id; });
+    toolPicks(name).can = can.map(function (r) { return r.id; });
     return { shown: todo.concat(stopped), can: can, hidden: hidden, rows: rows };
   }
   function toolOptions(name, t, sc, spec) {
-    const u = TOOL[name], key = u.key;
+    const u = toolPicks(name), key = u.key;
     if (!key) return "";
     const kind = toolKind(key), opts = (t.options || []).filter(function (o) { return !kind || o.kinds.indexOf(kind) >= 0; });
     if (!opts.length) return "";
@@ -6108,14 +6125,14 @@ PCI18N.ready.then(function () {
     return "<span>" + ask + "</span>" + '<button class="btn pri" type="button" ' + yes + ">" + H("Yes, Do It") + "</button>" + '<button class="btn" type="button" ' + no + ">" + H("Cancel") + "</button>";
   }
   function toolScanBar(name, t) {
-    const sc = t.scan, u = TOOL[name], mine = sc && String(sc.library) === String(u.key), scanning = toolScanning(name, t);
+    const sc = t.scan, u = toolPicks(name), mine = sc && String(sc.library) === String(u.key), scanning = toolScanning(name, t);
     return scanButton({ attrs: 'data-act="tool-scan" data-tool="' + name + '"', disabled: t.running || scanning, scanning: scanning, at: mine && sc.at }) +
       (scanning && !(t.running && t.progress) ? '<div class="migprog"><div class="meter thin busy" role="progressbar" aria-label="' + esc(T("Progress")) + '" aria-busy="true"><div></div></div></div>' : "") +
       (t.error && !scanning ? '<p class="bad">' + esc(msg(t.error)) + "</p>" : "");
   }
   // a tool scans the library opened by itself, once (Scan Again for more): what toolAutoPlan says
   function toolAutoScan(name, stale) {
-    const u = TOOL[name], t = toolState(name);
+    const u = toolPicks(name), t = toolState(name);
     if (!u.key) return;
     u.tried = u.tried || {};
     if (toolAutoPlan(u.key, t, u.tried, stale) === "scan") {
@@ -6217,7 +6234,7 @@ PCI18N.ready.then(function () {
       (a.more ? '<div class="applymore">' + a.more + "</div>" : "") + "</div>";
   }
   function toolApply(name, t, rows, what, box) {  // rows: those that can be ticked (toolCards: a yellow chip, no red one)
-    const u = TOOL[name], n = rows.filter(function (r) { return u.sel[r.id]; }).length;
+    const u = toolPicks(name), n = rows.filter(function (r) { return u.sel[r.id]; }).length;
     if (!rows.length) return "";
     const all = rows.length && rows.every(function (r) { return u.sel[r.id]; });
     const job = toolJob(name), busy = !!(job && job.running) || (t.running && (t.progress || {}).what === "apply") || (ST.queue || []).some(function (q) { return q.kind === "tool" && (q.args || {}).tool === name; });
@@ -6249,11 +6266,11 @@ PCI18N.ready.then(function () {
     }
   }
   function toolCheck(name, r, off) {
-    return '<input type="checkbox" data-act="tool-sel" data-tool="' + name + '" data-id="' + esc(r.id) + '"' + (TOOL[name].sel[r.id] && !off ? " checked" : "") + (off ? " disabled" : "") + ' aria-label="' + esc(r.title) + '">';
+    return '<input type="checkbox" data-act="tool-sel" data-tool="' + name + '" data-id="' + esc(r.id) + '"' + (toolPicks(name).sel[r.id] && !off ? " checked" : "") + (off ? " disabled" : "") + ' aria-label="' + esc(r.title) + '">';
   }
   function toolRows(name, t) {
     const sc = t.scan;
-    return sc && String(sc.library) === String(TOOL[name].key) ? sc : null;
+    return sc && String(sc.library) === String(toolPicks(name).key) ? sc : null;
   }
   let MERGE_FIELD = /** @type {{row: string|undefined, id: string|undefined}|null} */ (null);  // the one chip opened: {row, id}
   // the records of one film side by side, on the comparison card: the one kept and the ones folded into it, as Sync
@@ -6271,7 +6288,7 @@ PCI18N.ready.then(function () {
   }
   function mergeFileLost() { return H("This file will be transferred over to the record kept, as a version of it. The file itself isn’t touched; this record’s own metadata goes."); }
   function mergeCard(r) {
-    let all = [r.keep].concat(r.others || []); const chosen = TOOL.merge.keep[r.id] || r.keep.key;
+    let all = [r.keep].concat(r.others || []); const chosen = toolPicks("merge").keep[r.id] || r.keep.key;
     // the files by name — or by their whole path where two records' files share a name (a link or a copy in another folder)
     const names = all.reduce(function (a, x) { return a.concat(x.files || []); }, []), clash = names.some(function (f, k) { return names.indexOf(f) !== k; });
     if (clash) all = all.map(function (x) { return Object.assign({}, x, { files: x.paths || x.files }); });
@@ -6458,7 +6475,7 @@ PCI18N.ready.then(function () {
   }
   function splitCard(r) {
     const paths = r.paths || [], groups = r.groups || [];
-    const keepKey = TOOL.split.keep[r.id] || r.stays;
+    const keepKey = toolPicks("split").keep[r.id] || r.stays;
     const kept = groups.filter(function (g) { return g.key === keepKey; })[0] || groups[0] || { key: "", film: "", files: [] };
     const split = groups.filter(function (g) { return g !== kept; });
     const name = function (p) { return String(p).split("/").pop(); };
@@ -6495,7 +6512,7 @@ PCI18N.ready.then(function () {
   // the mirror (the synced folder carries the deletion there: worth knowing, and it doesn't stop the row).
   function versionsCard(r, sc) {
     const mname = (sc.mirror || {}).name || "";
-    const all = [r.keep].concat(r.extras || []), chosen = TOOL.versions.keep[r.id] || r.keep.path;
+    const all = [r.keep].concat(r.extras || []), chosen = toolPicks("versions").keep[r.id] || r.keep.path;
     const keep = all.filter(function (x) { return x.path === chosen; })[0] || r.keep;
     // what deleting each file does with this one kept: as the scan found it for each choice (ending), else the row's own
     const ending = (r.ending || {})[keep.path], endsHere = function (x) { return ending ? (ending.here || []).indexOf(x.path) >= 0 : !!x.ends_record; };
@@ -6651,7 +6668,7 @@ PCI18N.ready.then(function () {
       },
       choiceOff: function (id, value, sc) { return id === "remove" && value === "remove" && !!sc.mirror; } });
   }
-  function unlinkRemoves(sc) { return toolEnabled("unlink", TOOL.unlink.key).remove === "remove" && !(sc && sc.mirror); }
+  function unlinkRemoves(sc) { return toolEnabled("unlink", toolPicks("unlink").key).remove === "remove" && !(sc && sc.mirror); }
   // ---- Sync Libraries (tools/sync.py): one item on this server and on its mirror, on the comparison card — the side brought
   // in line as it is now (framed red, greyed) and as it will be (green: the winning side's item, as it's made there), the
   // arrow fixed. Each side is a Plex record as syncSide draws it: the fields that differ a chip each, opening to the value
@@ -6765,7 +6782,7 @@ PCI18N.ready.then(function () {
       // each card's arrow turns its item round: synced the other way, the other side's edits winning for it alone (the
       // scan's "flips": the same records compared the other way); the library's choice above is the way each starts
       card: function (r, sc) {
-        const other = (sc.flips || {})[r.id], row = TOOL.sync.keep[r.id] === "flip" && other ? other : r, c = syncCard(row, sc);
+        const other = (sc.flips || {})[r.id], row = toolPicks("sync").keep[r.id] === "flip" && other ? other : r, c = syncCard(row, sc);
         if (other) {
           const nm = syncNames({ names: sc.names, source: row.source === "mirror" ? "this" : "mirror" });
           c.swap = 'data-act="tool-swap" data-tool="sync" data-id="' + esc(r.id) + '"';
@@ -6944,11 +6961,12 @@ PCI18N.ready.then(function () {
     const el = /** @type {Field | null} */ (document.activeElement), key = el && main.contains(el) ? el.getAttribute("data-set-field") : null;
     if (!el || !key) return null;
     /** @type {(number | null)[] | null} */
+    /** @type {[number | null, number | null] | null} */
     let caret = null;
     try { caret = [el.selectionStart, el.selectionEnd]; } catch { /* (a number field has no cursor to read) */ }
     return { el: el, key: key, caret: caret };
   }
-  function keepTyping(/** @type {{el: Field, key: string, caret: (number | null)[] | null} | null} */ t) {
+  function keepTyping(/** @type {{el: Field, key: string, caret: [number | null, number | null] | null} | null} */ t) {
     if (!t || (document.activeElement === t.el && main.contains(t.el))) return;
     const f = main.contains(t.el) ? t.el : /** @type {Field | null} */ (Array.prototype.find.call(main.querySelectorAll("[data-set-field]"), function (/** @type {Element} */ x) { return x.getAttribute("data-set-field") === t.key; }) || null);
     if (!f) return;
@@ -7066,10 +7084,10 @@ PCI18N.ready.then(function () {
   // @end
   let REVEAL = /** @type {{lib: string, rk: string, id: string}|null} */ (null);  // the record a link asked for: {lib, rk, id}, until it's been scrolled to
   function reveal(hash) {
-    const m = /^rec-(\w+?)-(\w+)$/.exec(hash || "");
-    if (!m) return false;
-    REVEAL = { lib: m[1], rk: m[2], id: hash };
-    LIB.key = m[1]; LIB.healthOffset = 0;
+    const m = /^rec-(\w+?)-(\w+)$/.exec(hash || ""), lib = m && m[1], rk = m && m[2];
+    if (!lib || !rk) return false;
+    REVEAL = { lib: lib, rk: rk, id: hash };
+    LIB.key = lib; LIB.healthOffset = 0;
     return true;
   }
   function scrollToSoon(id, tries) {
@@ -7108,7 +7126,7 @@ PCI18N.ready.then(function () {
   // show first (evaluate.py: Evaluator.focus) — and the inspector reads that library's files first
   function focusQuery() {
     if (!TOOL_PAGES[page] && !HEALTH_PAGES[page]) return "";
-    const key = TOOL[page] ? TOOL[page].key : HEALTH_PAGES[page] ? LIB.key : "";
+    const tu = TOOL[page], key = tu ? tu.key : HEALTH_PAGES[page] ? LIB.key : "";
     return "?focus=" + encodeURIComponent(page + ":" + (key || ""));
   }
   // (the page's own refresh asks only once the last answer is in: a slow server's answers aren't stacked up, each drawn
@@ -7461,7 +7479,7 @@ PCI18N.ready.then(function () {
   }
   function actOptimizeSel(el) {
     // the files ticked in one library — every one of them (All): the whole library, its conflict copies too
-    const ok = el.dataset.key, ou = TOOL.optimizer, opaths = (optState(ok).data || {}).paths || [];
+    const ok = el.dataset.key, ou = toolPicks("optimizer"), opaths = (optState(ok).data || {}).paths || [];
     const picked = opaths.filter(function (p) { return ou.sel[p]; });
     if (!picked.length) return;
     // ZFS settings not right yet: ask first (each file would be written now and again after the change)
@@ -7476,7 +7494,7 @@ PCI18N.ready.then(function () {
     }).catch(function (e) { toast(e.message, true); render(); });
   }
   function actOptAll(el, act) {  // every file of the library to optimize, on every page — or the page open
-    const ak = el.dataset.key, ad = optState(ak).data || {}, asel = TOOL.optimizer.sel;
+    const ak = el.dataset.key, ad = optState(ak).data || {}, asel = toolPicks("optimizer").sel;
     (act === "opt-all" ? ad.paths || [] : (ad.files || []).map(function (f) { return f.path; })).forEach(function (p) { if (el.checked) asel[p] = true; else delete asel[p]; });
     OPT_CONFIRM = null; render();
   }
@@ -7513,14 +7531,14 @@ PCI18N.ready.then(function () {
     el.disabled = true; api("/api/updates/check", {}).then(function () { setTimeout(load, 1500); }).catch(function (e) { toast(e.message); });
   }
   function actToolLib(el) {  // (load: the library opened is worked out first)
-    OPT_CONFIRM = null; TOOL[el.dataset.tool].key = el.dataset.key; TOOL[el.dataset.tool].sel = {}; TOOL[el.dataset.tool].confirm = false; TOOL[el.dataset.tool].offset = 0; render(); load();
+    OPT_CONFIRM = null; toolPicks(el.dataset.tool).key = el.dataset.key; toolPicks(el.dataset.tool).sel = {}; toolPicks(el.dataset.tool).confirm = false; toolPicks(el.dataset.tool).offset = 0; render(); load();
   }
   function actToolSwap(el) {  // the comparison card's arrow: the next side of the row kept instead (round and round)
     const wt = el.dataset.tool, wrow = (((toolState(wt).scan || {}).rows) || []).filter(function (r) { return r.id === el.dataset.id; })[0];
     if (wrow) {
-      const keys = SWAP_KEYS[wt](wrow), kept = TOOL[wt].keep[el.dataset.id] || keys[0];
-      TOOL[wt].keep[el.dataset.id] = keys[(keys.indexOf(kept) + 1) % keys.length];
-      TOOL[wt].confirm = false;
+      const keys = SWAP_KEYS[wt](wrow), kept = toolPicks(wt).keep[el.dataset.id] || keys[0];
+      toolPicks(wt).keep[el.dataset.id] = keys[(keys.indexOf(kept) + 1) % keys.length];
+      toolPicks(wt).confirm = false;
       render();
     }
   }
@@ -7544,11 +7562,11 @@ PCI18N.ready.then(function () {
     if (!Object.keys(all[skey]).length) delete all[skey];
     queueSave("tools", sname, all, true);
     st2.enabled = st2.enabled || {}; st2.enabled[skey] = Object.assign({}, st2.enabled[skey] || {}); st2.enabled[skey][sopt] = sval;
-    TOOL[sname].sel = {}; TOOL[sname].confirm = false;
+    toolPicks(sname).sel = {}; toolPicks(sname).confirm = false;
     renderStill();
   }
   function actToolSel(el) {
-    TOOL[el.dataset.tool].sel[el.dataset.id] = el.checked; TOOL[el.dataset.tool].confirm = false; render();
+    toolPicks(el.dataset.tool).sel[el.dataset.id] = el.checked; toolPicks(el.dataset.tool).confirm = false; render();
   }
   function actLhRetry() {
     delete LIB.health[LIB.key]; render();
@@ -7581,27 +7599,27 @@ PCI18N.ready.then(function () {
     render();
   }
   function actToolPage(el) {
-    TOOL[el.dataset.tool].offset = Number(el.dataset.offset) || 0; render();
+    toolPicks(el.dataset.tool).offset = Number(el.dataset.offset) || 0; render();
   }
   function actToolPagesel(el) {  // the rows on the page open that can be ticked
-    const pu = TOOL[el.dataset.tool];
+    const pu = toolPicks(el.dataset.tool);
     (pu.pageCan || []).forEach(function (id) { if (el.checked) pu.sel[id] = true; else delete pu.sel[id]; });
     pu.confirm = false; render();
   }
   function actToolAll(el) {
-    const tu = TOOL[el.dataset.tool];  // (the rows that can be ticked, as last drawn: toolCards)
+    const tu = toolPicks(el.dataset.tool);  // (the rows that can be ticked, as last drawn: toolCards)
     tu.sel = {}; if (el.checked) (tu.can || []).forEach(function (id) { tu.sel[id] = true; });
     tu.confirm = false; render();
   }
   function actToolScan(el) {
     el.disabled = true;
-    const su = TOOL[el.dataset.tool];
+    const su = toolPicks(el.dataset.tool);
     su.sel = {}; su.confirm = false; (su.tried = su.tried || {})[su.key] = true; su.scanAt = Date.now() / 1000;
     render();
     api("/api/tools/" + el.dataset.tool, { action: "scan", library: su.key, refresh: true }).then(function () { load(); }).catch(function (e) { su.scanAt = 0; toast(e.message, true); load(); });
   }
   function actToolApply(el) {
-    TOOL[el.dataset.tool].confirm = true; render();
+    toolPicks(el.dataset.tool).confirm = true; render();
   }
   function actToolBackup(el) {  // a snapshot taken, a backup you say you've made, or the last error dismissed
     const how = el.dataset.how;
@@ -7640,14 +7658,14 @@ PCI18N.ready.then(function () {
     renderStill();
   }
   function actToolHistory(el) {
-    const th = TOOL[el.dataset.tool], open = th.history !== undefined ? th.history : true; th.history = !open; renderStill();
+    const th = toolPicks(el.dataset.tool), open = th.history !== undefined ? th.history : true; th.history = !open; renderStill();
   }
   function actToolApplyNo(el) {
-    TOOL[el.dataset.tool].confirm = false; render();
+    toolPicks(el.dataset.tool).confirm = false; render();
   }
   function actToolApplyYes(el) {
     el.disabled = true;
-    const au = TOOL[el.dataset.tool], ids = Object.keys(au.sel).filter(function (k) { return au.sel[k]; }), choices = {};
+    const au = toolPicks(el.dataset.tool), ids = Object.keys(au.sel).filter(function (k) { return au.sel[k]; }), choices = {};
     ids.forEach(function (id) { if (au.keep && au.keep[id]) choices[id] = { keep_key: au.keep[id] }; });
     au.sel = {}; au.confirm = false; au.history = true; au.openLatest = true;
     api("/api/tools/" + el.dataset.tool, { action: "apply", ids: ids, choices: choices }).then(function () { PROC = null; load(); }).catch(function (e) { toast(e.message, true); load(); });
@@ -8326,8 +8344,8 @@ PCI18N.ready.then(function () {
   window.addEventListener("pagehide", function () {
     const a = /** @type {Field | null} */ (document.activeElement);
     if (a && main.contains(a) && a.dataset && a.dataset.set && a.value !== "" && /INPUT|TEXTAREA/.test(a.tagName) && a.checkValidity()) {
-      const q = a.dataset.set.split(".");
-      if (S && S[q[0]] && parseVal(q[0], q[1], a) !== S[q[0]][q[1]]) { pending[q[0]] = pending[q[0]] || {}; pending[q[0]][q[1]] = parseVal(q[0], q[1], a); }
+      const [sec, key] = a.dataset.set.split(".");
+      if (sec !== undefined && key !== undefined && S && S[sec] && parseVal(sec, key, a) !== S[sec][key]) { pending[sec] = pending[sec] || {}; pending[sec][key] = parseVal(sec, key, a); }
     }
     if (Object.keys(pending).length) {
       clearTimeout(saveTimer);

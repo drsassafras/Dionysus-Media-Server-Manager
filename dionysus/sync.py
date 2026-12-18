@@ -82,6 +82,15 @@ def side(it: dict) -> dict:
             "collections": list(it["collections"]), "labels": list(it["labels"]), "edition": it.get("edition", "")}
 
 
+def _files_in(it: dict, rels: set[str]) -> dict:
+    """An item's files in the synced folder (``rels``: their places in it, _norm), as the Plex checks take them: {"files":
+    [(path, size)], "durations": one per file} — the sizes and lengths, so a file under two names counts as one film."""
+    files, durations = list(it.get("files") or []), list(it.get("durations") or [])
+    durations = durations if len(durations) == len(files) else [0] * len(files)
+    keep = [i for i, (path, _size) in enumerate(files) if any(_norm(path).endswith("/" + r) for r in rels)]
+    return {"files": [tuple(files[i]) for i in keep], "durations": [durations[i] for i in keep]}
+
+
 def _empty(it: dict) -> bool:
     """An item with next to no metadata: unmatched, and no description (Plex found nothing for it)."""
     return not it["matched"] and not it.get("summary")
@@ -105,7 +114,7 @@ def compare_library(src: _Side, dst: _Side, what: dict, checks_on: dict | None =
     pairs: dict[str, str] = {}  # source key -> other key (1:1 groups, and parents)
 
     def tags(items):
-        return [plex_checks({"files": list(sd_rels), "durations": it.get("durations") or [], "locked": it.get("locked") if it.get("locked") is not None else None,
+        return [plex_checks({**_files_in(it, sd_rels), "locked": it.get("locked") if it.get("locked") is not None else None,
                              "fields": it.get("fields"), "tags": it.get("tags")}, on) for it, sd_rels in items]
 
     def row(shape, src_items, dst_items, src_side, dst_side):

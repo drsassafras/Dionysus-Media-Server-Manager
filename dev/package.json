@@ -61,7 +61,8 @@
           "args": "after-used"
         }
       ]
-    }
+    },
+    "reportUnusedDisableDirectives": true
   },
   "htmlvalidate": {
     "extends": [

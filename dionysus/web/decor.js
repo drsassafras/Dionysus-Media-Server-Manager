@@ -18,6 +18,9 @@
   const d = document.documentElement;
   const on = function (k) { return d.getAttribute("data-" + k) === "on"; };
   const r1 = function (n) { return Math.round(n * 100) / 100; };
+  // a list's item that is there by how the list was made (an index in range): checked, never taken on trust
+  /** @template T @param {ArrayLike<T>} list @param {number} i @returns {T} */
+  function nthOf(list, i) { const v = list[i]; if (v === undefined) throw new RangeError("no item " + i + " of " + list.length); return v; }
   function rng(seed) { return function () { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
   function hs(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
   function ease(a, b, t) { const x = Math.max(0, Math.min(1, (t - a) / (b - a))); return x * x * (3 - 2 * x); }
@@ -112,7 +115,7 @@
     const x0 = .5, y0 = .5, W = w - 1, H = h - 1, r = Math.min(rad, W / 2, H / 2);
     const Ls = W - 2 * r, Ms = H - 2 * r, A = Math.PI * r / 2, seg = [Ls, A, Ms, A, Ls, A, Ms, A], P = 2 * Ls + 2 * Ms + 4 * A;
     function at(s) {
-      s = ((s % P) + P) % P; let i = 0; while (i < 7 && s > seg[i]) { s -= seg[i]; i++; }
+      s = ((s % P) + P) % P; let i = 0; for (const len of seg) { if (i >= 7 || s <= len) break; s -= len; i++; }
       function arc(cx, cy, a0) { const a = a0 + (r ? s / r : 0); return [cx + r * Math.cos(a), cy + r * Math.sin(a), Math.cos(a), Math.sin(a)]; }
       switch (i) { case 0: return [x0 + r + s, y0, 0, -1]; case 1: return arc(x0 + W - r, y0 + r, -Math.PI / 2); case 2: return [x0 + W, y0 + r + s, 1, 0]; case 3: return arc(x0 + W - r, y0 + H - r, 0);
         case 4: return [x0 + W - r - s, y0 + H, 0, 1]; case 5: return arc(x0 + r, y0 + H - r, Math.PI / 2); case 6: return [x0, y0 + H - r - s, -1, 0]; default: return arc(x0 + r, y0 + r, Math.PI); }
@@ -284,7 +287,8 @@
     let m = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(c);
     if (m) c = "#" + m[1] + m[1] + m[2] + m[2] + m[3] + m[3];
     m = /^#([0-9a-f]{6})$/i.exec(c);
-    if (m) return [0, 2, 4].map(function (i) { return parseInt(m[1].substr(i, 2), 16); });
+    const hex = m && m[1];
+    if (hex) return [0, 2, 4].map(function (i) { return parseInt(hex.substr(i, 2), 16); });
     const n = c.match(/[\d.]+/g);
     return n && n.length >= 3 ? n.slice(0, 3).map(Number) : [128, 128, 128];
   }
@@ -327,8 +331,8 @@
       for (let i = 0; i < 16; i++) { const t = i / 16 * Math.PI * 2, x = 2.3 * Math.cos(t), y = -5 + ry * Math.sin(t) - 6; ring.push([x * c - y * s, x * s + y * c + 6]); }
       out.push(ring);
     });
-    const arc = function (t) { return [-7 + 14 * t, 9 - 12 * t * (1 - t)]; }, top = [], bot = [];
-    for (let i = 0; i <= 8; i++) { const t = i / 8, p = arc(t), dv = [14, -12 + 24 * t], l = Math.hypot(dv[0], dv[1]); top.push([p[0] - dv[1] / l, p[1] + dv[0] / l]); bot.unshift([p[0] + dv[1] / l, p[1] - dv[0] / l]); }
+    const arc = function (t) { return /** @type {[number, number]} */ ([-7 + 14 * t, 9 - 12 * t * (1 - t)]); }, top = [], bot = [];
+    for (let i = 0; i <= 8; i++) { const t = i / 8, p = arc(t), dv = /** @type {[number, number]} */ ([14, -12 + 24 * t]), l = Math.hypot(dv[0], dv[1]); top.push([p[0] - dv[1] / l, p[1] + dv[0] / l]); bot.unshift([p[0] + dv[1] / l, p[1] - dv[0] / l]); }
     out.push(top.concat(bot));
     return out;
   })();
@@ -345,6 +349,7 @@
   const IONIC = '<path d="M-9-7H9M-4-5V6M0-5V6M4-5V6M-7 8.5H7" fill="none" stroke="var(--hole)" stroke-width="2" stroke-linecap="round"/><circle cx="-8" cy="-4" r="2.2" fill="none" stroke="var(--hole)" stroke-width="1.6"/><circle cx="8" cy="-4" r="2.2" fill="none" stroke="var(--hole)" stroke-width="1.6"/>';
   // the waves a film can take: [height, waves across 600px, how far it turns edge on, how often (times a wave; 2), and for
   // one that ends folded back over itself: that end's length (px), its loop's height (px), how loop-like (0: a flat fold)]
+  /** @type {Array<[number, number, number, number?, number?, number?, number?]>} */
   const WAVES = [[.5, .75, .2], [.36, 2, .25], [.22, 3, .15], [.4, 1, .3, 3], [.33, 2.5, .3, 1], [.55, 1, .25, 4], [.28, 1.25, .25], [.36, 2, .35, 2, 70, 7, 0], [.36, 2, .35, 2, 45, 5, .25], [.5, 1.25, .25, 2, 60, 6.5, 0], [.3, 1.5, .25, 2, 40, 5, .25], [.22, 3, .15, 2, 55, 6, 0], [.28, 1.25, .25, 2, 50, 6, .25], [.5, .75, .2, 2, 55, 6, 0], [.4, 1, .3, 3, 60, 6.5, .25]];
   // a band of film seen in 3D: centreline c(t), width w, tilt k(t) (0: edge on); its sprocket holes and symbols foreshortened.
   // c(t) may also give the width's direction and how foreshortened its length is there ([x, y, nx, ny, f]: where the film
@@ -369,23 +374,23 @@
     const hh = function (q) { return Math.max(q.w / 2 * Math.abs(q.k), TH); };
     let len = 0; const marks = [0];
     for (i = 1; i <= n; i++) { len += Math.hypot(P[i].p[0] - P[i - 1].p[0], P[i].p[1] - P[i - 1].p[1]); marks.push(len); }
-    const atD = function (dd) { let j = 1; while (j < marks.length && marks[j] < dd) j++; return j < marks.length ? P[j] : null; };
+    const atD = function (dd) { let j = 1; while (j < marks.length && nthOf(marks, j) < dd) j++; return j < marks.length ? P[j] : null; };
     // the film's frame at a distance along it, between its points (for a symbol bent with it)
     const at = function (dd) {
-      let j = 1; while (j < n && marks[j] < dd) j++;
-      const A = P[j - 1], B = P[j], f = Math.max(0, Math.min(1, (dd - marks[j - 1]) / ((marks[j] - marks[j - 1]) || 1))), m = function (x, y) { return x + (y - x) * f; };
+      let j = 1; while (j < n && nthOf(marks, j) < dd) j++;
+      const A = P[j - 1], B = P[j], mA = nthOf(marks, j - 1), mB = nthOf(marks, j), f = Math.max(0, Math.min(1, (dd - mA) / ((mB - mA) || 1))), m = function (x, y) { return x + (y - x) * f; };
       const nx = m(A.N[0], B.N[0]), ny = m(A.N[1], B.N[1]); const nl = Math.hypot(nx, ny) || 1;
-      return { p: [m(A.p[0], B.p[0]), m(A.p[1], B.p[1])], N: [nx / nl, ny / nl], k: m(A.k, B.k) };
+      return { p: /** @type {[number, number]} */ ([m(A.p[0], B.p[0]), m(A.p[1], B.p[1])]), N: /** @type {[number, number]} */ ([nx / nl, ny / nl]), k: m(A.k, B.k) };
     };
     const bent = function (dd, sc) {
-      const one = function (ring) { return "M" + ring.map(function (g) { const F = at(dd + g[0] * sc), u = g[1] * sc * F.k; return r1(F.p[0] + F.N[0] * u) + " " + r1(F.p[1] + F.N[1] * u); }).join("L") + "z"; };
+      const one = function (/** @type {Array<[number, number]>} */ ring) { return "M" + ring.map(function (g) { const F = at(dd + g[0] * sc), u = g[1] * sc * F.k; return r1(F.p[0] + F.N[0] * u) + " " + r1(F.p[1] + F.N[1] * u); }).join("L") + "z"; };
       if (mark.whole) return '<path fill-rule="evenodd" d="' + mark.out.map(one).join("") + '" fill="var(--film-mark)"/>';
       return mark.out.map(function (ring) { return '<path d="' + one(ring) + '" fill="var(--film-mark)"/>'; }).join("");
     };
     const hstep = pitch / 4, g0 = cut ? (len - pitch * .5) % pitch : pitch * .5, gEnd = cut ? len : len - pitch * .3;
     // one stretch: [from, to] of P, its symbols on the one spacing the whole film keeps
     const piece = function (from, to, edged) {
-      const d0 = marks[from], d1 = to === n ? len + 1 : marks[to]; let dd, Q;
+      const d0 = nthOf(marks, from), d1 = to === n ? len + 1 : nthOf(marks, to); let dd, Q;
       if (edged) [1, -1].forEach(function (sd) { o += '<path d="M' + P.slice(from, to + 1).filter(function (q, j, all) { return q.p.length < 3 && (j > 0 && all[j - 1].p.length < 3) && P[from].p[0] - q.p[0] > 5; }).map(function (q) { const e = pt(q, sd * (hh(q) + .25), 0); return r1(e[0]) + " " + r1(e[1]); }).join("L") + '" fill="none" stroke="var(--hole)" stroke-width=".9" stroke-linejoin="round"/>'; });
       for (i = from; i < to; i++) { const A = P[i], B = P[i + 1]; o += poly([pt(A, hh(A), 0), pt(B, hh(B), 0), pt(B, -hh(B), 0), pt(A, -hh(A), 0)], "var(--film)", 'stroke="var(--film)" stroke-width=".6" stroke-linejoin="round"'); }
       for (dd = hstep / 2 + Math.max(0, Math.ceil((d0 - hstep / 2) / hstep)) * hstep; dd < Math.min(d1, len); dd += hstep) {
@@ -429,14 +434,14 @@
   let maskN = 0;
   function band(name, W) {
     const r = 20, cy = r + 4, x0 = r + 4, L = W - x0 - 2, q = (600 - x0 - 2) / L, D = 2 * r, tr = r / L, y0 = cy - r + .8 * D, bw = .2 * D, pitch = 22 * r / 34;
-    const R = rng(hs(name)), wv = WAVES[Math.floor(R() * WAVES.length)], j = function () { return .9 + R() * .2; };
+    const R = rng(hs(name)), wv = nthOf(WAVES, Math.floor(R() * WAVES.length)), j = function () { return .9 + R() * .2; };
     const amp = Math.min(.55, wv[0] * j()), cyc0 = wv[1] * j() / q, kd = wv[2] * j();
     // a film that loops back at its end comes up out of a trough into the loop (its wave timed to be just past one there), so
     // the loop has the room above it and its tail comes over and down, as if presented
     let cyc = cyc0;
     if (wv[4]) { const span = 1 - 10 / L - tr, ph = span * cyc0; cyc = (Math.max(1, Math.round(ph - .1)) + .1) / span; }
     const X = function (t) { return x0 + t * L; }, open = function (t) { return ease(tr * .5, tr + .1 * q, t); };
-    let c = function (t) { return [X(t), y0 - (D * amp) * (.5 - .5 * Math.cos((t - tr) * Math.PI * 2 * cyc)) * ease(tr, tr + .15 * q, t)]; };
+    let c = function (t) { return /** @type {[number, number]} */ ([X(t), y0 - (D * amp) * (.5 - .5 * Math.cos((t - tr) * Math.PI * 2 * cyc)) * ease(tr, tr + .15 * q, t)]); };
     const k = function (t) { return open(t) * (1 - kd + kd * Math.cos((t - tr) * Math.PI * 2 * (wv[3] || 2) * cyc)); };
     let kk = k, fold = 0;
     if (wv[4]) {
@@ -446,11 +451,11 @@
       // narrow teardrop wv[5]px across, the film twisting edge on round its end, its tail crossing back steeply. Squeezed to
       // fit the reel's height
       const base = c, be = wv[6] || 0, v0 = Math.max(.35, Math.abs(k(1 - 10 / L)));
-      const rad = (bw * v0 * .55) + (wv[5] - bw * v0 * .55) * be, te = 1 - (rad + 4) / L, p1 = base(te), pa = base(te - .002), th0 = Math.atan2(p1[1] - pa[1], p1[0] - pa[0]);
-      const tot = Math.max(wv[4], rad * (Math.PI + .3) + 10), bl = te * L, top = cy - r + bw / 2 + 1, bot = cy + r - bw / 2 - 1, cross = .85 + (.5 - .85) * be;
+      const rad = (bw * v0 * .55) + ((wv[5] || 0) - bw * v0 * .55) * be, te = 1 - (rad + 4) / L, p1 = base(te), pa = base(te - .002), th0 = Math.atan2(p1[1] - pa[1], p1[0] - pa[0]);
+      const tot = Math.max(wv[4] || 0, rad * (Math.PI + .3) + 10), bl = te * L, top = cy - r + bw / 2 + 1, bot = cy + r - bw / 2 - 1, cross = .85 + (.5 - .85) * be;
       let a = .35, Lr = rad * (Math.PI + a);
       for (let it = 0; it < 4; it++) { a = Math.atan(2 * rad / Math.max(4, cross * (tot - Lr))); Lr = rad * (Math.PI + a); }
-      const TAILN = 80, tail = [[p1[0], p1[1]]]; let hx = p1[0], hy = p1[1], hi = hy, lo = hy;
+      const TAILN = 80, tail = /** @type {Array<[number, number]>} */ ([[p1[0], p1[1]]]); let hx = p1[0], hy = p1[1], hi = hy, lo = hy;
       for (let i = 1; i <= TAILN; i++) {
         const sm = (i - .5) / TAILN * tot, th = th0 - Math.min(sm, Lr) / rad;
         hx += Math.cos(th) * tot / TAILN; hy += Math.sin(th) * tot / TAILN; tail.push([hx, hy]); hi = Math.min(hi, hy); lo = Math.max(lo, hy);
@@ -461,7 +466,8 @@
       c = function (t) {
         if (t <= t1) return base(t / t1 * te);
         const u = (t - t1) / (1 - t1), m = u * TAILN, i = Math.min(TAILN - 1, Math.floor(m)), f = m - i;
-        return [tail[i][0] + (tail[i + 1][0] - tail[i][0]) * f, tail[i][1] + (tail[i + 1][1] - tail[i][1]) * f];
+        const z0 = nthOf(tail, i), z1 = nthOf(tail, i + 1);
+        return /** @type {[number, number]} */ ([z0[0] + (z1[0] - z0[0]) * f, z0[1] + (z1[1] - z0[1]) * f]);
       };
       fold = t1 + (1 - t1) * tr2 * .5;
       // round the loop the tilt turns over: at once at full width (a fold), or through edge on (a twist)
@@ -519,8 +525,8 @@
     new MutationObserver(function (list) {
       if (busy) return;
       // only changes to a page's own content: not the vines and film this file adds (inside them, or put in or taken out)
-      for (let i = 0; i < list.length; i++) {
-        const r = list[i], t = /** @type {Element} */ (r.target);
+      for (const r of list) {
+        const t = /** @type {Element} */ (r.target);
         if (t.closest && t.closest(DRAWN)) continue;
         if ((r.addedNodes.length || r.removedNodes.length) && allOurs(r.addedNodes) && allOurs(r.removedNodes)) continue;
         soon(); return;

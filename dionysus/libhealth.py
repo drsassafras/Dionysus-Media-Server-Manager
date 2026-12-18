@@ -408,7 +408,7 @@ def plex_checks(item: dict, on: dict) -> list[dict]:
     if on.get("versions_named_differently") and len(files) > 1:
         named = {file_title_year(f if isinstance(f, str) else f[0]) for f in files}
         titles, years = {t for t, _ in named}, {y for _, y in named if y}
-        if len(titles) > 1 or len(years) > 1:
+        if (len(titles) > 1 or len(years) > 1) and len(film_groups(_file_rows(item))) > 1:
             out.append({"id": "versions_named_differently", "category": "plex", "status": "warn",
                         "text": M("{n} versions, named for different titles or years: {names}.", n=len(files),
                                   names="; ".join(sorted(f"{t} ({y})" if y else t for t, y in named))),
@@ -474,6 +474,50 @@ def same_file_groups(files: list) -> list[list]:
     for a, x in enumerate(files):
         groups.setdefault(find(a), []).append(x)
     return [g for g in groups.values() if len(g) > 1]
+
+
+def _file_rows(item: dict) -> list[dict]:
+    """An item's files as film_groups takes them: {"path", "size", "duration"}, from its "files" (paths, or (path, size)
+    as the data layer has them) and its "durations" (one per file, in its order, where Plex gave them)."""
+    files = item.get("files") or []
+    durations = list(item.get("durations") or [])
+    durations = durations if len(durations) == len(files) else [0] * len(files)
+    return [{"path": f, "size": 0, "duration": d} if isinstance(f, str) else {"path": f[0], "size": f[1] if len(f) > 1 else 0, "duration": d}
+            for f, d in zip(files, durations, strict=True)]
+
+
+def film_groups(files: list[dict]) -> list[list[dict]]:
+    """An item's files grouped by the film each is: the one finder of it, for Dissimilar file naming and Split Apart's
+    groups, so the two can't disagree. ``files``: [{"path", "size", "duration"…}] (same_file_groups' rows). Files named
+    for one film (file_title_year) are one, and so is a file named without a year beside its title's one year; and the
+    file itself settles it: the same file under two names (same_file_groups: a link, or a copy of the same size and
+    length) is one film, whatever its names say ("La Bayadere (2007).mkv" and its copy "La Bayadere - Mariinsky Ballet
+    (2007) x265 480p.mkv"). Each group in the order of its first file."""
+    parent = list(range(len(files)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    named = [file_title_year(str(f["path"])) for f in files]
+    dated: dict[str, set[str]] = {}
+    for t, y in named:
+        if y:
+            dated.setdefault(t, set()).add(y)
+    first: dict[tuple[str, str], int] = {}
+    for i, (t, y) in enumerate(named):
+        ys = dated.get(t) or set()
+        key = (t, next(iter(ys))) if not y and len(ys) == 1 else (t, y)  # (no year beside its title's one year: that film)
+        parent[find(i)] = find(first.setdefault(key, i))
+    at = {id(f): i for i, f in enumerate(files)}
+    for same in same_file_groups(files):
+        for f in same[1:]:
+            parent[find(at[id(f)])] = find(at[id(same[0])])
+    groups: dict[int, list] = {}
+    for i, f in enumerate(files):
+        groups.setdefault(find(i), []).append(f)
+    return list(groups.values())
 
 
 def duplicate_checks(groups: dict, on: dict) -> dict:
@@ -780,7 +824,7 @@ def base_health(app, key: str) -> dict:
                 results.append(dict(r, file=os.path.basename(path)))
             for r in audio_checks(m, on, path, f.get("kbps") or 0, level=level, kind=kind or "movie", streams=data.streams(rk, path)):
                 results.append(dict(r, file=os.path.basename(path)))
-        item: dict = {"files": [f["path"] for f in group], "durations": [f.get("duration") or 0 for f in group], "locked": None}
+        item: dict = {"files": [(f["path"], f.get("size") or 0) for f in group], "durations": [f.get("duration") or 0 for f in group], "locked": None}
         detail = data.details.get(str(rk))
         if detail:  # (the item's own page, as the data layer read it: the fields you locked)
             item.update(locked=detail.get("locked") or [], fields=detail.get("fields") or {}, tags=detail.get("tags") or {})

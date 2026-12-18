@@ -34,9 +34,9 @@
       // (its label: bold, with its colon inside or after it — after a word in brackets too, "Remove the extra paths (no
       // mirror):" — or on a line of its own)
       const m = /^<(strong|b)>([^<]+?)(:?)<\/\1>(?:\s*\(([^)<]*)\))?/.exec(body), after = m ? body.slice(m[0].length) : "";
-      if (m && (m[3] || /^\s*(:|<br\s*\/?>|$)/.test(after))) { label = m[2].trim() + (m[4] ? " (" + m[4].trim() + ")" : ""); body = after.replace(/^\s*:?(\s|<br\s*\/?>)*/, ""); }
+      if (m && (m[3] || /^\s*(:|<br\s*\/?>|$)/.test(after))) { label = (m[2] || "").trim() + (m[4] ? " (" + m[4].trim() + ")" : ""); body = after.replace(/^\s*:?(\s|<br\s*\/?>)*/, ""); }
       const plain = !label && /^([A-Z][\p{L}’']*(?: [\p{Ll}’']+)?):\s+/u.exec(body);   // (one in plain words: "Kept: its title…")
-      if (plain) { label = plain[1]; body = body.slice(plain[0].length); }
+      if (plain) { label = plain[1] || ""; body = body.slice(plain[0].length); }
       if (!body && !pt.list) return "";
       if (!label) label = pt.more ? T("More") : seen ? T("Note") : T("Content");
       seen = true;

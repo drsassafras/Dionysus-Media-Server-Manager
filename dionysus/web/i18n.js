@@ -19,6 +19,7 @@
 (function () {
   "use strict";
 
+  /** @type {Array<[string, string]>} */
   const LANGUAGES = [
     ["en", "English (Canada)"], ["en-US", "English (US)"], ["en-GB", "English (UK)"],
     ["es", "Español"], ["fr", "Français"], ["de", "Deutsch"], ["pt-BR", "Português (Brasil)"],
@@ -39,7 +40,7 @@
   // A browser language tag ("de-AT", "zh-Hant-HK", "en-AU") -> one of CODES, or null.
   function match(tag) {
     if (!tag) return null;
-    const parts = String(tag).replace(/_/g, "-").split("-"), base = parts[0].toLowerCase();
+    const parts = String(tag).replace(/_/g, "-").split("-"), base = (parts[0] || "").toLowerCase();
     const rest = parts.slice(1).map(function (p) { return p.toUpperCase(); });
     if (base === "en") {
       if (rest.indexOf("CA") >= 0) return "en";  // the original text is Canadian English
@@ -48,7 +49,7 @@
     }
     if (base === "zh") return rest.some(function (r) { return r === "HANT" || r === "TW" || r === "HK" || r === "MO"; }) ? "zh-TW" : "zh-CN";
     if (base === "pt") return "pt-BR";
-    for (let i = 0; i < CODES.length; i++) if (CODES[i].toLowerCase() === base) return CODES[i];
+    for (const code of CODES) if (code.toLowerCase() === base) return code;
     return null;
   }
 
@@ -135,7 +136,7 @@
   /** @type {Record<string, string>} */
   const ACCENTED = {};
   "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").forEach(function (c, i) {
-    ACCENTED[c] = "áƀçðéƒĝĥíĵķļɱñóþǫŕšţúṽŵẋýžÅƁÇÐÉƑĜĤÍĴĶĻṀÑÓÞǪŔŠŢÚṼŴẊÝŽ"[i];
+    ACCENTED[c] = "áƀçðéƒĝĥíĵķļɱñóþǫŕšţúṽŵẋýžÅƁÇÐÉƑĜĤÍĴĶĻṀÑÓÞǪŔŠŢÚṼŴẊÝŽ".charAt(i);
   });
   // A template pseudo-localized (only under qps-ploc): its letters accented, a third longer, in ⟦ ⟧; its {placeholders},
   // tags and entities as they are.
@@ -143,7 +144,7 @@
     if (!pseudoloc) return text;
     let letters = 0;
     const out = String(text).split(/(<[^>]*>|&#?\w+;|\{\w+\})/).map(function (part, i) {
-      return i % 2 ? part : part.replace(/[A-Za-z]/g, function (c) { letters++; return ACCENTED[c]; });
+      return i % 2 ? part : part.replace(/[A-Za-z]/g, function (c) { letters++; return ACCENTED[c] || c; });
     }).join("");
     return "⟦" + out + (letters ? " " + "~".repeat(Math.ceil(letters / 3)) : "") + "⟧";
   }
@@ -204,9 +205,10 @@
   function versionCmp(a, b) {
     const x = versionKey(a), y = versionKey(b);
     for (let i = 0; i < Math.max(x.length, y.length); i++) {
-      if (i >= x.length) return -1;
-      if (i >= y.length) return 1;
-      if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+      const xi = x[i], yi = y[i];
+      if (xi === undefined) return -1;
+      if (yi === undefined) return 1;
+      if (xi !== yi) return xi < yi ? -1 : 1;
     }
     return 0;
   }
@@ -220,10 +222,11 @@
     const g = (howtoData.guides || {})[id];
     if (!g || !g.texts) return "";
     const keys = Object.keys(g.texts).sort(versionCmp), have = howtoVersion(g.software);
-    if (!keys.length) return "";
-    if (!versionKey(have).length) return g.texts[keys[keys.length - 1]];
-    const under = keys.filter(function (k) { return versionCmp(k, have) <= 0; });
-    return g.texts[under.length ? under[under.length - 1] : keys[0]];
+    const oldest = keys[0], newest = keys[keys.length - 1];
+    if (oldest === undefined || newest === undefined) return "";
+    if (!versionKey(have).length) return g.texts[newest];
+    const under = keys.filter(function (k) { return versionCmp(k, have) <= 0; }), at = under[under.length - 1];
+    return g.texts[at === undefined ? oldest : at];
   }
   function howto(id, vars) { const t = howtoTemplate(id); return t ? T(t, vars) + howtoMark(id) : ""; }
   // Which system's instructions are this device's (how to trust the certificate: the sign-in page's How to trust it,
@@ -365,7 +368,7 @@
   // ---- the language menu (next to Sign out, and on the sign-in page)
   const GLOBE = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 100 20 10 10 0 000-20zm6.93 6h-2.95a15.7 15.7 0 00-1.38-3.56A8.03 8.03 0 0118.93 8zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14a8.2 8.2 0 010-4h3.38a16.5 16.5 0 000 4H4.26zm.81 2h2.95c.32 1.25.78 2.45 1.38 3.56A7.99 7.99 0 015.07 16zm2.95-8H5.07a7.99 7.99 0 014.33-3.56A15.7 15.7 0 008.02 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66a14.7 14.7 0 010-4h4.68a14.7 14.7 0 010 4zm.25 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95a8.03 8.03 0 01-4.33 3.56zM16.36 14a16.5 16.5 0 000-4h3.38a8.2 8.2 0 010 4h-3.38z"/></svg>';
 
-  function nameOf(code) { for (let i = 0; i < LANGUAGES.length; i++) if (LANGUAGES[i][0] === code) return LANGUAGES[i][1]; return code; }
+  function nameOf(code) { for (const l of LANGUAGES) if (l[0] === code) return l[1]; return code; }
 
   function setChoice(c) {
     try { if (c === "auto") localStorage.removeItem(KEY); else localStorage.setItem(KEY, c); } catch { /* storage unavailable */ }
@@ -375,7 +378,7 @@
   function picker() {
     const wrap = document.createElement("div");
     wrap.className = "langpick";
-    const short = lang.split("-")[0].toUpperCase() + (lang === "en-US" ? "·US" : lang === "en-GB" ? "·UK" : lang === "zh-TW" ? "·TW" : "");
+    const short = (lang.split("-")[0] || "").toUpperCase() + (lang === "en-US" ? "·US" : lang === "en-GB" ? "·UK" : lang === "zh-TW" ? "·TW" : "");
     const item = function (code, label, extra) {
       const on = code === choice;
       return '<li role="none"><button type="button" role="menuitemradio" aria-checked="' + on + '" data-lang="' + code + '"' +

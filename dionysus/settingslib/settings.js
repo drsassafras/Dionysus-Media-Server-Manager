@@ -53,7 +53,7 @@
   const pairsSaid = (v, sep) => Object.entries(v).map(([k, x]) => k + "=" + x).join(sep);
   const PAIR_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
   const members = (m) => m === undefined || m === null || m === "" ? [] : Array.isArray(m) ? m.map(String) : [String(m)];
-  const sentence = (t) => { const s = String(t || "").trim(); return s ? s[0].toUpperCase() + s.slice(1) + (/[.!?)]$/.test(s) ? "" : ".") : s; };
+  const sentence = (t) => { const s = String(t || "").trim(); return s ? s.charAt(0).toUpperCase() + s.slice(1) + (/[.!?)]$/.test(s) ? "" : ".") : s; };
 
   // (the one bubble, and which button has it open: the page's, whichever drawer made the button)
   let pop = /** @type {HTMLElement|null} */ (null), popFor = "", popPinned = false;
@@ -302,7 +302,9 @@
         if (f.input.__out) { f.input.__unit = u; f.input.__out(); }
         return u;
       };
-      const fields = el("div", {class: C.fields}, made[0].node, unitOf(s, made[0]),
+      const own = made[0];   // (the setting's own field, its sub-settings' after it)
+      if (!own) throw new Error("no field for " + s.id);
+      const fields = el("div", {class: C.fields}, own.node, unitOf(s, own),
         // (a sub-setting's name labels its field; a switch's own label already holds its box, and a label can't hold a label)
         ...made.slice(1).map((f, i) => el(f.node.tagName === "LABEL" ? "div" : "label", {class: C.sub}, el("span", {class: C.sublabel}, t(all[i + 1].label)), f.node, unitOf(all[i + 1], f))));
       if (revert) revert.addEventListener("click", () => {
@@ -348,7 +350,7 @@
     }
     function refresh(next) {
       if (next) catalog = next;
-      for (const f of document.querySelectorAll("[data-set-field]")) if (f !== document.activeElement && f.__setWrite) { const [id, ...m] = (f.getAttribute("data-set-field") || "").split("|"); if (catalog.settings[id]) f.__setWrite(valueOf(id, m)); }
+      for (const f of document.querySelectorAll("[data-set-field]")) if (f !== document.activeElement && f.__setWrite) { const [id, ...m] = (f.getAttribute("data-set-field") || "").split("|"); if (id && catalog.settings[id]) f.__setWrite(valueOf(id, m)); }
       for (const r of document.querySelectorAll("[data-setting]")) if (r.__setTidy) r.__setTidy();
     }
     function group(gid, member) {

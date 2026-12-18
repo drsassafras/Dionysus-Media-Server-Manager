@@ -218,8 +218,10 @@ class FakePlex:
             f'{k}={quoteattr(str(v))}' for k, v in st.items() if k != "type")) for i, st in enumerate(item.get("streams") or []))
         out = (f'<Media id="1"{media_br} duration="{dur}"><Part id="1" file={quoteattr(item["path"])} size="{size}"'
                f' duration="{dur}">{streams}</Part></Media>')
-        for i, p in enumerate(item.get("more", [])):  # more versions (paths) on the same record
-            out += f'<Media id="{i + 2}"{media_br} duration="{dur}"><Part id="{i + 2}" file={quoteattr(p)} size="{size}" duration="{dur}"/></Media>'
+        for i, p in enumerate(item.get("more", [])):  # more versions (paths) on the same record: each a file of its own, as a
+            # real one is — its size a little different (a version that's a copy of another: "more_sizes", its sizes)
+            vsize = (item.get("more_sizes") or {}).get(p, size + i + 1)
+            out += f'<Media id="{i + 2}"{media_br} duration="{dur}"><Part id="{i + 2}" file={quoteattr(p)} size="{vsize}" duration="{dur}"/></Media>'
         return out + extra
 
     def put(self, path) -> bool:

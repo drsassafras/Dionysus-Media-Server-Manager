@@ -6,7 +6,8 @@ wrong on it (Plex Checks' Dissimilar file versions stops their rows, and points 
 
 The scan is the library's records as the data layer has them (each record's files): it asks nothing. A row is a record
 whose files' names carry different titles or years (libhealth.plex_checks). Its files are grouped by the film each is
-named for (file_title_year): files of one film stay together, so only the films that differ are split apart. One group
+(libhealth.film_groups: named for, file_title_year; and the same file under two names — the same size and length — is
+one film, whatever its names say): files of one film stay together, so only the films that differ are split apart. One group
 stays on the record — with its edits, poster and watched state — the group whose film is the record's own (an id in the
 file's name the record is matched to, then the record's year, then its title's words, then the most files), or the one
 you choose with the card's arrow. Each other group becomes one new record, matched afresh by Plex.
@@ -29,7 +30,7 @@ import time
 from typing import Any, ClassVar
 
 from ..i18n import M
-from ..libhealth import _TITLE, file_title_year, plex_checks
+from ..libhealth import _TITLE, _file_rows, file_title_year, film_groups, plex_checks
 from ..mediaserver import EDITS, RECORDS, SCAN, VERSIONS
 from ..paging import sort_key
 from . import MAX_ROWS, Tool
@@ -46,14 +47,17 @@ def film_of(path: str) -> dict:
     return {"name": f"{m.group('title').strip(' ._-')} ({m.group('year')})" if m else base, "key": "|".join(file_title_year(path))}
 
 
-def groups_of(paths: list[str]) -> list[dict]:
-    """A record's files grouped by the film each is named for, in the record's order: [{"key", "film" (the name of its
-    first file's film), "files": [paths]}]. Files of one film stay together: only the groups are split apart."""
-    out: dict[str, dict] = {}
-    for p in paths:
-        f = film_of(p)
-        out.setdefault(f["key"], {"key": f["key"], "film": f["name"], "files": []})["files"].append(p)
-    return list(out.values())
+def groups_of(paths: list[str], sizes=(), durations=()) -> list[dict]:
+    """A record's files grouped by the film each is (libhealth.film_groups: named for, or the same file under two names),
+    in the record's order: [{"key", "film" (its first file's film), "files": [paths]}]. Files of one film stay together:
+    only the groups are split apart. ``sizes``, ``durations``: each file's, in its order (where known)."""
+    sizes, durations = list(sizes or []), list(durations or [])
+    files = list(zip(paths, sizes, strict=True)) if len(sizes) == len(paths) else list(paths)
+    out = []
+    for group in film_groups(_file_rows({"files": files, "durations": durations})):
+        f = film_of(group[0]["path"])
+        out.append({"key": f["key"], "film": f["name"], "files": [x["path"] for x in group]})
+    return out
 
 
 def _words(text: str) -> set[str]:
@@ -112,10 +116,11 @@ class SplitApart(Tool):
         rows = []
         for rec in data.records:
             paths = [f[0] if isinstance(f, (list, tuple)) else f for f in rec.get("files") or []]
-            if not any(c["id"] == CHECK for c in plex_checks({"files": paths}, {CHECK: True})):
-                continue
             sizes = [f[1] if isinstance(f, (list, tuple)) else 0 for f in rec.get("files") or []]
-            groups = groups_of(paths)
+            durations = list(rec.get("durations") or [])
+            if not any(c["id"] == CHECK for c in plex_checks({"files": list(zip(paths, sizes, strict=True)), "durations": durations}, {CHECK: True})):
+                continue
+            groups = groups_of(paths, sizes, durations)
             title = rec.get("label") or rec.get("title")
             rows.append({"id": "rec:" + rec["key"], "library": str(library), "title": title, "rk": rec["key"], "issues": ["named"],
                          "poster": rec.get("thumb") or "", "year": rec.get("year") or "", "matched": bool(rec.get("matched")), "edition": rec.get("edition") or "",
@@ -151,7 +156,8 @@ class SplitApart(Tool):
         files = [str(f) for f in ms.item_files(rk) or []]
         if sorted(files) != sorted(row.get("paths") or []):
             raise ValueError(M("Its files aren’t the ones shown any more ({n} now): scan again, and see what it becomes then.", n=len(files)))
-        groups = groups_of(files)
+        known = {p: (s, d) for p, s, d in zip(row.get("paths") or [], row.get("sizes") or [], row.get("durations") or [], strict=False)}
+        groups = groups_of(files, [known.get(p, (0, 0))[0] for p in files], [known.get(p, (0, 0))[1] for p in files])
         want = str(row.get("keep_key") or row.get("stays") or "")
         kept = next((g for g in groups if g["key"] == want), None)
         if kept is None or len(groups) < 2:

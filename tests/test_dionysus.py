@@ -9690,13 +9690,13 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
                        "work_seconds": 0.0, "work_bytes": 0, "eta": None, "current": "x", "current_file": "x", "current_id": rid, "step": None,
                        "paused": False, "paused_by": None, "paused_why": None, "resumed": False, "errors": [], "optimized": 0,
                        "rewritten": 0, "skipped": 0, "failed": 0, "conflicts": 0, "resumes": 0}
-                for paused, word in ((False, "Processing"), (True, "Paused")):
+                for paused, word, look in ((False, "Processing", "b-warn"), (True, "Paused", "b-info")):   # (at work: yellow, to stand out)
                     drawn = self._cards(self._render(dict(st, job=dict(job, paused=paused)), name)["html"])
-                    marked = [top for _tick, top, _rest in drawn if f'<span class="badge b-info">{word}</span>' in top]
+                    marked = [top for _tick, top, _rest in drawn if f'<span class="badge {look}">{word}</span>' in top]
                     self.assertEqual(len(marked), 1, f"{word}: not on exactly one card")
                     self.assertIn(f'data-id="{found}"', marked[0])
                 ended = self._cards(self._render(dict(st, job=dict(job, running=False)), name)["html"])
-                self.assertFalse([top for _tick, top, _rest in ended if '<span class="badge b-info">Processing</span>' in top])
+                self.assertFalse([top for _tick, top, _rest in ended if '<span class="badge b-warn">Processing</span>' in top])
 
     def test_tool_rows_use_the_comparison_card(self):
         """Every tool draws its rows with the one comparison card (cmpRow), passing only what's its own: the labels of its
@@ -12347,6 +12347,19 @@ class OptimizerTests(unittest.TestCase):
         self.assertEqual(ids({"files": ["/m/Big (2000).mkv", "/m/Big (2001).mkv"]}), ["versions_named_differently"])
         self.assertEqual(ids({"files": ["/m/Big (2000).mkv", "/m/Small (2000).mkv"]}), ["versions_named_differently"])
         self.assertEqual(ids({"files": ["/m/Big (2000) a.mkv", "/m/Big (2000) b.mkv"], "durations": [7200000, 7260000]}), [])          # a minute apart: cuts of one film
+        # the file itself settles it: the same file under two names (the same size and length) is one film, whatever its
+        # names say; files only alike in length, or of one size with no length known, are still named for different films
+        bay = ["/m/La Bayadere (2007)/La Bayadere - Mariinsky Ballet (2007) x265 480p.mkv", "/m/La Bayadere (2007).mkv"]
+        self.assertEqual(ids({"files": [(bay[0], 2981726354), (bay[1], 2981726354)], "durations": [7690360, 7690360]}), [])
+        rite = ["/m/The rite Of Spring - Le Sacre Du Printemps - Mariinsky Ballet (2008) {tmdb-95261}.mkv", "/m/The Right of Spring - Le Sacre du Printemps - Mariinsky Ballet (2008).mkv"]
+        self.assertEqual(ids({"files": [(rite[0], 904507922), (rite[1], 904507922)], "durations": [2545967, 2545974]}), [])   # (a few ms apart: Plex's reading)
+        self.assertEqual(ids({"files": bay, "durations": [7690360, 7690360]}), ["versions_named_differently"])                # (no sizes: names alone)
+        self.assertEqual(ids({"files": [(bay[0], 2981726354), (bay[1], 2981726354)]}), ["versions_named_differently"])        # (no lengths: not judged the same)
+        jewels = [("/m/George Balanchine - Jewels Mariinsky Theatre (2009).mkv", 9264344064), ("/m/Jewels Paris ballet (2005) DVDRip.mkv", 1456262334)]
+        self.assertEqual(ids({"files": jewels, "durations": [5500843, 5596992]}), ["versions_named_differently"])           # (alike in length: two films)
+        royal = [("/m/Dances At A Gathering - Royal Ballet (2020).mkv", 2011882620), ("/m/The Cellist - Royal Ballet (2020) {tmdb-714871}.mkv", 2247612887)]
+        self.assertIn("versions_named_differently", ids({"files": royal, "durations": [5186440, 5007086]}))
+        self.assertEqual(ids({"files": [("/m/Big (2000).mkv", 7), ("/m/Small (2000).mkv", 7)], "durations": [7200000, 7400000]}), ["versions_named_differently"])  # (one size, other lengths)
         self.assertEqual(ids({"files": ["/m/Big (2000) a.mkv", "/m/Big (2000) b.mkv"], "durations": [7200000, 5400000]}), ["versions_differ_in_length"])
         self.assertIn("1:30, 2:00", en(libhealth.plex_checks({"files": ["/m/Big (2000) a.mkv", "/m/Big (2000) b.mkv"], "durations": [7200000, 5400000]}, on)[0]["text"]))   # shortest first
         self.assertEqual(ids({"files": ["/m/Big (2000) a.mkv", "/m/Big (2000) b.mkv"], "durations": [7200000, 0]}), [])                # (a length not known: not judged)
@@ -25545,6 +25558,10 @@ class ToolsTests(unittest.TestCase):
         self.assertEqual(sp.keeper(rhein, "Der Ring"), "der ring des nibelungen mariinsky|2009")                                         # (no year: its words)
         self.assertEqual(sp.keeper(rhein, "Der Ring", 2009, ["tmdb://743284"]), "rheingold german national theatre|2008")              # (the id it's matched to, first)
         self.assertEqual(sp.keeper(sp.groups_of(["/m/A (2001).mkv", "/m/B (2002).mkv", "/m/B (2002) 4K.mkv"])), "b|2002")                 # (else the most files)
+        # the same file under two names is one film's: it stays with the film it's a copy of
+        nut = sp.groups_of(["/m/Nutcracker - National Opera Of Ukraine (2018).mkv", "/m/Coppelia - Ukranine National Ballet (2018).mkv", "/m/Nutcracker Kyiv (2018).mkv"],
+                           [1561565054, 1641725876, 1561565054], [5792690, 6121476, 5792701])
+        self.assertEqual([(g["film"], len(g["files"])) for g in nut], [("Nutcracker - National Opera Of Ukraine (2018)", 2), ("Coppelia - Ukranine National Ballet (2018)", 1)])
         # Merge Duplicates' and Sync Libraries' red chip points here, with no button of its own
         evaluated(app, "1")
         st = jsonable(app.state())
