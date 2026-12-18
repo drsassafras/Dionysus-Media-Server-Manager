@@ -775,17 +775,8 @@ class Syncthing:
             return None
         if len(apps) != 1:
             return None
-        a, vols = apps[0], []
-        for svc in ((a.get("config") or {}).get("services") or {}).values():
-            for v in (svc or {}).get("volumes") or []:
-                if isinstance(v, dict) and v.get("target"):
-                    vols.append({"source": str(v.get("source") or ""), "target": str(v["target"]),
-                                 "propagation": str((v.get("bind") or {}).get("propagation") or "")})
-                elif isinstance(v, str) and ":" in v:  # (the short form: source:target[:options])
-                    parts = v.split(":")
-                    opts = parts[2].split(",") if len(parts) > 2 else []
-                    vols.append({"source": parts[0], "target": parts[1],
-                                 "propagation": next((o for o in opts if o.endswith(("slave", "shared", "private"))), "")})
+        a = apps[0]
+        vols = [v for v in truenas.app_volumes(a) if v.get("target")]
         return {"name": str(a.get("name") or a.get("id") or ""), "volumes": vols}
 
     def restart_app(self, name: str) -> None:

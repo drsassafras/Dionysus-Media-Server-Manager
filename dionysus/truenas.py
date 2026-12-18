@@ -31,6 +31,8 @@ METHODS = {
     "the apps and their containers": ("app.query",),
     "an update: pulling the image": ("app.pull_images",),
     "an update: restarting the app": ("app.redeploy",),
+    "a Child Dataset: stopping the apps that use the folder": ("app.stop",),
+    "a Child Dataset: starting them again": ("app.start",),
     "an update: the image pulled": ("app.image.query",),
     "the periodic snapshot tasks": ("pool.snapshottask.query",),
     "the snapshots of a dataset": ("pool.snapshot.query", "zfs.snapshot.query"),  # (pool.snapshot.* from 25.04, zfs.snapshot.* before)
@@ -93,6 +95,44 @@ def app_urls(app: dict, tn_host: str, skip: tuple[int, ...] = (), first: int = 0
                 host = tn_host if ip in ("", "0.0.0.0", "::") else ip
                 ports.append((0 if first and inside == first else 1, f"http://{bracket(host)}:{int(h['host_port'])}"))
     return out + [u for _, u in sorted(ports, key=lambda p: p[0])]
+
+
+def app_volumes(app: dict) -> list[dict]:
+    """A TrueNAS app's host folders mounted into its containers: [{"source" (on the host), "target" (in its container),
+    "propagation"}] — from its YAML (app.query's config: every service's volumes, the long form or the short
+    source:target[:options]), else from what its running containers have (active_workloads.volumes: none while it's
+    stopped). Volumes with no host folder (a named volume, a tmpfs) are left out."""
+    out: list[dict] = []
+    for svc in ((app.get("config") or {}).get("services") or {}).values():
+        for v in (svc or {}).get("volumes") or []:
+            if isinstance(v, dict) and v.get("target"):
+                if str(v.get("type") or "bind") == "bind" and str(v.get("source") or "").startswith("/"):
+                    out.append({"source": str(v["source"]), "target": str(v["target"]),
+                                "propagation": str((v.get("bind") or {}).get("propagation") or "")})
+            elif isinstance(v, str) and ":" in v:
+                parts = v.split(":")
+                opts = parts[2].split(",") if len(parts) > 2 else []
+                if parts[0].startswith("/"):
+                    out.append({"source": parts[0], "target": parts[1],
+                                "propagation": next((o for o in opts if o.endswith(("slave", "shared", "private"))), "")})
+    if out or app.get("config"):
+        return out
+    for v in (app.get("active_workloads") or {}).get("volumes") or []:
+        if isinstance(v, dict) and str(v.get("source") or "").startswith("/"):
+            out.append({"source": str(v["source"]), "target": str(v.get("destination") or v.get("target") or ""), "propagation": ""})
+    return out
+
+
+def mounts_folder(app: dict, folder: str) -> bool:
+    """Whether a TrueNAS app has the host folder ``folder`` in its containers: one of its volumes is the folder, a folder
+    above it, or one inside it (app_volumes)."""
+    folder = folder.rstrip("/")
+    if not folder:
+        return False
+
+    def under(path: str, top: str) -> bool:
+        return path == top or path.startswith(top + "/")
+    return any(under(folder, src) or under(src, folder) for src in (v["source"].rstrip("/") or "/" for v in app_volumes(app)))
 
 
 def ws_url(url: str) -> str:

@@ -84,6 +84,30 @@ GUIDES: dict[str, dict[str, M]] = {
     "truenas.restart_plex_yourself": {"24.10": M(
         "Dionysus can’t restart it through TrueNAS ({reason}). Restart it yourself (in TrueNAS: Apps → Plex → Restart), "
         "play something from {library} to test it, then press I’ve Restarted Plex.")},
+    "truenas.stop_apps_hint": {"24.10": M(
+        "Stop These Apps Now has TrueNAS stop them, and this step sees them stopped by itself; they’re started again once "
+        "the dataset is in place. If that doesn’t work, stop them in TrueNAS (Apps → each app → Stop), then press I’ve "
+        "Stopped Them.")},
+    "truenas.stop_apps_yourself": {"24.10": M(
+        "Dionysus can’t see TrueNAS’s apps ({reason}). In TrueNAS (Apps), stop every app that has {folder} or a folder "
+        "above it among its storage — its media server (Plex, Audiobookshelf, Jellyfin…) and any other that reads or "
+        "writes it — then press I’ve Stopped Them. Running, they keep the old folder open where the dataset will be.")},
+    "truenas.stop_apps_failed": {"24.10": M(
+        "TrueNAS didn’t stop {apps}: {why}. Stop them there (Apps → each app → Stop), then press I’ve Stopped Them.")},
+    "truenas.apps_not_stopped": {"24.10": M(
+        "TrueNAS hasn’t shown {apps} stopped after {waited}. Look at Apps in TrueNAS: once they’re stopped, press I’ve "
+        "Stopped Them.")},
+    "truenas.start_apps_hint": {"24.10": M(
+        "Start These Apps Now has TrueNAS start them again, and this step sees them back by itself. If that doesn’t "
+        "work, start them in TrueNAS (Apps → each app → Start), then press I’ve Started Them.")},
+    "truenas.start_apps_yourself": {"24.10": M(
+        "Start the apps you stopped again in TrueNAS (Apps → each app → Start), play something from {library} to test "
+        "it, then press I’ve Started Them.")},
+    "truenas.start_apps_failed": {"24.10": M(
+        "TrueNAS didn’t start {apps}: {why}. Start them there (Apps → each app → Start), then press I’ve Started Them.")},
+    "truenas.apps_not_back": {"24.10": M(
+        "TrueNAS hasn’t shown {apps} running again after {waited}. Look at Apps in TrueNAS: once they run and something "
+        "plays, press I’ve Started Them.")},
     "truenas.app_not_back": {"24.10": M(
         "TrueNAS hasn’t shown {app} running again after {waited}. Look at Apps → {app} in TrueNAS: once it runs and "
         "something plays, press I’ve Restarted Plex.")},

@@ -1702,7 +1702,7 @@ class _Handler(BaseHTTPRequestHandler):
                 if action == "scope":  # both servers, or this one only
                     return self._json(jsonable(mig.set_scope(str(body.get("scope") or ""))))
                 if action in ("sync_paused", "sync_resumed", "sync_checked", "sync_ignore", "sync_pause", "sync_resume", "files_checked", "mirror_files_checked", "plex_restarted",
-                              "sync_restarted", "sync_seen"):  # what you've done where the app can't see; or done through Syncthing's API
+                              "sync_restarted", "sync_seen", "apps_stopped", "apps_started"):  # what you've done where the app can't see; or done through Syncthing's API
                     return self._json(jsonable(mig.confirm(action)))
                 if action in ("copy", "catchup"):
                     if action == "copy":  # the folder copied into the new dataset: a recent snapshot first (room is among its own checks)
@@ -1729,6 +1729,10 @@ class _Handler(BaseHTTPRequestHandler):
                     return self._json(jsonable(mig.restart()))
                 if action == "plex_restart":  # Plex restarted through TrueNAS
                     return self._json(jsonable(mig.restart_plex()))
+                if action == "apps_stop":  # the apps that use the folder stopped through TrueNAS, for the switch
+                    return self._json(jsonable(mig.stop_apps()))
+                if action == "apps_start":  # and started again once the dataset is in place
+                    return self._json(jsonable(mig.start_apps()))
                 if action == "sync_restart":  # Syncthing's app restarted through TrueNAS, so it sees the dataset
                     return self._json(jsonable(mig.restart_sync()))
                 if action == "cancel":  # what was cancelled, for the page to say (None: a finished one closed)

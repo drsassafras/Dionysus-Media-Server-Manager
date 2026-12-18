@@ -4,7 +4,9 @@ to its own dataset"). Health's "Split Dataset" advice leads here.
 A dataset is its own filesystem, so a folder can't become one in place: its files are copied into
 a new dataset, which then takes the folder's place — the same path, so Plex and every app see the
 same files where they were, with their metadata. The copy is also what gives the files the new
-dataset's record size and compression. Plex keeps running; it's restarted once, at the switch.
+dataset's record size and compression. The apps run on through the copy; every app that has the folder
+among its storage (Plex, Audiobookshelf, Jellyfin, a downloader…) is stopped for the switch and started
+again once the dataset is in place.
 
 1. **Create** — you make the dataset (``<name>-new``, next to the folder) in TrueNAS, with the
    record size and compression shown. Before anything is copied, it's checked: there, with that
@@ -13,11 +15,15 @@ dataset's record size and compression. Plex keeps running; it's restarted once, 
 2. **Copy** — the optimizer copies the folder into it, each file checked; pause, resume and stop
    from the page (it also pauses while something plays). Stopped or interrupted, it picks up
    where it was.
-3. **Switch** — a last pass picks up what changed meanwhile and compares both, file by file; the
-   folder is renamed out of the way (``.<name>.plexcache-old``); you rename the dataset to the
-   folder's name in TrueNAS; you restart Plex.
-4. **Verify** — the folder is now the dataset, with its settings and every file; Plex shows as many
-   items as before. Then the old copy is deleted, on your say.
+3. **Switch** — the apps that use the folder are stopped (``apps_over``: every TrueNAS app with the
+   folder, a folder above it or one inside it among its volumes, but this one and Syncthing's, which the
+   folder sync's own steps pause and restart); a last pass picks up what changed meanwhile and compares
+   both, file by file; the folder is renamed out of the way (``.<name>.plexcache-old``); you rename the
+   dataset to the folder's name in TrueNAS. An app left running would keep the old folder open where
+   the dataset now is, and could take the folder's files for gone while it's set aside.
+4. **Verify** — the apps stopped are started again, and see the dataset; the folder is now the
+   dataset, with its settings and every file; its media server shows as many items as before. Then the
+   old copy is deleted, on your say.
 
 The state is kept in migration.json, so the page picks up at the same step after a restart — and is
 checked against the disk (reconcile): a conversion left partway (the new dataset there, the old folder
@@ -49,7 +55,7 @@ import threading
 import time
 import urllib.error
 
-from . import howto, safety, zfs, zfslog
+from . import howto, safety, truenas, zfs, zfslog
 from .i18n import M
 from .jobs import Job
 from .syncthing import SyncthingError, ignored_by
@@ -62,6 +68,8 @@ SEES_WAIT = 90      # a dataset showing up in the optimizer's media volume, with
 HOLD_WAIT = 180     # the other side holding its file jobs once this one switches (its link tick is 30 seconds meanwhile)
 COMPARE_WAIT = 120  # the last pass's compare, run by itself when the copy is done
 PLEX_RESTART_WAIT = 300  # Plex's app restarted through TrueNAS (app.redeploy): new containers, running
+APPS_WAIT = 300     # the apps that use the folder stopped, or started again, through TrueNAS (app.stop, app.start)
+APPS_FOR = 10       # seconds what TrueNAS said of its apps is kept (the page asks every few seconds)
 FILES_WAIT = 600    # the other side reading its files for Verify
 SCAN_WAIT = 3600    # Syncthing scanning the folder once it's resumed (a large library takes a while)
 SYNC_SAMPLE = 24    # files of the dataset looked up in Syncthing's records once it has scanned: none may be recorded deleted
@@ -172,6 +180,11 @@ class Migration:
             return "no-api"
 
     def _plex_count(self, key: str) -> int | None:
+        """How many items the library's media server shows in it; None when it can't be asked, or keeps no records to
+        count (Audiobookshelf, Jellyfin: library_count is RECORDS')."""
+        from .mediaserver import RECORDS
+        if self.app.server_lacks((RECORDS,), library=str(key)) is not None:
+            return None
         try:
             return self.app.media_server(timeout=30).library_count(key)
         except Exception:  # noqa: BLE001
@@ -439,6 +452,20 @@ class Migration:
             st[what] = True
             self._save()
             return self.refresh()
+        if what in ("apps_stopped", "apps_started"):  # (the apps that use the folder, stopped or started again by you)
+            a = st.setdefault("apps", {})
+            if what == "apps_stopped":
+                if st.get("step") != "switch" or st.get("copying"):
+                    raise ValueError(M("Not yet: the apps are stopped once the copy is done, just before the old folder is set aside."))
+                a.update(by_hand=True, stopped=time.time())
+                a.pop("started", None)
+            else:
+                if st.get("step") != "verify":
+                    raise ValueError(M("Not yet: the apps are started again once the dataset is in the folder’s place."))
+                a["started"] = time.time()
+                self._trash_back(st)
+            self._save()
+            return self.refresh()
         if what not in ("sync_paused", "sync_resumed", "sync_checked", "plex_restarted", "sync_restarted", "sync_seen"):
             raise ValueError("nothing to confirm")
         if what in ("sync_resumed", "plex_restarted", "sync_restarted", "sync_seen") and st.get("step") != "verify":
@@ -466,6 +493,12 @@ class Migration:
         if copying:
             self.app.jobs.cancel()  # (the job, not only the optimizer: logged as cancelled, the next in the queue started)
         self._folder("stop")
+        if st and self._apps_down(st) and not (st.get("apps") or {}).get("by_hand") and (st.get("apps") or {}).get("names"):
+            try:  # (the apps stopped for the switch started again: the folder is as it was)
+                self.start_apps(st)
+                st["apps"]["started"] = time.time()
+            except ValueError as e:
+                self.app.activity.event("optimizer", M("{why}", why=str(e)))
         if st and st.get("step") in HOLD_STEPS:  # (cancelled past the copy: Plex's automatic empty trash as it started)
             self._trash_back(st)
         told = None
@@ -717,6 +750,7 @@ class Migration:
             check("compare", bool(cmp.get("same")), M("Both copies the same, file by file"),
                   M("{files} files, {size}.", files=cmp.get("files"), size=_gb(cmp.get("bytes"))) if cmp.get("same") else
                   M("Different: {list}", list=", ".join((cmp.get("missing") or []) + (cmp.get("different") or []) + (cmp.get("extra") or []))[:300]))
+        self._check_apps_stopped(st, check)  # (before the set-aside: it gates it)
         if not st.get("old_path"):
             return  # (the "set aside" check comes after the ones that gate step 3's button: _run_checks)
         check("renamed", True, M("The old folder set aside"), M("Now {path}.", path=os.path.basename(st["old_path"])))
@@ -863,6 +897,193 @@ class Migration:
             raise ValueError(howto.say("truenas.restart_plex_failed", app=plex["name"], why=str(e))) from None
         return self.refresh()
 
+    # ------------------------------------------------------------ the apps that use the folder: stopped for the switch
+    # st["apps"]: {"names": the apps seen running with the folder among their storage before they were stopped (the ones
+    # started again), "stop_asked"/"start_asked": when TrueNAS was asked, "stopped"/"started": when they were seen so (or
+    # said by you), "by_hand": stopped by you, TrueNAS's apps not known here}
+    def apps_over(self, st: dict, fresh: bool = False) -> dict:
+        """The TrueNAS apps that have the library folder among their storage (truenas.mounts_folder: the folder, a folder
+        above it, or one inside it) — but this app (its optimizer does the copy) and Syncthing's (the folder sync's own
+        steps pause it and restart it): {"apps": [{"name", "state", "running"}], "states": {name: state} of every app}; or
+        {"why"}: why they can't be known (not on TrueNAS, no API key, a key not allowed to see apps). Kept a few seconds."""
+        host = str(st.get("host_folder") or st.get("folder") or "")
+        cached = getattr(self, "_apps", None)
+        if not fresh and cached and cached[1] == host and time.time() - cached[0] < APPS_FOR:
+            return cached[2]
+        try:
+            with self.app.truenas() as tn:
+                apps = tn.apps(config=True)
+        except Exception as e:  # noqa: BLE001 — not on TrueNAS, no key, not allowed: you stop them yourself
+            got: dict = {"why": M("TrueNAS didn’t answer: {why}", why=str(e) or type(e).__name__)}
+        else:
+            me = (zfs.own_container_id() or "")[:12]
+            out, states = [], {}
+            for a in apps or []:
+                if not isinstance(a, dict):
+                    continue
+                name = str(a.get("name") or a.get("id") or "")
+                state = str(a.get("state") or "").upper()
+                states[name] = state
+                conts = (a.get("active_workloads") or {}).get("container_details") or []
+                if me and any(str((c or {}).get("id") or "").startswith(me) for c in conts):
+                    continue  # (this app)
+                if truenas.runs(a, "syncthing") or not truenas.mounts_folder(a, host):
+                    continue
+                out.append({"name": name, "state": state, "running": state not in ("STOPPED", "CRASHED")})
+            got = {"apps": out, "states": states}
+        self._apps = (time.time(), host, got)
+        return got
+
+    def _apps_down(self, st: dict) -> bool:
+        """Whether the apps that use the folder were stopped for the switch and aren't started again yet."""
+        a = st.get("apps") or {}
+        return bool(a.get("stopped") or a.get("stop_asked")) and not a.get("started")
+
+    def _check_apps_stopped(self, st: dict, check) -> None:
+        """Switch: the apps that use the folder stopped before it's set aside (gate "aside"): through TrueNAS (Stop These
+        Apps Now), seen stopped by itself; or, where TrueNAS's apps can't be seen, said by you."""
+        title = M("The apps that use the folder stopped")
+        a = st.setdefault("apps", {})
+        if a.get("by_hand") and a.get("stopped"):
+            check("apps_stopped", True, title, M("You stopped them. Start them again once the dataset is in place."))
+            return
+        got = self.apps_over(st)
+        if got.get("why"):
+            check("apps_stopped", False, title,
+                  howto.say("truenas.stop_apps_yourself", reason=got["why"], folder=st.get("host_folder") or st.get("folder") or ""),
+                  action="apps_stopped", gate="aside")
+            return
+        running = [x["name"] for x in got["apps"] if x["running"]]
+        if running and not a.get("stop_asked"):  # (seen running before they're stopped: the ones started again after)
+            a["names"] = sorted(set(a.get("names") or []) | set(running))
+        names = a.get("names") or []
+        if not running:
+            if names:
+                a.setdefault("stopped", time.time())
+            check("apps_stopped", True, title,
+                  M("Stopped: {apps}. They’re started again once the dataset is in place.", apps=", ".join(names)) if names else
+                  M("No app but this one and Syncthing has the folder among its storage."))
+            return
+        why = M("{apps} have the folder among their storage. Running, they keep the old folder open where the dataset will be, and "
+                "can take its files for gone while it’s set aside.", apps=", ".join(running))
+        if a.get("stop_asked"):
+            check("apps_stopped", False, title, M("TrueNAS is stopping {apps}: this step sees them stopped by itself.", apps=", ".join(running)),
+                  action="apps_stop", gate="aside", level="waiting", doing=M("Stopping"), within=APPS_WAIT,
+                  late=lambda waited: howto.say("truenas.apps_not_stopped", apps=", ".join(running), waited=waited))
+            return
+        check("apps_stopped", False, title, M("{first} {then}", first=why, then=howto.say("truenas.stop_apps_hint")),
+              action="apps_stop", gate="aside")
+
+    def stop_apps(self) -> dict:
+        """The apps that use the folder stopped through TrueNAS (app.stop), once the copy is done and before the folder is
+        set aside; the switch step sees them stopped."""
+        st = self._moving()
+        if st.get("step") != "switch" or st.get("copying"):
+            raise ValueError(M("Not yet: the apps are stopped once the copy is done, just before the old folder is set aside."))
+        got = self.apps_over(st, fresh=True)
+        if got.get("why"):
+            raise ValueError(howto.say("truenas.stop_apps_yourself", reason=got["why"], folder=st.get("host_folder") or st.get("folder") or ""))
+        running = [x["name"] for x in got["apps"] if x["running"]]
+        a = st.setdefault("apps", {})
+        with self.lock:
+            a["names"] = sorted(set(a.get("names") or []) | set(running))
+            a["stop_asked"] = time.time()
+            a.pop("started", None)
+            a.pop("start_asked", None)
+            self.waits.pop("apps_stopped", None)
+        self._save()
+        failed = []
+        try:
+            with self.app.truenas() as tn:
+                for name in running:
+                    try:
+                        tn.call("app.stop", [name])
+                    except Exception as e:  # noqa: BLE001 — a key not allowed to manage apps, or an older TrueNAS
+                        failed.append((name, str(e)))
+        except Exception as e:  # noqa: BLE001 — not reached
+            failed = [(name, str(e)) for name in running]
+        if failed:
+            with self.lock:
+                a.pop("stop_asked", None)
+            self._save()
+            raise ValueError(howto.say("truenas.stop_apps_failed", apps=", ".join(n for n, _ in failed), why=failed[0][1]))
+        self.app.activity.event("optimizer", M("TrueNAS asked to stop {apps}, which use {folder}, for the switch",
+                                               apps=", ".join(running), folder=st.get("host_folder") or st.get("folder")))
+        return self.refresh()
+
+    def _check_apps_started(self, st: dict, check) -> None:
+        """Verify: the apps stopped for the switch started again, so they see the dataset in the folder's place: through
+        TrueNAS (Start These Apps Now), seen running by itself; or, stopped by you, said by you. A conversion switched
+        before the apps were stopped here (no st["apps"]): Plex restarted, as it was then."""
+        a = st.get("apps")
+        if a is None:
+            self._check_plex_restart(st, check)
+            return
+        names, library = a.get("names") or [], st.get("title") or ""
+        title = M("The apps started again, so they see the dataset")
+        if a.get("started"):
+            check("apps_started", True, title, M("{apps} running again. Play something from {library} to be sure.", apps=", ".join(names), library=library)
+                  if names else M("Play something from {library} to be sure.", library=library))
+            return
+        if a.get("by_hand"):
+            check("apps_started", False, title, howto.say("truenas.start_apps_yourself", library=library), action="apps_started")
+            return
+        if not names:
+            return  # (no app had the folder: nothing to start)
+        got = self.apps_over(st)
+        if got.get("why"):
+            check("apps_started", False, title, M("{first} {then}", first=got["why"], then=howto.say("truenas.start_apps_yourself", library=library)),
+                  action="apps_started")
+            return
+        states = got.get("states") or {}
+        down = [n for n in names if states.get(n) != "RUNNING"]
+        if not down:
+            a["started"] = time.time()
+            self._trash_back(st)  # (Plex's automatic empty trash as it was, now that it runs again)
+            check("apps_started", True, title, M("{apps} running again. Play something from {library} to be sure.", apps=", ".join(names), library=library))
+            return
+        if a.get("start_asked"):
+            check("apps_started", False, title, M("TrueNAS is starting {apps}: this step sees them back by itself.", apps=", ".join(down)),
+                  action="apps_start", level="waiting", doing=M("Starting"), within=APPS_WAIT,
+                  late=lambda waited: howto.say("truenas.apps_not_back", apps=", ".join(down), waited=waited))
+            return
+        check("apps_started", False, title,
+              M("{first} {then}", first=M("{apps} were stopped for the switch.", apps=", ".join(down)), then=howto.say("truenas.start_apps_hint")),
+              action="apps_start")
+
+    def start_apps(self, st: dict | None = None) -> dict:
+        """The apps stopped for the switch started again through TrueNAS (app.start), once the dataset is in place (or the
+        conversion cancelled: ``st``, the state being let go)."""
+        cancelling = st is not None
+        st = st if st is not None else self._moving()
+        if not cancelling and st.get("step") != "verify":
+            raise ValueError(M("Not yet: the apps are started again once the dataset is in the folder’s place."))
+        a = st.get("apps") or {}
+        names = a.get("names") or []
+        if not names:
+            raise ValueError(M("No app was stopped for the switch."))
+        with self.lock:
+            a["start_asked"] = time.time()
+            self.waits.pop("apps_started", None)
+        self._save()
+        failed = []
+        try:
+            with self.app.truenas() as tn:
+                for name in names:
+                    try:
+                        tn.call("app.start", [name])
+                    except Exception as e:  # noqa: BLE001 — a key not allowed to manage apps, or an older TrueNAS
+                        failed.append((name, str(e)))
+        except Exception as e:  # noqa: BLE001 — not reached
+            failed = [(name, str(e)) for name in names]
+        if failed:
+            with self.lock:
+                a.pop("start_asked", None)
+            self._save()
+            raise ValueError(howto.say("truenas.start_apps_failed", apps=", ".join(n for n, _ in failed), why=failed[0][1]))
+        self.app.activity.event("optimizer", M("TrueNAS asked to start {apps} again", apps=", ".join(names)))
+        return self.snapshot() if cancelling else self.refresh()
+
     def _check_verify(self, st: dict, check) -> None:
         props = self._props(st["child"])
         f = self._folder("probe", path=st["folder"])
@@ -871,16 +1092,19 @@ class Migration:
         if isinstance(props, dict):
             check("settings", props.get("recordsize") in (st.get("rs"), st.get("alt")) and zfslog.grade(props.get("compression")) == zfslog.GOOD,
                   M("Record size {size}, compression {value}", size=_rs(props.get("recordsize")), value=props.get("compression")))
-        self._check_plex_restart(st, check)
+        self._check_apps_started(st, check)
         if st.get("old_path"):
             self._check_files(st, check)
         self._check_snapshots(st, check)
-        now_count = self._plex_count(st["library"])
         before = st.get("plex_before")
-        check("plex", before is None or now_count == before,
-              M("Plex shows {now} items in {library}, as before", now=now_count, library=st.get("title")) if now_count == before else
-              M("Plex shows {now} items in {library}; before: {before}. Restart Plex, wait for it to scan, then check again.",
-                now=now_count, library=st.get("title"), before=before))
+        if before is None:
+            return  # (its media server keeps no count of items, or couldn't be asked before the switch: nothing to compare)
+        now_count = self._plex_count(st["library"])
+        server = self.app.server_offers(library=str(st["library"])).product
+        check("plex", now_count == before,
+              M("{server} shows {now} items in {library}, as before", server=server, now=now_count, library=st.get("title")) if now_count == before else
+              M("{server} shows {now} items in {library}; before: {before}. Restart {server}, wait for it to scan, then check again.",
+                server=server, now=now_count, library=st.get("title"), before=before))
 
     # ------------------------------------------------------------ the disk, the folder sync and the other site
     def _reconcile(self, st: dict) -> None:
@@ -934,6 +1158,8 @@ class Migration:
         they were."""
         st, new = self.state or {}, []
         check = self._checker(new)
+        if st.get("step") == "switch" and not st.get("copying"):
+            self._check_apps_stopped(st, check)
         self._check_sync(st, check)
         self._check_mirror(st, check)
         ids = {c["id"] for c in new}

@@ -1670,6 +1670,11 @@ PCI18N.ready.then(function () {
     if (c.action === "restart") return row(b("restart", H("Restart Now"), true));
     // Plex restarted through TrueNAS, or by you when that doesn't work
     if (c.action === "plex_restart") return row((c.level === "waiting" ? "" : b("plex_restart", H("Restart Plex Now"), true)) + b("plex_restarted", H("I’ve Restarted Plex"), false));
+    // the apps that use the folder: stopped through TrueNAS for the switch and started again after, or by you
+    if (c.action === "apps_stop") return row((c.level === "waiting" ? "" : b("apps_stop", H("Stop These Apps Now"), true)) + b("apps_stopped", H("I’ve Stopped Them"), false));
+    if (c.action === "apps_start") return row((c.level === "waiting" ? "" : b("apps_start", H("Start These Apps Now"), true)) + b("apps_started", H("I’ve Started Them"), false));
+    if (c.action === "apps_stopped") return row(b("apps_stopped", H("I’ve Stopped Them"), true));
+    if (c.action === "apps_started") return row(b("apps_started", H("I’ve Started Them"), true));
     // what you've done where Dionysus can't see it
     if (c.action === "sync_paused") return row(b("sync_paused", H("I’ve Paused the Folder Sync Here"), true));
     if (c.action === "sync_resumed") return row(b("sync_resumed", H("I’ve Resumed the Folder Sync Here"), true));

@@ -14591,6 +14591,129 @@ class MigrateTests(unittest.TestCase):
         apps[1]["active_workloads"] = {"images": ["lscr.io/linuxserver/plex"]}
         self.assertIn("more than one of TrueNAS’s apps runs Plex: plex-1, plex-2", en(mig._plex_app()["why"]))
 
+    def test_apps_that_use_the_folder_are_stopped_for_the_switch(self):
+        """Every TrueNAS app with the folder among its storage (the folder, a folder above it, one inside it; from its YAML, or
+        from its running containers without one) but this one and Syncthing's — whose own steps pause and restart it — is
+        stopped through TrueNAS before the old folder is set aside, and started again once the dataset is in place: the ones
+        that were running, and only those. Where TrueNAS's apps can't be seen, you stop and start them, and say so."""
+        from dionysus import migrating, truenas, zfs
+        app = _new_app()
+        mig = migrating.Migration(app)
+        fresh = lambda: {"folder": "/media/Books", "host_folder": "/mnt/tank/media/Books", "title": "Books", "library": "9", "step": "switch",  # noqa: E731
+                         "child": "tank/media/Books", "compare": {"same": True}, "compare_at": time.time()}
+        mig.state = fresh()
+
+        def yaml(*vols):
+            return {"services": {"main": {"volumes": list(vols)}}}
+        apps: list[dict] = [
+            {"name": "dionysus", "state": "RUNNING", "active_workloads": {"container_details": [{"id": "me" * 32}]}, "config": yaml("/mnt/tank/media:/media")},
+            {"name": "plex", "state": "RUNNING", "config": yaml({"type": "bind", "source": "/mnt/tank/media", "target": "/data"})},
+            {"name": "audiobookshelf", "state": "RUNNING", "config": yaml("/mnt/tank/media/Books:/audiobooks:ro")},
+            {"name": "syncthing", "state": "RUNNING", "config": yaml("/mnt/tank/media:/sync")},
+            {"name": "sonarr", "state": "RUNNING", "config": yaml("/mnt/tank/media/TV:/tv", "/mnt/tank/media/Books-old:/x")},
+            {"name": "booksonic", "state": "STOPPED", "config": yaml("/mnt/tank/media/Books/kids:/b")},
+            {"name": "fetcher", "state": "RUNNING", "active_workloads": {"volumes": [{"source": "/mnt/tank/media/Books/incoming", "destination": "/in"}]}},
+            {"name": "cache", "state": "RUNNING", "config": yaml({"type": "volume", "source": "cachevol", "target": "/mnt/tank/media/Books"})}]
+        calls: list = []
+        fail: list = []
+
+        class TN:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def apps(self, config=False):
+                return apps
+
+            def call(self, method, params=None):
+                calls.append((method, params))
+                if fail:
+                    raise RuntimeError(fail[0])
+        self.enterContext(mock.patch.object(zfs, "own_container_id", lambda: "me" * 32))
+        self.enterContext(mock.patch.object(app, "truenas", TN))
+        self.enterContext(mock.patch.object(mig, "_save", lambda: None))
+        self.enterContext(mock.patch.object(mig, "refresh", lambda force=False: mig.snapshot()))
+        state = lambda name, s: next(a for a in apps if a["name"] == name).update(state=s)  # noqa: E731
+
+        def look(verify=False):
+            mig._apps = None  # (what TrueNAS said, not kept between looks here)
+            out: list = []
+            (mig._check_apps_started if verify else mig._check_apps_stopped)(some(mig.state), mig._checker(out))
+            return out[0] if out else None
+        self.assertTrue(truenas.mounts_folder(apps[1], "/mnt/tank/media/Books"))      # (a folder above it)
+        self.assertFalse(truenas.mounts_folder(apps[4], "/mnt/tank/media/Books"))     # (another folder, one named like it)
+        self.assertEqual(truenas.app_volumes(apps[2]), [{"source": "/mnt/tank/media/Books", "target": "/audiobooks", "propagation": ""}])
+        c = some(look())
+        self.assertEqual((c["ok"], c["action"], c["gate"]), (False, "apps_stop", "aside"))
+        self.assertIn("plex, audiobookshelf, fetcher have the folder among their storage", en(c["detail"]))
+        self.assertIn("Stop These Apps Now has TrueNAS stop them", en(c["detail"]))
+        with self.assertRaisesRegex(ValueError, "Not yet"):
+            mig.confirm("apps_started")
+        fail.append("not allowed")
+        with self.assertRaisesRegex(ValueError, "TrueNAS didn’t stop plex, audiobookshelf, fetcher: not allowed"):
+            mig.stop_apps()                                                          # not done: you stop them, and say so
+        self.assertNotIn("stop_asked", some(mig.state)["apps"])
+        fail.clear()
+        calls.clear()
+        mig.stop_apps()
+        self.assertEqual(calls, [("app.stop", ["plex"]), ("app.stop", ["audiobookshelf"]), ("app.stop", ["fetcher"])])
+        state("plex", "STOPPING")
+        c = some(look())
+        self.assertEqual((c["ok"], c["level"], en(c["doing"]), c["gate"]), (False, "waiting", "Stopping", "aside"))
+        for name in ("plex", "audiobookshelf"):
+            state(name, "STOPPED")
+        apps[6].update(state="STOPPED", active_workloads={})                         # (stopped: its containers' volumes gone with them)
+        c = some(look())
+        self.assertTrue(c["ok"])
+        self.assertIn("Stopped: audiobookshelf, fetcher, plex. They’re started again once the dataset is in place.", en(c["detail"]))
+        # the dataset in place: started again, the ones stopped here and no other
+        some(mig.state)["step"] = "verify"
+        c = some(look(verify=True))
+        self.assertEqual((c["ok"], c["action"]), (False, "apps_start"))
+        calls.clear()
+        mig.start_apps()
+        self.assertEqual(calls, [("app.start", ["audiobookshelf"]), ("app.start", ["fetcher"]), ("app.start", ["plex"])])
+        c = some(look(verify=True))
+        self.assertEqual((c["level"], en(c["doing"])), ("waiting", "Starting"))
+        mig.waits["apps_started"] -= migrating.APPS_WAIT + 1                          # not back in the time it normally takes: red
+        c = some(look(verify=True))
+        self.assertEqual(c["level"], "error")
+        self.assertIn("TrueNAS hasn’t shown audiobookshelf, fetcher, plex running again after 5 minutes", en(c["detail"]))
+        for name in ("plex", "audiobookshelf", "fetcher"):
+            state(name, "RUNNING")
+        apps[6]["active_workloads"] = {"volumes": [{"source": "/mnt/tank/media/Books/incoming", "destination": "/in"}]}
+        c = some(look(verify=True))
+        self.assertTrue(c["ok"])
+        self.assertTrue(some(mig.state)["apps"]["started"])
+        self.assertEqual(next(a for a in apps if a["name"] == "booksonic")["state"], "STOPPED")  # (stopped before: left so)
+        # cancelled before the switch, with the apps stopped: started again
+        mig.state = fresh()
+        mig.stop_apps()
+        calls.clear()
+        mig.cancel()
+        self.assertEqual(calls, [("app.start", ["audiobookshelf"]), ("app.start", ["fetcher"]), ("app.start", ["plex"])])
+        # TrueNAS's apps not known here: stopped and started by you, and said
+        mig.state = fresh()
+        self.enterContext(mock.patch.object(app, "truenas", lambda: (_ for _ in ()).throw(RuntimeError("no API key"))))
+        c = some(look())
+        self.assertEqual((c["ok"], c["action"], c["gate"]), (False, "apps_stopped", "aside"))
+        self.assertIn("Dionysus can’t see TrueNAS’s apps (TrueNAS didn’t answer: no API key)", en(c["detail"]))
+        self.assertIn("/mnt/tank/media/Books", en(c["detail"]))
+        with self.assertRaisesRegex(ValueError, "can’t see TrueNAS’s apps"):
+            mig.stop_apps()
+        mig.confirm("apps_stopped")
+        self.assertTrue(some(look())["ok"])
+        some(mig.state)["step"] = "verify"
+        c = some(look(verify=True))
+        self.assertEqual((c["ok"], c["action"]), (False, "apps_started"))
+        mig.confirm("apps_started")
+        self.assertTrue(some(look(verify=True))["ok"])
+        # a conversion switched before the apps were stopped here: Plex restarted, as then
+        mig.state = dict(fresh(), step="verify")
+        self.assertEqual(some(look(verify=True))["id"], "plex_restarted")
+
     def test_steps(self):
         """The wizard: nothing is copied until the dataset's record size and compression are right."""
         from types import SimpleNamespace
@@ -14746,6 +14869,12 @@ class MigrateTests(unittest.TestCase):
             # a file added meanwhile: the pass again copies it, compares both, then moves the old folder by itself
             with open(os.path.join(folder, "Late.m4b"), "wb") as fh:
                 fh.write(b"late")
+            with self.assertRaisesRegex(ValueError, "The apps that use the folder stopped"):
+                mig.pass_then_move()                                                   # (not while an app may still have the folder open)
+            c = next(x for x in mig.refresh()["checks"] if x["id"] == "apps_stopped")
+            self.assertEqual((c["ok"], c["action"], c["gate"]), (False, "apps_stopped", "aside"))   # (no TrueNAS here: stopped by you, and said)
+            self.assertIn("stop every app that has", en(c["detail"]))
+            mig.confirm("apps_stopped")
             mig.pass_then_move()
             settled(lambda: some(mig.state).get("old_path"))
             st = mig.state
@@ -14772,11 +14901,11 @@ class MigrateTests(unittest.TestCase):
             self.assertEqual(mig.refresh()["state"]["step"], "verify")
             self.assertIsNone(app.jobs.hold_reason("optimize"))                        # renamed: the hold is lifted
             count["n"] = 11                                                            # Plex hasn't found them all yet
-            self.assertEqual(failing(), ["plex_restarted", "plex"])                    # (Plex restarted first: said by you, once something plays)
-            restart = next(x for x in mig.refresh()["checks"] if x["id"] == "plex_restarted")
-            self.assertEqual(restart["action"], "plex_restarted")
-            self.assertIn("Until it restarts, Plex keeps the old folder open", en(restart["detail"]))
-            mig.confirm("plex_restarted")
+            self.assertEqual(failing(), ["apps_started", "plex"])                      # (the apps started again first: said by you, once something plays)
+            restart = next(x for x in mig.refresh()["checks"] if x["id"] == "apps_started")
+            self.assertEqual(restart["action"], "apps_started")
+            self.assertIn("Start the apps you stopped again in TrueNAS", en(restart["detail"]))
+            mig.confirm("apps_started")
             self.assertEqual(failing(), ["plex"])
             with self.assertRaises(ValueError):
                 mig.delete_old()
@@ -15070,6 +15199,7 @@ class MirrorMigrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             mig.confirm("sync_resumed")                                                 # (not before the dataset is in place)
         mig.confirm("sync_paused")
+        mig.confirm("apps_stopped")                                                     # (no TrueNAS here: the apps stopped, said by you)
         some(mig.state)["compare_at"] = time.time()
         mig.rename_old()
         self.assertTrue(os.path.isdir(os.path.join(d, ".Books.plexcache-old")))
@@ -15092,11 +15222,11 @@ class MirrorMigrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             mig.confirm("sync_seen")                                                     # (not before it's resumed)
         mig.confirm("sync_restarted")
-        self.assertEqual([x["id"] for x in mig.blocking()], ["plex_restarted", "sync_resumed"])
+        self.assertEqual([x["id"] for x in mig.blocking()], ["apps_started", "sync_resumed"])
         with self.assertRaises(ValueError):
             mig.delete_old()
         mig.confirm("sync_resumed")
-        mig.confirm("plex_restarted")                                                # (Plex restarted: said by you)
+        mig.confirm("apps_started")                                                  # (the apps started again: said by you)
         # resumed: the old copy stays until you say Syncthing finds the files (none recorded deleted)
         self.assertEqual([x["id"] for x in mig.blocking()], ["sync_seen"])
         with self.assertRaises(ValueError):
@@ -15210,6 +15340,7 @@ class MirrorMigrationTests(unittest.TestCase):
         self.assertEqual(mig.blocking(), [])                                            # (the copy can go ahead)
         some(mig.state).update(step="switch", compare={"same": True}, compare_at=time.time())
         mig.confirm("sync_paused")
+        mig.confirm("apps_stopped")
         c = self._by_id(mig.refresh())["mirror_partial"]
         self.assertEqual((c["ok"], c["level"], c["gate"]), (False, "error", "aside"))
         self.assertEqual({x["id"] for x in mig.blocking("aside")}, {"mirror_partial", "mirror_holding"})
@@ -15299,7 +15430,7 @@ class MirrorMigrationTests(unittest.TestCase):
             mig.plan("9", folder)
             sh.copytree(folder, folder + "-new", symlinks=True, dirs_exist_ok=True)
             some(mig.state).update(step="switch", compare={"same": True, "files": 3, "bytes": 3e9}, compare_at=time.time(),
-                                   last_pass={"copied": 0, "removed": 0}, sync_paused=True)
+                                   last_pass={"copied": 0, "removed": 0}, sync_paused=True, apps={"by_hand": True, "stopped": time.time()})
             mig.refresh(force=True)
             return some(mig.state)
 
@@ -15308,7 +15439,8 @@ class MirrorMigrationTests(unittest.TestCase):
             mounted.add(folder)
             props["tank/media/Books"] = props.pop("tank/media/Books-new")
             self.assertEqual(mig.refresh()["state"]["step"], "verify")
-            some(mig.state).update(plex_restarted=True, sync_restarted=time.time() + 1, sync_resumed=True, sync_seen=True)
+            some(mig.state)["apps"]["started"] = time.time()
+            some(mig.state).update(sync_restarted=time.time() + 1, sync_resumed=True, sync_seen=True)
             mig.refresh(force=True)
         # on at the start: said at step 2, nothing changed yet
         st = to_switch()
@@ -16498,6 +16630,24 @@ class HealthBranchTests(unittest.TestCase):
         self.assertEqual(r["l2arc"]["text"], "Not checked")
         r = self.row(self.ds(), pools={"tank": {"name": "tank", "l2_online": 0, "l2_total": 0, "cache_devices": [{}]}})
         self.assertEqual(r["l2arc"]["text"], "Devices not ONLINE")
+        self.assertEqual(r["fixes"], [])  # (the pool's, given once per pool by check_datasets)
+
+    def test_pool_findings_once_per_pool(self):
+        """L2ARC is set on the pool, so its warning is given once per pool, naming every library on it, not once per dataset."""
+        z = self.app.zfs
+        off = {"l2_online": 0, "l2_total": 0, "cache_devices": [{}]}
+        dss = [self.ds(dataset="tank/a", mountpoint="/a", libraries=["Betty Music"]),
+               self.ds(dataset="tank/b", mountpoint="/b", libraries=["Dr Music", "Audiobooks"]),
+               self.ds(dataset="slow/c", pool="slow", mountpoint="/c", libraries=["Movies"])]
+        self.app.zfs = dict(z, datasets=dss, pools={"tank": dict(off, name="tank"), "slow": dict(off, name="slow")})
+        try:
+            rows = self.checks.check_datasets(self.app)["datasets"]
+        finally:
+            self.app.zfs = z
+        l2 = [(r["dataset"], en(f["detail"])) for r in rows for f in r["fixes"] if en(f["title"]).startswith("L2ARC on pool")]
+        self.assertEqual(l2, [("tank/a", "Cache devices are attached to tank (Betty Music, Dr Music and Audiobooks) but none are ONLINE."),
+                              ("slow/c", "Cache devices are attached to slow (Movies) but none are ONLINE.")])
+        self.assertEqual([r["l2arc"]["text"] for r in rows], ["Devices not ONLINE"] * 3)  # (each dataset's own cell still says so)
 
     def test_truenas_problems(self):
         z = self.app.zfs
@@ -16550,6 +16700,11 @@ class HealthBranchTests(unittest.TestCase):
                             pools=dict(z["pools"], slow={"name": "slow", "l2_online": 0, "l2_total": 0, "cache_devices": []}))
         rec = {r["feature"]: r for r in self.checks.recommendations(self.app)}["warmup"]
         self.assertIn("no L2ARC on pool slow", rec["reason"])
+        # two datasets on that pool: the pool named once, with both datasets' libraries
+        self.app.zfs = dict(self.app.zfs, datasets=[dict(tv, pool="slow"), dict(tv, dataset="slow/b", pool="slow", libraries=["Films"])])
+        rec = {r["feature"]: r for r in self.checks.recommendations(self.app)}["warmup"]
+        self.assertEqual(en(rec["reason"]).count("no L2ARC on pool slow"), 1)
+        self.assertIn("Films", en(rec["reason"]))
         self.app.zfs = z
 
     def test_optimizer_lines(self):

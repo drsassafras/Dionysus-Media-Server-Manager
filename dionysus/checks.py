@@ -154,6 +154,30 @@ def _libs(d: dict):
     return join(d["libraries"])
 
 
+def _by_pool(datasets: list[dict]) -> dict[str, list]:
+    """The datasets' libraries by pool, in the datasets' order. A pool-level finding (L2ARC is set on the pool,
+    not the dataset) is said once per pool, naming all the libraries on it, not once per dataset."""
+    out: dict[str, list] = {}
+    for d in datasets:
+        libs = out.setdefault(d["pool"], [])
+        libs.extend(lib for lib in d["libraries"] if lib not in libs)
+    return out
+
+
+def _pool_fixes(rows: list[dict], datasets: list[dict], pools: dict) -> None:
+    """The pools' own findings, each given once: under the first of the pool's datasets in the table."""
+    offline = [(r, d) for r, d in zip(rows, datasets, strict=True)
+               if r["l2arc"] and d["pool"] in pools and pools[d["pool"]]["cache_devices"] and not pools[d["pool"]]["l2_online"]]
+    first: dict[str, dict] = {}
+    for r, d in offline:
+        first.setdefault(d["pool"], r)
+    for name, libs in _by_pool([d for _, d in offline]).items():
+        first[name]["fixes"].append(item("warn", M("L2ARC on pool {pool}", pool=pools[name]["name"]),
+                                         M("Cache devices are attached to {pool} ({libraries}) but none are ONLINE.",
+                                           pool=pools[name]["name"], libraries=join(libs)),
+                                         howto.say("truenas.check_pool")))
+
+
 def cell(status: str, text: str, badge: str | None = None) -> dict:
     """One check in the datasets table. ``badge`` replaces the usual Pass/Warn/Info label."""
     out = {"status": status, "text": text}
@@ -319,10 +343,8 @@ def _dataset_row(app, d: dict, pools: dict, tn_ok: bool) -> dict:
         row["l2arc"] = cell("pass", M("{n} devices, {size} on {pool}", one="{n} device, {size} on {pool}",
                                       n=pool["l2_online"], size=_fmt_bytes(pool["l2_total"]), pool=pool["name"]))
     elif pool["cache_devices"]:
+        # (the fix is the pool's, not the dataset's: check_datasets gives it once per pool, naming all its libraries)
         row["l2arc"] = cell("warn", M("Devices not ONLINE"))
-        fixes.append(item("warn", M("L2ARC on pool {pool}", pool=pool["name"]),
-                          M("Cache devices are attached to {pool} ({libraries}) but none are ONLINE.", pool=pool["name"], libraries=libs),
-                          howto.say("truenas.check_pool")))
     else:
         # With no L2ARC anywhere the warning (and fix) is under "Caching mode", once for the whole NAS;
         # this cell only warns when other pools have one and this pool's libraries miss out.
@@ -340,6 +362,7 @@ def check_datasets(app) -> dict:
     pools = z.get("pools") or {}
     datasets = z.get("datasets") or []
     rows = [_dataset_row(app, d, pools, tn_ok) for d in datasets]
+    _pool_fixes(rows, datasets, pools)
     items = []
     unlisted = listed_servers(app)[1]
     if not any(d["keys"] for d in datasets):
@@ -1062,8 +1085,8 @@ def recommendations(app) -> list[dict]:
         reason = (M("You have {size} of L2ARC for the lead-in of every title.", size=_fmt_bytes(total)) if total
                   else M("An L2ARC is in use; add a TrueNAS API key to size it."))
         if no_l2:
-            skip_l2 = M(" Skips {list}.", list=[M("{libraries} (no L2ARC on pool {pool})", libraries=_libs(d), pool=d["pool"])
-                                                for d in no_l2])
+            skip_l2 = M(" Skips {list}.", list=[M("{libraries} (no L2ARC on pool {pool})", libraries=join(libs), pool=name)
+                                                for name, libs in _by_pool(no_l2).items()])
         else:
             skip_l2 = ""
         recs.append({"feature": "warmup", "verdict": "use", "reason": M("{reason}{skip}{skip_l2}", reason=reason, skip=skip, skip_l2=skip_l2)})
