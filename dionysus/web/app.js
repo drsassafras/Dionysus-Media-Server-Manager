@@ -7527,7 +7527,7 @@ PCI18N.ready.then(function () {
       /** @param {Row} sc */
       stale: function (sc) { return !sc.names || sc.rows.some(function (/** @type {Row} */ r) { return !r.changes || !r.a || !r.b; }); },
       /** @param {Row} sc */
-      read: function (sc) { return sc.records == null ? null : { n: sc.records, text: P(sc.records, "{n} book read", "{n} books read", { n: fmtNum(sc.records) }) }; },
+      read: function (sc) { return sc.records == null ? null : { n: sc.records, text: P(sc.records, "{n} record read", "{n} records read", { n: fmtNum(sc.records) }) }; },
       /** @param {Row} sc */
       extra: function (sc) {
         const nm = sc.names || {}, out = [statChip("grey", T("{n} on {name} too", { n: fmtNum(sc.matched || 0), name: nm.other || "" }), T("Books found on both servers, by their files."))];

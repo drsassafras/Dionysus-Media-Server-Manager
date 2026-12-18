@@ -2866,6 +2866,24 @@ def split_film(plex, rootd):
     plex.cat["movies"].append({"path": one, "size": 1, "kbps": 1, "key": "303", "title": "Split Film", "year": 2003, "guid": "plex://movie/5d776b59ad5437001f79c303", "duration": 6200000, "more": [other]})
 
 
+def books_beside(test, app, plex, cat, differ=True):
+    """The tests' Audiobookshelf beside Plex, its books over Plex's Audiobooks' folder (a Shared Folder) — and, ``differ``,
+    one of them told otherwise there (its narrators, its publisher): Sync Audiobooks' row. Its fake, closed with the test."""
+    abs_ = fakes.FakeAudiobookshelf(cat)
+    test.addCleanup(abs_.close)
+    sid = app.settings.add_server("audiobookshelf")
+    app.settings.update({"servers": {sid: {"url": abs_.url, "api_key": "abs-key", "plain_http": True}}})
+    if differ:
+        plex.albums["600"].update(mood=["Andy Serkis"], studio="HarperCollins")
+        abs_.items[min(abs_.items)]["media"]["metadata"].update(narrators=["Rob Inglis"], publisher="Recorded Books")
+    return abs_
+
+
+def tool_library(tool):
+    """The tests' library a tool works on: the films ("1"), or for a tool of audiobooks alone, Plex's Audiobooks ("3")."""
+    return "1" if "movie" in tool.applies else "3"
+
+
 def old_film_found(app, key="1", rk="301", **over):
     """Upgrade Agents' lookup of the tests' Old Film (matched by an older agent, by its IMDb id) as if done: the one entry
     Plex lists under that id — so its row can be ticked, as the standard tests of every tool's page need of a row."""
@@ -7979,16 +7997,13 @@ class DataLayerTests(unittest.TestCase):
         plex.cat["movies"].append({"path": avi, "size": 100, "kbps": 1, "key": "301", "title": "Old Film", "year": 2001, "guid": "com.plexapp.agents.imdb://tt0000301?lang=en", "duration": 5400000})  # (matched by an older agent: Upgrade Agents' row)
         old_film_found(app)
         named_film(app, plex, rootd)
-        abs_ = fakes.FakeAudiobookshelf(cat)
-        self.addCleanup(abs_.close)
-        sid = app.settings.add_server("audiobookshelf")
-        app.settings.update({"servers": {sid: {"url": abs_.url, "api_key": "abs-key", "plain_http": True}}})
-        abs_.items[min(abs_.items)]["media"]["metadata"].update(narrators=["Rob Inglis"], publisher="Recorded Books")
+        books_beside(self, app, plex, cat)
         app.scan_library()
         gathered = {lib: app.libdata.gather(lib, wait=True, refresh=True) for lib in ("1", "3")}
         for name, tool in app.tools.items():
             with self.subTest(tool=name):
-                lib, kind = ("3", "audio") if "movie" not in tool.applies else ("1", "movie")
+                lib = tool_library(tool)
+                kind = "movie" if lib == "1" else "audio"
                 data = gathered[lib]
                 ids = {o["id"] for o in tool.options}
                 switches = {o["id"] for o in tool.options if not o.get("choices")}
@@ -9618,9 +9633,10 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         plex.cat["movies"].append({"path": avi, "size": 100, "kbps": 1, "key": "301", "title": "Old Film", "year": 2001, "guid": "com.plexapp.agents.imdb://tt0000301?lang=en", "duration": 5400000})  # (matched by an older agent: Upgrade Agents' row)
         old_film_found(app)
         named_film(app, plex, rootd)
+        books_beside(self, app, plex, cat)                                                        # (and a book told otherwise on Audiobookshelf)
         app.scan_library()
         for tool in app.tools.values():
-            tt._run(tool, tool.scan_async("1"))
+            tt._run(tool, tool.scan_async(tool_library(tool)))
         evaluated(app)
         st = app.state()
         for name in tool_pages:
@@ -9631,7 +9647,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
                 self.assertIn("Scan Again", text, "no Scan Again")
                 self.assertIn('data-act="tool-switch"', html, "no options block (the tool's switches for this library)")
                 self.assertLess(html.index('data-act="tool-switch"'), html.index('data-act="tool-scan"'), "the options come under the library tabs, before Scan Again")
-                self.assertRegex(html, r'data-act="tool-lib"[^>]*>.*?<span class="count ' + ("fail" if "1" in st["tools_red"][name] else "warn") + '"',
+                self.assertRegex(html, r'data-act="tool-lib"[^>]*>.*?<span class="count ' + ("fail" if tool_library(app.tools[name]) in st["tools_red"][name] else "warn") + '"',
                                  "no count on the library tab (red while something red on the page stops part of it)")
                 # the top, one layout: the tabs, and on their right what was read (green), the issues found (yellow), what
                 # passes the tests as set (green) and all of them (grey)
@@ -9658,7 +9674,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
                 else:
                     self.assertIn(">Merge Duplicates</a>", html, "the nav keeps the short name")
                     merged = {str(k) for r in st["tools"]["merge"]["scan"]["rows"] for k in r["rks"]}
-                    pending = [r for r in app.tools[name].live("1", st["tools"][name]["scan"]["rows"]) if str(r.get("rk") or "") in merged]
+                    pending = [r for r in app.tools[name].live(tool_library(app.tools[name]), st["tools"][name]["scan"]["rows"]) if str(r.get("rk") or "") in merged]
                     self.assertEqual(len(re.findall(r'class="badge b-fail sschip"[^>]*>More than 1 Plex record<', html)), len(pending), "a red tag on each row to do whose record is to be merged, and on no other")
                 # the row's words are facts: nothing long enough to be an explanation outside a chip (its text opens on a click)
                 cells = re.findall(r'<div class="(?:det|what)">(.*?)</div>', table.split('class="note applybox')[0], re.S)
@@ -9671,8 +9687,9 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         # (the Library page shows every item) — and there's no Apply; the count drops to none
         for name, tool in app.tools.items():
             with self.subTest(page=name, when="switched off"):
-                app.settings.update({"tools": {name: {"1": {o["id"]: False for o in tool.options if not o.get("choices")}}}})
-                self.assertEqual(tool.counts()["libraries"]["1"], 0)
+                lib = tool_library(tool)
+                app.settings.update({"tools": {name: {lib: {o["id"]: False for o in tool.options if not o.get("choices")}}}})
+                self.assertEqual(tool.counts()["libraries"][lib], 0)
                 got = self._render(app.state(), name)
                 self.assertIn("No issues found", got["text"])
                 read = int(some(re.search(r"(\d+) (records|files) read", got["text"])).group(1))
@@ -9683,13 +9700,14 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
                 self.assertNotRegex(got["text"], r"Apply to \d+ Selected")
                 app.settings.update({"tools": {name: {}}})
         # the same pages with nothing found: a sentence, not a blank (the films' folders named for them, so nothing is to rename;
-        # the mirror the same as here)
+        # the mirror the same as here; the books the same on both servers)
         app2, _p2, _c2, _cat2, _ = tt._app(mirror=True)
         for i, m in enumerate(_p2.cat["movies"]):
             m["title"] = f"Movie & Friends {i}"
+        books_beside(self, app2, _p2, _cat2, differ=False)
         app2.scan_library()
         for tool in app2.tools.values():
-            tt._run(tool, tool.scan_async("1"))
+            tt._run(tool, tool.scan_async(tool_library(tool)))
         st2 = app2.state()
         for name in tool_pages:
             with self.subTest(page=name, when="empty"):
@@ -9760,16 +9778,10 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         old_film_found(app)
         named_film(app, plex, rootd)
         split_film(plex, rootd)
-        # an Audiobookshelf beside Plex, its books over Plex's Audiobooks' folder, one of them told otherwise: Sync Audiobooks' row
-        abs_ = fakes.FakeAudiobookshelf(cat)
-        self.addCleanup(abs_.close)
-        sid = app.settings.add_server("audiobookshelf")
-        app.settings.update({"servers": {sid: {"url": abs_.url, "api_key": "abs-key", "plain_http": True}}})
-        plex.albums["600"].update(mood=["Andy Serkis"], studio="HarperCollins")
-        abs_.items[min(abs_.items)]["media"]["metadata"].update(narrators=["Rob Inglis"], publisher="Recorded Books")
+        books_beside(self, app, plex, cat)
         app.scan_library()
-        for name, tool in app.tools.items():
-            tt._run(tool, tool.scan_async("3" if name == "audiobooks" else "1"))
+        for tool in app.tools.values():
+            tt._run(tool, tool.scan_async(tool_library(tool)))
         evaluated(app)  # (the scans' refreshes move the data on: the earlier tools' counts worked out again, every library's)
         return app, tt
 
@@ -10347,18 +10359,19 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         reds = 0
         for name in app.tools:
             with self.subTest(tool=name):
+                lib = tool_library(app.tools[name])                                                 # (the library its page opens on: Sync Audiobooks', the books)
                 html = self._render(st, name)["html"]
                 red = sum(1 for _tick, top, rest in self._cards(html) if "b-fail" in top + rest or "note badbox" in rest)
-                stopped = [r for r in app.tools[name].live("1", st["tools"][name]["scan"]["rows"]) if r.get("stopped")]
+                stopped = [r for r in app.tools[name].live(lib, st["tools"][name]["scan"]["rows"]) if r.get("stopped")]
                 self.assertEqual(red, len(stopped))
-                self.assertEqual(st["tool_counts"][name]["blocked"].get("1", 0), len(stopped))
-                self.assertEqual(st["tools_red"][name], ["1"] if stopped else [])
-                c, tot = st["counts"][name]["libraries"]["1"], st["counts"][name]["total"]
+                self.assertEqual(st["tool_counts"][name]["blocked"].get(lib, 0), len(stopped))
+                self.assertEqual(st["tools_red"][name], [lib] if stopped else [])
+                c, tot = st["counts"][name]["libraries"][lib], st["counts"][name]["total"]
                 if c["s"] != "na":                                                                  # (the page's count is the tool's)
-                    self.assertEqual(c, {"s": "done", "n": st["tool_counts"][name]["libraries"]["1"]})
+                    self.assertEqual(c, {"s": "done", "n": st["tool_counts"][name]["libraries"][lib]})
                 chip = lambda c, stopped=stopped: "fail" if stopped else "na" if c["s"] == "na" else "warn" if c["n"] else "ok"  # (red over the number; grey where it doesn't apply)
                 self.assertRegex(tools, r'<a href="/' + name + r'" data-nav><svg[^>]*>.*?</svg>[^<]*</a> <span class="count ' + chip(tot) + '"')
-                self.assertRegex(html, r'(?s)data-tool="' + name + r'" data-key="1">(?:(?!</button>).)*<span class="count ' + chip(c) + '"')
+                self.assertRegex(html, r'(?s)data-tool="' + name + r'" data-key="' + lib + r'">(?:(?!</button>).)*<span class="count ' + chip(c) + '"')
                 reds += bool(stopped)
         self.assertTrue(reds, "no row a red chip stops in this library: the red isn't shown to reach anything")
         # the optimizer not set up, with files to optimize: its card red; set up, not
@@ -10743,9 +10756,10 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         plex.cat["movies"].append({"path": avi, "size": 100, "kbps": 1, "key": "301", "title": "Old Film", "year": 2001, "guid": "com.plexapp.agents.imdb://tt0000301?lang=en", "duration": 5400000})  # (matched by an older agent: Upgrade Agents' row)
         old_film_found(app)
         named_film(app, plex, rootd)
+        books_beside(self, app, plex, cat)
         app.scan_library()
         for tool in app.tools.values():
-            tt._run(tool, tool.scan_async("1"))
+            tt._run(tool, tool.scan_async(tool_library(tool)))
         st = app.state()
         st["_ready"] = safety.readiness(app, "1", 0)
         for name in app.tools:
@@ -25816,6 +25830,9 @@ class ToolsTests(unittest.TestCase):
             os.utime(os.path.join(root, n), (time.time() - 3600, time.time() - 3600))
             plex.cat["movies"].append({"path": os.path.join(root, n), "size": 100, "kbps": 1, "key": str(311 + k), "title": "Our School", "year": 1981,
                                        "guid": f"plex://movie/{311 + k}", "duration": 5400000 + k * 600000})  # (not the very same file to Merge)
+        # (a disk that doesn't tell case apart, the Mac's: the .mov and the .MOV one file, so 311 and 313 are two records
+        # of the very same file, Merge Duplicates' to join first — their rows held, the .mp4's converted all the same)
+        one = os.stat(os.path.join(root, names[0])).st_ino == os.stat(os.path.join(root, names[2])).st_ino
         taken = os.path.join(root, "Our School (1981) 2.mkv")
         with open(taken, "wb") as fh:
             fh.write(b"someone else's")
@@ -25830,6 +25847,14 @@ class ToolsTests(unittest.TestCase):
         got = {r["name"]: r["new_name"] for r in rows}
         self.assertEqual(sorted(got.values()), ["Our School (1981) 2 MKV-MOV 2.mkv", "Our School (1981) 2 MKV-MOV.mkv", "Our School (1981) 2 MKV-MP4.mkv"])
         self.assertEqual(got["Our School (1981) 2.mp4"], "Our School (1981) 2 MKV-MP4.mkv")
+        if one:
+            self.assertLessEqual({"311", "313"}, tool.merge_first("1"))
+            self.assertEqual(tool.mark_stops("1", rows, tool.merge_first("1")), 2)
+            self.assertEqual(sorted(r["rk"] for r in rows if r["held"]), ["311", "313"])
+            for r in [r for r in rows if r["held"]]:
+                self.assertFalse(tool.apply_async([r["id"]]))                                       # (held: merge first)
+                self.assertFalse(os.path.exists(os.path.join(root, r["new_name"])), r["new_name"])
+            rows = [r for r in rows if not r["held"]]
         for r in sorted(rows, key=lambda r: r["new_name"]):                                         # (in the order the scan gave the names out)
             self._run(tool, tool.apply_async([r["id"]]))
             for _ in range(400):
