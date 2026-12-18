@@ -174,7 +174,7 @@ class PlexClient(MediaServer):
     kind = "plex"
     product = "Plex"
     poster_path = re.compile(r"/library/metadata/\d+/(thumb|art)/\d+")
-    capabilities = frozenset(mediaserver.CAPABILITIES) - {mediaserver.FOLDER_ITEMS}   # (a file moved is a new record to Plex: Organize Folders merges it back itself)
+    capabilities = frozenset(mediaserver.CAPABILITIES) - {mediaserver.FOLDER_ITEMS, mediaserver.BACKUPS}   # (a file moved is a new record to Plex: Organize Folders merges it back itself; its records are backed up by the app: plexbackup.py)
     # asked before each change to Plex's records, with (client, op, rating keys): the backup of them (plexbackup.guard;
     # set by App.plex() and Mirrors.client())
     before_change: Callable[..., None] | None = None

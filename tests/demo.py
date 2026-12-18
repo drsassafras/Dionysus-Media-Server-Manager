@@ -171,6 +171,13 @@ _demo_private = int("5eed" * 16, 16) | (1 << 255)
 # (its own user's alone, as the app writes it: peerlink)
 with os.fdopen(os.open(os.path.join(tmp, "config", "peer-key.json"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as _f:
     _json.dump({"private": format(_demo_private, "x"), "public": format(pow(peerlink.G, _demo_private, peerlink.P), "x")}, _f)
+# The fastest upload seen (upload.json) kept already, as on a server that's seen its remote stream before: the remote
+# stream's bitrate, so no look of Syncthing's finds a faster one (the stream's bitrate is steady, and the fake sends
+# nothing). Left to the app, the first look after the stream was seen saved it: two minutes on (REFRESH), or later on a
+# machine busy with the rest of the tests, under whatever page a check was reading then (seen as GET
+# /api/library/survey on /tools, where reading leaves what the server keeps as it was).
+with open(os.path.join(tmp, "config", syncthing_mod.UPLOAD_FILE), "w", encoding="utf-8") as _f:
+    _json.dump({"kbps": sum(int(x["item"].get("kbps") or 0) for x in plex.sessions if x.get("local") is False), "at": time.time()}, _f)
 syncthing_mod.cert_device_id = lambda host, port=syncthing_mod.SYNC_PORT, timeout=4: None  # (the fake has no sync port)
 app = App(os.path.join(tmp, "config"))
 app.settings.update({
@@ -340,12 +347,6 @@ _say(f"read in{'' if _still >= 3 else ' as far as it got'}")
 # check, after the demo's "warm", reads its page: cachelog.json and coverage.json changed under a page only read.
 app.record_coverage()
 app.cachelog.save()
-# And the fastest upload seen (upload.json): Syncthing's first look above came before the pretend remote stream played,
-# so the next one, two minutes on (REFRESH), found the stream's bitrate the fastest yet and saved it, under whatever page
-# a check was reading then (seen as GET /api/library/survey on /tools). Looked at again now the stream plays, it's saved
-# before the demo answers; the stream's bitrate is steady and the fake sends nothing, so no later look finds it faster.
-app.syncthing.throttle_tick()
-app.syncthing.refresh()
 # And no hour recorded after this one: the coverage is recorded once an hour, on the hour (Coverage.due), and an hour
 # that began while the demo answered had the scheduler's next look save coverage.json by itself, under whatever page a
 # check was reading then (seen on /ssd, /filechecks and /plexchecks together, each on a demo of its own, as the clock

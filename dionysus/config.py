@@ -678,12 +678,13 @@ SERVER_KINDS = ("plex", "jellyfin", "emby", "audiobookshelf")   # (mediaserver.K
 MAX_SERVERS = 12
 SERVER_ID = re.compile(r"s[1-9][0-9]{0,3}")
 SERVER_FIELDS = {"kind": "", "name": "", "url": "", "api_key": "", "verify_tls": False, "plain_http": False}
+BACKUP_FIELDS = {"backup_before_apply": False, "backups_keep": 50, "backups_days": 30}  # (a kind with backups of its own, BACKUPS: Sync Audiobooks' backup before Apply, serverbackups.py)
 
 
 def _server(sid: str, value, current: dict | None) -> dict:
     """An added media server's settings held to the rules: ``value`` (all of them, or only those changed) over what it
     has now (``current``; None for a new one, which says its kind). Its kind is said once, when it's added."""
-    if not SERVER_ID.fullmatch(str(sid)) or not isinstance(value, dict) or any(k not in SERVER_FIELDS and not k.endswith("_set") for k in value):
+    if not SERVER_ID.fullmatch(str(sid)) or not isinstance(value, dict) or any(k not in SERVER_FIELDS and k not in BACKUP_FIELDS and not k.endswith("_set") for k in value):
         raise SettingsError(M("{setting} must map each server’s id to its settings", setting="servers"))
     out = dict(SERVER_FIELDS, **(current or {}))
     kind = value.get("kind", out["kind"])
@@ -705,7 +706,28 @@ def _server(sid: str, value, current: dict | None) -> dict:
         if not isinstance(value["plain_http"], bool) or (value["plain_http"] and not getattr(mediaserver.kind(kind), "plain_http_ok", False)):
             raise SettingsError(M("{setting} isn’t valid", setting=f"servers.{sid}.plain_http"))
         out["plain_http"] = value["plain_http"]
-    return out
+    extra: dict[str, bool | int] = {}
+    if "backup_before_apply" in value:
+        if not isinstance(value["backup_before_apply"], bool):
+            raise SettingsError(M("{setting} must be true or false", setting=f"servers.{sid}.backup_before_apply"))
+        extra["backup_before_apply"] = value["backup_before_apply"]
+    for k, lo, hi in (("backups_keep", 1, 500), ("backups_days", 1, 365)):
+        if k not in value:
+            continue
+        n = value[k]
+        if isinstance(n, bool) or not isinstance(n, int):
+            raise SettingsError(M("{setting} must be a whole number", setting=f"servers.{sid}.{k}"))
+        if not lo <= n <= hi:
+            raise SettingsError(M("{setting} must be between {min} and {max}", setting=f"servers.{sid}.{k}", min=str(lo), max=str(hi)))
+        extra[k] = n
+    from . import mediaserver
+    whole: dict = dict(out)
+    if mediaserver.BACKUPS in getattr(mediaserver.kind(kind), "capabilities", ()):  # (a kind with backups of its own alone: their settings)
+        whole = {**BACKUP_FIELDS, **whole, **extra}
+    else:
+        for k in BACKUP_FIELDS:
+            whole.pop(k, None)
+    return whole
 
 
 class _Saved:
@@ -754,7 +776,7 @@ class Settings:
                 kept = {}
                 for sid, sv in (self._data.get(sec) or {}).items():
                     try:
-                        kept[sid] = _server(sid, {k: v for k, v in sv.items() if k in SERVER_FIELDS} if isinstance(sv, dict) else sv, None)
+                        kept[sid] = _server(sid, {k: v for k, v in sv.items() if k in SERVER_FIELDS or k in BACKUP_FIELDS} if isinstance(sv, dict) else sv, None)
                     except SettingsError:
                         pass
                 changed = changed or kept != self._data.get(sec)
@@ -829,10 +851,17 @@ class Settings:
         self._catalog.answer("plex_https", https("plex"))
         self._catalog.answer("server_https", lambda member: str((self._data["servers"].get(str(member[-1] if isinstance(member, (list, tuple)) and member else member)) or {}).get("url") or "").lower().startswith("https://"))
         self._catalog.answer("server_plain_http", self._plain_http_offered)
+        self._catalog.answer("server_backups", self._backups_offered)
         self._catalog.answer("servers", lambda member: [{"id": sid, "name": sv.get("name") or sid} for sid, sv in self._data["servers"].items()])
         self._catalog.answer("syncthing_https", https("syncthing"))
         # (automatic pacing off; the page also falls back to it while it can't read how fast ZFS fills the L2ARC)
         self._catalog.answer("pacing_by_share", lambda member: not self._data["warmup"].get("pacing_auto"))
+
+    def _backups_offered(self, member) -> bool:
+        """Whether a server's backup before Sync Audiobooks' Apply is offered: its kind makes backups of its own (BACKUPS)."""
+        from . import mediaserver
+        sv = self._data["servers"].get(str(member[-1] if isinstance(member, (list, tuple)) and member else member)) or {}
+        return mediaserver.BACKUPS in getattr(mediaserver.kind(sv.get("kind") or ""), "capabilities", ())
 
     def _plain_http_offered(self, member) -> bool:
         """Whether a server's "Send the key over plain http" is offered: its kind has no https of its own (plain_http_ok)

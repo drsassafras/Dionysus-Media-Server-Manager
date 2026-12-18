@@ -496,17 +496,24 @@ class Gatherer:
             step("books", 0, 0)
             ms = self.app.media_server(timeout=120)
             sides: dict[str, list | None] = {"there": None}
+            mirror = pair is not None and pair["via"] == "mirror"  # (the other site's Plex: each book's files by their place in its library's folders)
+            here_locs = [str(x) for x in (self.app.library_info(d.key) or {}).get("locations") or []]
             for side, key in (("here", d.key), ("there", pair["key"] if pair else "")):
                 if not key:
                     continue
-                got = ms.books(key, lambda: time.sleep(PACE))
+                client = self.app.mirrors.client(pair["mirror"], timeout=120) if mirror and side == "there" and pair else ms
+                got = client.books(key, lambda: time.sleep(PACE))
                 for b in got:
-                    b["local"] = [self.app.map_path(str(p), key) for p, _size in b.get("files") or []]
+                    if mirror and pair:
+                        locs = pair["locations"] if side == "there" else here_locs
+                        b["local"] = [x for x in (books.place(str(p), locs) for p, _size in b.get("files") or []) if x]
+                    else:
+                        b["local"] = [self.app.map_path(str(p), key) for p, _size in b.get("files") or []]
                 sides[side] = got
         except Exception as e:  # noqa: BLE001 — a server away: said, and what was read kept
             d.errors["books"] = str(e)
             return
-        d.books = ({"library": pair["key"], "title": pair["title"], "server": pair["server"], "here": sides["here"], "there": sides["there"]} if pair else
+        d.books = ({"library": pair["key"], "title": pair["title"], "server": pair["server"], "via": pair["via"], "mirror": pair["mirror"], "here": sides["here"], "there": sides["there"]} if pair else
                    {"library": "", "title": "", "server": "", "here": sides["here"], "there": None})
         d.errors.pop("books", None)
         step("books", 1, 1)

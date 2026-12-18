@@ -34,7 +34,7 @@ import os
 import threading
 import time
 import urllib.error
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from ..i18n import M
 from ..jobs import Job
@@ -314,6 +314,16 @@ class Tool:
     def requires_any(cls) -> tuple[str, ...]:
         """Everything it may need of a media server, on a library of any kind: what each of its calls is held to."""
         return tuple(dict.fromkeys([*cls.requires, *(c for caps in cls.requires_by_kind.values() for c in caps)]))
+
+    def backup_servers(self, rows: list[dict]) -> list[str]:
+        """The added servers (their ids) the rows change, whose own backups are made first where their settings ask for
+        it (serverbackups.py): none but Sync Audiobooks'."""
+        return []
+
+    def tabs(self, libraries: list[str]) -> list[str] | None:
+        """The libraries the page offers, of those it works on (``libraries``): None, all of them — a tool that only ever
+        applies to some (Sync Audiobooks: the audiobooks paired with another library) lists just those."""
+        return None
 
     def works_on(self, library: str) -> bool:
         """Whether it works on the library: its kind, on a media server that has what the tool requires there."""
@@ -597,7 +607,7 @@ class Tool:
                     # the options, for the page: each with the kinds it's for; and their values per library
                     "options": [{"id": o["id"], "name": o["name"], "help": o.get("help") or "", "kinds": list(o["kinds"]), "default": o["default"],
                                  "choices": [[v, n] for v, n in o["choices"]] if o.get("choices") else None, "finds": bool(o.get("finds"))} for o in self.options],
-                    "enabled": {key: self.enabled(key) for key in libs}}
+                    "enabled": {key: self.enabled(key) for key in libs}, "tabs": self.tabs(libs)}
 
     # ------------------------------------------------------------ what the tools share
     def mirror(self, library: str):
@@ -697,7 +707,7 @@ class ToolJob(Job):
 
     def run(self) -> None:
         """The backup made, then each row applied and logged."""
-        from .. import peers, plexbackup, safety
+        from .. import peers, plexbackup, safety, serverbackups
         app, tool, key = self.app, self.tool, str(self._args.get("library") or "")
         if tool is None:
             self.log(type="job", event="failed", why="no such tool")
@@ -709,7 +719,7 @@ class ToolJob(Job):
         # a tool that changes files: the backup the preference says (a snapshot, its copies, yours); one that changes only
         # Plex's records: the backup of those records — and either way, any record a row changes is backed up first
         bp = safety.plan(app, key, keeps=bool(tool.keeps), tool=tool.name) if tool.name in peers.FILE_TOOLS else plexbackup.plan(app)
-        backup = {"kind": bp["kind"], "until": time.time() + safety.life(app)}
+        backup: dict[str, Any] = {"kind": bp["kind"], "until": time.time() + safety.life(app)}
         if bp["kind"] == "snapshot":
             self.update(step=str(M("Taking a snapshot")))
             try:
@@ -738,6 +748,19 @@ class ToolJob(Job):
         with records:
             if pb is not None and pb["items"]:
                 backup["plex"] = {"id": pb["id"], "records": len(pb["items"])}
+            # another server the rows change, where its own settings ask for it: one of its own backups first (serverbackups.py)
+            for sid in tool.backup_servers(rows):
+                self.update(step=str(M("Backing up {server}", server=app.server_offers(server=sid).product)))
+                try:
+                    made = serverbackups.before_change(app, sid, lambda text: self.update(step=str(text)))
+                except ValueError as e:  # can't be made: nothing changes
+                    why = e.args[0] if e.args and isinstance(e.args[0], M) else M("{why}", why=str(e))
+                    self.update(errors=[{"file": "", "reason": str(why), "at": time.time()}], step=None)
+                    self.log(type="job", event="backup_failed", why=why)
+                    app.activity.event("tools", M("{tool} on {library} not run: the backup couldn’t be made — {why}", tool=tool.title, library=self.state.get("title"), why=why), level="warn")
+                    return
+                if made:
+                    backup.setdefault("servers", {})[sid] = made["id"]
             self.log(type="job", event="backup", backup=backup)
             self.update(phase="applying", backup=backup, step=None)
             tool.run_rows(rows, self)

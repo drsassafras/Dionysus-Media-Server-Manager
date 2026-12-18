@@ -162,6 +162,7 @@ js_promises = true
 js_complexity = true
 html_through_policy = true
 html_as_drawn = true
+css_colour_variables = true
 
 [dhtml.dev]
 errors = "fail"

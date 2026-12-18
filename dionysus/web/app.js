@@ -5575,6 +5575,7 @@ PCI18N.ready.then(function () {
         '<div class="grid">' + setRow("server_url", sid) + setRow("server_api_key", sid) + setRow("server_name", sid) + "</div>" +
         (String(sv.url || "").toLowerCase().indexOf("https://") === 0 ? '<div class="s-mt12">' + setRow("server_verify_tls", sid) + "</div>" : "") +
         ((((CATALOG && CATALOG.states) || {})["server_plain_http|" + sid] || {}).shown ? '<div class="s-mt12">' + setRow("server_plain_http", sid) + "</div>" : "") +   // (offered for a kind with no https, at a plain http address on the home network: settings.toml's shown_when)
+        ((((CATALOG && CATALOG.states) || {})["server_backup_before_apply|" + sid] || {}).shown ? '<div class="s-mt12">' + setRow("server_backup_before_apply", sid) + "</div>" : "") +   // (a kind that makes backups of its own: Sync Audiobooks' backup before Apply, its keep and its days under it)
         serverFolders(sid) +   // (its library folders and where they are here: serverFolders)
         '<div class="acts">' + (sv.kind === "plex" ? '<button class="btn' + (sv.api_key_set ? "" : " pri") + '" type="button" data-act="plex-signin" data-server="' + esc(sid) + '">' + (sv.api_key_set ? H("Sign In Again") : H("Sign In with Plex")) + "</button>" : "") +
         '<button class="btn" type="button" data-act="server-remove" data-server="' + esc(sid) + '" title="' + H("Takes this server, its key and its pinned certificate out of the settings. Nothing on the server changes.") + '">' + H("Remove {server}", { server: name }) + "</button></div></section>");
@@ -6212,7 +6213,8 @@ PCI18N.ready.then(function () {
   // the library tabs: the ones the tool can work on
   /** @param {string} name @param {string} types */
   function toolLibs(name, types) {
-    const u = toolPicks(name), libs = ((ST.library || {}).libraries || []).filter(function (/** @type {Row} */ l) { return l.kind && (!types || types.indexOf(l.type) >= 0); });
+    const only = toolState(name).tabs;  // (a tool that applies to some libraries alone — Sync Audiobooks' pairs — names them: tools' tabs())
+    const u = toolPicks(name), libs = ((ST.library || {}).libraries || []).filter(function (/** @type {Row} */ l) { return l.kind && (!types || types.indexOf(l.type) >= 0) && (!Array.isArray(only) || only.indexOf(String(l.key)) >= 0); });
     if (!u.key || !libs.some(function (/** @type {Row} */ l) { return String(l.key) === String(u.key); })) u.key = libs.length ? String(/** @type {Row} */ (libs[0]).key) : null;
     if (!libs.length) return '<p class="muted">' + ((ST.library || {}).error ? esc(ST.library.error) : librariesPending() ? H("Reading your libraries from {server}…") : H("No library of the kind this tool works on.")) + "</p>";
     return libTabs({ tool: name, libs: libs, key: u.key, attrs: function (/** @type {Row} */ l) { return 'data-act="tool-lib" data-tool="' + name + '" data-key="' + esc(l.key) + '"'; } });
@@ -7567,6 +7569,9 @@ PCI18N.ready.then(function () {
         return out;
       },
       empty: H("Nothing to bring in line: the two servers have these books the same."),
+      // "Compare with": a choice there's no such library for, greyed (the last scan's: the pairs it found)
+      /** @param {string} id @param {string} value @param {Row} sc */
+      choiceOff: function (id, value, sc) { return id === "with" && Array.isArray(sc.vias) && sc.vias.indexOf(value) < 0; },
       /** @param {Row} r @param {Row} sc */
       card: function (r, sc) {
         const other = (sc.flips || {})[r.id], row = toolPicks("audiobooks").keep[r.id] === "flip" && other ? other : r, c = /** @type {Row} */ (audiobooksCard(row, sc));
@@ -7582,7 +7587,7 @@ PCI18N.ready.then(function () {
       applies: function (sc) {
         const nm = sc.names || {};
         return { warn: false, does: H("Each ticked book is given, on {a} and on {b}, the fields listed on its card, each through its own server’s API, and read back.", { a: nm.this, b: nm.other }),
-          changes: H("Only the two servers’ records of the books: the Plex albums are backed up first. No audio file is touched, and nothing is deleted.") };
+          changes: H("Only the two servers’ records of the books: this server’s Plex albums are backed up with the Plex records, and every other book’s whole record (Audiobookshelf’s, the mirror’s) is kept with the run first, for Revert. No audio file is touched, and nothing is deleted.") };
       } });
   }
   // the two check pages: Library Health's view, one category of checks at a time, over the library chosen (the same tabs)

@@ -215,6 +215,55 @@ does = "Lets the app send this server's API key over plain http to an address on
 when = "Turn it on for an Audiobookshelf you reach at an http:// address on your home network. Leave it off if you can put it behind https, such as a reverse proxy."
 config = "Offered only for Audiobookshelf, at an http:// address that is an IP address on a private network. The key is still never sent over plain http to any other address."
 
+[settings.server_backup_before_apply]
+label = "Back it up before Sync Audiobooks changes it"
+summary = "One of its own backups, made first"
+kind = "switch"
+group = "mediaserver"
+each = "servers"
+saved = { key = "backup_before_apply" }
+default = false
+shown_when = { feature = "server_backups" }
+
+[settings.server_backup_before_apply.info]
+does = "Before Sync Audiobooks changes this server's books, asks it to make one of its own backups: its database with every item's metadata and cover, zipped. The app keeps a list of the backups it made and deletes them itself once they're older or more than set below, never one it didn't make. So they don't push out yours, it raises the server's own Backups to keep to hold them as well as yours: a change to that server's settings."
+when = "Turn it on if you want a whole backup you can restore from Audiobookshelf as well as Revert, which puts each book it changed back either way."
+config = "Its backups are made with the key above, an admin's. Each one is as large as the server's metadata folder: its covers mostly."
+
+[settings.server_backups_keep]
+label = "Keep at most"
+summary = "Of the backups it made"
+kind = "number"
+min = 1
+max = 500
+unit = "backups"
+under = "server_backup_before_apply"
+group = "mediaserver"
+each = "servers"
+saved = { key = "backups_keep" }
+default = 50
+
+[settings.server_backups_keep.info]
+does = "Deletes the oldest of the backups the app made on this server once there are more than this."
+config = "From 1 to 500. 50 holds a busy month of runs; each one is as large as the server's metadata folder."
+
+[settings.server_backups_days]
+label = "Delete them after"
+summary = "Days a backup it made is kept"
+kind = "number"
+min = 1
+max = 365
+unit = "days"
+under = "server_backup_before_apply"
+group = "mediaserver"
+each = "servers"
+saved = { key = "backups_days" }
+default = 30
+
+[settings.server_backups_days.info]
+does = "Deletes a backup the app made on this server once it's this many days old, whichever comes first with the number above."
+config = "From 1 to 365 days. 30 keeps a month of runs to go back to, while the app's backups stay a small share of the server's disk."
+
 [settings.general_poll_seconds]
 label = "Check what's playing every"
 summary = "Drives Now Playing Cache and Prefetch"

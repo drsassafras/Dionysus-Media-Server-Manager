@@ -31,6 +31,7 @@ from . import (
     report,
     safety,
     safewrites,
+    serverbackups,
     servers,
     themes,
     tlspin,
@@ -712,6 +713,7 @@ class App:
                 last_prune = time.time()
                 threading.Thread(target=lambda: safety.prune_snapshots(self), name="snapshots", daemon=True).start()
                 plexbackup.prune(self)  # (and the Plex record backups, after the same days)
+                threading.Thread(target=lambda: serverbackups.prune_all(self), name="server-backups", daemon=True).start()  # (and the other servers' own backups the app made: serverbackups.py)
             if time.time() - last_publish > peers.PUBLISH_EVERY and self.libraries:  # our marker in the shared folders (peers.py)
                 last_publish = time.time()
                 threading.Thread(target=self.publish_peers, name="peers", daemon=True).start()

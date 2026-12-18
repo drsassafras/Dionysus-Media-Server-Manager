@@ -549,6 +549,9 @@ class _JsonFake:
             def do_PATCH(self):
                 self._answer("PATCH")
 
+            def do_DELETE(self):
+                self._answer("DELETE")
+
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -679,6 +682,9 @@ class FakeAudiobookshelf(_JsonFake):
     def __init__(self, cat: dict, key: str = "abs-key", admin: bool = True, podcasts: bool = False):
         self.cat, self.key, self.admin = cat, key, admin
         self.sessions: list[dict] = []
+        # its own backups, as its BackupManager keeps them: past backups_to_keep, each one made deletes its oldest
+        self.backups: list[dict] = [{"id": "2026-12-01T0300", "createdAt": 1764558000000, "fileSize": 7000000}]
+        self.backups_to_keep = 2
         root = cat["root"]
         self.libraries = [{"id": "11111111-aaaa-4aaa-8aaa-000000000001", "name": "Books", "mediaType": "book", "createdAt": 1700000000000, "lastUpdate": 1700000500000,
                            "folders": [{"id": "fold1", "fullPath": os.path.join(root, "Audiobooks")}]}]
@@ -730,6 +736,26 @@ class FakeAudiobookshelf(_JsonFake):
             return {"libraries": self.libraries}
         if path == "/api/sessions/open":
             return {"sessions": self.sessions, "shareSessions": []} if self.admin else None
+        if path == "/api/backups" and method == "GET":
+            return {"backups": self.backups, "backupLocation": "/metadata/backups"}
+        if path == "/api/backups" and method == "POST":
+            at = max([b["createdAt"] for b in self.backups] + [int(time.time() * 1000)]) + 1000
+            self.backups.append({"id": f"made-{at}", "createdAt": at, "fileSize": 8000000})
+            if len(self.backups) > self.backups_to_keep:
+                self.backups.sort(key=lambda b: b["createdAt"])
+                self.backups.pop(0)
+            return {"backups": self.backups}
+        if path.startswith("/api/backups/") and method == "DELETE":
+            bid = path.rsplit("/", 1)[1]
+            if not any(b["id"] == bid for b in self.backups):
+                return None
+            self.backups = [b for b in self.backups if b["id"] != bid]
+            return {"backups": self.backups}
+        if path == "/api/authorize" and method == "POST":
+            return {"user": {"type": "root"}, "serverSettings": {"backupsToKeep": self.backups_to_keep}}
+        if path == "/api/settings" and method == "PATCH":
+            self.backups_to_keep = int(body.get("backupsToKeep") or self.backups_to_keep)
+            return {"success": True, "serverSettings": {"backupsToKeep": self.backups_to_keep}}
         if path == "/api/items/batch/get" and method == "POST":
             return {"libraryItems": [self._whole(self.items[i]) for i in body.get("libraryItemIds") or [] if i in self.items]}
         parts = path.strip("/").split("/")

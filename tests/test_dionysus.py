@@ -6458,21 +6458,23 @@ class MediaServerLayerTests(unittest.TestCase):
         return server
 
     def test_plex_is_a_server_of_the_layer_with_every_capability(self):
-        """Plex is registered under its kind with every capability there is but FOLDER_ITEMS (a file moved is a new record
+        """Plex is registered under its kind with every capability there is but FOLDER_ITEMS and BACKUPS (a file moved is a new record
         to Plex, never the same item: Organize Folders merges it back itself), gives every call of the layer itself, and has
         no call to its server that the layer doesn't know: a new one is given a capability (or the play order), so
         what's built on it can say it doesn't apply elsewhere."""
         self.assertIs(mediaserver.KINDS["plex"], PlexClient)
         self.assertIs(mediaserver.kind("plex"), PlexClient)
         self.assertIs(mediaserver.kind(""), PlexClient)   # (an install from before the layer: no kind saved)
-        self.assertEqual(PlexClient.capabilities, frozenset(mediaserver.CAPABILITIES) - {mediaserver.FOLDER_ITEMS})
+        self.assertEqual(PlexClient.capabilities, frozenset(mediaserver.CAPABILITIES) - {mediaserver.FOLDER_ITEMS, mediaserver.BACKUPS})   # (nor BACKUPS: the app backs its records up itself, plexbackup.py)
         self.assertEqual(sorted(mediaserver.CALLS_OF), sorted(mediaserver.CAPABILITIES))
         self.assertEqual(sorted(mediaserver.NAMES), sorted(mediaserver.CAPABILITIES))
         layer = [*mediaserver.CORE, *mediaserver.PLAY_ORDER, *(c for calls in mediaserver.CALLS_OF.values() for c in calls)]
         self.assertEqual(len(layer), len(set(layer)))   # (each call in one place)
+        lacked = {c for cap in set(mediaserver.CAPABILITIES) - PlexClient.capabilities for c in mediaserver.CALLS_OF[cap]}   # (BACKUPS' calls: a server's backups of itself)
         for call in layer:
             self.assertTrue(callable(getattr(mediaserver.MediaServer, call, None)), call)
-            self.assertIsNot(getattr(PlexClient, call), getattr(mediaserver.MediaServer, call), f"Plex doesn't give {call}")
+            if call not in lacked:
+                self.assertIsNot(getattr(PlexClient, call), getattr(mediaserver.MediaServer, call), f"Plex doesn't give {call}")
         public = {n for n, v in vars(PlexClient).items() if callable(v) and not n.startswith("_")}
         self.assertEqual(sorted(public - set(layer) - self.PLEX_OWN), [])
         # the data it hands over is the layer's, under the names it always had; its error is one of the layer's
@@ -6518,7 +6520,7 @@ class MediaServerLayerTests(unittest.TestCase):
         self.assertEqual(en(jsonable(mediaserver.missing(server, (mediaserver.VERSIONS, mediaserver.SCAN)))),
                          "Fakeflix doesn’t offer several versions on one record, which this needs.")
         self.assertIsNone(mediaserver.missing(server, ()))
-        self.assertIsNone(mediaserver.missing(PlexClient, tuple(c for c in mediaserver.CAPABILITIES if c != mediaserver.FOLDER_ITEMS)))
+        self.assertIsNone(mediaserver.missing(PlexClient, tuple(c for c in mediaserver.CAPABILITIES if c not in (mediaserver.FOLDER_ITEMS, mediaserver.BACKUPS))))
         self.assertIn("keeping a book when its folder is renamed", en(jsonable(mediaserver.missing(PlexClient, (mediaserver.FOLDER_ITEMS,)))))
 
     def test_the_core_is_each_servers_to_give(self):
@@ -6675,7 +6677,7 @@ class OtherServerTests(unittest.TestCase):
     # ------------------------------------------------------------ the kinds
     def test_each_kind_is_registered_with_what_it_can_do(self):
         """The three are kinds of the layer, each a class that gives the core itself and declares only what its API has:
-        Jellyfin and Emby a folder's scan and posters, Audiobookshelf posters — none Plex's records, so what's built on
+        Jellyfin and Emby a folder's scan and posters, Audiobookshelf posters, its books and its own backups — none Plex's records, so what's built on
         those doesn't apply, said by name."""
         from dionysus.audiobookshelf import AudiobookshelfClient
         from dionysus.jellyfin import EmbyClient, JellyfinClient
@@ -6683,7 +6685,7 @@ class OtherServerTests(unittest.TestCase):
         self.assertEqual({k: mediaserver.kind(k) for k in ("jellyfin", "emby", "audiobookshelf")},
                          {"jellyfin": JellyfinClient, "emby": EmbyClient, "audiobookshelf": AudiobookshelfClient})
         self.assertEqual((JellyfinClient.capabilities, EmbyClient.capabilities, AudiobookshelfClient.capabilities),
-                         (frozenset((mediaserver.SCAN, mediaserver.POSTERS)), frozenset((mediaserver.SCAN, mediaserver.POSTERS)), frozenset((mediaserver.POSTERS, mediaserver.BOOKS, mediaserver.FOLDER_ITEMS))))
+                         (frozenset((mediaserver.SCAN, mediaserver.POSTERS)), frozenset((mediaserver.SCAN, mediaserver.POSTERS)), frozenset((mediaserver.POSTERS, mediaserver.BOOKS, mediaserver.FOLDER_ITEMS, mediaserver.BACKUPS))))
         self.assertEqual((JellyfinClient.product, EmbyClient.product, AudiobookshelfClient.product), ("Jellyfin", "Emby", "Audiobookshelf"))
         for cls in (JellyfinClient, EmbyClient, AudiobookshelfClient):
             with self.subTest(server=cls.kind):
@@ -7302,7 +7304,8 @@ class OtherServerTests(unittest.TestCase):
         self.assertEqual(app.tls_state("server:s1")["verify"], "tofu")
         # the catalog: one of each setting for each server, where it's saved said by the server
         page = app.settings.page()
-        self.assertEqual({k for k in page["states"] if k.startswith("server_")}, {f"server_{x}|s1" for x in ("name", "url", "api_key", "verify_tls", "plain_http")})
+        self.assertEqual({k for k in page["states"] if k.startswith("server_")}, {f"server_{x}|s1" for x in ("name", "url", "api_key", "verify_tls", "plain_http", "backup_before_apply", "backups_keep", "backups_days")})
+        self.assertFalse(page["states"]["server_backup_before_apply|s1"]["shown"])            # (Jellyfin makes no backups of its own: not offered)
         self.assertEqual((page["settings"]["server_url"]["saved_says"]["key"], page["states"]["server_url|s1"]["value"], page["states"]["server_verify_tls|s1"]["shown"]),
                          ("servers.<server>.url", "https://192.168.1.99:8920", True))
         # added and removed: the next id free, the pin of a server that had it never the new one's; an install with none has none
@@ -27226,9 +27229,10 @@ class ToolsTests(unittest.TestCase):
         app, plex, abs_, _cat, (one, two) = self._audiobooks()
         tool = app.tools["audiobooks"]
         abs_key = next(str(lib["key"]) for lib in app.libraries if str(lib["key"]).startswith("s1_"))
-        self.assertEqual(books.partner(app, "3"), {"key": abs_key, "title": "Books", "server": "Audiobookshelf", "first": True})
+        self.assertEqual(books.partner(app, "3"), {"key": abs_key, "title": "Books", "server": "Audiobookshelf", "via": "shared", "first": True, "mirror": "", "locations": []})
+        self.assertEqual(tool.snapshot()["tabs"], ["3"])                    # (the page's tabs: the audiobooks paired, on the page they're compared on — not the music, nor Audiobookshelf's side)
         self.assertIn("Synced from Audiobooks", en(tool.not_applicable(abs_key)))
-        self.assertIn("No library on another server", en(tool.not_applicable("4")))
+        self.assertEqual(en(tool.not_applicable("4")), "Not a library of audiobooks.")                          # (the music)
         # Book: narrators and genres split between the two, Plex's Styles saying Unabridged and Fiction (High Bitrate left
         # out), the description and publisher Audiobookshelf's alone. Book 2: its title edited on Plex, another there.
         plex.albums["600"].update(mood=["Andy Serkis"], style=["Unabridged", "High Bitrate", "Fiction", "Classic"], genre=["Fantasy"], label=["Favourite"], locked=["genre", "style"])
@@ -27270,8 +27274,11 @@ class ToolsTests(unittest.TestCase):
                 break
             time.sleep(0.05)
         self.assertEqual(tool.snapshot()["scan"]["rows"], [])                                                        # (scanned again: in step)
-        # Revert: each side given back what it had
+        # Revert: each side given back what it had — Audiobookshelf's book its whole record as kept before the change, a
+        # field changed there since put back too
+        m["metadata"]["publisher"] = "Changed since"
         self.assertEqual(revert_job(app, job["job"]), {"reverted": 2, "failed": 0})
+        self.assertEqual(m["metadata"]["publisher"], "Recorded Books")
         self.assertEqual((a["mood"], a["genre"], a.get("summary"), plex.albums["601"]["title"]), (["Andy Serkis"], ["Fantasy"], "", "Book Two"))
         self.assertEqual((m["metadata"]["genres"], m["tags"], m["metadata"]["narrators"]), (["Fantasy", "Adventure"], [], ["Andy Serkis", "Rob Inglis"]))
         # a book changed on a side since the scan isn't touched
@@ -27282,6 +27289,101 @@ class ToolsTests(unittest.TestCase):
         failed = app.jobs.log.files(app.jobs.log.jobs()[0]["job"])["files"][0]
         self.assertEqual(failed["result"], "failed")
         self.assertIn("Changed on Audiobookshelf since the scan (genres)", en(failed["reason"]))
+
+    def test_sync_audiobooks_backs_audiobookshelf_up_first(self):
+        """Where an Audiobookshelf's card asks for it (off unless turned on), Sync Audiobooks' Apply has it make one of its
+        own backups before its books change (serverbackups.py). The app keeps a list of the ones it made and expires them
+        itself — past "Keep at most", or older than "Delete them after" — never one it didn't make; and it raises the
+        server's own "Backups to keep" to hold them as well as yours, since the server deletes its oldest, whoever made it."""
+        from dionysus import config, serverbackups
+        app, plex, abs_, _cat, (one, _two) = self._audiobooks()
+        sid = next(iter(app.settings.get()["servers"]))
+        tool = app.tools["audiobooks"]
+        with self.assertRaises(config.SettingsError):
+            app.settings.update({"servers": {sid: {"backups_keep": 0}}})
+        with self.assertRaises(config.SettingsError):
+            app.settings.update({"servers": {sid: {"backup_before_apply": "yes"}}})
+        self.assertIsNone(serverbackups.wanted(app, sid))                                       # (off unless turned on)
+        app.settings.update({"servers": {sid: {"backup_before_apply": True, "backups_keep": 2, "backups_days": 30}}})
+        self.assertEqual(serverbackups.wanted(app, sid), {"keep": 2, "days": 30})
+        yours = abs_.backups[0]["id"]
+        abs_.items[one]["media"]["metadata"]["narrators"] = ["Rob Inglis"]
+        plex.albums["600"].update(mood=["Andy Serkis"])                                         # (each side has a narrator to give the other)
+        sc = self._run(tool, tool.scan_async("3"))["scan"]
+        self.assertEqual(tool.backup_servers(sc["rows"]), [sid])
+        self._run(tool, tool.apply_async([r["id"] for r in sc["rows"]]))
+        job = app.jobs.log.jobs()[0]
+        self.assertEqual(job["status"], "finished")
+        self.assertEqual(abs_.backups_to_keep, 4)                                               # (yours, 2, and the app's 2)
+        made = [b["id"] for b in abs_.backups if b["id"] != yours]
+        self.assertEqual(len(made), 1)
+        # more runs: the app's own kept to 2, the oldest of them deleted by the app; yours never
+        logged: list = []
+        for _ in range(3):
+            serverbackups.before_change(app, sid, logged.append)
+        ids = [b["id"] for b in abs_.backups]
+        self.assertIn(yours, ids)
+        self.assertEqual(len(ids), 3)
+        self.assertNotIn(made[0], ids)
+        # their days up: deleted hourly; the switch turned off: the app's own go
+        st = serverbackups._state(app)[sid]
+        st["made"][0]["at"] = time.time() - 31 * 86400
+        self.assertEqual(serverbackups.prune_all(app), 1)
+        app.settings.update({"servers": {sid: {"backup_before_apply": False}}})
+        self.assertEqual(serverbackups.prune_all(app), 1)
+        self.assertEqual([b["id"] for b in abs_.backups], [yours])
+        self.assertIsNone(serverbackups.before_change(app, sid, logged.append))                 # (not asked for: none made)
+        self.assertEqual([b["id"] for b in abs_.backups], [yours])
+
+    def test_sync_audiobooks_with_the_mirror(self):
+        """Sync Audiobooks with a library's declared mirror (the Mirror page): Plex's Audiobooks here and the mirror's Plex
+        there, each book paired by its files' place in the library's folders (the folder sync carries them). Applied, each
+        side changed through its own Plex — the mirror's book's whole record kept first, and put back by Revert. A book whose
+        files Mirror Checks finds aren't the same at the two sites is stopped, as on Sync Libraries; a Shared Folder never is."""
+        from dionysus import books, libhealth
+        from dionysus.tools import revert_job
+        app, plex, _client, cat, _ = self._app()
+        app.run_checks_async = lambda *a, **k: None
+        there = fakes.FakePlex({"movies": [], "episodes": [], "tracks": [dict(t) for t in cat["tracks"]], "tracks_b": [dict(t) for t in cat["tracks_b"]], "root": cat["root"]}, token="other-token")
+        self.addCleanup(there.close)
+        app.settings.update({"plex2": {"servers": {"xyz": {"name": "Starlit", "url": there.url, "token": "other-token"}}, "libraries": {"3": {"state": "mirror", "server": "xyz", "key": ""}}}})
+        app.scan_library()
+        tool = app.tools["audiobooks"]
+        pair = some(books.partner(app, "3"))
+        self.assertEqual((pair["via"], pair["key"], pair["server"], pair["first"]), ("mirror", "3", "Starlit", True))
+        self.assertEqual(tool.snapshot()["tabs"], ["3"])
+        plex.albums["600"].update(mood=["Andy Serkis"])
+        there.albums["600"].update(mood=["Rob Inglis"], studio="Recorded Books")
+        sc = self._run(tool, tool.scan_async("3"))["scan"]
+        self.assertEqual((sc["via"], sc["matched"], sc["vias"]), ("mirror", 2, ["mirror"]))
+        (row,) = sc["rows"]
+        self.assertEqual({c["field"]: (c["to"], c["set"]) for c in row["changes"]}, {"narrators": (["Andy Serkis", "Rob Inglis"], ["a", "b"]), "publisher": ("Recorded Books", ["a"])})
+        self.assertEqual(row["b"]["thumb"], "")                              # (the mirror's poster isn't asked of this server)
+        # Mirror Checks finding the book's files differ at the two sites: the row stopped until that's put right or ignored
+        src = libhealth._source(app, "mirror")
+        assert src is not None
+        real = src.blocks
+        src.blocks = lambda key: {row["rk"]: [{"key": row["rk"], "id": "mirror_size_differs", "title": "Book", "text": "differs"}]} if str(key) == "3" else {}
+        try:
+            rows = [dict(row)]
+            tool.mark_stops("3", rows, set())
+            self.assertTrue(rows[0]["stopped"])
+        finally:
+            src.blocks = real
+        rows = [dict(row)]
+        tool.mark_stops("3", rows, set())
+        self.assertFalse(rows[0]["stopped"])
+        # applied: here and there, each through its own Plex; Revert: the mirror's book its record back
+        self._run(tool, tool.apply_async([row["id"]]))
+        job = app.jobs.log.jobs()[0]
+        self.assertEqual([f["result"] for f in app.jobs.log.files(job["job"])["files"]], ["done"])
+        self.assertEqual((plex.albums["600"]["mood"], plex.albums["600"]["studio"], there.albums["600"]["mood"]), (["Andy Serkis", "Rob Inglis"], "Recorded Books", ["Rob Inglis", "Andy Serkis"]))
+        for _ in range(400):
+            if not tool.running:
+                break
+            time.sleep(0.05)
+        self.assertEqual(revert_job(app, job["job"]), {"reverted": 1, "failed": 0})
+        self.assertEqual((plex.albums["600"]["mood"], there.albums["600"]["mood"]), (["Andy Serkis"], ["Rob Inglis"]))
 
     def test_sync_libraries_apply_and_revert(self):
         """Sync Libraries, applying: the rows ticked made true on the side whose edits don't win, through its Plex — edited

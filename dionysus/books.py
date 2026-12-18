@@ -201,18 +201,70 @@ def writes(changes: list[dict], side: str) -> dict:
     return {c["field"]: c["to"] for c in changes if side in (c.get("set") or [])}
 
 
-def partner(app, key: str) -> dict | None:
-    """The library a library's books are compared with: the first other library over its folders (a Shared Folder) — on
-    another server, both servers with the BOOKS capability. {"key", "title", "server", "first": whether this is the first of
-    the two as the libraries are listed — the one whose page the two are compared on}; None with none."""
+AUDIOBOOK_AGENTS = ("audnexus", "audiobook")  # (a Plex library's agent naming audiobooks: Audnexus's, say)
+
+
+def audiobooks(app, key: str) -> bool:
+    """Whether a library is one of audiobooks: its server says so (Audiobookshelf's books), its agent is an audiobook one,
+    its name says so ("Audiobooks (Plex)") — or it shares its folders with a library that is."""
+    def own(lib: dict) -> bool:
+        agent, title = fold(str(lib.get("agent") or "")), fold(str(lib.get("title") or ""))
+        return lib.get("media") == "book" or any(a in agent for a in AUDIOBOOK_AGENTS) or "audiobook" in title
+    if own(app.library_info(str(key)) or {}):
+        return True
+    return any(own(app.library_info(str(o["key"])) or {}) for o in app.shared_folders().get(str(key)) or [])
+
+
+def place(path: str, locations: list[str]) -> str:
+    """A file's place in its library's folders (``locations``, as its server has them), compared folded: how a book on one
+    site is told from the same book on the other, whose folders are elsewhere. "" outside them."""
+    for loc in sorted((str(x).rstrip("/") for x in locations), key=len, reverse=True):
+        if path.startswith(loc + "/"):
+            return fold(path[len(loc) + 1:])
+    return ""
+
+
+def partners(app, key: str, reach: bool = True) -> list[dict]:
+    """The libraries a library of audiobooks can be compared with: another server's here over its folders (a Shared
+    Folder, "via": "shared") — both servers with the BOOKS capability — and its declared mirror on the other site (the
+    Mirror page, "via": "mirror": a Plex there, reached through the folder sync's other end). Each {"key", "title",
+    "server", "via", "first": whether this is the one whose page the two are compared on (a Shared Folder's first, as the
+    libraries are listed; a mirror's, always this site's), "mirror": the mirror's id ("" for a Shared Folder),
+    "locations": its folders as its server has them}. ``reach``: False reads no server (the mirror's library as declared,
+    its name not known yet). None of either for a library that isn't of audiobooks."""
     from .mediaserver import BOOKS
     key = str(key)
-    if app.server_lacks((BOOKS,), library=key) is not None:
-        return None
+    if app.server_lacks((BOOKS,), library=key) is not None or not audiobooks(app, key):
+        return []
+    out = []
     libs = [str(lib["key"]) for lib in list(getattr(app, "libraries", None) or [])]
     for o in app.shared_folders().get(key) or []:
         other = str(o["key"])
         if app.server_offers(library=other).server != app.server_offers(library=key).server and app.server_lacks((BOOKS,), library=other) is None:
             first = key in libs and other in libs and libs.index(key) < libs.index(other)
-            return {"key": other, "title": str(o.get("title") or ""), "server": str(o.get("server") or ""), "first": first}
-    return None
+            out.append({"key": other, "title": str(o.get("title") or ""), "server": str(o.get("server") or ""), "via": "shared", "first": first, "mirror": "", "locations": []})
+            break
+    mirrors = getattr(app, "mirrors", None)
+    if mirrors is not None and mirrors.state_of(key) == "mirror":
+        sid = mirrors.server_of(key)
+        if sid and mirrors.configured(sid):
+            if not reach:
+                out.append({"key": str(mirrors.entry(key).get("key") or ""), "title": "", "server": mirrors.name_of(sid), "via": "mirror", "first": True, "mirror": sid, "locations": []})
+            else:
+                try:
+                    there = mirrors.mirror_for(key)
+                except Exception:  # noqa: BLE001 — the mirror away: as unpaired, until it's back
+                    there = None
+                if there is not None:
+                    out.append({"key": str(there.key), "title": str(there.title), "server": mirrors.name_of(sid), "via": "mirror", "first": True, "mirror": sid,
+                                "locations": [str(loc) for loc in there.locations]})
+    return out
+
+
+def partner(app, key: str, reach: bool = True) -> dict | None:
+    """The library a library's books are compared with (partners): the one Sync Audiobooks' "Compare with" picks for it —
+    a Shared Folder unless it's set to the mirror — else the other there is; None with none."""
+    got = partners(app, key, reach)
+    tool = (getattr(app, "tools", None) or {}).get("audiobooks")
+    want = (tool.enabled(str(key)).get("with") if tool is not None else None) or "shared"
+    return next((p for p in got if p["via"] == want), None) or (got[0] if got else None)

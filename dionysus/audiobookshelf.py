@@ -26,7 +26,7 @@ from typing import ClassVar
 
 from . import mediaserver
 from .i18n import M
-from .mediaserver import BOOKS, FOLDER_ITEMS, POSTERS, Library, MediaFile, MediaServerError, Session
+from .mediaserver import BACKUPS, BOOKS, FOLDER_ITEMS, POSTERS, Library, MediaFile, MediaServerError, Session
 from .restserver import RestServer, kbps_of, local_address, number, quoted
 
 PAGE_SIZE = 200   # a page of a library's listing (ids only: the files come with the batch)
@@ -103,7 +103,7 @@ class AudiobookshelfClient(RestServer):
     kind = "audiobookshelf"
     poster_path = COVER
     product = "Audiobookshelf"
-    capabilities = frozenset((POSTERS, BOOKS, FOLDER_ITEMS))
+    capabilities = frozenset((POSTERS, BOOKS, FOLDER_ITEMS, BACKUPS))
     ports = (30067, 13378)   # TrueNAS's Audiobookshelf app's web port, then its own
     # As released it serves plain http alone, so its key may go so on the home network, once asked. One that answers https
     # (behind a reverse proxy, or a build that serves it itself, with a certificate of its own made) is found at https first
@@ -247,13 +247,47 @@ class AudiobookshelfClient(RestServer):
             meta["narrators"] = books.merged(values["narrators"])
         if "genres" in values or "fiction" in values:
             meta["genres"] = books.genres_out(now["all_genres"], values.get("genres", now["genres"]), values.get("fiction", now["fiction"]))
-        if "abridged" in values and values["abridged"] is not None:
+        if "abridged" in values:   # (its switch off: "not said" — what None is here)
             meta["abridged"] = bool(values["abridged"])
         body: dict = {"metadata": meta} if meta else {}
         if "tags" in values:
             body["tags"] = books.merged(values["tags"])
         if body:
             self._json(f"/api/items/{quoted(key)}/media", method="PATCH", body=body)
+
+    # -------------------------------------------------------------- BACKUPS
+    # (an admin's alone, as the key is: its Settings, then Backups. Each one is its database with every item's metadata and
+    # cover, zipped; past "Backups to keep", making one deletes its oldest, whoever made it — BackupManager.runBackup)
+    @staticmethod
+    def _backup_of(b: dict) -> dict:
+        return {"id": str(b.get("id") or ""), "at": float(b.get("createdAt") or 0) / 1000, "size": int(b.get("fileSize") or 0)}
+
+    def backups(self) -> list[dict]:
+        """Its backups (GET /api/backups), the oldest first."""
+        got = self._json("/api/backups") or {}
+        return sorted((self._backup_of(b) for b in got.get("backups") or [] if isinstance(b, dict) and b.get("id")), key=lambda b: b["at"])
+
+    def make_backup(self) -> dict:
+        """A backup made now (POST /api/backups: answered once it's written): the newest it lists after."""
+        before = {b["id"] for b in self.backups()}
+        got = self._json("/api/backups", method="POST", body={}) or {}
+        made = sorted((self._backup_of(b) for b in got.get("backups") or [] if isinstance(b, dict) and b.get("id") and str(b["id"]) not in before), key=lambda b: b["at"])
+        if not made:
+            raise MediaServerError(M("{server} made no backup.", server=self.product), 500)
+        return made[-1]
+
+    def remove_backup(self, backup_id: str) -> None:
+        """A backup deleted (DELETE /api/backups/<id>)."""
+        self._json(f"/api/backups/{quoted(backup_id)}", method="DELETE")
+
+    def backups_kept(self) -> int:
+        """Its "Backups to keep" (its server settings, as signing in reads them: POST /api/authorize)."""
+        got = self._json("/api/authorize", method="POST", body={}) or {}
+        return int(((got.get("serverSettings") or {}).get("backupsToKeep")) or 2)
+
+    def keep_backups(self, n: int) -> None:
+        """Its "Backups to keep" set (PATCH /api/settings)."""
+        self._json("/api/settings", method="PATCH", body={"backupsToKeep": int(n)})
 
     # -------------------------------------------------------------- playback
     def sessions(self) -> list[Session]:
