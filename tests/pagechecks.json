@@ -167,6 +167,15 @@
   },
   {
    "server": "showcase",
+   "path": "/audiobooks",
+   "label": "/audiobooks",
+   "scheme": "light",
+   "storage": {
+    "pc-theme": "{\"theme\": \"classic\", \"mode\": \"light\"}"
+   }
+  },
+  {
+   "server": "showcase",
    "path": "/agents",
    "label": "/agents",
    "scheme": "light",
