@@ -619,11 +619,117 @@ class MappingTests(unittest.TestCase):
         self.assertEqual(rows["Movies"]["status"], "ok")
         self.assertTrue(rows["Movies"]["mapped"])
 
+    def test_each_server_has_its_own_folders(self):
+        """A media mapping is a server's own (path_map rows with its id): two servers that name one path for two folders
+        each find their own, a row from before that names no server counts for every server, and a server's row is
+        found before it (the longest path wins, among the rows that apply)."""
+        app = self._app([{"server": "plex", "plex": "/data", "local": "/media/plex"}, {"server": "s1", "plex": "/data", "local": "/media/abs"},
+                         {"plex": "/books", "local": "/media/books"}])
+        self.assertEqual(app.map_path("/data/a.mkv", "1"), "/media/plex/a.mkv")
+        self.assertEqual(app.map_path("/data/a.mkv", "s1_7"), "/media/abs/a.mkv")
+        self.assertEqual(app.map_path("/books/b.m4b", "s1_7"), "/media/books/b.m4b")
+        self.assertEqual(app.map_path("/books/b.m4b", "1"), "/media/books/b.m4b")
+        self.assertEqual(app.map_path("/data/a.mkv", "s2_1"), "/data/a.mkv")   # (a server with no row of its own: as it is)
+        f = types.SimpleNamespace(path="/data/a.mkv", library_key="s1_7")
+        self.assertEqual(app.map_file(f), "/media/abs/a.mkv")
+
+    def test_rows_from_before_move_to_their_server_once(self):
+        """Media mappings saved before each server had its own folders go, once every server has listed its libraries, to
+        the servers whose library folders they hold — each of them, so nothing found stops being found — and to Plex
+        when none does."""
+        app = self._app([{"plex": "/audiobooks", "local": "/media/Audiobooks"}, {"plex": "/plexsees/Movies", "local": "/media/m"},
+                         {"plex": "/data", "local": "/media"}, {"plex": "/gone", "local": "/media/gone"}])
+        sid = app.settings.add_server("audiobookshelf")
+        self.assertEqual(sid, "s1")
+        app.settings.update({"servers": {sid: {"url": "http://10.0.0.5:13378", "api_key": "k"}}})
+        app.move_folder_rows()   # (the Audiobookshelf hasn't listed its libraries yet: nothing moved)
+        self.assertTrue(all("server" not in r for r in app.settings.section("general")["path_map"]))
+        app.libraries.append({"key": "s1_b", "title": "Audiobooks", "kind": "audio", "excluded": False, "count": 1,
+                              "locations": ["/audiobooks"], "samples": {}})
+        app.libraries.append({"key": "s1_m", "title": "Music", "kind": "audio", "excluded": False, "count": 1,
+                              "locations": ["/data/Music"], "samples": {}})
+        app.move_folder_rows()
+        got = sorted((r.get("server"), r["plex"]) for r in app.settings.section("general")["path_map"])
+        self.assertEqual(got, [("plex", "/data"), ("plex", "/gone"), ("plex", "/plexsees/Movies"), ("s1", "/audiobooks"), ("s1", "/data")])
+        before = app.settings.section("general")["path_map"]
+        app.move_folder_rows()   # (once: nothing left to move)
+        self.assertEqual(app.settings.section("general")["path_map"], before)
+
+    def test_truenas_says_where_a_servers_folder_is(self):
+        """A media server that runs as a TrueNAS app on this NAS: the host folder TrueNAS mounts into it at its library's
+        path, and where this app has that host folder, is the folder offered first (app_at, then found_at) — known by
+        the port its address names, else by being the one app of its kind."""
+        from dionysus import checks, mapping
+        apps = [{"name": "dionysus", "active_workloads": {"container_details": [{"id": "me" * 32}]},
+                 "config": {"services": {"d": {"volumes": [{"type": "bind", "source": "/mnt/tank2/plexfiles", "target": self.root}]}}}},
+                {"name": "audiobookshelf", "active_workloads": {"used_ports": [{"container_port": 80, "host_ports": [{"host_port": 13378}]}]},
+                 "config": {"services": {"abs": {"volumes": ["/mnt/tank2/plexfiles/films:/movies:ro", {"type": "volume", "source": "x", "target": "/config"}]}}}},
+                {"name": "jellyfin", "config": {}}, {"name": "jellyfin-2", "config": {}}]
+        listed = [{"id": "s1", "kind": "audiobookshelf", "url": "http://10.0.0.5:13378"}, {"id": "s2", "kind": "jellyfin", "url": ""}]
+        got = mapping.server_apps(apps, listed, "me" * 32)
+        self.assertEqual(got, {"s1": {"app": "audiobookshelf", "volumes": [("/mnt/tank2/plexfiles/films", "/movies")]}})   # (two Jellyfin apps: neither guessed)
+        mine = [("/mnt/tank2/plexfiles", self.root)]
+        films = os.path.join(self.root, "films")
+        self.assertEqual(mapping.through_apps("/movies/Film (2020)", got["s1"]["volumes"], mine),
+                         {"host": "/mnt/tank2/plexfiles/films/Film (2020)", "local": os.path.join(films, "Film (2020)")})
+        self.assertIsNone(mapping.through_apps("/audiobooks", got["s1"]["volumes"], mine))
+        app = self._app([{"plex": "/plexsees/Movies", "local": films}])
+        app.libraries.append({"key": "s1_b", "title": "Movies (Audiobookshelf)", "kind": "movie", "excluded": False, "count": 1,
+                              "locations": ["/movies"], "samples": {}})   # (no files read yet: no file name to find it by)
+        app._app_mounts = dict(got, mine=mine)
+        app.locations = mapping.location_report(app, self.mounts)
+        row = next(r for r in app.locations if r["key"] == "s1_b")
+        self.assertEqual((row["server"], row["status"], row["app_at"]["local"], row["found_at"]), ("s1", "missing", films, [films]))
+        row = next(r for r in checks.check_media(app)["table"] if r["key"] == "s1_b")
+        self.assertEqual(row["fix_map"], {"server": "s1", "plex": "/movies", "local": films})
+
     def test_empty_folder(self):
         from dionysus import mapping
         app = self._app([{"plex": "/data/Music", "local": os.path.join(self.root, "emptydata")}])
         rows = {r["library"]: r for r in mapping.location_report(app, self.mounts)}
         self.assertEqual(rows["Music"]["status"], "empty")
+
+    def test_another_server_over_the_folder_under_its_own_path(self):
+        """A Shared Folder whose second server sees it under a path of its own (Plex /data/Audiobooks, Audiobookshelf
+        /audiobooks): its library fails until mapped, Health offers the folder its files were found in as a one-click
+        mapping and gives no record-size advice it can't back, and once mapped both are the one Shared Folder."""
+        from dionysus import checks, mapping
+        films = os.path.join(self.root, "films")
+        app = self._app([{"plex": "/plexsees/Movies", "local": films}])
+        app.libraries.append({"key": "s1:b", "title": "Movies (Audiobookshelf)", "kind": "movie", "excluded": False, "count": 1,
+                              "locations": ["/movies"], "samples": {"/movies": ["/movies/Film (2020)/Film.mkv"]}})
+        app.locations = mapping.location_report(app, self.mounts)
+        row = next(r for r in checks.check_media(app)["table"] if r["key"] == "s1:b")
+        self.assertEqual(row["status"], "fail")
+        self.assertEqual(row["fix_map"], {"server": "plex", "plex": "/movies", "local": films})
+        self.assertIsNone(row["record"])
+        self.assertNotIn("s1:b", app.shared_folders())
+        app.settings.update({"general": {"path_map": [{"plex": "/plexsees/Movies", "local": films}, row["fix_map"]]}})   # (Use)
+        app.locations = mapping.location_report(app, self.mounts)
+        row = next(r for r in checks.check_media(app)["table"] if r["key"] == "s1:b")
+        self.assertEqual(row["status"], "pass")
+        self.assertNotIn("fix_map", row)
+        self.assertEqual([x["key"] for x in app.shared_folders()["s1:b"]], ["1"])
+
+    def test_a_scan_asked_for_during_a_scan_runs_after_it(self):
+        """A scan asked for while one runs (a server renamed during the scan at startup) isn't dropped: it runs once
+        that one is done, and the checks after it, so the new name reaches the libraries' titles."""
+        app = self._app([])
+        passes = []
+
+        def one_pass():
+            passes.append(1)
+            if len(passes) == 1:
+                app.scan_library()   # (asked for meanwhile: no second scan at once)
+                self.assertEqual(len(passes), 1)
+        with mock.patch.object(app, "_scan_pass", side_effect=one_pass), mock.patch.object(app, "run_checks_async") as rc:
+            app.scan_library()
+            self.assertEqual(len(passes), 2)
+            rc.assert_called_once_with()
+            self.assertFalse(app.scanning)
+            app.scan_library()          # (nothing asked for meanwhile: one pass, the asker's own checks)
+            self.assertEqual(len(passes), 3)
+            rc.assert_called_once_with()
 
     def test_longest_mapping_wins(self):
         app = self._app([{"plex": "/data", "local": "/a"}, {"plex": "/data/Movies", "local": "/b"}])
@@ -986,6 +1092,14 @@ class PrefetchPlanTests(unittest.TestCase):
         self.assertEqual(pf.library_kind({"kind": "audio", "title": "Music"}), "music")
         self.assertEqual(pf.library_kind({"kind": "movie", "title": "Movies"}), "movies")
         self.assertIsNone(pf.library_kind({"kind": None, "title": "Photos"}))
+        # a server that says what an audio library holds (Audiobookshelf's mediaType, Jellyfin's books): taken at its word,
+        # whatever its name — a podcast library's ladder its own (the next episode, the later ones, every one)
+        self.assertEqual(pf.library_kind({"kind": "audio", "title": "Listening", "media": "book"}), "books")
+        self.assertEqual(pf.library_kind({"kind": "audio", "title": "Audiobook Podcasts", "media": "podcast"}), "podcasts")
+        self.assertEqual(pf.levels_for("podcasts"), ("off", "next", "rest", "whole", "library"))
+        ep = [{"rating_key": f"e{n}", "files": [(f"/p/{n}.mp3", 1)]} for n in range(4)]
+        self.assertEqual([(st, [i["rating_key"] for i in items]) for st, items in pf.audio_steps(ep, "e1", None, [], "podcasts") or []],
+                         [("next", ["e2"]), ("rest", ["e2", "e3"]), ("whole", ["e2", "e3", "e0"]), ("all_groups", [])])
         self.assertEqual(pf.levels_for("movies"), ("off", "next", "rest", "whole", "library"))
         self.assertNotIn("next_group", pf.levels_for("music"))
 
@@ -2015,7 +2129,7 @@ class AppTests(unittest.TestCase):
                 files.append(SimpleNamespace(path=p, library_key=lib, size=1, kbps=1, kind="movie"))
         files.append(SimpleNamespace(path=os.path.join(d, "gone.mkv"), library_key="1", size=1, kbps=1, kind="movie"))
         app.files = files
-        self.enterContext(mock.patch.object(app, "map_path", lambda p: p))
+        self.enterContext(mock.patch.object(app, "map_path", lambda p, library="": p))
         app.library_info = lambda key: {"title": "Movies " + key}
         ins = filemap.Inspector(app)
         gate = threading.Event()
@@ -2159,7 +2273,7 @@ class AppTests(unittest.TestCase):
         # Music is ticked (wanted) but its folder isn't mounted: an error, fixed in Settings
         self.assertEqual(media["Music"]["status"], "fail")
         self.assertIn("/music", media["Music"]["detail"])
-        self.assertIn("System → Media Mappings", media["Music"]["fix"])
+        self.assertIn("Folders on System](/system#plex)", media["Music"]["fix"])   # its server's card on System
         # Record size, compression and optimized are columns with their own info boxes: no items repeat them
         self.assertEqual([i["title"] for i in groups["media"]["items"]], [])
         self.assertEqual(media["Movies"]["record"]["status"], "warn")       # tank/plexfiles is 128K
@@ -5502,7 +5616,7 @@ class DevToolsUITests(unittest.TestCase):
         self.assertIn("error", devui.hello("127.0.0.1", port, timeout=1))
         self.assertEqual(devui.hello("-oProxy", 80), {"url": "", "error": "no address to ask"})
         js = devui.identicon_js()
-        self.assertTrue(js.startswith("function stIdenticon(id) {") and js.endswith("}"))
+        self.assertTrue(js.startswith("/** @param {string} id */ function stIdenticon(id) {") and js.endswith("}"))
         self.assertIn(js, _read(os.path.join(ROOT, "dionysus", "web", "app.js"), encoding="utf-8"))
 
     def test_the_callboard_page_runs_callboard_and_is_this_computers_alone(self):
@@ -5675,7 +5789,7 @@ class DevToolsUITests(unittest.TestCase):
         for part in ('"Remove from callboard.toml"', "delete data.integrations[id]", 'data.integrations[f.id] = Object.assign', "function toolsSec(e, draft, put, folded, bdraft)",
                      "= JSON.parse(JSON.stringify(DRAFT._spec[dkey || id]));"):
             _assert_in_page(self, part, page)
-        _assert_in_page(self, "catch (e) { e.gone = true; throw e; }", page)
+        _assert_in_page(self, "catch (e) { throw Object.assign(e instanceof Error ? e : new Error(String(e)), {gone: true}); }", page)
         _assert_in_page(self, "if (VIEW.run !== SHOWN) { SHOWN = VIEW.run; LOGS = {}; DETAILS = {}; }", page)
         _assert_in_page(self, "if (kept[id] && kept[id].gone) delete kept[id];", page)
         self.assertEqual(page.count("gone: !!err.gone"), 1)   # (every read of a block's output or detail goes by ask: said in one place)
@@ -6248,7 +6362,8 @@ class TrueNASWatchTests(unittest.TestCase):
         w("plugins/disk.py", "class DiskService(CRUDService):\n    pass\n")
         w("plugins/interface.py", "class InterfaceService(CRUDService):\n    pass\n")
         w("plugins/apps.py", "class AppService(GenericCRUDService[AppEntry, str]):\n\n    class Config:\n        namespace = 'app'\n\n"
-          "    @job()\n    def redeploy(self, job, name):\n        pass\n\n    def pull_images(self, job, name, options):\n        pass\n")
+          "    @job()\n    def redeploy(self, job, name):\n        pass\n\n    def pull_images(self, job, name, options):\n        pass\n\n"
+          "    @job()\n    def start(self, job, app_name):\n        pass\n\n    @job()\n    def stop(self, job, app_name, options):\n        pass\n")
         w("plugins/apps_images/__init__.py", "class AppImageService(GenericCRUDService[AppImageEntry, str]):\n\n    class Config:\n        namespace = \"app.image\"\n"
           "        cli_namespace = \"app.image\"\n")  # (as the middleware has it: double quotes)
         w("service/core_service.py", "class CoreService(Service):\n    def get_methods(self, prefix=''):\n        pass\n")
@@ -6263,7 +6378,8 @@ class TrueNASWatchTests(unittest.TestCase):
         self.assertEqual(found["taking a snapshot"], ["pool.snapshot.create"])
         os.remove(os.path.join(d, "plugins", "apps.py"))
         found, missing = truenas_api.check(d)
-        self.assertEqual(sorted(missing), ["an update: pulling the image", "an update: restarting the app", "the apps and their containers"])
+        self.assertEqual(sorted(missing), ["a Child Dataset: starting them again", "a Child Dataset: stopping the apps that use the folder",
+                                           "an update: pulling the image", "an update: restarting the app", "the apps and their containers"])
         # the workflow runs it every week against the branch that becomes the next release
         wf = _read(os.path.join(root, ".github", "workflows", "truenas-api.yml"), encoding="utf-8")
         self.assertIn("schedule:", wf)
@@ -6814,6 +6930,7 @@ class OtherServerTests(unittest.TestCase):
         books, pods = client.libraries()
         self.assertEqual((books.title, books.type, books.kind, books.locations, books.changed), ("Books", "artist", "audio", [os.path.join(CAT["root"], "Audiobooks")], "1700000500000"))
         self.assertEqual((pods.title, pods.kind), ("Podcasts", "audio"))
+        self.assertEqual((books.media, pods.media), ("book", "podcast"))                 # (what each holds, as the server says: Prefetch's terms)
         files = client.library_files(books)
         self.assertEqual([f.path for f in files], [t["path"] for t in CAT["tracks"] + CAT["tracks_b"]])
         b1, _b2, pod = list(self.abs.items)
@@ -6905,6 +7022,40 @@ class OtherServerTests(unittest.TestCase):
                     ask()
 
     # ------------------------------------------------------------ the servers named
+    def test_audiobookshelf_s_books_are_one_item_each_in_library_health(self):
+        """Library Health takes an Audiobookshelf book — its files the book's chapters — for one item, named for the book,
+        its files under it (the duplicate checks then within a book and across books, as for any item); and the Plex
+        Checks, which read the records Audiobookshelf doesn't keep, don't apply to its libraries: said, with the reason."""
+        from dionysus.libhealth import base_health
+        app, fake = self._app("audiobookshelf")
+        app.scan_library()
+        key = str(next(i["key"] for i in app.libraries if i["title"] == "Books"))
+        b1, b2, _pod = list(fake.items)
+        self.assertEqual({f.item for f in app.files if str(f.library_key) == key}, {f"s1_{b1}", f"s1_{b2}"})
+        h = base_health(app, key)
+        self.assertEqual(set(h["known"]), {f"s1_{b1}", f"s1_{b2}"})
+        label, _poster, names = h["known"][f"s1_{b1}"]
+        self.assertEqual((label, names), ("Book", [os.path.basename(t["path"]) for t in CAT["tracks"]]))
+        self.assertEqual(h["known"][f"s1_{b2}"][0], "Book 2")
+        c = app.evaluator.count("plexchecks", key)
+        self.assertEqual(c["s"], "na")
+        self.assertIn("Audiobookshelf doesn’t offer its library records, with their edits", en(c["why"]))
+        self.assertNotEqual(app.evaluator.count("filechecks", key)["s"], "na")
+
+    def test_each_added_server_has_its_home_assistant_connection(self):
+        """Home Assistant gets a connection sensor for each media server added beside the first Plex — Audiobookshelf's
+        here — on when it's reached with a working key, as Plex's own is; each described."""
+        from dionysus import homeassistant as ha
+        app, _fake = self._app("audiobookshelf")
+        app.connections = {"servers": {"s1": {"key": {"status": "ok"}}}}
+        state = ha.build_state(app)
+        self.assertEqual(state["servers"], {"s1": {"name": "Audiobookshelf", "connected": "ON"}})
+        app.connections = {"servers": {"s1": {"key": {"status": "fail"}}}}
+        self.assertEqual(ha.build_state(app)["servers"]["s1"]["connected"], "OFF")
+        (c,) = [c for _comp, oid, c in ha.entities(state, allow_control=False) if oid == "server_s1_connected"]
+        self.assertEqual((c["value_template"], c["device_class"], en(c["name"])), ("{{ value_json.servers.s1.connected }}", "connectivity", "Audiobookshelf connected"))
+        self.assertIn("reach this media server", en(ha.describe("server_s1_connected")))
+
     def test_a_message_names_the_servers_it_applies_to(self):
         """Text about what any server does says {server}, and the name stands (i18n.STANDING): filled with the servers set
         up here as things are when it's said — "Plex", "Jellyfin", two joined with "and", Plex with none to name — so
@@ -10196,6 +10347,47 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         st["tools_red"]["unlink"] = []
         self.assertRegex(self._render(st, "tools")["html"], r'<a href="/unlink" data-nav><svg[^>]*>.*?</svg>[^<]*</a> <span class="count ok"')
 
+    def test_a_shared_folder_is_said(self):
+        """Two libraries over the same files — Plex's Audiobooks and Audiobookshelf's, each server seeing the folder under a
+        path of its own — are a Shared Folder: found by the folders as they're seen here (servers.shared_folders, through
+        the path map), carried in the state, and said on the Library page and on the Child Dataset page's folder."""
+        from dionysus import servers
+        from dionysus.libhealth import library_health
+        libs = [{"key": "1", "title": "Audiobooks", "kind": "audio", "locations": ["/data/Audiobooks"]},
+                {"key": "s1:abc", "title": "Audiobooks (Audiobookshelf)", "kind": "audio", "locations": ["/audiobooks/"]},
+                {"key": "2", "title": "Movies", "kind": "movie", "locations": ["/data/Movies"]},
+                {"key": "3", "title": "Talks", "kind": "audio", "locations": ["/data/Audiobooks2"]},             # (a name alike: not the same folder)
+                {"key": "s1:k", "title": "Kids", "kind": "audio", "locations": ["/audiobooks/Kids"]},            # (a folder inside it)
+                {"key": "4", "title": "Old", "kind": "audio", "excluded": True, "locations": ["/data/Audiobooks"]}]  # (left out of everything)
+        where = lambda p, key: "/media" + p[len("/data"):] if p.startswith("/data") else "/media/Audiobooks" + p[len("/audiobooks"):]
+        name = lambda k: "Audiobookshelf" if k.startswith("s1:") else "Plex"
+        got = servers.shared_folders(libs, where, name)
+        self.assertEqual(set(got), {"1", "s1:abc", "s1:k"})
+        self.assertEqual(got["1"], [{"key": "s1:abc", "title": "Audiobooks (Audiobookshelf)", "server": "Audiobookshelf", "folder": "/media/Audiobooks", "same": False},
+                                    {"key": "s1:k", "title": "Kids", "server": "Audiobookshelf", "folder": "/media/Audiobooks/Kids", "same": False}])
+        self.assertEqual([o["key"] for o in got["s1:abc"]], ["1", "s1:k"])
+        # answered on Media Mappings: "Yes, Same Files" marks the pair, "Not the Same Files" takes it out (both ways round)
+        got = servers.shared_folders(libs, where, name, [{"keys": ["1", "s1:abc"], "same": True}, {"keys": ["1", "s1:k"], "same": False}])
+        self.assertEqual([(o["key"], o["same"]) for o in got["1"]], [("s1:abc", True)])
+        self.assertEqual([(o["key"], o["same"]) for o in got["s1:abc"]], [("1", True), ("s1:k", False)])
+        self.assertNotIn("1", [o["key"] for o in got["s1:k"]])
+        # on the page: the Library page (its Health view) and the Child Dataset page's row for the folder
+        app, _tt = self._tools_library(mirror=False)
+        lib = next(x for x in app.libraries if str(x["key"]) == "1")
+        other = dict(lib, key="s1:abc", title="Audiobooks (Audiobookshelf)")
+        from dionysus.audiobookshelf import AudiobookshelfClient
+        real = app.server_offers
+        offers = lambda server="", library="": servers.Offered("s1", AudiobookshelfClient, "Audiobookshelf") if (server or library).startswith("s1") else real(server, library)
+        with mock.patch.object(app, "libraries", [*app.libraries, other]), mock.patch.object(app, "server_offers", offers):
+            st = counted(app.state())
+            mine = next(x for x in st["library"]["libraries"] if str(x["key"]) == "1")
+            self.assertEqual([(o["key"], o["server"]) for o in mine["shared"]], [("s1:abc", "Audiobookshelf")])
+            h = jsonable(library_health(app, "1"))
+            html = self._render(dict(st, _health=h), "library")["html"]
+        self.assertIn('<div class="note"><span class="badge b-info"', html)
+        self.assertIn("Shared Folder", html)
+        self.assertIn("The same files as Audiobooks (Audiobookshelf) on Audiobookshelf. Each server keeps its own metadata", html)
+
     def test_check_pages_show_only_what_they_flag(self):
         """Every check page (File Checks, Plex Checks, Mirror Checks) shows only the items its checks flag — an orange chip, or a grey one (ignored) —
         never an item with nothing flagged: those are counted, and the Library page lists every item (its view is left as
@@ -10408,7 +10600,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
             st = app.state()
             media = {r["library"]: r for g in st["health"]["groups"] if g["id"] == "media" for r in g["table"]}
             self.assertIn("](/system#mappings)", media["TV Shows"]["detail"])  # (left out: the text the server sends)
-            self.assertIn("](/system#mappings)", media["Music"]["fix"])         # (not mounted: its fix)
+            self.assertIn("](/system#plex)", media["Music"]["fix"])             # (not mounted: its fix, to its server's card)
             st["_health"] = jsonable(library_health(app, "1"))
             raw = re.compile(r"\[[^\]<>\n]+\]\(/[^)\s]*\)")
             for page in self.PAGES_DRAWN + ("filechecks", "plexchecks"):
@@ -10419,7 +10611,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
                         self.assertIsNone(m, f"{page}: {where} shows link markup as text: …{shown[max(0, m.start() - 80):m.end()] if m else ''}")
             got = self._render(st, "health")["html"]
             self.assertIn('Not cached — unticked in <a href="/system#mappings" data-nav>System → Media Mappings</a>', got)
-            self.assertIn('Fix its folder in <a href="/system#mappings" data-nav>System → Media Mappings</a>', got)
+            self.assertIn('Fix its folder in <a href="/system#plex" data-nav>Plex’s Folders on System</a>', got)
         finally:
             app.settings.update({"general": {"excluded_libraries": []}})
 
@@ -11082,7 +11274,7 @@ class SmallEdgeTests(unittest.TestCase):
         with open(os.path.join(other, "notes.txt"), "w") as fh:
             fh.write("x")
         os.makedirs(os.path.join(root, "nothing-yet"))
-        app = types.SimpleNamespace(map_path=lambda p: p, libraries=[
+        app = types.SimpleNamespace(map_path=lambda p, library="": p, libraries=[
             {"title": "Films", "key": "1", "kind": "movie", "excluded": False, "locations": [other], "samples": {other: [other + "/Film.mkv"]}},
             {"title": "New", "key": "2", "kind": "movie", "excluded": False, "locations": [os.path.join(root, "nothing-yet")], "samples": {}}])
         rows = {r["library"]: r for r in mapping.location_report(app, mount_list=[])}
@@ -11631,7 +11823,7 @@ class OptimizerTests(unittest.TestCase):
         app, _op, _client, d, _state = self._app(names=("film.mkv",))
         app.libraries = [{"key": "1", "title": "Movies", "type": "movie", "kind": "movie", "locations": ["/data/Movies"]},
                          {"key": "2", "title": "TV", "type": "show", "kind": "tv", "locations": ["/data/TV"]}]
-        self.enterContext(mock.patch.object(app, "map_path", lambda p: p))
+        self.enterContext(mock.patch.object(app, "map_path", lambda p, library="": p))
         app.files = [types.SimpleNamespace(path="/data/Movies/A/a.mkv", library_key="1"), types.SimpleNamespace(path="/data/TV/S/e1.mkv", library_key="2")]
         item = lambda key, title, files=(), guid="plex://x", fields=None, parent="", grandparent="", edition="", colls=(), labels=(), art=(), typ="movie", summary=True: {
             "key": key, "parent": parent, "grandparent": grandparent, "type": typ, "title": title, "label": title, "index": 0, "guid": guid, "matched": not guid.startswith("local://"),
@@ -13314,7 +13506,7 @@ class OptimizerTests(unittest.TestCase):
         app.files = files
         state = {"comp": comp}
         app.library_records = lambda: {"1": {"rs": None, "dataset": "tank/movies", "compression": state["comp"]}}
-        self.enterContext(mock.patch.object(app, "map_path", lambda p: p))
+        self.enterContext(mock.patch.object(app, "map_path", lambda p, library="": p))
         app.libraries = [{"key": "1", "title": "Movies", "type": "movie", "kind": "movie", "locations": [d]}]
         app.refresh_library_files = lambda key: None  # (the files are made here by hand: not listed from the Plex stand-in)
         client = FakeOptimizer()
@@ -14599,7 +14791,7 @@ class MigrateTests(unittest.TestCase):
         from dionysus import migrating, truenas, zfs
         app = _new_app()
         mig = migrating.Migration(app)
-        fresh = lambda: {"folder": "/media/Books", "host_folder": "/mnt/tank/media/Books", "title": "Books", "library": "9", "step": "switch",  # noqa: E731
+        fresh = lambda: {"folder": "/media/Books", "host_folder": "/mnt/tank/media/Books", "title": "Books", "library": "9", "step": "switch",
                          "child": "tank/media/Books", "compare": {"same": True}, "compare_at": time.time()}
         mig.state = fresh()
 
@@ -14635,7 +14827,7 @@ class MigrateTests(unittest.TestCase):
         self.enterContext(mock.patch.object(app, "truenas", TN))
         self.enterContext(mock.patch.object(mig, "_save", lambda: None))
         self.enterContext(mock.patch.object(mig, "refresh", lambda force=False: mig.snapshot()))
-        state = lambda name, s: next(a for a in apps if a["name"] == name).update(state=s)  # noqa: E731
+        state = lambda name, s: next(a for a in apps if a["name"] == name).update(state=s)
 
         def look(verify=False):
             mig._apps = None  # (what TrueNAS said, not kept between looks here)
@@ -14726,7 +14918,7 @@ class MigrateTests(unittest.TestCase):
         app = _new_app()
         app.libraries = [{"key": "9", "title": "Books", "kind": "audio", "type": "artist", "locations": [folder]}]
         app.files = [SimpleNamespace(path=os.path.join(folder, "Book Two.m4b"), library_key="9", size=150_000, kind="audio")]
-        self.enterContext(mock.patch.object(app, "map_path", lambda p: p))
+        self.enterContext(mock.patch.object(app, "map_path", lambda p, library="": p))
         mounted = {d}
         ml = [{"mountpoint": d, "fstype": "zfs", "source": "tank/media", "root": "/", "options": ["rw"], "optional": ["master:1"]}]
         props, count = {}, {"n": 12}
@@ -14994,7 +15186,7 @@ class MirrorMigrationTests(unittest.TestCase):
         app = _new_app()
         app.libraries = [{"key": "9", "title": "Books", "kind": "audio", "type": "artist", "locations": [folder], "excluded": False, "count": 1}]
         app.files = [SimpleNamespace(path=os.path.join(folder, "Book Two.m4b"), library_key="9", size=150_000, kind="audio")]
-        self.enterContext(mock.patch.object(app, "map_path", lambda p: p))
+        self.enterContext(mock.patch.object(app, "map_path", lambda p, library="": p))
         self.enterContext(mock.patch.object(app, "run_checks_async", lambda **kw: None))
         mounted = {d}
         self.ml = [{"mountpoint": d, "fstype": "zfs", "source": "tank/media", "root": "/", "options": ["rw"], "optional": ["master:1"]}]
@@ -16482,7 +16674,7 @@ class CoverArtTests(unittest.TestCase):
                             poster="/library/metadata/5/thumb/100", matched=False)
         app.files = [f]
         app.library_records = lambda: {"1": {"rs": None, "dataset": "tank/movies", "compression": "lz4"}}
-        self.enterContext(mock.patch.object(app, "map_path", lambda p: p))
+        self.enterContext(mock.patch.object(app, "map_path", lambda p, library="": p))
         app.libraries = [{"key": "1", "title": "Movies", "locations": [d]}]
         poster = {"data": b"\x89PNG poster one"}
         self.enterContext(mock.patch.object(app, "plex", lambda timeout=None: SimpleNamespace(image=lambda p: poster["data"])))
@@ -19653,6 +19845,16 @@ class ValidationTests(unittest.TestCase):
         self.bad({"general": {"path_map": [{"plex": "/x", "local": "/y"}] * (config.MAX_ITEMS + 1)}})
         self.s.update({"general": {"path_map": [{"plex": "D:\\Movies", "local": "/media/movies/"}, {"plex": "/tv", "local": ""}]}})
         self.assertEqual(self.s.section("general")["path_map"], [{"plex": "D:\\Movies", "local": "/media/movies"}])
+        self.s.update({"general": {"path_map": [{"server": "s2", "plex": "/a", "local": "/media/a"}]}})
+        self.assertEqual(self.s.section("general")["path_map"], [{"plex": "/a", "local": "/media/a", "server": "s2"}])
+        self.bad({"general": {"path_map": [{"server": "other", "plex": "/a", "local": "/media/a"}]}})
+        self.bad({"general": {"path_map": [{"server": 1, "plex": "/a", "local": "/media/a"}]}})
+        self.s.update({"general": {"shared_answers": [{"keys": ["s1_2", "1"], "same": True}, {"keys": ["1", "s1_2"], "same": False}]}})
+        self.assertEqual(self.s.section("general")["shared_answers"], [{"keys": ["1", "s1_2"], "same": False}])   # (the last answer for a pair)
+        self.bad({"general": {"shared_answers": [{"keys": ["1"], "same": True}]}})
+        self.bad({"general": {"shared_answers": [{"keys": ["1", "1"], "same": True}]}})
+        self.bad({"general": {"shared_answers": [{"keys": ["1", "2"], "same": "yes"}]}})
+        self.bad({"general": {"shared_answers": "x"}})
         self.bad({"nextepisode": {"libraries": {"1": {"start": "forever"}}}})
         self.bad({"nextepisode": {"libraries": {"../1": {"start": "off"}}}})
         self.bad({"nextepisode": {"libraries": ["off"]}})
@@ -22503,6 +22705,7 @@ class SyncthingTests(unittest.TestCase):
         mig.confirm("sync_pause")
         self.assertTrue(st.folders[0]["paused"])
         self.assertTrue(mm._by_id(mig.refresh())["sync_paused"]["ok"])
+        mig.confirm("apps_stopped")                                                      # (no TrueNAS here: the apps stopped, said by you)
         some(mig.state)["compare_at"] = time.time()
         mig.rename_old()
         self.assertTrue(os.path.isdir(os.path.join(d, ".Books.plexcache-old")))
@@ -22563,7 +22766,7 @@ class SyncthingTests(unittest.TestCase):
                 time.sleep(0.05)
         self.assertTrue(any("Syncthing’s scan of media/Books didn’t finish here: Nothing answered. It scans the folder at its next interval all the same." in en(e["message"])
                             for e in app.activity.snapshot()["events"]))
-        mig.confirm("plex_restarted")                                                # (Plex restarted: said by you)
+        mig.confirm("apps_started")                                                  # (the apps started again: said by you)
         # resumed: the old copy stays until Syncthing has scanned since and has the dataset's files on record, none deleted
         c = mm._by_id(mig.refresh())["sync_scanned"]
         self.assertEqual((c["ok"], c["level"], c["doing"]), (False, "waiting", "Scanning"))
@@ -28338,8 +28541,11 @@ class _FakeApp:
     def library_datasets(self, key):
         return list(self.datasets)
 
-    def map_path(self, path):
+    def map_path(self, path, library=""):
         return path
+
+    def map_file(self, f):
+        return f.path
 
 
 class FileActionTests(unittest.TestCase):
@@ -30898,7 +31104,7 @@ class SmallEdgeTests2(unittest.TestCase):
             fh.write("{nope")
         with open(os.path.join(sdir, "fresh.json"), "w") as fh:
             fh.write('{"at": 1, "name": "Fresh"}')
-        with mock.patch.object(app, "map_path", lambda p: p):
+        with mock.patch.object(app, "map_path", lambda p, library="": p):
             found = peers.read(app)
         self.assertEqual(("fresh" in found, "old" in found, "bad" in found), (True, False, False))     # (too old, or unreadable: left out)
         self.assertIsNone(peers.sync_conflict(app, "1", {"fresh": {"by_library": {}}}))
@@ -31770,7 +31976,8 @@ class MigratingEdgeTests3(unittest.TestCase):
         self.assertEqual(checks[-1][:2], ("api", False))
         mig._check_switch({"copying": True, "queued": True}, check)
         mig._check_switch({"compare": {"same": False, "missing": ["a.mkv"], "different": [], "extra": []}}, check)
-        self.assertEqual(checks[-1], ("compare", False, "Different: a.mkv"))                      # (the "set aside" check comes last, after the ones gating its button)
+        self.assertEqual(checks[-2], ("compare", False, "Different: a.mkv"))                      # (the "set aside" check comes last, after the ones gating its button)
+        self.assertEqual(checks[-1][0], "apps_stopped")                                           # (the apps that use the folder: they gate it too)
         st = {"compare": {"same": True, "files": 1, "bytes": 1}, "old_path": "/m/.A.plexcache-old", "child": "tank/m/A", "folder": "/m/A"}
         with mock.patch.object(mig, "_props", return_value={"recordsize": 1}), mock.patch.object(mig, "_folder", return_value={"is_mount": False}), \
                 mock.patch.object(mig.client, "status", return_value={}), mock.patch.object(mig, "_sees") as sees:

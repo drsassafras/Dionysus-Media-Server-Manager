@@ -22,9 +22,16 @@ interface Window { trustedTypes?: { createPolicy(name: string, rules: { createHT
 
 // The element an event came from or a lookup found, as the scripts read it: a form field, a <details>, a link, or anything
 // with data-*. The pages are HTML (the SVG they draw isn't looked up), so a lookup's Element is one of these.
-type Field = { closest(selectors: string): Field | null } & HTMLInputElement & HTMLDetailsElement & Pick<HTMLAnchorElement, "href">;
+type Field = Listens & { closest(selectors: string): Field | null } & HTMLInputElement & HTMLDetailsElement & Pick<HTMLAnchorElement, "href">;
 // A handler's event (/** @param {On<MouseEvent>} e */): its target a Field
 type On<E extends Event = Event> = E & { target: Field; currentTarget: Field; relatedTarget: Field | null };
+// A handler reads its event as On<…>: the event's own type is still checked against the event's name. A Field's own
+// (Listens) come first, as <details> and the rest name theirs; the page's own (addEventListener, as window's) likewise
+interface Listens { addEventListener<K extends keyof HTMLElementEventMap>(type: K, listener: (this: Field, ev: On<HTMLElementEventMap[K]>) => any, options?: boolean | AddEventListenerOptions): void; }
+declare function addEventListener<K extends keyof WindowEventMap>(type: K, listener: (this: Window, ev: On<WindowEventMap[K]>) => any, options?: boolean | AddEventListenerOptions): void;
+interface HTMLElement { addEventListener<K extends keyof HTMLElementEventMap>(type: K, listener: (this: HTMLElement, ev: On<HTMLElementEventMap[K]>) => any, options?: boolean | AddEventListenerOptions): void; }
+interface Document { addEventListener<K extends keyof DocumentEventMap>(type: K, listener: (this: Document, ev: On<DocumentEventMap[K]>) => any, options?: boolean | AddEventListenerOptions): void; }
+interface Window { addEventListener<K extends keyof WindowEventMap>(type: K, listener: (this: Window, ev: On<WindowEventMap[K]>) => any, options?: boolean | AddEventListenerOptions): void; }
 interface ParentNode { querySelector(selectors: string): Field | null; querySelectorAll(selectors: string): NodeListOf<Field>; readonly children: HTMLCollectionOf<Field>; }
 interface Element { closest(selectors: string): Field | null; }
 interface Document { getElementById(elementId: string): Field | null; }

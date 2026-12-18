@@ -1,9 +1,11 @@
 {
   // TypeScript's check of the web app's scripts (callboard tool webcheck, beside ESLint): checkJs, the scripts as they are
-  // (no build, no emit), with the page's own globals and the types the scripts' JSDoc names in web.d.ts. Not strict: what
-  // it finds is a property that isn't there, a call with arguments nothing takes, a value of the wrong kind — and, with
-  // strictNullChecks (Callboard's Strict null checks), a value that may be null or undefined used before it's checked; with
-  // noUncheckedIndexedAccess (its Checked index access), an item looked up by index or key that may not be there.
+  // (no build, no emit), with the page's own globals and the types the scripts' JSDoc names in web.d.ts.
+  // Strict (Callboard's Strict): every parameter and value has a type (No implicit any), a value that may be null or
+  // undefined is checked before it's used, a handler expects no more than it's handed, bind/call/apply's arguments are
+  // checked, a this is known, and a caught error is checked before it's read. With noUncheckedIndexedAccess too (Checked
+  // index access), which strict doesn't include: an item looked up by index or key may not be there. What it finds is a
+  // property that isn't there, a call with arguments nothing takes, a value of the wrong kind, or one of those.
   // (lib: the targets' language, es2020, and Error's cause, which a target without it just doesn't keep)
   "compilerOptions": {
     "allowJs": true,
@@ -12,8 +14,7 @@
     "target": "es2020",
     "lib": ["es2020", "es2022.error", "dom", "dom.iterable"],
     "types": [],
-    "strict": false,
-    "strictNullChecks": true,
+    "strict": true,
     "noUncheckedIndexedAccess": true,
     "skipLibCheck": true
   },

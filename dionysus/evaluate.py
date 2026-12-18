@@ -38,7 +38,7 @@ import time
 from typing import cast
 
 from .i18n import M
-from .mediaserver import MIRRORS
+from .mediaserver import MIRRORS, RECORDS
 
 STATES = ("done", "pending", "na", "failed")
 FOCUS_FOR = 30          # seconds a page's focus lasts without the page asking again (it asks with every state: a few seconds)
@@ -683,6 +683,10 @@ class Evaluator:
             return self._still_reading(key, got, ("details",), "flagged") or done(got.get("flagged") or 0)
         if page in CHECK_PAGES:
             cat = CHECK_PAGES[page]
+            if page == "plexchecks":  # (they read the server's records of its items: a server that keeps none has nothing to check)
+                lacks = app.server_lacks((RECORDS,), library=key)
+                if lacks is not None:
+                    return na(lacks)
             if page == "mirrorchecks":
                 c = self._unit_count("mirrorchecks", key, M("Comparing the two sites…"))
                 if c["s"] != "done":

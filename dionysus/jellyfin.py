@@ -160,7 +160,8 @@ class JellyfinClient(RestServer):
                 continue
             kind = LIBRARY_TYPES.get(str(d.get("CollectionType") or "").lower())
             out.append(Library(key=key, title=str(d.get("Name") or ""), type=kind or str(d.get("CollectionType") or "mixed").lower(), kind=KIND_OF.get(kind or ""),
-                               locations=[loc for loc in d.get("Locations") or [] if loc], changed=self._changed(key) if kind else ""))
+                               locations=[loc for loc in d.get("Locations") or [] if loc], changed=self._changed(key) if kind else "",
+                               media="book" if str(d.get("CollectionType") or "").lower() == "books" else ""))
         return out
 
     def library_files(self, lib: Library, limit: int | None = None) -> list[MediaFile]:

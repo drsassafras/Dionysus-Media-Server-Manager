@@ -24,7 +24,7 @@ upstream = "npm"
 [ruff]
 name = "Ruff"
 config = "ruff.toml"
-version = "0.17.7"
+version = "0.17.8"
 get = "pip"
 package = "ruff"
 upstream = "pypi"

@@ -216,6 +216,9 @@ def build_state(app, period: str = "week", lang: str = "en") -> dict:
         "problem": "ON" if summary == "fail" else "OFF",
         "plex_connected": "ON" if (conns.get("plex_token") or {}).get("status") == "ok" else "OFF",
         "truenas_connected": "ON" if (conns.get("truenas_key") or {}).get("status") == "ok" else "OFF",
+        # each media server added beside the first Plex (Audiobookshelf, Jellyfin, another Plex…): reached with a working key
+        "servers": {sv["id"]: {"name": sv["name"], "connected": "ON" if ((((conns.get("servers") or {}).get(sv["id"]) or {}).get("key") or {}).get("status") == "ok") else "OFF"}
+                    for sv in (app.servers() if hasattr(app, "servers") else []) if sv["id"] != "plex"},
         # Playing now
         "streams": len(sessions),
         "streaming": "ON" if sessions else "OFF",
@@ -399,6 +402,8 @@ def describe(oid: str):
     """The description for an entity, including the per-dataset and per-library ones."""
     if oid in DESCRIPTIONS:
         return DESCRIPTIONS[oid]
+    if oid.startswith("server_") and oid.endswith("_connected"):
+        return M("On when Dionysus can reach this media server with a working API key: its own card on the System page says what’s wrong when it’s off.")
     if oid.startswith("dataset_") and oid.endswith("_record_size"):
         return M("This dataset’s ZFS record size, and whether its files match it. The size that suits a library depends on its bitrate: Health → Libraries shows the one recommended for each.")
     if oid.startswith("dataset_") and oid.endswith("_cache"):
@@ -500,6 +505,7 @@ NOT_OVER_MQTT = {
     "general.lan_only": "who may reach the web UI: never changed from outside it",
     "general.excluded_libraries": "which libraries are cached: set up in the web UI",
     "general.path_map": "media mappings: set up in the web UI",
+    "general.shared_answers": "Shared Folders: answered in the web UI",
     "general.client_id": "this installation's id, not a setting",
     "warmup.time": "warm-up's schedule, on the SSD Cache page",
     "warmup.weekday": "warm-up's schedule, on the SSD Cache page",
@@ -592,6 +598,8 @@ def entities(state: dict, allow_control: bool, lang: str = "en") -> list[tuple[s
     sensor("main", "health_checked", M("Last health check"), "health_checked", dc="timestamp", cat=D)
     binary("main", "plex_connected", M("{server} connected"), "plex_connected", dc="connectivity", cat=D)
     binary("main", "truenas_connected", M("TrueNAS connected"), "truenas_connected", dc="connectivity", cat=D)
+    for sid, sv in (state.get("servers") or {}).items():  # (each added server's own, as Plex's is)
+        binary("main", f"server_{sid}_connected", M("{name} connected", name=sv["name"]), f"servers.{sid}.connected", dc="connectivity", cat=D)
     binary("main", "checking", M("Health check running"), "checking", dc="running", cat=D)
     binary("main", "benchmarking", M("Disk benchmark running"), "benchmarking", dc="running", cat=D)
     sensor("main", "version", M("Version"), "version", icon="mdi:information-outline", cat=D)

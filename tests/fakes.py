@@ -845,7 +845,7 @@ class FakeTrueNAS:
                     continue
                 elif req["method"] == "core.get_methods":  # (every method this TrueNAS has, by name; methods_missing: left out)
                     have = ["auth.login_with_api_key", "system.version", "system.host_id", "interface.query", "pool.query", "pool.dataset.query", "zfs.dataset.query", "disk.query",
-                            "app.query", "app.pull_images", "app.redeploy", "app.image.query", "pool.snapshottask.query", "core.get_methods"] + \
+                            "app.query", "app.pull_images", "app.redeploy", "app.stop", "app.start", "app.image.query", "pool.snapshottask.query", "core.get_methods"] + \
                            [self.snapshot_api + x for x in (".query", ".create", ".delete", ".rollback")]
                     result = {m: {"description": ""} for m in have if m not in self.methods_missing}
                 elif req["method"] == "system.version":
@@ -905,7 +905,7 @@ class FakeTrueNAS:
                         self.snapshots = getattr(self, "snapshots", {})
                         self.snapshots.setdefault(spec["dataset"], []).append((spec["name"], time.time()))
                         result = True
-                elif req["method"] in ("app.pull_images", "app.redeploy"):  # (an app updated or restarted: noted)
+                elif req["method"] in ("app.pull_images", "app.redeploy", "app.stop", "app.start"):  # (an app updated, restarted, stopped or started: noted)
                     self.apps_called = getattr(self, "apps_called", []) + [(req["method"], req.get("params"))]
                     result = True
                 else:

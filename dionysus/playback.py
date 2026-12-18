@@ -384,7 +384,7 @@ class PlaybackMonitor:
                 info = self.sessions.get(key)
                 if info is None:
                     info = {"key": key, "label": s.label, "player": s.player, "poster": s.poster, "jobs": [], "started": time.time(),
-                            "paths": [self.app.map_path(p) for p, _ in s.files]}  # the optimizer leaves these alone
+                            "paths": [self.app.map_path(p, s.library_key) for p, _ in s.files]}  # the optimizer leaves these alone
                     self.sessions[key] = info
                     self._seen[key] = {"now": False, "start": False, "end": False, "restarted": 0.0, "no_room": False,
                                        "last_off": s.view_offset_ms, "last_t": time.time(), "last_state": s.state,
@@ -421,7 +421,7 @@ class PlaybackMonitor:
     def _stream_started(self, s):
         """A new stream: note it, and whether Prefetch had it ready."""
         # How likely it started from cache: its lead-in (or all of it) cached, and still there
-        first = self.app.map_path(s.files[0][0]) if s.files else ""
+        first = self.app.map_path(s.files[0][0], s.library_key) if s.files else ""
         lead_p = round(max(self.app.cached_chance(first, True), self.app.cached_chance(first, False)), 3) if first else None
         self.app.activity.record("stream", label=s.label, player=s.player, transcoding=s.transcoding,
                                  local=s.local, media=s.type, lead_p=lead_p)
@@ -431,7 +431,7 @@ class PlaybackMonitor:
             return
         # From the cache log, so it counts however it got cached (this time, or within the cooldown):
         # ready = it starts instantly (its lead-in, or all of it, was cached); full = all of it was
-        path = self.app.map_path(s.files[0][0]) if s.files else (job.path if job else "")
+        path = self.app.map_path(s.files[0][0], s.library_key) if s.files else (job.path if job else "")
         # How likely it was still cached when it started: from how long ago it was cached and how long
         # cached data lasts in its library — not the cooldown (with none, nothing would count as ready)
         p_full = self.app.cached_chance(path, True) if path else 0.0
@@ -477,7 +477,7 @@ class PlaybackMonitor:
             # Cached some other way: the whole file (Whole File Cache, or Now Playing Cache earlier),
             # or — for a jump back near the start — its lead-in
             # (from the cache log and how long data lasts — not the cooldown, which may be none)
-            path, size = self.app.map_path(s.files[0][0]), s.files[0][1]
+            path, size = self.app.map_path(s.files[0][0], s.library_key), s.files[0][1]
             p_whole = self.app.cached_chance(path, True)
             if p_whole:
                 p = p_whole
@@ -585,7 +585,7 @@ class PlaybackMonitor:
                 self._why(key, s, M("{server} reports it as “{state}”, not playing", state=s.state or "?"))
             return  # wait until Plex has enough buffered to play
         path, size = s.files[0]
-        path = self.app.map_path(path)
+        path = self.app.map_path(path, s.library_key)
         if "missing" not in self._seen[key]:  # (looked at once per stream)
             self._seen[key]["missing"] = not os.path.exists(path)
         if self._seen[key]["missing"]:
@@ -714,7 +714,7 @@ class PlaybackMonitor:
         return [{"rating_key": "", "title": f.path.rsplit("/", 1)[-1], "files": [(f.path, f.size, f.kbps)]}
                 for f in self.app.files if f.library_key == library_key]
 
-    def _item_files(self, it):
+    def _item_files(self, it, library: str = ""):
         """(path, size, kbps) for each file of an item; tracks get their bitrate from size and duration."""
         out = []
         for f in it.get("files") or []:
@@ -722,7 +722,7 @@ class PlaybackMonitor:
             kbps = f[2] if len(f) > 2 else 0
             if not kbps and size and it.get("duration_ms"):
                 kbps = int(size * 8 / it["duration_ms"])
-            out.append((self.app.map_path(path), size, kbps))
+            out.append((self.app.map_path(path, library), size, kbps))
         return out
 
     def _queue(self, key, s, settings, kind, whole_items, start_items, start="off", end=None):
@@ -743,11 +743,11 @@ class PlaybackMonitor:
             # (L2ARC-only reads already waiting are queued again, so they move up with this request)
             have |= {(j.path, j.slice) for j in self._bg_queue if j.state == "reading"}
         disk = self.app.disk_speed_for_library(s.library_key)
-        playing = {self.app.map_path(p) for p, _ in s.files}
+        playing = {self.app.map_path(p, s.library_key) for p, _ in s.files}
         have |= {(p, False) for p in playing} | {(p, True) for p in playing}  # (Now Playing Cache reads that one)
         new_whole, new_start, full, cooled = [], [], False, 0
         for bg, it in whole_items:
-            for path, size, _kbps in self._item_files(it):
+            for path, size, _kbps in self._item_files(it, s.library_key):
                 if not size or (path, False) in have:
                     continue
                 if self.app.recently_cached(path, whole=True):
@@ -769,7 +769,7 @@ class PlaybackMonitor:
         for bg, it in start_items:
             if len(new_start) >= MAX_START_JOBS:
                 break
-            for path, size, kbps in self._item_files(it):
+            for path, size, kbps in self._item_files(it, s.library_key):
                 if not size or (path, False) in have or (path, True) in have:
                     continue
                 if self.app.recently_cached(path, whole=False):

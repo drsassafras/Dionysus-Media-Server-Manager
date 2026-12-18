@@ -39,7 +39,7 @@ def _folders(app) -> list[tuple[str, str, str]]:
     for lib in getattr(app, "libraries", []) or []:
         for location in lib.get("locations") or []:
             loc = location.rstrip("/")
-            out.append((str(lib["key"]), loc, app.map_path(loc)))
+            out.append((str(lib["key"]), loc, app.map_path(loc, str(lib["key"]))))
     return out
 
 

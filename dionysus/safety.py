@@ -30,7 +30,7 @@ def _roots(app, key: str) -> list[dict]:
     lib = app.library_info(key) or {}
     dsets = app.library_datasets(key)
     for loc in lib.get("locations") or []:
-        local = app.map_path(loc.rstrip("/"))
+        local = app.map_path(loc.rstrip("/"), key)
         ds = next((d for d in dsets if local.startswith(str(d.get("mountpoint") or "/\\0").rstrip("/"))), None)
         out.append({"plex": loc, "local": local, "dataset": (ds or {}).get("dataset") or "", "mountpoint": (ds or {}).get("mountpoint") or ""})
     return out

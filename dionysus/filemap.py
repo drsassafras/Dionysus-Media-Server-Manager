@@ -801,7 +801,7 @@ class Inspector:
             st = self.libs.get(key)
             if force or not st or not st["todo"]:
                 self.looked[key] = time.time()
-                paths = [app.map_path(f.path) for f in list(app.files) if str(f.library_key) == key]
+                paths = [app.map_file(f) for f in list(app.files) if str(f.library_key) == key]
                 todo = paths if force else [p for p in paths if not self._current(maps, p)]
                 if not todo and st:
                     self._history_soon(key, paths)
@@ -929,7 +929,7 @@ class Inspector:
 
     def _finished(self, key: str, read: int) -> None:
         app, maps = self.app, self.app.file_maps
-        everything = {app.map_path(f.path) for f in list(app.files)}
+        everything = {app.map_file(f) for f in list(app.files)}
         if everything:  # (not when the library list is empty for now: that's Plex unreachable, not every file gone)
             maps.forget_missing(everything)  # files no longer in any library: their entries go
         maps.save()

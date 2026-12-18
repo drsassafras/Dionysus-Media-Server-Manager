@@ -763,8 +763,9 @@ def base_health(app, key: str) -> dict:
     unread = unreadable = outdated = 0
     ins = getattr(app, "inspector", None)
     by_item: dict[str, list] = {}
-    for f in files:
-        by_item.setdefault(f.get("rk") or f["path"], []).append(f)
+    records = app.server_lacks((RECORDS,), library=str(key)) is None
+    for f in files:  # (an item: the server's record of the file — a book's, where its files are its chapters: MediaFile.item)
+        by_item.setdefault(f.get("item") or f.get("rk") or f["path"], []).append(f)
     dup_groups = {}
     for rk, group in by_item.items():
         rows = []
@@ -823,19 +824,21 @@ def base_health(app, key: str) -> dict:
                     languages.add(str(t["language"]).lower().split("-")[0])
             for r in file_checks(m, on, lang):
                 results.append(dict(r, file=os.path.basename(path)))
-            for r in audio_checks(m, on, path, f.get("kbps") or 0, level=level, kind=kind or "movie", streams=data.streams(rk, path)):
+            for r in audio_checks(m, on, path, f.get("kbps") or 0, level=level, kind=kind or "movie", streams=data.streams(f.get("rk") or rk, path)):
                 results.append(dict(r, file=os.path.basename(path)))
         item: dict = {"files": [(f["path"], f.get("size") or 0) for f in group], "durations": [f.get("duration") or 0 for f in group], "locked": None}
         detail = data.details.get(str(rk))
         if detail:  # (the item's own page, as the data layer read it: the fields you locked)
             item.update(locked=detail.get("locked") or [], fields=detail.get("fields") or {}, tags=detail.get("tags") or {})
-        results += plex_checks(item, on)
+        if records:  # (the Plex checks read the server's record of the item: on a server that keeps none, they don't apply)
+            results += plex_checks(item, on)
+        own = [k for k in dict.fromkeys([str(rk)] + [str(f.get("rk") or "") for f in group]) if k]  # (the item's, and each of its files' own)
         for tid, (tool, fl) in tool_flags.items():
-            rows = fl.get(str(rk))
+            rows = [r for k in own for r in fl.get(k) or []]
             if rows:  # (several findings by one tool: one chip, its lines under it)
                 results.append({"id": tid, "category": "tools", "status": "warn", "count": len(rows), "link": tool.page,
                                 "text": M("{n} things {tool} would do about it", one="{tool} has something to do about it", n=len(rows), tool=tool.title), "lines": tool.flag_lines(rows)})
-        known[str(rk)] = (group[0].get("title") or os.path.basename(group[0]["path"]), group[0].get("poster") or "", [os.path.basename(f["path"]) for f in group])
+        known[str(rk)] = (group[0].get("item_title") or group[0].get("title") or os.path.basename(group[0]["path"]), group[0].get("poster") or "", [os.path.basename(f["path"]) for f in group])
         if results:
             _fix_action(app, key, results)
             _tool_link(app, results, kind)

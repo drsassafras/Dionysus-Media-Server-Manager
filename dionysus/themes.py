@@ -333,25 +333,25 @@ def script(themes_settings: dict | None) -> str:
     (The signature stays as it was: the style sample's Before runs today's server with the approved themes.py.)"""
     v = "?v=__BUILD__"
     info = {t["id"]: t["decor"] for t in everything((themes_settings or {}).get("custom"))}
-    return ("(function(){let INFO=" + json.dumps(info, separators=(",", ":")) + ",SEL=" + json.dumps(resolve(themes_settings), separators=(",", ":")) + ";\n"
+    return ("(function(){let INFO=/** @type {Record<string,{spots:number,vines:boolean,film:boolean,grapes:boolean}>} */(" + json.dumps(info, separators=(",", ":")) + "),SEL=" + json.dumps(resolve(themes_settings), separators=(",", ":")) + ";\n"
             "const d=document.documentElement,mq=window.matchMedia?window.matchMedia(\"(prefers-color-scheme: dark)\"):null;\n"
-            "const ME=document.currentScript,NONCE=ME&&ME.nonce||\"\",ASSETS=" + json.dumps(ASSETS, separators=(",", ":")) + ",GOT={};\n"
-            "const INTEGRITY=" + json.dumps({name: f"__SRI_{name}__" for name in ASSETS}, separators=(",", ":")) + ";\n"
+            "const ME=document.currentScript,NONCE=ME&&ME.nonce||\"\",ASSETS=" + json.dumps(ASSETS, separators=(",", ":")) + ",GOT=/** @type {Record<string,boolean>} */({});\n"
+            "/** @type {Record<string,string>} */const INTEGRITY=" + json.dumps({name: f"__SRI_{name}__" for name in ASSETS}, separators=(",", ":")) + ";\n"
             # (a script's address is handed to the page through a Trusted Types policy of this script's own, which takes
             # only the app's own files: the page's Content-Security-Policy names it, dionysus/server.py SOURCES. Made the
             # first time a script is loaded, so a page that never loads one — the dev apps' kit without the decorations —
             # needn't name it)
-            "let TT=/** @type {{createScriptURL(s: string): any}|null} */(null);function SRC(u){if(!TT&&window.trustedTypes&&window.trustedTypes.createPolicy)TT=window.trustedTypes.createPolicy(\"dionysus-theme\",{createScriptURL:function(x){if(!/^\\/static\\/\\w[\\w.-]*\\.js(\\?v=[\\w.+-]*)?$/.test(x))throw new TypeError(\"not one of the app's files\");return x;}});return TT?TT.createScriptURL(u):u;}\n"
-            "function need(x){Object.keys(ASSETS).forEach(function(f){if(GOT[f]||!ASSETS[f].some(function(k){return x[k];}))return;GOT[f]=true;\n"
+            "let TT=/** @type {{createScriptURL(s: string): any}|null} */(null);function SRC(/** @type {string} */ u){if(!TT&&window.trustedTypes&&window.trustedTypes.createPolicy)TT=window.trustedTypes.createPolicy(\"dionysus-theme\",{createScriptURL:function(x){if(!/^\\/static\\/\\w[\\w.-]*\\.js(\\?v=[\\w.+-]*)?$/.test(x))throw new TypeError(\"not one of the app's files\");return x;}});return TT?TT.createScriptURL(u):u;}\n"
+            "/** @param {Record<string,any>} x */function need(x){const A=/** @type {Record<string,string[]>} */(ASSETS);Object.keys(A).forEach(function(f){if(GOT[f]||!(A[f]||[]).some(function(k){return x[k];}))return;GOT[f]=true;\n"
             "const s=document.createElement(\"script\");s.src=SRC(\"/static/\"+f+" + json.dumps(v) + ");if(NONCE)s.nonce=NONCE;if(INTEGRITY[f]){s.integrity=INTEGRITY[f];s.crossOrigin=\"anonymous\";}(document.head||d).appendChild(s);});}\n"
             "function own(){try{const o=JSON.parse(localStorage.getItem(\"pc-theme\")||\"null\");return o&&typeof o===\"object\"?o:null;}catch{return null;}}\n"
             "function apply(){const o=own()||{};let id=INFO[o.theme]?o.theme:SEL.theme,m=o.mode||SEL.mode;if(!INFO[id])id=\"" + DEFAULT + "\";\n"
-            "if(m===\"auto\")m=mq&&mq.matches?\"dark\":\"light\";if(m!==\"dark\")m=\"light\";const x=INFO[id];\n"
+            "if(m===\"auto\")m=mq&&mq.matches?\"dark\":\"light\";if(m!==\"dark\")m=\"light\";const x=INFO[id]||{spots:0,vines:false,film:false,grapes:false};\n"
             "d.setAttribute(\"data-theme\",id);d.setAttribute(\"data-mode\",m);d.setAttribute(\"data-vines\",x.vines?\"on\":\"off\");d.setAttribute(\"data-film\",x.film?\"on\":\"off\");d.setAttribute(\"data-spots\",x.spots?\"on\":\"off\");d.setAttribute(\"data-grapes\",x.grapes?\"on\":\"off\");\n"
             "need(x);if(window.PCDECOR)window.PCDECOR.themed();}\n"
             "apply();if(mq){if(mq.addEventListener)mq.addEventListener(\"change\",apply);else if(mq.addListener)mq.addListener(apply);}\n"
-            "window.PCTHEME={apply:apply,use:function(sel,info){if(info)INFO=info;SEL=sel;apply();},own:own,\n"
-            "setOwn:function(o){try{if(o)localStorage.setItem(\"pc-theme\",JSON.stringify(o));else localStorage.removeItem(\"pc-theme\");}catch{/* storage unavailable */}apply();}};})();\n")
+            "window.PCTHEME={apply:apply,use:/** @param {{theme:string,mode:string}} sel @param {typeof INFO} [info] */function(sel,info){if(info)INFO=info;SEL=sel;apply();},own:own,\n"
+            "setOwn:/** @param {Record<string,any>|null} o */function(o){try{if(o)localStorage.setItem(\"pc-theme\",JSON.stringify(o));else localStorage.removeItem(\"pc-theme\");}catch{/* storage unavailable */}apply();}};})();\n")
 
 
 def files(web: str) -> dict[str, str]:

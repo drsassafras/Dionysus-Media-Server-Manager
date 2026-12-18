@@ -150,7 +150,8 @@ class Servers(MediaServer):
         files = client.library_files(dataclasses.replace(lib, key=native), limit)
         if sid == MAIN:
             return files
-        return [dataclasses.replace(f, library=lib.title, library_key=lib.key, rating_key=join(sid, f.rating_key), poster=join(sid, f.poster)) for f in files]
+        return [dataclasses.replace(f, library=lib.title, library_key=lib.key, rating_key=join(sid, f.rating_key), poster=join(sid, f.poster),
+                                    item=join(sid, f.item) if f.item else "") for f in files]
 
     def sessions(self) -> list[Session]:
         """What's playing on every server. A server that can't be asked while another can is left out and said in
@@ -250,6 +251,32 @@ class _First:
             first = next(iter(self.servers.clients.values()), None)
             raise Unsupported(first.product if first is not None else "Plex", capability or self.name)
         return getattr(main, self.name)(*args, **kwargs)
+
+
+def shared_folders(libraries, where, server_name, answers=()) -> dict[str, list[dict]]:
+    """Libraries that share a folder (a Shared Folder): two libraries — of two servers, say Plex's Audiobooks and
+    Audiobookshelf's — over the same files, each server with its own metadata. ``libraries``: the app's ({"key", "title",
+    "locations", "kind", "excluded"}); ``where(path, key)``: where a path of the library ``key``'s server is here (App.map_path), so two servers that
+    see the folder under different paths are matched; ``server_name(key)``: how the pages name a library's server. {key:
+    [{"key", "title", "server", "folder"}: each other library one of its folders is, holds or is inside, the folder as
+    it's seen here, "same": True once someone has said they're the same files]} — only libraries that share one.
+    ``answers``: System's ({"keys", "same"}): a pair said not to be the same files isn't a Shared Folder."""
+    said = {tuple(sorted(a["keys"])): a["same"] for a in answers or []}
+    def under(path: str, top: str) -> bool:
+        return path == top or path.startswith(top.rstrip("/") + "/")
+    folders = [(str(lib["key"]), lib, [where(str(loc).rstrip("/") or "/", str(lib["key"])) for loc in lib.get("locations") or []])
+               for lib in libraries or [] if lib.get("kind") and not lib.get("excluded")]
+    out: dict[str, list[dict]] = {}
+    for key, _lib, mine in folders:
+        for other, olib, theirs in folders:
+            if other == key:
+                continue
+            hit = next((a if len(a) >= len(b) else b for a in mine for b in theirs if under(a, b) or under(b, a)), None)
+            same = said.get(tuple(sorted((key, other))))
+            if hit is not None and same is not False:
+                out.setdefault(key, []).append({"key": other, "title": str(olib.get("title") or ""), "server": server_name(other), "folder": hit,
+                                                "same": bool(same)})
+    return out
 
 
 def _first_only(call: str):

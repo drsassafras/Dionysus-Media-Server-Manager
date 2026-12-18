@@ -55,18 +55,23 @@ NAMES = {
                "whole": M("Whole collection"), "library": M("Every movie in the library")},
     "books": {"off": M("Don’t prefetch"), "none": M("Nothing"), "next": M("Next chapter"), "rest": M("Rest of the book"), "whole": M("Whole book"),
               "next_group": M("Next book"), "all_groups": M("All the author’s books"), "library": M("Every book in the library")},
+    "podcasts": {"off": M("Don’t prefetch"), "none": M("Nothing"), "next": M("Next episode"), "rest": M("The podcast’s later episodes"), "whole": M("Every episode of the podcast"),
+                 "library": M("Every podcast in the library")},
 }
 
 
 def library_kind(lib: dict | None) -> str | None:
-    """tv, music or books (audiobooks), or None for libraries Prefetch doesn't cover.
-    Plex lists audiobooks as music; a library with "book" in its name is taken as audiobooks."""
+    """tv, movies, music, books (audiobooks) or podcasts, or None for libraries Prefetch doesn't cover. A server that says
+    what an audio library holds (its ``media``: Audiobookshelf's books or podcasts, Jellyfin's books) is taken at its
+    word; Plex lists audiobooks as music, so there a library with "book" in its name is taken as audiobooks."""
     if not lib:
         return None
     if lib.get("kind") == "tv":
         return "tv"
     if lib.get("kind") == "movie":
         return "movies"
+    if lib.get("kind") == "audio" and lib.get("media") in ("book", "podcast"):
+        return "books" if lib["media"] == "book" else "podcasts"
     if lib.get("kind") == "audio":
         return "books" if "book" in (lib.get("title") or "").lower() else "music"
     return None

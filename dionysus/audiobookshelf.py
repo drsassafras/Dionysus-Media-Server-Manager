@@ -84,7 +84,11 @@ class AudiobookshelfClient(RestServer):
     product = "Audiobookshelf"
     capabilities = frozenset((POSTERS,))
     ports = (30067, 13378)   # TrueNAS's Audiobookshelf app's web port, then its own
-    plain_http_ok = True   # it serves plain http alone (no https of its own, and none to come): its key may go so on the home network, once asked
+    # As released it serves plain http alone, so its key may go so on the home network, once asked. One that answers https
+    # (behind a reverse proxy, or a build that serves it itself, with a certificate of its own made) is found at https first
+    # (App.find_server) and held to its pinned certificate like every keyed service (Trust This Certificate): the switch
+    # is then never needed.
+    plain_http_ok = True
     CALLS: ClassVar[dict[str, str]] = {"the server's status": "/status", "the libraries": "/api/libraries", "a library's items": "/api/libraries/{library}/items?limit=1&minified=1",
              "an item": "/api/items/{item}?expanded=1", "what's playing": "/api/sessions/open"}
     OPEN = ("/status",)
@@ -141,9 +145,11 @@ class AudiobookshelfClient(RestServer):
         return [d for d in (got.get("libraries") if isinstance(got, dict) else None) or [] if isinstance(d, dict) and d.get("id")]
 
     def libraries(self) -> list[Library]:
-        """The server's libraries: each an "artist" one of audio, books and podcasts alike."""
+        """The server's libraries: each an "artist" one of audio, books and podcasts alike — which, its ``media`` says
+        (the server's mediaType: "book" or "podcast"), so Prefetch reads ahead in the library's own terms."""
         return [Library(key=str(d["id"]), title=str(d.get("name") or ""), type="artist", kind="audio",
-                        locations=[f["fullPath"] for f in d.get("folders") or [] if f.get("fullPath")], changed=str(d.get("lastUpdate") or d.get("lastScan") or ""))
+                        locations=[f["fullPath"] for f in d.get("folders") or [] if f.get("fullPath")], changed=str(d.get("lastUpdate") or d.get("lastScan") or ""),
+                        media=str(d.get("mediaType") or "") if d.get("mediaType") in ("book", "podcast") else "")
                 for d in self._libraries()]
 
     def _whole(self, ids: list[str]) -> list[dict]:
@@ -178,7 +184,8 @@ class AudiobookshelfClient(RestServer):
                 for t in tracks:
                     title = title_of(item) if len(tracks) == 1 and not t["episode"] else " · ".join(x for x in (title_of(item), t["title"]) if x)
                     out.append(MediaFile(t["path"], t["kbps"], t["size"], lib.kind or "audio", lib.title, lib.key, cover_of(item),
-                                         bool(meta.get("asin") or meta.get("isbn") or meta.get("itunesId")), title, t["rating_key"], t["duration_ms"]))
+                                         bool(meta.get("asin") or meta.get("isbn") or meta.get("itunesId")), title, t["rating_key"], t["duration_ms"],
+                                         item=str(item.get("id") or ""), item_title=title_of(item)))
             page += 1
             if len(ids) < PAGE_SIZE or page * PAGE_SIZE >= number(got.get("total"), page * PAGE_SIZE + 1):
                 break

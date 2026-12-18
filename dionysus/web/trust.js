@@ -24,7 +24,7 @@
     crypto.getRandomValues(bytes);
     return Array.prototype.map.call(bytes, function (b) { return (b < 16 ? "0" : "") + b.toString(16); }).join("");
   }
-  function show(state) {
+  function show(/** @type {string} */ state) {
     checking.hidden = state !== "checking";
     setup.hidden = state !== "setup";
   }
@@ -45,7 +45,7 @@
     location.replace(target);
   }
   // asked: the person pressed Check Again (it still failing then says what's usually missing: the trust step)
-  function check(asked) {
+  function check(/** @type {boolean} */ asked) {
     show("checking");
     probe()
       .then(function (said) {

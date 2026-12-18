@@ -469,15 +469,16 @@ class Gatherer:
 
     def _gather_files(self, d: LibraryData, lib: dict, step) -> None:
         app = self.app
-        roots = [(loc.rstrip("/"), app.map_path(loc.rstrip("/"))) for loc in lib.get("locations") or []]
+        roots = [(loc.rstrip("/"), app.map_path(loc.rstrip("/"), d.key)) for loc in lib.get("locations") or []]
         files = []
         mine = [f for f in list(app.files) if str(f.library_key) == d.key]
         for i, f in enumerate(mine):
             if i % 100 == 0:
                 step("files", i, len(mine))
-            local = app.map_path(f.path)
+            local = app.map_file(f)
             root = next((r for r in sorted(roots, key=lambda r: len(r[0]), reverse=True) if f.path.startswith(r[0] + "/")), None)
             row = {"path": f.path, "local": local, "rk": getattr(f, "rating_key", "") or "", "title": getattr(f, "title", "") or "", "poster": getattr(f, "poster", "") or "",
+                   "item": getattr(f, "item", "") or "", "item_title": getattr(f, "item_title", "") or "",
                    "kbps": getattr(f, "kbps", 0) or 0, "duration": getattr(f, "duration_ms", 0) or 0, "kind": getattr(f, "kind", "") or "", "root": root[1] if root else ""}
             try:
                 st = os.lstat(local)

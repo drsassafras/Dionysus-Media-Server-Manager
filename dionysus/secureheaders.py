@@ -311,15 +311,15 @@ def integrity(path: str) -> str:
 # address. And what could restyle the page, should the policy ever let styles in: <style>, <link>, a style attribute
 # (CSS can lay a fake page over the real one, or read the page out a character at a time). What it lets through is handed back as it came. The projects' tests hold each policy to it (policies_strict),
 # and the page checks hand each policy of a drawn page what it must refuse (policies_refuse).
-STRICT_HTML = r'''function strictHTML(s) {
+STRICT_HTML = r'''function strictHTML(/** @type {string} */ s) {
   s = String(s);
-  const no = function (why) { throw new TypeError("refused by the page's Trusted Types policy: HTML with " + why); };
-  const held = function (name, given) {
+  const no = function (/** @type {string} */ why) { throw new TypeError("refused by the page's Trusted Types policy: HTML with " + why); };
+  const held = function (/** @type {string} */ name, /** @type {string} */ given) {
     if (name.charCodeAt(0) === 111 && name.charCodeAt(1) === 110) no("an " + name + " attribute in it");
     if (name === "srcdoc" || name === "style") no("a " + name + " attribute in it");
     if (name === "attributename" && /href/i.test(given)) no("an animation of a link's address in it");
     if (/^(href|xlink:href|src|action|formaction|data|poster|background|ping|to|values|from|by)$/.test(name)) {
-      const start = given.replace(/[\0-\x20]+/g, "").split(/[/?#]/)[0].toLowerCase();
+      const start = (given.replace(/[\0-\x20]+/g, "").split(/[/?#]/)[0] || "").toLowerCase();
       if (start.indexOf("&") !== -1 || /^(javascript|vbscript|data):/.test(start)) no("a " + name + " that could run a script");
     }
   };
@@ -343,7 +343,7 @@ STRICT_HTML = r'''function strictHTML(s) {
         k++;
         while (k < n && s.charCodeAt(k) <= 32) k++;
         const q = s.charCodeAt(k);
-        if (q === 34 || q === 39) { a = k + 1; k = s.indexOf(s[k], a); if (k === -1) k = n; given = s.slice(a, k); k++; }
+        if (q === 34 || q === 39) { a = k + 1; k = s.indexOf(s.charAt(k), a); if (k === -1) k = n; given = s.slice(a, k); k++; }
         else { a = k; while (k < n && (c = s.charCodeAt(k)) > 32 && c !== 62) k++; given = s.slice(a, k); }
       } else if (!name && k < n && s.charCodeAt(k) !== 62) k++;
       held(name, given);

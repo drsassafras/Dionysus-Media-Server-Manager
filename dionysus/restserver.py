@@ -142,7 +142,7 @@ class RestServer(MediaServer):
                 # the key is the whole server to whoever holds it: it crosses the network only on an encrypted connection
                 # (a kind with no https of its own: on the home network too, once its card's switch says so)
                 if self.plain_http_ok and home_network(url):
-                    raise MediaServerError(M("{server} has no https of its own, so its API key goes over plain http only when you turn on “Send the key over plain http” on its card.", server=self.product))
+                    raise MediaServerError(M("{server} is at a plain http address, so its API key goes there only when you turn on “Send the key over plain http” on its card. If it answers https, use its https:// address instead.", server=self.product))
                 raise MediaServerError(M("{server}’s API key isn’t sent over plain http across the network: use an https:// address, or a localhost address.", server=self.product))
             req.add_unredirected_header(*self._auth())  # (never carried along by a redirect, to wherever it points)
         shown = path.split("?", 1)[0]

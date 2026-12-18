@@ -10,14 +10,14 @@
   // lands whole: a code pasted with spaces or dashes in it ("123 456", "123-456") is cleaned to its figures as it's
   // typed, so it has no maxlength to cut a paste short.
   const LEN = 6;
-  function digits(text) { return String(text == null ? "" : text).replace(/\D/g, "").slice(0, LEN); }
+  function digits(/** @type {unknown} */ text) { return String(text == null ? "" : text).replace(/\D/g, "").slice(0, LEN); }
   document.addEventListener("input", /** @param {On<Event>} e */ function (e) {
     const el = e.target;
     if (!el || !el.classList || !el.classList.contains("otp")) return;
     const v = digits(el.value);
     if (v !== el.value) el.value = v;
   }, true);   // (first: the page's own listeners read the cleaned code)
-  function esc(v) { return PCI18N.esc(v == null ? "" : String(v)); }
+  function esc(/** @type {unknown} */ v) { return PCI18N.esc(v == null ? "" : String(v)); }
   // The fields, as HTML. o: {ids: {password, passwordFld, code, codeFld, recovery, recoveryFld} (the fields' ids, and
   // their boxes'), ways: {password, code, recovery} (what may be used here, each on its own: none presumed, not the
   // password either), mode: "all" (every way that may be used, each its own field, an OR between them: any one of them is
@@ -25,14 +25,15 @@
   // steps, such as the code the server asks for after the password), values: {password, code, recovery}, labels:
   // {password, code (the code's own, where it isn't "Authenticator code")}, aside: HTML beside the first field's label
   // (the sign-in page's Forgot password?)}.
-  function fields(o) {
+  function fields(/** @type {Row} */ o) {
     const ids = o.ids, ways = o.ways || {}, vals = o.values || {}, mode = o.mode;
     let aside = o.aside || "";
-    const labelled = function (id, words) {
+    const labelled = function (/** @type {string} */ id, /** @type {string} */ words) {
       const label = '<label for="' + id + '">' + words + "</label>", by = aside;
       aside = "";
       return by ? '<div class="fopts login-label">' + label + by + "</div>" : label;
     };
+    /** @type {Record<string, () => string>} */
     const drawn = {
       password: function () {
         return '<div class="fld" id="' + ids.passwordFld + '">' + labelled(ids.password, (o.labels || {}).password || H("Password")) +
@@ -48,21 +49,21 @@
       }
     };
     return ["password", "code", "recovery"].filter(function (w) { return ways[w] && (mode === "all" || mode === w); })
-      .map(function (w) { return drawn[w](); }).join('<p class="or-split">' + H("or") + "</p>");
+      .map(function (w) { return (drawn[w] || String)(); }).join('<p class="or-split">' + H("or") + "</p>");
   }
   // The way given in fields drawn "all" (ids: the fields' ids): the first filled in of the password, the code and the
   // recovery key — {way, value} — or null where none is. One is sent: a request is one guess.
-  function given(ids) {
-    const at = function (id) { const el = /** @type {HTMLInputElement | null} */ (id ? document.getElementById(id) : null); return el ? el.value : ""; };
+  function given(/** @type {Row} */ ids) {
+    const at = function (/** @type {string | undefined} */ id) { const el = /** @type {HTMLInputElement | null} */ (id ? document.getElementById(id) : null); return el ? el.value : ""; };
     const way = ["password", "code", "recovery"].find(function (w) { return !!at(ids[w]); });
     return way ? { way: way, value: way === "code" ? digits(at(ids.code)) : at(ids[way]) } : null;
   }
   // The fields drawn into ``slot`` (the sign-in page's): only where they'd change — a field already there stays the
   // very one, with what was typed or filled in it, while the page around it is drawn again. Whether it drew them.
-  function mount(slot, o) {
+  function mount(/** @type {Element} */ slot, /** @type {Row} */ o) {
     const plain = fields(Object.assign({}, o, { values: {} }));
     if (slot.getAttribute("data-drawn") === plain) return false;
-    const now = function (id) { const el = /** @type {HTMLInputElement | null} */ (document.getElementById(id)); return el ? el.value : undefined; };
+    const now = function (/** @type {string} */ id) { const el = /** @type {HTMLInputElement | null} */ (document.getElementById(id)); return el ? el.value : undefined; };
     const kept = { password: now(o.ids.password), code: slot.getAttribute("data-mode") === o.mode ? now(o.ids.code) : undefined,
       recovery: o.ids.recovery ? now(o.ids.recovery) : undefined };
     const vals = Object.assign({}, o.values || {});
@@ -77,13 +78,13 @@
   // The recovery key, escaped, with a line break allowed after each dash: on a narrow screen it wraps between its groups
   // of four, never inside one (the <wbr> isn't copied: Copy and a selection give the key as it is). Shown by System →
   // Access's Recovery Key and by the sign-in with the recovery key, the only places it appears.
-  function keyHtml(key) {
+  function keyHtml(/** @type {unknown} */ key) {
     return esc(String(key || "")).replace(/-/g, "-<wbr>");
   }
   // The authenticator's setup, the same wherever it's set up (System → Access, and again at a sign-in with the recovery
   // key): Launch the app (its setup opened in the authenticator app) or Enter it manually (its key typed in by hand),
   // with a large OR between them, then the code it shows. o: {secret, uri, ids, code (its value)}.
-  function setup(o) {
+  function setup(/** @type {Row} */ o) {
     return '<div class="acts"><a class="btn" href="' + esc(o.uri) + '">' + H("Launch the app") + "</a></div>" +
       '<div class="help muted s-fs13-mt6">' + H("Opens your authenticator app on this device (Apple’s Passwords on a Mac, iPhone or iPad).") + "</div>" +
       '<p class="or-split">' + H("or") + "</p>" +
@@ -93,16 +94,16 @@
   }
   // A passkey's button: Sign In with a Passkey, or Use a Passkey in a step (data-prove-passkey); hidden where no passkey
   // can be used here (o.shown false).
-  function passkeyButton(o) {
+  function passkeyButton(/** @type {Row} */ o) {
     return '<button class="btn" type="button" id="' + o.id + '" data-prove-passkey' + (o.shown ? "" : " hidden") + ">" + o.label + "</button>";
   }
-  function b64url(buf) {
+  function b64url(/** @type {ArrayBuffer} */ buf) {
     const bytes = new Uint8Array(buf);
     let text = "";
     for (const byte of bytes) text += String.fromCharCode(byte);
     return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
-  function unb64url(text) {
+  function unb64url(/** @type {unknown} */ text) {
     const raw = atob(String(text).replace(/-/g, "+").replace(/_/g, "/") + "===".slice((String(text).length + 3) % 4));
     const out = new Uint8Array(raw.length);
     for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
@@ -111,27 +112,27 @@
   // (what a new passkey is called at first: this device and browser, as they're named — not words to translate)
   function passkeyName() {
     const ua = navigator.userAgent || "", sys = PCI18N.system();
-    const where = { ios: "iPhone or iPad", android: "Android", mac: "Mac", windows: "Windows" }[sys.os] || "";
+    const where = /** @type {Record<string, string>} */ ({ ios: "iPhone or iPad", android: "Android", mac: "Mac", windows: "Windows" })[sys.os] || "";
     const browser = /** @type {any} */ (navigator).brave ? "Brave" : /Edg\//.test(ua) ? "Edge" : /Firefox\/|FxiOS/.test(ua) ? "Firefox"
       : /Chrome\/|CriOS/.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "";
     return where && browser ? where + " (" + browser + ")" : where || browser || "Passkey";
   }
   // A new passkey made in the browser's box (o: the server's options, fetched ahead, so the box opens straight from the
   // press), as the server takes it: {client, attestation, name}.
-  function create(o) {
+  function create(/** @type {Row} */ o) {
     return navigator.credentials.create({ publicKey: {
       challenge: unb64url(o.challenge), rp: o.rp, timeout: o.timeout, attestation: "none",
       user: { id: unb64url(o.user.id), name: o.user.name, displayName: o.user.displayName },
-      pubKeyCredParams: o.algs.map(function (a) { return { type: "public-key", alg: a }; }),
+      pubKeyCredParams: o.algs.map(function (/** @type {number} */ a) { return { type: "public-key", alg: a }; }),
       authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },
-      excludeCredentials: o.exclude.map(function (id) { return { type: "public-key", id: unb64url(id) }; }) } }).then(function (got) {
+      excludeCredentials: o.exclude.map(function (/** @type {string} */ id) { return { type: "public-key", id: unb64url(id) }; }) } }).then(function (got) {
       const res = /** @type {AuthenticatorAttestationResponse} */ (/** @type {PublicKeyCredential} */ (got).response);
       return { client: b64url(res.clientDataJSON), attestation: b64url(res.attestationObject), name: passkeyName() };
     });
   }
   // A passkey's answer to the server's challenge (o: {challenge, rpId, timeout}, fetched ahead: the browser's box is
   // opened here, straight from the press, as Safari asks), as the server takes it: {id, client, auth, signature, user}.
-  function passkey(o) {
+  function passkey(/** @type {Row} */ o) {
     return navigator.credentials.get({ publicKey: { challenge: unb64url(o.challenge), rpId: o.rpId, timeout: o.timeout, userVerification: "required", allowCredentials: [] } })
       .then(function (got) {
         const cred = /** @type {PublicKeyCredential} */ (got), res = /** @type {AuthenticatorAssertionResponse} */ (cred.response);

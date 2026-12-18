@@ -53,8 +53,8 @@ class Trash:
     def _root(self, library: str, path: str) -> str | None:
         lib = self.app.library_info(library) or {}
         for loc in sorted((loc.rstrip("/") for loc in lib.get("locations") or []), key=len, reverse=True):
-            if self.app.map_path(path).startswith(self.app.map_path(loc) + "/"):
-                return self.app.map_path(loc)
+            if self.app.map_path(path, library).startswith(self.app.map_path(loc, library) + "/"):
+                return self.app.map_path(loc, library)
         return None
 
     def tick(self) -> None:

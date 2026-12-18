@@ -668,7 +668,7 @@ class Optimizing:
                 if key in off:
                     continue
                 rec = records.get(key) or {}
-                path = self.app.map_path(f.path)
+                path = self.app.map_file(f)
                 seen.add(path)
                 dirs.setdefault(key, set()).add(os.path.dirname(path))
                 s = self.file_status(path, key, rec, getattr(f, "poster", ""), getattr(f, "matched", None))
@@ -808,13 +808,13 @@ class Optimizing:
 
     def library_root(self, plex_path: str) -> str | None:
         """The library folder (as this app sees it) a file is in: where its claims go."""
-        best = None
+        best, key = None, ""
         for lib in getattr(self.app, "libraries", []) or []:
             for location in lib.get("locations") or []:
                 loc = location.rstrip("/") or "/"
                 if plex_path.startswith(loc + "/") and (best is None or len(loc) > len(best)):
-                    best = loc
-        return self.app.map_path(best) if best else None
+                    best, key = loc, str(lib["key"])
+        return self.app.map_path(best, key) if best else None
 
     def _run(self, job: OptimizeJob) -> None:
         key, mode = job.state["library"], job.state["mode"]
@@ -855,7 +855,7 @@ class Optimizing:
                     break
                 self.run_retries(job)  # a failed file to try again: before the next
                 job.update(checked=job.state["checked"] + 1)
-                path = app.map_path(f.path)
+                path = app.map_file(f)
                 poster, matched = getattr(f, "poster", ""), getattr(f, "matched", None)
                 if mode == "covers":
                     item = self._cover_todo(path, key, poster, matched)
@@ -975,7 +975,7 @@ class Optimizing:
 
     def _retry_one(self, it: dict, job: OptimizeJob | None) -> None:
         app, path, key, mode = self.app, it["file"], it["library"], it["mode"]
-        f = next((x for x in list(app.files) if app.map_path(x.path) == path), None)
+        f = next((x for x in list(app.files) if app.map_file(x) == path), None)
         rec = app.library_records().get(key) or {}
         poster, matched = (getattr(f, "poster", ""), getattr(f, "matched", None)) if f else ("", None)
         if job:

@@ -38,6 +38,7 @@
   const UK = ["GB", "UK", "IE", "AU", "NZ", "ZA", "IN", "SG", "HK", "MT"];
 
   // A browser language tag ("de-AT", "zh-Hant-HK", "en-AU") -> one of CODES, or null.
+  /** @param {string | null | undefined} tag */
   function match(tag) {
     if (!tag) return null;
     const parts = String(tag).replace(/_/g, "-").split("-"), base = (parts[0] || "").toLowerCase();
@@ -65,12 +66,14 @@
   const pseudoloc = choice === PSEUDO;
   const lang = pseudoloc ? "en" : choice === "auto" ? browserLang() : choice;
   const locale = lang === "en" ? "en-CA" : lang;
+  /** @type {Row} */
   let cat = {};
   const plural = (window.Intl && Intl.PluralRules) ? new Intl.PluralRules(locale) : null;
 
+  /** @param {unknown} v */
   function esc(v) {
     return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
-      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+      return /** @type {Record<string, string>} */ ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] || c;
     });
   }
 
@@ -80,15 +83,15 @@
   // takes the string as it is.
   // What the policy lets through is the shared standard's one createHTML, word for word (secureheaders.STRICT_HTML):
   // it refuses HTML that could run a script, and the secure headers' tests hold it to that (policies_strict).
-  function strictHTML(s) {
+  function strictHTML(/** @type {string} */ s) {
     s = String(s);
-    const no = function (why) { throw new TypeError("refused by the page's Trusted Types policy: HTML with " + why); };
-    const held = function (name, given) {
+    const no = function (/** @type {string} */ why) { throw new TypeError("refused by the page's Trusted Types policy: HTML with " + why); };
+    const held = function (/** @type {string} */ name, /** @type {string} */ given) {
       if (name.charCodeAt(0) === 111 && name.charCodeAt(1) === 110) no("an " + name + " attribute in it");
       if (name === "srcdoc" || name === "style") no("a " + name + " attribute in it");
       if (name === "attributename" && /href/i.test(given)) no("an animation of a link's address in it");
       if (/^(href|xlink:href|src|action|formaction|data|poster|background|ping|to|values|from|by)$/.test(name)) {
-        const start = given.replace(/[\0-\x20]+/g, "").split(/[/?#]/)[0].toLowerCase();
+        const start = (given.replace(/[\0-\x20]+/g, "").split(/[/?#]/)[0] || "").toLowerCase();
         if (start.indexOf("&") !== -1 || /^(javascript|vbscript|data):/.test(start)) no("a " + name + " that could run a script");
       }
     };
@@ -112,7 +115,7 @@
           k++;
           while (k < n && s.charCodeAt(k) <= 32) k++;
           const q = s.charCodeAt(k);
-          if (q === 34 || q === 39) { a = k + 1; k = s.indexOf(s[k], a); if (k === -1) k = n; given = s.slice(a, k); k++; }
+          if (q === 34 || q === 39) { a = k + 1; k = s.indexOf(s.charAt(k), a); if (k === -1) k = n; given = s.slice(a, k); k++; }
           else { a = k; while (k < n && (c = s.charCodeAt(k)) > 32 && c !== 62) k++; given = s.slice(a, k); }
         } else if (!name && k < n && s.charCodeAt(k) !== 62) k++;
         held(name, given);
@@ -122,15 +125,20 @@
   }
   const policy = window.trustedTypes && window.trustedTypes.createPolicy
     ? window.trustedTypes.createPolicy("dionysus", { createHTML: strictHTML }) : null;
-  function trusted(s) { s = howtoLabels(String(s)); return policy ? policy.createHTML(s) : s; }
+  /** @param {unknown} html */
+  function trusted(html) { const s = howtoLabels(String(html)); return policy ? policy.createHTML(s) : s; }
+  /** @param {number} v */
   function num(v) {
     try { return v.toLocaleString(locale, { maximumFractionDigits: 2 }); } catch { return String(v); }
   }
+  // (a message from the server: its template, its values, its English singular, an instruction in other software's id)
+  /** @typedef {{_t: string, _p?: Row, _one?: string | null, _g?: {id: string}}} Msg */
+  /** @param {unknown} v @returns {string} */
   function value(v) {
     if (v == null) return "";
     if (typeof v === "number") return num(v);
     if (Array.isArray(v)) return v.map(value).join(/^(ja|zh)/.test(lang) ? "、" : ", ");
-    if (typeof v === "object" && typeof v._t === "string") return msg(v);
+    if (typeof v === "object" && "_t" in v && typeof v._t === "string") return msg(v);
     return String(v);
   }
   /** @type {Record<string, string>} */
@@ -140,6 +148,7 @@
   });
   // A template pseudo-localized (only under qps-ploc): its letters accented, a third longer, in ⟦ ⟧; its {placeholders},
   // tags and entities as they are.
+  /** @param {string} text */
   function pseudo(text) {
     if (!pseudoloc) return text;
     let letters = 0;
@@ -151,38 +160,49 @@
   // The names a message may leave to stand (dionysus/i18n.py STANDING): a placeholder it isn't given a value for is
   // filled from here, as things are when it's said. One today, {server}: the media servers something applies to, named —
   // the ones set up here (the app gives what it says once it knows: app.js), Plex until then and with none set up.
+  /** @type {Record<string, () => string>} */
   const standing = { server: function () { return "Plex"; } };
+  /** @param {string} text @param {Row | null | undefined} vars @param {boolean} escape */
   function fill(text, vars, escape) {
-    vars = vars || {};
+    const given = vars || {}, stands = standing;
     return text.replace(/\{(\w+)\}/g, function (all, k) {
-      if (!(k in vars) && !Object.prototype.hasOwnProperty.call(standing, k)) return all;
-      const s = value(k in vars ? vars[k] : standing[k]());
+      const say = Object.prototype.hasOwnProperty.call(stands, k) ? stands[k] : undefined;
+      if (!(k in given) && !say) return all;
+      const s = value(k in given ? given[k] : say ? say() : "");
       return escape ? esc(s) : s;
     });
   }
+  /** @param {unknown} n */
   function category(n) {
     if (plural && typeof n === "number") return plural.select(n);
     return n === 1 ? "one" : "other";
   }
+  /** @param {string} other @param {string | null | undefined} one @param {unknown} n */
   function pick(other, one, n) {
     const e = cat[other];
     if (e && typeof e === "object" && (e[category(n)] || e.other)) return e[category(n)] || e.other;
     if (typeof e === "string") return e;
     return n === 1 && one != null ? one : other;
   }
+  /** @param {string} s @param {Row | null} [vars] */
   function T(s, vars) { const e = cat[s]; return fill(pseudo(typeof e === "string" ? e : s), vars, false); }
+  /** @param {string} s @param {Row | null} [vars] */
   function H(s, vars) { const e = cat[s]; return fill(pseudo(typeof e === "string" ? e : s), vars, true); }
+  /** @param {number} n @param {string} one @param {string} other @param {Row | null} [vars] */
   function P(n, one, other, vars) { vars = Object.assign({ n: n }, vars || {}); return fill(pseudo(pick(other, one, n)), vars, false); }
+  /** @param {number} n @param {string} one @param {string} other @param {Row | null} [vars] */
   function PH(n, one, other, vars) { vars = Object.assign({ n: n }, vars || {}); return fill(pseudo(pick(other, one, n)), vars, true); }
+  /** @param {string} s */
   function N(s) { return s; }
   // A message from the server: plain text, or {_t: template, _p: values, _one: English singular, _g: an instruction in
   // other software, said here for the version there or the one picked (howto)}.
+  /** @param {unknown} v @returns {string} */
   function msg(v) {
     if (v == null) return "";
-    if (typeof v !== "object" || typeof v._t !== "string") return String(v);
-    const p = v._p || {};
-    if (v._one != null) return P(p.n, v._one, v._t, p);
-    return T((v._g && howtoTemplate(v._g.id)) || v._t, p) + (v._g ? howtoMark(v._g.id) : "");
+    if (typeof v !== "object" || !("_t" in v) || typeof v._t !== "string") return String(v);
+    const m = /** @type {Msg} */ (v), p = m._p || {};
+    if (m._one != null) return P(p.n, m._one, m._t, p);
+    return T((m._g && howtoTemplate(m._g.id)) || m._t, p) + (m._g ? howtoMark(m._g.id) : "");
   }
 
   // ---- instructions in other software (dionysus/howto.py): the table each page is served with (its data block,
@@ -190,18 +210,22 @@
   // at or below the version there: the one read from the software (seen, signed in only), or else the one picked here
   // (kept in this browser: pc-howto), or else the newest. Never an error: a version no text names gets the closest.
   const HOWTO_KEY = "pc-howto";
+  /** @type {Row} */
   let howtoData = { software: {}, guides: {} };
   try {
     const block = document.getElementById("howto");
     if (block) howtoData = JSON.parse(block.textContent || "{}");
   } catch { /* no table: each instruction is said as the server sent it */ }
+  /** @type {Record<string, string>} */
   let howtoPicked = {};
   try { howtoPicked = JSON.parse(localStorage.getItem(HOWTO_KEY) || "{}") || {}; } catch { howtoPicked = {}; }
   // A version as numbers to compare (as howto.version_key): "TrueNAS-SCALE-24.10.2" → [24, 10, 2], "2026-12" → [2026, 12]
+  /** @param {unknown} v */
   function versionKey(v) {
     const m = String(v || "").replace(/^(\d{4})-(\d{2})(?:-(\d{2}))?$/, "$1.$2.$3").match(/\d+(?:\.\d+)*/);
     return m ? m[0].split(".").filter(function (x) { return x !== ""; }).map(Number) : [];
   }
+  /** @param {string} a @param {string} b */
   function versionCmp(a, b) {
     const x = versionKey(a), y = versionKey(b);
     for (let i = 0; i < Math.max(x.length, y.length); i++) {
@@ -213,11 +237,13 @@
     return 0;
   }
   // The version a software's instructions are said for here ("": none known, the newest)
+  /** @param {string} software */
   function howtoVersion(software) {
     const s = (howtoData.software || {})[software] || {};
     return s.seen || howtoPicked[software] || "";
   }
   // The template of an instruction for the version there ("" for one the table hasn't)
+  /** @param {string} id @returns {string} */
   function howtoTemplate(id) {
     const g = (howtoData.guides || {})[id];
     if (!g || !g.texts) return "";
@@ -228,6 +254,7 @@
     const under = keys.filter(function (k) { return versionCmp(k, have) <= 0; }), at = under[under.length - 1];
     return g.texts[at === undefined ? oldest : at];
   }
+  /** @param {string} id @param {Row | null} [vars] */
   function howto(id, vars) { const t = howtoTemplate(id); return t ? T(t, vars) + howtoMark(id) : ""; }
   // Which system's instructions are this device's (how to trust the certificate: the sign-in page's How to trust it,
   // System → Access's): ios, android, mac, windows or other — an iPad says it's a Mac, but has a touch screen — and
@@ -254,6 +281,7 @@
   });
   // A file the page has (a blob) saved as ``name``: a blob: link, clicked, then let go (the certificate's Download above,
   // System → Access's recovery key)
+  /** @param {Blob} blob @param {string} name */
   function save(blob, name) {
     const url = URL.createObjectURL(blob), link = document.createElement("a");
     link.href = url;
@@ -264,11 +292,13 @@
     link.remove();
     setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
   }
+  /** @param {string} id @param {Row | null} [vars] */
   function howtoH(id, vars) { const t = howtoTemplate(id); return t ? H(t, vars) + howtoMark(id) : ""; }
   // Each instruction carries a mark that can't be seen (U+2060 around its number in base 4, U+2061–2064): where the
   // page draws it as HTML (trusted, below), the mark becomes what's said beside it — the version it's for; anywhere else
   // (a tooltip, plain text) it's nothing at all
   const HOWTO_IDS = Object.keys(howtoData.guides || {}).sort();
+  /** @param {string} id */
   function howtoMark(id) {
     const i = HOWTO_IDS.indexOf(id);
     if (i < 0) return "";
@@ -278,6 +308,7 @@
   // What's said beside a software's instructions: "your version" where the version read is one they were checked on; the
   // closest checked where it isn't; and for software the app can't read, the version they're written for, a button to
   // pick your own where its versions' steps differ (the newest, until someone picks)
+  /** @param {string} id */
   function howtoLabel(id) {
     const g = (howtoData.guides || {})[id];
     const s = g ? (howtoData.software || {})[g.software] : null;
@@ -290,6 +321,7 @@
     return '<span class="howto-pick"><button type="button" class="howto-v" aria-haspopup="true" aria-expanded="false" data-howto-pick="' + esc(id) + '" title="' +
       esc(T("Steps for another version")) + '">' + esc(T("in {what}", { what: said })) + "</button></span>";
   }
+  /** @param {string} v */
   function howtoMonth(v) {
     const m = /^(\d{4})-(\d{2})$/.exec(v);
     if (!m) return v;
@@ -297,12 +329,14 @@
   }
   // Each mark in a piece of HTML: in a tag (an attribute's value) taken away; in its text, the label — once for each
   // software in one piece, so a list of one software's steps says its version once
+  /** @param {string} html */
   function howtoLabels(html) {
     if (html.indexOf("\u2060") < 0) return html;
+    /** @type {Record<string, boolean>} */
     const said = {};
     return html.split(/(<[^>]*>)/).map(function (part) {
       if (part.charAt(0) === "<") return part.replace(HOWTO_MARKS, "");
-      return part.replace(HOWTO_MARKS, function (all, digits) {
+      return part.replace(HOWTO_MARKS, function (/** @type {string} */ all, /** @type {string} */ digits) {
         const id = HOWTO_IDS[parseInt(digits.split("").map(function (c) { return String(c.charCodeAt(0) - 0x2061); }).join(""), 4)];
         const g = id && (howtoData.guides || {})[id];
         if (!g || said[g.software]) return "";
@@ -313,6 +347,7 @@
   }
   // The version picker: the versions whose steps differ, newest first ("earlier": before the oldest checked); the one
   // picked is kept in this browser, and the page is drawn again with its steps
+  /** @param {Element} btn */
   function howtoMenu(btn) {
     const id = btn.getAttribute("data-howto-pick") || "", g = (howtoData.guides || {})[id];
     if (!g) return;
@@ -320,14 +355,15 @@
     const wrap = /** @type {HTMLElement} */ (btn.parentNode);
     const old = wrap.querySelector(".langmenu");
     if (old) { old.remove(); btn.setAttribute("aria-expanded", "false"); return; }
+    /** @param {string} v @param {string} label */
     const item = function (v, label) {
       return '<li role="none"><button type="button" role="menuitemradio" aria-checked="' + (v === now) + '" data-howto-version="' + esc(v) + '">' + esc(label) + "</button></li>";
     };
-    const menu = document.createElement("div");
+    const menu = /** @type {HTMLElement} */ (document.createElement("div"));
     menu.className = "langmenu";
     menu.innerHTML = trusted('<ul role="menu" aria-label="' + esc(T("Which {name} do you have?", { name: s.name })) + '">' +
       item("", T("The newest ({version})", { version: s.dated ? howtoMonth(s.version) : s.version })) +
-      g.choices.slice(1).map(function (v) { return item(v || "0", v ? (s.dated ? howtoMonth(v) : s.name + " " + v) : T("Earlier")); }).join("") + "</ul>");
+      g.choices.slice(1).map(function (/** @type {string} */ v) { return item(v || "0", v ? (s.dated ? howtoMonth(v) : s.name + " " + v) : T("Earlier")); }).join("") + "</ul>");
     wrap.appendChild(menu);
     btn.setAttribute("aria-expanded", "true");
     menu.addEventListener("click", /** @param {On<MouseEvent>} e */ function (e) {
@@ -347,6 +383,7 @@
     });
   });
   // Someone's own version of a software the app can't read, kept in this browser ("": back to the newest)
+  /** @param {string} software @param {string} version */
   function howtoPick(software, version) {
     if (version) howtoPicked[software] = version; else delete howtoPicked[software];
     try { localStorage.setItem(HOWTO_KEY, JSON.stringify(howtoPicked)); } catch { /* storage unavailable: for this page only */ }
@@ -354,13 +391,14 @@
 
   // Static text in the HTML pages: data-i18n (text) and data-i18n-html (trusted markup),
   // data-i18n-title / -label / -placeholder for attributes.
+  /** @param {ParentNode} root */
   function apply(root) {
     // (an instruction in other software, by its id: its text for the version there, in the language — howto)
-    root.querySelectorAll("[data-howto]").forEach(function (el) { el.innerHTML = trusted(howtoH(el.getAttribute("data-howto"))); });
+    root.querySelectorAll("[data-howto]").forEach(function (el) { el.innerHTML = trusted(howtoH(el.getAttribute("data-howto") || "")); });
     root.querySelectorAll("[data-i18n]").forEach(function (el) { el.textContent = T(el.textContent.trim().replace(/\s+/g, " ")); });
     root.querySelectorAll("[data-i18n-html]").forEach(function (el) { el.innerHTML = trusted(T(el.innerHTML.trim().replace(/\s+/g, " "))); });
     ["title", "aria-label", "placeholder"].forEach(function (a) {
-      root.querySelectorAll("[data-i18n-" + a + "]").forEach(function (el) { el.setAttribute(a, T(el.getAttribute(a))); });
+      root.querySelectorAll("[data-i18n-" + a + "]").forEach(function (el) { el.setAttribute(a, T(el.getAttribute(a) || "")); });
     });
     document.documentElement.lang = lang;
   }
@@ -368,8 +406,10 @@
   // ---- the language menu (next to Sign out, and on the sign-in page)
   const GLOBE = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 100 20 10 10 0 000-20zm6.93 6h-2.95a15.7 15.7 0 00-1.38-3.56A8.03 8.03 0 0118.93 8zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14a8.2 8.2 0 010-4h3.38a16.5 16.5 0 000 4H4.26zm.81 2h2.95c.32 1.25.78 2.45 1.38 3.56A7.99 7.99 0 015.07 16zm2.95-8H5.07a7.99 7.99 0 014.33-3.56A15.7 15.7 0 008.02 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66a14.7 14.7 0 010-4h4.68a14.7 14.7 0 010 4zm.25 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95a8.03 8.03 0 01-4.33 3.56zM16.36 14a16.5 16.5 0 000-4h3.38a8.2 8.2 0 010 4h-3.38z"/></svg>';
 
+  /** @param {string} code */
   function nameOf(code) { for (const l of LANGUAGES) if (l[0] === code) return l[1]; return code; }
 
+  /** @param {string} c */
   function setChoice(c) {
     try { if (c === "auto") localStorage.removeItem(KEY); else localStorage.setItem(KEY, c); } catch { /* storage unavailable */ }
     location.reload();
@@ -379,6 +419,7 @@
     const wrap = document.createElement("div");
     wrap.className = "langpick";
     const short = (lang.split("-")[0] || "").toUpperCase() + (lang === "en-US" ? "·US" : lang === "en-GB" ? "·UK" : lang === "zh-TW" ? "·TW" : "");
+    /** @param {string} code @param {string} label @param {string} [extra] */
     const item = function (code, label, extra) {
       const on = code === choice;
       return '<li role="none"><button type="button" role="menuitemradio" aria-checked="' + on + '" data-lang="' + code + '"' +
@@ -397,15 +438,16 @@
       ' <a href="' + REPO + '/issues" target="_blank" rel="noopener">' + esc(T("Suggest a fix")) + "</a></p></div>";
     wrap.innerHTML = trusted(html);
     const btn = /** @type {Field} */ (wrap.querySelector(".langbtn")), menu = /** @type {Field} */ (wrap.querySelector(".langmenu"));   // (both just drawn, above)
+    /** @param {boolean} show */
     function open(show) {
       menu.hidden = !show;
       btn.setAttribute("aria-expanded", show ? "true" : "false");
       if (show) { const cur = menu.querySelector('[aria-checked="true"]'); if (cur) cur.focus(); }
     }
-    btn.addEventListener("click", function () { open(menu.hidden); });
+    btn.addEventListener("click", function () { open(!!menu.hidden); });
     menu.addEventListener("click", /** @param {On<MouseEvent>} e */ function (e) {
       const b = e.target.closest("[data-lang]");
-      if (b) setChoice(b.dataset.lang);
+      if (b) setChoice(b.dataset.lang || "auto");
     });
     menu.addEventListener("keydown", /** @param {On<KeyboardEvent>} e */ function (e) {
       const items = Array.prototype.slice.call(menu.querySelectorAll("[data-lang]")), i = items.indexOf(document.activeElement);

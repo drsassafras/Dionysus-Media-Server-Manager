@@ -8,7 +8,7 @@
   // (a registration refused for the certificate: the script couldn't be fetched — Chromium says "An unknown error
   // occurred when fetching the script" or "An SSL certificate error…", Firefox "The operation is insecure" — and not
   // for an answer the server gave, which says its HTTP response)
-  function refused(e) {
+  function refused(/** @type {{message?: string} | null | undefined} */ e) {
     const said = String(e && e.message || "");
     return /SSL|certificate|insecure|fetching the script/i.test(said) && !/HTTP response|MIME/i.test(said);
   }
@@ -16,7 +16,7 @@
   PCBubble.listen();
   // A disclosure: a link that opens a box under it, its words saying which way it goes ("How to trust it" / "Hide how to
   // trust it"), as every page's (app.js guideBtn)
-  function disclose(btn, box, open, words) {
+  function disclose(/** @type {string} */ btn, /** @type {string} */ box, /** @type {boolean} */ open, /** @type {string[]} */ words) {
     byId(box).hidden = !open;
     const b = byId(btn);
     b.setAttribute("aria-expanded", open ? "true" : "false");
@@ -59,7 +59,7 @@
       .then(function (said) { return String(said.fingerprint || ""); }).catch(function () { return ""; });
   }
   byId("trust-btn").addEventListener("click", function () {
-    disclose("trust-btn", "trust-steps", byId("trust-steps").hidden, HOW);
+    disclose("trust-btn", "trust-steps", !!byId("trust-steps").hidden, HOW);
   });
   // Over HTTPS, whether this browser trusts the certificate this page came with (as app.js's trustsThisPage: a service
   // worker registered and taken away again, which a browser refuses on a page it warned about, even one gone on past the
@@ -67,7 +67,7 @@
   // already where the trust page sent this browser here for its steps (#steps). Where the browser can't tell (no
   // service workers, as in Brave with some Shields settings, or a refusal it words some other way), it's said too:
   // only the test passing says it trusts it (as Access's Trusted HTTPS light, app.js's wayIn).
-  function untrusted(sure) {
+  function untrusted(/** @type {boolean} */ sure) {
     byId("untrusted").hidden = false;
     trusted = false;
     Promise.resolve().then(draw);   // (once the script has run: this can be said before the form's state is set up)
@@ -105,7 +105,7 @@
   // How to get back in (every way that signs in, the recovery key's step, where the temporary password is set): Can’t
   // sign in?, at the foot of the form, opens it under the link and shuts it again
   let helpOpen = false;
-  function showHelp(open) {
+  function showHelp(/** @type {boolean} */ open) {
     helpOpen = open;
     byId("help").hidden = !open;
     byId("help-btn").setAttribute("aria-expanded", open ? "true" : "false");
@@ -118,7 +118,7 @@
   // https:// address where what isn't taken here would be ("" where none is known, or this is it). Where there's no
   // block, a password to sign in with.
   let cfg = { password: true, temporary: false, "private": true, lan: true, code: false, recovery: false, passkey: false, passkeys: false,
-    away: false, https: "" };
+    away: false, https: "", codes: "" };
   try { cfg = Object.assign(cfg, JSON.parse((document.getElementById("signin") || {}).textContent || "{}")); } catch { /* as above */ }
   // One password field: the password, or the settings' temporary one. Typed there over HTTPS (or on this computer),
   // the temporary one opens the new-password field (the server answers "choose"), kept here and sent again with the
@@ -135,7 +135,7 @@
   let recovering = "", recoverKey = "", recoverSecret = false, recoverPasskey = /** @type {any} */ (null), recoverAdded = "";
   let recoverCoded = "", recoverPage = "ways", recoverTotp = false;   // (the code taken ahead; the page shown; the authenticator on)
   const REC_IDS = { password: "", passwordFld: "", code: "rc", codeFld: "fld-rc" };
-  function recover(extra) {
+  function recover(/** @type {Row} */ extra) {
     return fetch("/login", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin",
       body: JSON.stringify(Object.assign({ password: recovering }, extra)) }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (got) {
@@ -144,7 +144,7 @@
       });
     });
   }
-  function checked(id) { return /** @type {HTMLInputElement} */ (document.getElementById(id)).checked; }
+  function checked(/** @type {string} */ id) { return /** @type {HTMLInputElement} */ (document.getElementById(id)).checked; }
   // Every way that signs in here is offered at once, each its own field with an OR between (prove.js's "all", as System →
   // Access's steps have them), and a passkey its own button: any one of them signs in, the first filled in sent. A code
   // from the authenticator signs in on its own (cfg.code: where the server takes one here, over HTTPS or plain HTTP on the
@@ -153,7 +153,7 @@
   let pending = "", totp = false;   // (pending: the password, while its code is asked for; totp: on, or a passkey kept, said by "choose")
   // (plain HTTP from outside the local network: nothing signs in here, so no field is offered)
   const wan = !cfg["private"] && !cfg.lan;
-  function show(id, on) { byId(id).hidden = !on; }
+  function show(/** @type {string} */ id, /** @type {boolean} */ on) { byId(id).hidden = !on; }
   // (the secure address the server named, as a link: only an https:// one)
   const httpsAt = /^https:\/\/[^/?#\s]+$/.test(String(cfg.https || "")) ? String(cfg.https) : "";
   if (httpsAt) {
@@ -183,7 +183,7 @@
   }
   // (nothing that signs in can be used here: the page says how to get back in, in place of the form. A passkey still
   // being asked whether it can — the browser's trust tested — isn't nothing yet)
-  function noWays(ways) {
+  function noWays(/** @type {ReturnType<typeof waysNow>} */ ways) {
     if (temporary || pending || recovering || ways.password || ways.code || ways.recovery || ways.passkey) return false;
     return !(cfg.passkey && trusted === null);
   }
@@ -279,14 +279,14 @@
   byId("login").addEventListener("click", /** @param {On<MouseEvent>} e */ function (e) {
     const t = e.target.closest ? e.target.closest("#help-btn, [data-prove-passkey]") : null;
     if (!t) return;
-    if (t.id === "help-btn") { showHelp(byId("help").hidden); return; }
+    if (t.id === "help-btn") { showHelp(!!byId("help").hidden); return; }
     signInWithPasskey();
   });
   function signInWithPasskey() {
     const btn = byId("passkey-btn"), err = byId("err");
     err.hidden = true;
     btn.disabled = true;
-    const ask = function (o) {
+    const ask = function (/** @type {Row | null} */ o) {
       if (!o) throw new Error(T("Can’t reach Dionysus."));
       return PCPROVE.passkey(o);
     };
@@ -312,7 +312,7 @@
   // (the recovery step's own: its choices redraw it; the authenticator's set up anew asks for its setup once, a
   // passkey's for its challenge, ahead of the press; Copy puts the new key, or the authenticator's, on the clipboard)
   let cfgRecoverPasskey = false;
-  function fail(e) { const err = byId("err"); err.textContent = String(e && e.message || e); err.hidden = false; }
+  function fail(/** @type {{message?: string} | null | undefined} */ e) { const err = byId("err"); err.textContent = String(e && e.message || e); err.hidden = false; }
   ["rec-pw", "rec-totp", "rec-pk", "rec-pk-others"].forEach(function (id) {
     byId(id).addEventListener("change", function () { byId("err").hidden = true; });
   });
@@ -336,12 +336,12 @@
     const o = recoverPasskey;
     recoverPasskey = null;
     if (!o) { fail(new Error(T("Can’t reach Dionysus."))); return; }
-    PCPROVE.create(o).then(function (made) { return recover(Object.assign({ recover: "passkey" }, made)); }).then(function (got) {
+    PCPROVE.create(o).then(function (/** @type {Row} */ made) { return recover(Object.assign({ recover: "passkey" }, made)); }).then(function (/** @type {Row} */ got) {
       recoverAdded = got.passkey || "";
       const done = byId("rec-pk-done");
       done.textContent = T("Passkey made: {name}. It’s kept when you finish.", { name: recoverAdded });
       done.hidden = false;
-    }).catch(function (e) {
+    }).catch(function (/** @type {{name?: string, message?: string} | null | undefined} */ e) {
       if (!e || (e.name !== "NotAllowedError" && e.name !== "AbortError")) fail(e);
     }).then(function () { return recover({ recover: "passkey-options" }).then(function (next) { recoverPasskey = next; }); }).catch(function () { return null; });
   });

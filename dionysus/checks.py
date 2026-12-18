@@ -100,6 +100,15 @@ def check_plex(app) -> dict:
 LOC_STATUS = {"ok": "pass", "missing": "fail", "empty": "fail", "unreadable": "fail"}
 
 
+def _folder_card(app, sid: str) -> str:
+    """The id of the card on System where server ``sid``'s folders are set (the page's folderCardId): the first Plex's
+    #plex, the first added server's #server, another's #server-<id>."""
+    if sid == servers.MAIN:
+        return "plex"
+    added = list(app.settings.section("servers"))
+    return f"server-{sid}" if sid in added[1:] else "server"
+
+
 def check_media(app) -> dict:
     """The Libraries group: each library's folders found."""
     by_lib: dict[str, dict] = {}
@@ -129,11 +138,19 @@ def check_media(app) -> dict:
         if bad:
             found = [f for f in bad if f["found_at"]]
             row["detail"] = bad[0]["detail"]
+            sid = servers.split(str(lib["key"]))[0]
+            row["server"] = sid  # (its folders are set on that server's card: the page's link)
             if found:
-                row["fix"] = M("Found “{library}” files at {path} — choose that folder in [System → Media Mappings](/system#mappings).",
-                               library=lib["title"], path=found[0]["found_at"][0])
+                row["fix"] = M("Found “{library}” files at {path} — choose that folder in [{server}’s Folders on System](/system#{card}).",
+                               library=lib["title"], path=found[0]["found_at"][0], server=app.server_offers(sid).product,
+                               card=_folder_card(app, sid))
+                # the mapping that would fix it, for the page's one-click Use: the server's path to the folder (another
+                # server than Plex may see one folder under a path of its own: /audiobooks for Plex's /data/Audiobooks),
+                # saved for that server
+                row["fix_map"] = {"server": sid, "plex": found[0]["plex_path"], "local": found[0]["found_at"][0]}
             else:
-                row["fix"] = M("Fix its folder in [System → Media Mappings](/system#mappings), or untick it there to stop caching it.")
+                row["fix"] = M("Fix its folder in [{server}’s Folders on System](/system#{card}), or untick it in [Media Mappings](/system#mappings) to stop caching it.",
+                               server=app.server_offers(sid).product, card=_folder_card(app, sid))
         else:
             row["detail"] = M("Files readable")
         rows.append(row)
@@ -141,7 +158,8 @@ def check_media(app) -> dict:
     # Record size is a column of the table: its info box says what to do about a warning, so it
     # isn't repeated as an item below it. (Compression is per dataset: Media Datasets.)
     for row in rows:
-        row["record"] = library_record(app, row["key"])
+        # (a library whose files can't be read here has no dataset to check: no advice for one, from the server's bitrates alone)
+        row["record"] = library_record(app, row["key"]) if row["status"] != "fail" else None
     if not rows:
         unlisted = listed_servers(app)[1]
         items.append(item("info", M("No libraries checked yet"), M("Connect {server} first.", server=server_list(unlisted)) if unlisted else M("Connect {server} first.")))

@@ -100,6 +100,7 @@ class Migration:
         self.checked_at: float | None = None  # when the current step's conditions were last looked at
         self.waits: dict[str, float] = {}  # a check that completes by itself: when it was first seen waiting (its id)
         self._cand: tuple[float, list] | None = None
+        self._apps: tuple[float, str, dict] | None = None  # (what TrueNAS last said of its apps: apps_over, kept a few seconds)
         self.cancelled: dict | None = None  # the conversion last cancelled, said on the page until dismissed (cancel)
         app.jobs.holds.append(self.hold)
         # a folder copy cut short by a restart is started again by the shared jobs, where it was
@@ -267,7 +268,7 @@ class Migration:
                 continue
             rec = checks.library_record(self.app, lib["key"])
             for loc in lib.get("locations") or []:
-                folder = self.app.map_path(loc.rstrip("/"))
+                folder = self.app.map_path(loc.rstrip("/"), str(lib["key"]))
                 m = zfs.mount_for(folder, ml)
                 host = zfs.host_path(folder, ml)
                 c = {"library": str(lib["key"]), "title": lib.get("title"), "folder": folder, "plex_folder": loc,
@@ -907,7 +908,7 @@ class Migration:
         steps pause it and restart it): {"apps": [{"name", "state", "running"}], "states": {name: state} of every app}; or
         {"why"}: why they can't be known (not on TrueNAS, no API key, a key not allowed to see apps). Kept a few seconds."""
         host = str(st.get("host_folder") or st.get("folder") or "")
-        cached = getattr(self, "_apps", None)
+        cached = self._apps
         if not fresh and cached and cached[1] == host and time.time() - cached[0] < APPS_FOR:
             return cached[2]
         try:

@@ -326,7 +326,7 @@ class Sync:
         found, now = set(), time.time()
         for lib in getattr(self.app, "libraries", []) or []:
             for loc in lib.get("locations") or []:
-                sdir = os.path.join(self.app.map_path(loc), ".plexcache", "systems")
+                sdir = os.path.join(self.app.map_path(loc, str(lib["key"])), ".plexcache", "systems")
                 try:
                     names = os.listdir(sdir)
                 except OSError:

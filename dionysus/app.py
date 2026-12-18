@@ -288,6 +288,7 @@ class App:
         self.servers_listed: set[str] = set()
         self.library_errors: dict[str, tuple] = {}
         self.scanning = False
+        self.scan_again = False  # (a scan asked for while one ran: run once that one is done, scan_library)
         # ZFS / TrueNAS
         self.zfs: dict = {}
         # TLS pins (tlspin.py): a keyed service whose certificate changed since it was pinned, for the card's
@@ -309,6 +310,7 @@ class App:
         self.https = None   # (the app's own HTTPS, where the YAML asks for it: ownhttps.Own, set by the server)
         self._autodetected: set = set()
         self._nas_self: frozenset = frozenset()  # the TrueNAS host's addresses, once this app is known to run on it (refresh_this_nas)
+        self._app_mounts: dict = {}  # the folders TrueNAS mounts into each media server's app and this one (refresh_this_nas, app_mounts)
         self.settings.this_machine = self.on_this_machine
         self.server_looks: dict = {}  # where each media server added with no address was looked for (find_server): {id: {"tried", "plain"}}
         # Warm-up
@@ -379,16 +381,50 @@ class App:
         self.stopping = threading.Event()
 
     # --------------------------------------------------------------- helpers
-    def map_path(self, path: str) -> str:
-        """Where a path Plex reports can be found here (longest mapping wins)."""
+    def map_path(self, path: str, library: str = "") -> str:
+        """Where a path a media server reports can be found here (longest mapping wins): by the folders of the server
+        ``library`` (a library's key) is on — each server's own, set on its card (path_map rows with its id); rows
+        not moved to a server yet (move_folder_rows) count for every server. With no library, every server's rows."""
+        sid = servers.split(library)[0] if library else None
         best = None
         for row in self.settings.section("general")["path_map"]:
+            if sid is not None and row.get("server", sid) != sid:
+                continue
             plex = row["plex"]
             if (path == plex or path.startswith(plex.rstrip("/") + "/")) and (best is None or len(plex) > len(best["plex"])):
                 best = row
         if best is None:
             return path
         return best["local"] + path[len(best["plex"]):]
+
+    def move_folder_rows(self) -> None:
+        """Once: the media mappings saved before each server had its own folders (rows with no server) given to the
+        servers whose library folders they hold — each of them, so nothing that was found stops being found; Plex
+        when none does. Waits until every server set up here has listed its libraries, so none is left out."""
+        rows = list(self.settings.section("general")["path_map"])
+        libs = list(self.libraries)
+        if not any("server" not in r for r in rows) or not libs:
+            return
+        have = {servers.split(str(lib["key"]))[0] for lib in libs}
+        if any(x["configured"] and x["id"] not in have for x in self.servers()):
+            return
+
+        def under(path: str, top: str) -> bool:
+            return path == top or path.startswith(top.rstrip("/") + "/")
+        out: list[dict] = []
+        for r in rows:
+            if "server" in r:
+                out.append(r)
+                continue
+            over = sorted({servers.split(str(lib["key"]))[0] for lib in libs for loc in lib.get("locations") or []
+                           if under(str(loc).rstrip("/") or "/", r["plex"]) or under(r["plex"], str(loc).rstrip("/") or "/")}) or [servers.MAIN]
+            out += [dict(r, server=sid) for sid in over if not any(o.get("server") == sid and o["plex"] == r["plex"] for o in out + rows)]
+        self.settings.update({"general": {"path_map": out}})
+        self.activity.event("settings", M("media mappings moved to each server’s own folders"))
+
+    def map_file(self, f) -> str:
+        """Where a library file (a server's file: its path and library_key) is here (map_path)."""
+        return self.map_path(f.path, str(getattr(f, "library_key", "") or ""))
 
     # ------------------------------------------------------------ the keyed services' TLS (tlspin.py)
     def tls_context(self, name: str, section: dict) -> tlspin.Context:
@@ -504,6 +540,13 @@ class App:
         if got is None:  # (a key of a server that's gone: nothing can be done with it)
             return servers.Offered(sid or servers.MAIN, MediaServer, sid, gone=True)
         return servers.Offered(got["id"], mediaserver.kind(got["kind"]), got["name"])
+
+    def shared_folders(self, libraries: list[dict] | None = None) -> dict[str, list[dict]]:
+        """Each library's Shared Folders (servers.shared_folders): the other libraries — another server's, often — over the
+        same files, the folders compared as they're seen here (map_path). {key: [{"key", "title", "server", "folder"}]}."""
+        libs = list(self.libraries) if libraries is None else libraries
+        return servers.shared_folders(libs, self.map_path, lambda key: self.server_offers(library=key).product,
+                                      self.settings.section("general").get("shared_answers") or [])
 
     def server_client(self, server: str, timeout: float = 30) -> MediaServer:
         """A client for one media server set up here (its id in servers()), its keys as the server itself has them."""
@@ -681,7 +724,7 @@ class App:
         if not info.get("kind") or info.get("excluded"):
             return
         lib = Library(str(info["key"]), info.get("title") or "", info.get("type") or "", info.get("kind"), list(info.get("locations") or []), str(info.get("changed") or ""),
-                      agent=str(info.get("agent") or ""), language=str(info.get("language") or ""))
+                      agent=str(info.get("agent") or ""), language=str(info.get("language") or ""), media=str(info.get("media") or ""))
         lf = self.media_server(timeout=120).library_files(lib)
         with self.lock:
             self.files = [f for f in self.files if str(f.library_key) != str(key)] + lf
@@ -691,11 +734,34 @@ class App:
             self.stats = LibraryStats.from_files(self.files, {i["key"]: i["title"] for i in self.libraries})
 
     def scan_library(self) -> None:
-        """Plex's libraries scanned for their media, unless a scan is running already."""
+        """The media servers' libraries scanned for their media. One scan at a time: one asked for while another runs
+        (a server renamed, a mapping saved, during the long scan at startup) isn't dropped but runs once that one is
+        done, so what was saved meanwhile — a server's name in its libraries' titles — is read, not the settings the
+        running scan started with. The checks are run again after such a scan, since the one who asked for it ran them
+        on what was held before."""
         with self.lock:
             if self.scanning:
+                self.scan_again = True
                 return
             self.scanning = True
+        queued = False
+        try:
+            while True:
+                with self.lock:
+                    self.scan_again = False
+                self._scan_pass()
+                with self.lock:
+                    if not self.scan_again:
+                        break
+                queued = True
+        finally:
+            with self.lock:
+                self.scanning = False
+        if queued:
+            self.run_checks_async()
+
+    def _scan_pass(self) -> None:
+        """One scan of every library (scan_library's): what was held replaced with what the servers list now."""
         try:
             client = self.media_server(timeout=120)
             libs = client.libraries()
@@ -704,7 +770,7 @@ class App:
             excluded = set(self.settings.section("general")["excluded_libraries"])
             files, lib_info = [], []
             for lib in libs:
-                info: dict = {"key": lib.key, "title": lib.title, "type": lib.type, "kind": lib.kind, "changed": lib.changed, "agent": lib.agent, "language": lib.language,
+                info: dict = {"key": lib.key, "title": lib.title, "type": lib.type, "kind": lib.kind, "changed": lib.changed, "agent": lib.agent, "language": lib.language, "media": lib.media,
                         "locations": lib.locations, "excluded": lib.key in excluded or lib.title in excluded, "count": 0}
                 if lib.kind and not info["excluded"]:
                     lf = client.library_files(lib)
@@ -733,9 +799,6 @@ class App:
         except MediaServerError as e:
             with self.lock:
                 self.scan_error = msg(e)
-        finally:
-            with self.lock:
-                self.scanning = False
 
     # ---------------------------------------------------------- connections
     def test_connections(self) -> dict:
@@ -1387,18 +1450,33 @@ class App:
         TrueNAS's apps' (app.query) — and if so, that host's addresses (interface.query), kept for on_this_machine. Asked
         with each connection test. None kept where it can't be proven: no container, no key, another host's TrueNAS."""
         got: frozenset = frozenset()
+        mounts: dict = {}
         me = zfs.own_container_id()
         if me and self.settings.section("truenas").get("api_key"):
             try:
                 with self.truenas() as tn:
-                    mine = any(str(c.get("id") or "").startswith(me[:12]) for a in tn.apps() or []
-                               for c in (a.get("active_workloads") or {}).get("container_details") or [] if isinstance(c, dict))
-                    addrs = tn.addresses() if mine else []
+                    apps = tn.apps(config=True) or []
+                    own = [a for a in apps for c in (a.get("active_workloads") or {}).get("container_details") or []
+                           if isinstance(c, dict) and str(c.get("id") or "").startswith(me[:12])]
+                    addrs = tn.addresses() if own else []
                 got = frozenset(str(ipaddress.ip_address(h.split("%")[0])) for h in addrs if _is_ip(h.split("%")[0]))
+                if own:  # (each media server's app on this NAS and the folders it's given, beside this app's own)
+                    s = self.settings.get()
+                    listed = [{"id": x["id"], "kind": x["kind"], "url": (s["plex"] if x["id"] == servers.MAIN else s["servers"].get(x["id"]) or {}).get("url") or ""}
+                              for x in self.servers(s)]
+                    mounts = dict(mapping.server_apps(apps, listed, me),
+                                  mine=[(v["source"], v["target"]) for v in truenas_mod.app_volumes(own[0]) if v.get("target")])
             except Exception:  # (no TrueNAS, no permission: not proven, so loopback alone)
                 log.debug("whether this app runs on its TrueNAS couldn't be read", exc_info=True)
         with self.lock:
             self._nas_self = got
+            self._app_mounts = mounts
+
+    def app_mounts(self) -> dict:
+        """The folders TrueNAS mounts into the app of each media server set up here that runs on this NAS, and into this
+        one, as the last connection test read them (refresh_this_nas): {server id: {"app", "volumes": [(host, in its
+        container)]}, "mine": [(host, here)]} — empty where this app isn't on its TrueNAS or can't see the apps."""
+        return self._app_mounts
 
     def on_this_machine(self, url: str) -> bool:
         """Whether ``url``'s host is this machine, where a key may go over plain http: loopback (tlspin.on_this_machine),
@@ -1488,7 +1566,7 @@ class App:
     def _media(self, path: str) -> tuple:
         files = self.files
         if not self._posters or self._posters[0] is not files:
-            self._posters = (files, {self.map_path(f.path): (getattr(f, "poster", ""), getattr(f, "title", "")) for f in files})
+            self._posters = (files, {self.map_file(f): (getattr(f, "poster", ""), getattr(f, "title", "")) for f in files})
         return self._posters[1].get(path) or ("", "")
 
     def poster_of(self, path: str) -> str:
@@ -1980,6 +2058,7 @@ class App:
             self.checking = True
         try:
             self.test_connections()
+            self.move_folder_rows()
             locations = mapping.location_report(self)
             with self.lock:
                 self.locations = locations
@@ -2125,7 +2204,7 @@ class App:
         """Once an hour (after the first library scan): how much of each library was cached."""
         if not self.files or not (force or self.coverage.due()):
             return
-        files = [(self.map_path(f.path), f.size, f.library_key) for f in self.files]
+        files = [(self.map_file(f), f.size, f.library_key) for f in self.files]
         self.coverage.record(files, self.cachelog.latest_writes())
 
     def diagnostics(self) -> dict:
@@ -2241,7 +2320,7 @@ class App:
             if p["status"] in ("reduced", "insufficient"):
                 secs = [M("{kind} {n} s", kind=r["name"], n=r["sec"]) for r in p["libraries"]]
                 self.activity.event("warm-up", M("L2ARC too small for your settings, using {list}", list=secs), "warn")
-            files = [f.__class__(self.map_path(f.path), f.kbps, f.size, f.kind, f.library, f.library_key)
+            files = [f.__class__(self.map_file(f), f.kbps, f.size, f.kind, f.library, f.library_key)
                      for f in self.files if self.library_cacheable(f.library_key, "warmup")
                      and (libs is None or f.library_key in libs)]
             pauses = L2arcPauses(self, manual)
@@ -2357,7 +2436,7 @@ class App:
         if q:
             ql = q.lower()
             files = [f for f in files if ql in (getattr(f, "title", "") or "").lower() or ql in os.path.basename(f.path).lower()]
-        paths = [self.map_path(f.path) for f in files]
+        paths = [self.map_file(f) for f in files]
         w = self.settings.get()["warmup"]
         record = self.record_for(key)
         rows = []
@@ -2405,7 +2484,7 @@ class App:
         proj: dict = {"files": 0, "now": dict.fromkeys(MIX_KEYS + ("blocks",), 0), "after": dict.fromkeys(MIX_KEYS + ("blocks",), 0),
                 "removed": {}, "removed_disk": 0}
         for f in files:
-            path = self.map_path(f.path)
+            path = self.map_file(f)
             try:
                 m = self.file_maps.get(path, os.stat(path))
             except OSError:
@@ -2474,7 +2553,7 @@ class App:
             if not record:
                 return None  # (no record size known: nothing to project)
             return projection.project(m, record, "keep", False, comp=comp, rewrite=True,
-                                      comp_now=self.compression_of(self.map_path(f.path)))
+                                      comp_now=self.compression_of(self.map_file(f)))
         poster = getattr(f, "poster", "")
         images = self.optimizing.images_mode(opts["images"], poster, getattr(f, "matched", None), ours)
         record = (lrec.get("rs") if opts.get("sync") else None) or (m.get("mix") or {}).get("record")
@@ -2486,7 +2565,7 @@ class App:
             if cover is None and missing is not None:
                 missing.append(poster)
         return projection.project(m, record, images, strips_tags(opts["tags"], info or {}), cover, comp=comp,
-                                  comp_now=self.compression_of(self.map_path(f.path)))
+                                  comp_now=self.compression_of(self.map_file(f)))
 
     def file_view(self, path: str) -> dict | None:
         """One file in full for the Library Health page: its layout (read now if it changed), tracks,
@@ -2578,7 +2657,7 @@ class App:
         """A library's files, each as it is now, in their history (after an inspection); ``everything``:
         every library's files (the ones not among them are marked gone)."""
         for f in [x for x in list(self.files) if str(x.library_key) == str(key)]:
-            self.observe_history(self.map_path(f.path), key)
+            self.observe_history(self.map_file(f), key)
         if everything:
             self.history.missing(everything)
         self.history.save()
@@ -2593,7 +2672,7 @@ class App:
             return None
 
     def _library_file(self, path: str):
-        return next((x for x in list(self.files) if self.map_path(x.path) == path), None)
+        return next((x for x in list(self.files) if self.map_file(x) == path), None)
 
     def block_estimates(self, path: str, numbers: list[int]) -> list[dict] | None:
         """How ZFS might store some of a file's blocks (filemap.estimate_blocks), or None if it isn't a library file."""
@@ -2671,7 +2750,7 @@ class App:
                     pool = [f for f in mine if f.size >= 64 * MiB] or [f for f in mine if f.size >= MiB]
                     got = []
                     for f in random.sample(pool, min(5, len(pool))):
-                        path = self.map_path(f.path)
+                        path = self.map_file(f)
                         res = benchmark_file(path, f.size)
                         if not res.error and res.bytes:
                             got.append(round(res.mb_per_sec))
@@ -2719,6 +2798,7 @@ class App:
             zinfo = dict(self.zfs)
             stats = self.stats.to_dict()
             libraries = list(self.libraries)
+        shared = self.shared_folders(libraries)
         out = {
             "version": self.version,
             "settings": self.settings.public(),
@@ -2767,7 +2847,8 @@ class App:
             "l2arc_queue": self.monitor.background_queue(),
             "library": {"stats": stats, "error": self.scan_error, "scanning": self.scanning,
                         # tv / music / books for the libraries Prefetch covers
-                        "libraries": [dict(lib, prefetch_kind=prefetch.library_kind(lib)) for lib in libraries]},
+                        # and the libraries each shares a folder with (a Shared Folder: another server's library over the same files)
+                        "libraries": [dict(lib, prefetch_kind=prefetch.library_kind(lib), shared=shared.get(str(lib["key"]), [])) for lib in libraries]},
             "platform": zinfo.get("platform") or platform_mod.detect(None),  # TrueNAS, or another Linux host (platform.py)
             "zfs": {
                 "arc": zinfo.get("arc"),

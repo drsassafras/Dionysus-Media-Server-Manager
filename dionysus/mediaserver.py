@@ -107,6 +107,10 @@ class MediaFile:
     # The server's item it belongs to (a movie, an episode): a second version of it shares this
     rating_key: str = ""
     duration_ms: int = 0  # the file's running time, as the server has it
+    # The record it's part of, where that isn't the file's own item (an Audiobookshelf book, whose files are its chapters,
+    # each an item of the play order): the book's id and title — what Library Health takes for one item. "": its own.
+    item: str = field(default="", kw_only=True)
+    item_title: str = field(default="", kw_only=True)
 
 
 @dataclass
@@ -121,6 +125,7 @@ class Library:
     # (the two below by name only: what's built on a Library — a mirror's, plex2.Mirror — adds its own after ``changed``)
     agent: str = field(default="", kw_only=True)     # what the server matches the library's new items with, as it names it (Plex: "tv.plex.agents.movie"; an older one "com.plexapp.agents.imdb")
     language: str = field(default="", kw_only=True)  # the language the library's metadata is asked for in ("en-US"), where the server has one per library
+    media: str = field(default="", kw_only=True)     # what its items are, where the server says so beyond its kind: "book" (audiobooks) or "podcast" — Audiobookshelf's mediaType, Jellyfin's books
 
 
 @dataclass
