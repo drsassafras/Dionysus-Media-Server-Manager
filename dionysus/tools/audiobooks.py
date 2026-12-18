@@ -85,7 +85,7 @@ class SyncAudiobooks(Tool):
         wins = {"edited": "edited", "this": "a", "other": "b"}.get(self.enabled(key).get("wins") or "edited", "edited")
         bk = data.books
         out: dict = {"library": key, "rows": [], "records": None, "matched": 0, "names": self.names(key), "other": "", "other_title": "", "grouped": 0, "only": 0, "flips": {}}
-        if not bk:
+        if not bk or bk.get("there") is None:   # (none read yet, or the library's own books alone, read before the pair was)
             out["why"] = "error" if data.errors.get("books") else "reading"
             out["error"] = data.errors.get("books") or ""
             return out

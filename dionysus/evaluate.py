@@ -197,8 +197,8 @@ class ToolUnit(Unit):
 
     def applies(self, key: str):
         """None when the tool works on the library, else why not: what the media server lacks of what the tool requires
-        (mediaserver.py), the library's kind, or the tool's own reason."""
-        lacks = self.app.server_lacks(self.tool.requires, library=str(key))
+        on a library of its kind (Tool.requires_for, mediaserver.py), the library's kind, or the tool's own reason."""
+        lacks = self.app.server_lacks(self.tool.requires_for(str(key)), library=str(key))
         if lacks is not None:
             return lacks
         if not self.tool.works_on(key):

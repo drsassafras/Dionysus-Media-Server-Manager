@@ -7228,14 +7228,15 @@ PCI18N.ready.then(function () {
   const FOLDERS_HELP = N("Plex recommends each film in a folder of its own, named <code>Title (Year)</code> — with <code>{edition-…}</code> for an edition, and <code>{tmdb-…}</code> only when two films share a title and year. This moves loose files (in the library folder itself) into such folders, with their subtitles and artwork; with Clean Up, it also renames a film’s folder whose name doesn’t carry the title and year (a folder you named, with both in it, is left as it is).<br><br>Plex loses nothing: each file is first given its new path (a hard link — the same file, nothing copied), Plex asked to scan the new folder, the record it makes for it merged into the original (edits, poster and watched state kept), and only then the old path removed. With a mirror, the synced folder carries the change there and the same merge is done there once its Plex has the new path.");
   const UNLINK_HELP = N("A hard link is one file under two paths; a symlink is a path that points at another. Plex lists only one of two paths to the same bytes, so a linked copy never shows there. Syncthing can’t carry a hard link at all: the other site gets two whole, separate copies, and once either changes the two sites no longer hold the same thing. A symlink is carried as a link, and dangles on the other side when its target isn’t in the synced folder. This tool makes each linked file a file of its own under the same path — the bytes copied beside it and swapped in, the dates kept, so Plex and the folder sync see the same file. Once every site holds plain files, Merge Duplicates and Duplicate Versions can tidy the copies safely.");
   function pageFolders() {
-    return toolPage({ name: "folders", title: "Organize Folders", types: ["movie"],
+    return toolPage({ name: "folders", title: "Organize Folders", types: ["movie", "artist"],
       help: FOLDERS_HELP + "<br><br>" + H("Why: Plex matches a film by its folder as much as by its file name, and a folder of its own is where subtitles, artwork and a second version belong. Films loose in the library folder are matched less reliably and tangle with each other; this gives each its own folder, named as Plex recommends, without Plex losing anything about it."),
       /** @param {Row} sc */
-      read: function (sc) { return sc.records == null ? null : { n: sc.records, text: P(sc.records, "{n} record read", "{n} records read", { n: fmtNum(sc.records) }) }; },
-      empty: H("Every film is in a folder of its own."),
+      read: function (sc) { return sc.records == null ? null : { n: sc.records, text: sc.books ? P(sc.records, "{n} book read", "{n} books read", { n: fmtNum(sc.records) }) : P(sc.records, "{n} record read", "{n} records read", { n: fmtNum(sc.records) }) }; },
+      empty: H("Every film is in a folder of its own, and every book in its author’s."),
       // the comparison card, its direction fixed: the folder the film is in now, and the one it moves to, its files under
       /** @param {Row} r */
       card: function (r) {
+        if (BOOK_ROWS[r.kind]) return bookCard(r);
         const media = r.moves.filter(function (/** @type {Row} */ m) { return m.media; }).length, side = r.moves.length - media;
         const from = r.kind === "loose" ? T("the library folder") : r.from_folder + "/";
         const tags = [{ id: "media", status: "grey", label: P(media, "{n} file", "{n} files", { n: media }), text: H("The film’s own files: moved with their dates, as hard links first — the same file, nothing copied.") }];
@@ -7267,6 +7268,35 @@ PCI18N.ready.then(function () {
         return '<section class="card"><h3>' + H("Waiting for {name}", { name: mname }) + "</h3>" + info(H("Its Plex hasn’t listed the new folder yet; the synced folder brings the files, and the new record there is merged into the old once it has."), T("Waiting for {name}", { name: mname })) +
           pend.map(function (/** @type {Row} */ e) { return '<div class="det">' + esc(e.title) + " → " + esc(e.folder) + "/ · " + fmtWhen(e.at) + (e.stuck ? " " + badge("warn", T("Not picked up after {n} days", { n: 3 })) : "") + (e.note ? ' <span class="muted">' + esc(e.note) + "</span>" : "") + "</div>"; }).join("") + "</section>";
       } });
+  }
+  // Organize Folders' audiobook rows (tools/folders.py BOOK_KINDS): each one's issue, and its folders before and after
+  const BOOK_ROWS = /** @type {Record<string, Row>} */ ({
+    loose_book: { issue: "books", label: N("Loose book"), text: N("A book in the library folder itself rather than in its author’s folder: Audiobookshelf reads a book’s author, series and title from its folders, and finds none here. It’s moved to a folder named from the book’s own details.") },
+    layout: { issue: "books", label: N("Move book"), text: N("The book’s folders don’t name its author, series and title as Audiobookshelf reads them. The folder moves to one named from the book’s own details; Audiobookshelf follows a moved folder, keeping the book, its progress and its edits.") },
+    join: { issue: "join", label: N("Join parts"), text: N("Each Part folder is a book of its own to Audiobookshelf. Renamed Disc 1, Disc 2 and so on, they’re one book in the folder above. Listening progress on the parts doesn’t carry over.") },
+    separate: { issue: "separate", label: N("Separate books"), text: N("Audio files sit in this folder above other books’ folders, so Audiobookshelf takes everything under it as one book. The book’s own files move into a folder of their own, and each folder under it is a book again.") }
+  });
+  /** @param {Row} r */
+  function bookCard(r) {
+    const k = BOOK_ROWS[r.kind], root = r.root || "", at = function (/** @type {string} */ rel) { return '<span class="mono">' + esc(shownPath(rel ? root + "/" + rel + "/" : T("the library folder"), libRoot())) + "</span>"; };
+    const issue = { id: "kind", issue: k.issue, label: T(k.label), text: H(k.text) };
+    /** @type {Row[]} */ let was = [], now = [];
+    if (r.kind === "join") {
+      (r.parts || []).forEach(function (/** @type {Row} */ x, /** @type {number} */ i) {
+        was.push({ id: "p" + (i + 1), pair: "p" + (i + 1), status: "grey", label: T("Part {n}", { n: i + 1 }), lines: [at(x.from)], text: H("A book of its own to Audiobookshelf now: {title}", { title: x.book }) });
+        now.push({ id: "p" + (i + 1), pair: "p" + (i + 1), status: "grey", label: T("Part {n}", { n: i + 1 }), lines: [at(x.to)], text: H("A disc of the one book after the move.") });
+      });
+    } else if (r.kind === "separate") {
+      (r.subs || []).forEach(function (/** @type {string} */ x, /** @type {number} */ i) {
+        was.push({ id: "s" + (i + 1), pair: "s" + (i + 1), status: "grey", label: T("Folder {n}", { n: i + 1 }), lines: [at(r.from_folder + "/" + x)], text: H("Part of this book to Audiobookshelf now, though it’s a folder of its own.") });
+        now.push({ id: "s" + (i + 1), pair: "s" + (i + 1), status: "grey", label: T("Folder {n}", { n: i + 1 }), lines: [at(r.from_folder + "/" + x)], text: H("Left where it is: a book of its own again once the book’s files are out of the folder above.") });
+      });
+    }
+    const from = r.kind === "separate" ? r.from_folder : r.kind === "join" ? "" : r.from_folder;
+    return { checks: [],
+      left: [{ kind: "drop", label: T("Where it is"), poster: r.poster, what: esc(r.title), lines: r.kind === "join" ? [at(r.folder)] : [r.kind === "loose_book" ? at("") : at(from)], checks: /** @type {Row[]} */ ([issue]).concat(was) }],
+      right: [{ kind: "keep", label: T("Where it goes"), poster: r.poster, what: esc(r.title), lines: [at(r.folder)], checks: now }],
+      files: [] };
   }
   function pageUnlink() {
     return toolPage({ name: "unlink", title: "Unlink Files",

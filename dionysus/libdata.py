@@ -124,7 +124,7 @@ class LibraryData:
         self.mirror_at = 0.0
         self.mirror_for = ""       # the pairing read: "<the mirror's machine id>/<its library>" ("" with none)
         self.mirror_changed = ""   # the library there's change stamp when it was read
-        self.books: dict | None = None  # with a Shared Folder of books: {"library", "title", "server" (the other library), "here", "there": each one's books (books.py), with "local": their files here}
+        self.books: dict | None = None  # with a Shared Folder of books: {"library", "title", "server" (the other library), "here", "there": each one's books (books.py), with "local": their files here}; on a server that keeps a book by its folder, without one: "here" alone ("there": None)
         self.stamp = 0             # raised at every change: what the tools' cached analyses are keyed by
         self.errors: dict[str, str] = {}
         self.reading_details: set[str] = set()  # (the item pages read this round, when it was broken off for another library)
@@ -480,18 +480,25 @@ class Gatherer:
 
     def _gather_books(self, d: LibraryData, step) -> None:
         """Both libraries' books, where the library's folders are a Shared Folder of books (books.partner: this the first of
-        the two), each book's files where they are here ("local"); none otherwise. One that can't be read keeps what was."""
+        the two), each book's files where they are here ("local"); with no such pair (or this the second of the two), the
+        library's own books alone ("there": None), where its server keeps a book by its folder (FOLDER_ITEMS: what
+        Organize Folders reads); none otherwise. One that can't be read keeps what was."""
         from . import books
         pair = books.partner(self.app, d.key)
-        if pair is None or not pair["first"]:
+        if pair is not None and not pair["first"]:
+            pair = None
+        own = pair is None and self.app.server_lacks((mediaserver.BOOKS, mediaserver.FOLDER_ITEMS), library=str(d.key)) is None
+        if pair is None and not own:
             d.books = None
             d.errors.pop("books", None)
             return
         try:
             step("books", 0, 0)
             ms = self.app.media_server(timeout=120)
-            sides = {}
-            for side, key in (("here", d.key), ("there", pair["key"])):
+            sides: dict[str, list | None] = {"there": None}
+            for side, key in (("here", d.key), ("there", pair["key"] if pair else "")):
+                if not key:
+                    continue
                 got = ms.books(key, lambda: time.sleep(PACE))
                 for b in got:
                     b["local"] = [self.app.map_path(str(p), key) for p, _size in b.get("files") or []]
@@ -499,7 +506,8 @@ class Gatherer:
         except Exception as e:  # noqa: BLE001 — a server away: said, and what was read kept
             d.errors["books"] = str(e)
             return
-        d.books = {"library": pair["key"], "title": pair["title"], "server": pair["server"], "here": sides["here"], "there": sides["there"]}
+        d.books = ({"library": pair["key"], "title": pair["title"], "server": pair["server"], "here": sides["here"], "there": sides["there"]} if pair else
+                   {"library": "", "title": "", "server": "", "here": sides["here"], "there": None})
         d.errors.pop("books", None)
         step("books", 1, 1)
 

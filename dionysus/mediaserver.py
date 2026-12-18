@@ -12,7 +12,7 @@ AudiobookshelfClient (audiobookshelf.py) — the last three asked the one way re
 * **The play order** — what plays after what (a show's episodes, an album's tracks, an artist's albums, a film's
   collections): Prefetch's ladders. A server with nothing to say answers with an empty list, and Prefetch reads less.
 * **Capabilities** — the rest, each a named group of calls a server either has or hasn't (SCAN, RECORDS, VERSIONS,
-  EDITS, POSTERS, PREFS, MIRRORS, BOOKS; CALLS_OF says which calls belong to which). A call of a capability the server lacks
+  EDITS, POSTERS, PREFS, MIRRORS, BOOKS, FOLDER_ITEMS; CALLS_OF says which calls belong to which). A call of a capability the server lacks
   raises Unsupported, and what's built on it says so before it gets that far: a tool names what it needs (Tool.requires)
   and its count is "doesn't apply" with the reason (evaluate.py) — the one standard way, the same on every page, so no
   tool is exempted from the shared code to leave a server out.
@@ -36,8 +36,9 @@ POSTERS = "posters"    # the server's artwork for an item, as it has it and as a
 PREFS = "prefs"        # the server's own preferences read and set
 MIRRORS = "mirrors"    # the account's other servers listed, so a mirror can be chosen among them
 BOOKS = "books"        # a library's audiobooks with their metadata (books.py's shape), read and set: Sync Audiobooks
+FOLDER_ITEMS = "folder_items"  # an item is its folder: the server makes one of each folder of files, and follows a folder renamed on disk (by its inode), keeping the item
 
-CAPABILITIES = (SCAN, RECORDS, VERSIONS, EDITS, POSTERS, PREFS, MIRRORS, BOOKS)
+CAPABILITIES = (SCAN, RECORDS, VERSIONS, EDITS, POSTERS, PREFS, MIRRORS, BOOKS, FOLDER_ITEMS)
 
 # How each is said in a "doesn't apply" reason: what the server would have to be able to do
 NAMES = {
@@ -49,6 +50,7 @@ NAMES = {
     PREFS: M("its preferences"),
     MIRRORS: M("listing the account’s other servers"),
     BOOKS: M("its audiobooks’ details, read and set"),
+    FOLDER_ITEMS: M("keeping a book when its folder is renamed"),
 }
 
 # The calls of each capability (MediaServer's methods): a server that declares one answers all of its calls
@@ -61,6 +63,7 @@ CALLS_OF = {
     PREFS: ("prefs", "set_pref"),
     MIRRORS: (),   # (not a call on the server: its account's list of servers — plex.servers, plex2.Mirrors)
     BOOKS: ("books", "book", "edit_book"),
+    FOLDER_ITEMS: (),   # (not a call: how the server keeps its items — what a tool that moves a book's folder counts on)
 }
 
 # What every server answers, whatever its capabilities

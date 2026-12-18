@@ -12,7 +12,9 @@ something is paused: a session it hasn't heard from in a while is taken as pause
 
 What it gives of the layer: the core, the play order (album_tracks, artist_albums), POSTERS (a book's cover) and BOOKS
 (its books' details, read and set: Sync Audiobooks — each written through its own editor's call, so it keeps them over a
-rescan as it keeps its editor's; never into the audio files). Not SCAN — it watches its folders itself, and has no scan
+rescan as it keeps its editor's; never into the audio files) and FOLDER_ITEMS (a book is its folder — the first folder down
+that holds an audio file, its CD or Disc subfolders with it — and a folder renamed on disk keeps its book, found again by
+the folder's inode at the next scan: its id, progress and edits with it; Organize Folders' books). Not SCAN — it watches its folders itself, and has no scan
 of one folder to ask for — nor RECORDS, VERSIONS, EDITS, PREFS or MIRRORS: the tools built on those count "doesn't apply"
 here, the standard way. It holds no id of its own for the
 install; the oldest library's stands for it (ping).
@@ -24,7 +26,7 @@ from typing import ClassVar
 
 from . import mediaserver
 from .i18n import M
-from .mediaserver import BOOKS, POSTERS, Library, MediaFile, MediaServerError, Session
+from .mediaserver import BOOKS, FOLDER_ITEMS, POSTERS, Library, MediaFile, MediaServerError, Session
 from .restserver import RestServer, kbps_of, local_address, number, quoted
 
 PAGE_SIZE = 200   # a page of a library's listing (ids only: the files come with the batch)
@@ -101,7 +103,7 @@ class AudiobookshelfClient(RestServer):
     kind = "audiobookshelf"
     poster_path = COVER
     product = "Audiobookshelf"
-    capabilities = frozenset((POSTERS, BOOKS))
+    capabilities = frozenset((POSTERS, BOOKS, FOLDER_ITEMS))
     ports = (30067, 13378)   # TrueNAS's Audiobookshelf app's web port, then its own
     # As released it serves plain http alone, so its key may go so on the home network, once asked. One that answers https
     # (behind a reverse proxy, or a build that serves it itself, with a certificate of its own made) is found at https first

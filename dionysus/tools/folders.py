@@ -10,6 +10,20 @@ it merged into the original (keeping its edits, poster, watched state), then the
 Plex asked to scan again. Sidecar files (subtitles, artwork) move along. With a mirror, the
 synced folder carries the change there, and the same merge is done there once its Plex has the new
 path (tick: followed until it has).
+
+Audiobooks, on a server that keeps a book by its folder (FOLDER_ITEMS: Audiobookshelf), are looked at the way that server
+groups files into books (its scanner: the first folder down holding an audio file is one book, everything under it with it,
+a ``CD 1`` or ``Disc 2`` subfolder its own; Author/Series/Title read from the path). Three fixes, each a row:
+
+* **layout** — a book whose path doesn't name it (or a loose file in the library folder): to ``Author/Series/Book N -
+  Title`` (``Author/Title`` with no series), from the book's own details. A path that already names its author, series and
+  title as the server reads them is left as it is, however it's written.
+* **join** — one book split across folders (``Part 1``, ``Part 2`` under one folder: a book each): the parts made ``Disc 1``,
+  ``Disc 2``, so the folder above is the one book.
+* **separate** — books lumped into one (audio files in a folder above other books' folders: the server makes one book of
+  them all): each folder under it a book of its own again.
+
+These rows are found and counted, and flagged on Library Health; moving them isn't built yet (apply_row says so).
 """
 
 import os
@@ -19,7 +33,7 @@ from typing import Any, ClassVar
 
 from ..i18n import M
 from ..libhealth import file_title_year
-from ..mediaserver import RECORDS, SCAN, VERSIONS, MediaServerError
+from ..mediaserver import BOOKS, FOLDER_ITEMS, RECORDS, SCAN, VERSIONS, MediaServerError
 from ..paging import sort_key
 from . import MAX_ROWS, Tool
 
@@ -27,6 +41,9 @@ WAIT, POLL = 600, 10  # how long Plex gets to list a moved file, checked every P
 MIRROR_SCAN_EVERY, MIRROR_GIVE_UP = 15 * 60, 3 * 86400
 SIDECAR = (".srt", ".ass", ".ssa", ".sub", ".idx", ".sup", ".vtt", ".nfo", ".jpg", ".jpeg", ".png", ".tbn", ".xml", ".txt")
 _BAD = re.compile(r'[\\/:*?"<>|]+')
+DISC = re.compile(r"^(cd|dis[ck])\s*\d{1,3}$", re.I)   # (a book's subfolder the server takes as part of it: its scanner's own rule)
+PART = re.compile(r"^(?:part|pt\.?)\s*(\d{1,3})$", re.I)   # (a folder that is one part of a book, and nothing else)
+BOOK_KINDS = ("loose_book", "layout", "join", "separate")
 
 
 def clean(s: str) -> str:
@@ -60,27 +77,150 @@ def _named_for(folder: str, rec: dict) -> bool:
     return bool(ft) and ft == rt and (not rec.get("year") or fy == str(rec["year"]))
 
 
+# ------------------------------------------------------------ audiobooks (a book is its folder)
+_SEQ = re.compile(r"^(?P<label>vol\.? |volume |book )?(?P<seq>\d{0,3}(?:\.\d{1,2})?)(?P<dot>\.?)(?: (?P<suffix>.*))?$", re.I)
+_YEAR = re.compile(r"^ *\(?[0-9]{4}\)? * - *(.+)")
+_ASIN = re.compile(r"^(.*?)\s*\[[A-Z0-9]{10}\]\s*$")
+_NARRATOR = re.compile(r"^(.*) \{.*\}$")
+_SERIES = re.compile(r"^(.*?)(?:\s+#(\S+))?$")
+
+
+def _norm(s: str) -> str:
+    """A name as two are compared: case, accents' marks aside, and everything but letters and digits left out."""
+    return "".join(c for c in (s or "").casefold() if c.isalnum())
+
+
+def book_series(book: dict) -> tuple[str, str]:
+    """A book's first series and its number in it ("" each where it has none; a number the server couldn't read back
+    from a folder name, "1-3" say, left out)."""
+    for x in book.get("series") or []:
+        m = _SERIES.match(str(x).strip())
+        if m and m.group(1).strip():
+            seq = m.group(2) or ""
+            return m.group(1).strip(), seq if re.fullmatch(r"\d{1,3}(\.\d{1,2})?", seq) else ""
+    return "", ""
+
+
+def book_folder(book: dict) -> str:
+    """Where a book belongs, within its library folder: ``Author/Series/Book N - Title``, ``Author/Title`` with no series
+    — its first author, first series and title, as the server reads them back from a path. "" without an author or title."""
+    authors = [a for a in book.get("authors") or [] if str(a).strip()]
+    title = clean(str(book.get("title") or "")).replace("{", "").replace("}", "").strip(" .-")
+    author = clean(str(authors[0])) if authors else ""
+    if not author or not title:
+        return ""
+    series, seq = book_series(book)
+    series = clean(series)
+    if not series:
+        return f"{author}/{title}"
+    return f"{author}/{series}/" + (f"Book {seq} - {title}" if seq else title)
+
+
+def read_path(rel: str) -> dict:
+    """What the server reads from a book's folder (its path within the library folder), as its scanner does: the last folder
+    the title (its ASIN, {narrator}, series number and year taken off it), the one above it the series when there are two
+    more above, and the next the author. {"author", "series", "title"} ("" where the path says none)."""
+    parts = [p for p in rel.split("/") if p]
+    title = parts.pop() if parts else ""
+    series = parts.pop() if len(parts) > 1 else ""
+    author = parts.pop() if parts else ""
+    m = _ASIN.match(title)
+    title = m.group(1) if m else title
+    m = _NARRATOR.match(title)
+    title = m.group(1) if m else title
+    if series:
+        bits = title.split(" - ")
+        for i, b in enumerate(bits):
+            m = _SEQ.match(b)
+            if m and not (m["suffix"] and not (m["label"] or m["dot"])):   # ("101 Dalmatians" a title; "101. Dalmatians" number 101)
+                bits[i] = m["suffix"] or ""
+                bits = [x for x in bits if x]
+                break
+        title = " - ".join(bits)
+    m = _YEAR.match(title)
+    title = m.group(1) if m else title
+    return {"author": author, "series": series, "title": title.strip()}
+
+
+def named_for(rel: str, book: dict) -> bool:
+    """Whether a book's folder already names it as the server reads it: its author (one of the path's names), its series
+    (where it has one) and its title (or its title with a subtitle after it) — however each is written."""
+    got = read_path(rel)
+    authors = [_norm(str(a)) for a in book.get("authors") or [] if str(a).strip()]
+    if not got["author"] or not authors or authors[0] not in _norm(got["author"]):
+        return False
+    series, _seq = book_series(book)
+    if series and _norm(got["series"]) != _norm(series):
+        return False
+    have, want = _norm(got["title"]), _norm(str(book.get("title") or ""))
+    return bool(want) and (have == want or have.startswith(want))
+
+
+def book_place(rels: list[str]) -> tuple[str, list[str]] | None:
+    """Where the server has a book, from its files' paths within the library folder: (its folder — "" for a file loose
+    in the library folder — and the subfolders under it that aren't its own CD or Disc folders: other books lumped into
+    it). None where the files don't make one book of one folder."""
+    dirs = sorted({os.path.dirname(r) for r in rels}, key=lambda d: (d.count("/") if d else -1, d))
+    if not dirs:
+        return None
+    base = dirs[0]
+    if base == "":
+        return ("", []) if len(rels) == 1 and dirs == [""] else None
+    subs = set()
+    for d in dirs[1:]:
+        if not d.startswith(base + "/"):
+            return None
+        rest = d[len(base) + 1:]
+        if "/" in rest or not DISC.match(rest):
+            subs.add(rest.split("/")[0])
+    return base, sorted(subs, key=sort_key)
+
+
 class OrganizeFolders(Tool):
-    """Organize Folders: each film in a folder of its own, named for it."""
+    """Organize Folders: each film in a folder of its own, named for it; each audiobook in Author/Series/Title."""
     name = "folders"
     title = M("Organize Folders")
     page = "/folders"
-    applies = ("movie",)
+    applies = ("movie", "audio")
     requires = (RECORDS, SCAN, VERSIONS)   # (each film's record read, its new folder scanned, the record it makes merged back)
+    requires_by_kind: ClassVar[dict[str, tuple[str, ...]]] = {"audio": (BOOKS, FOLDER_ITEMS)}   # (each book's details read; a folder moved keeps its book)
     options: ClassVar[list[Any]] = [{"id": "loose", "name": M("Loose files into folders of their own"), "help": M("A film in the library folder itself rather than in a folder of its own: Plex matches it less reliably, and its subtitles and artwork have nowhere to belong. It’s moved into a folder named as Plex recommends; its sidecars go with it."), "kinds": ("movie",), "default": True},
+               {"id": "books", "name": M("Books into Author/Series/Title folders"), "help": M("A book whose folders don’t name its author, series and title, or a book loose in the library folder: Audiobookshelf reads a book’s author, series and title from its folders, so a book in the wrong place can come up with the wrong ones. It’s moved to <code>Author/Series/Book 1 - Title</code> (<code>Author/Title</code> with no series), named from the book’s own details. A folder that already names them, however it’s written, is left as it is."), "kinds": ("audio",), "default": True},
+               {"id": "join", "name": M("Join a book split across folders"), "help": M("A book in <code>Part 1</code> and <code>Part 2</code> folders is two books to Audiobookshelf. Its parts become <code>Disc 1</code> and <code>Disc 2</code>, which Audiobookshelf takes as one book. Listening progress on the parts doesn’t carry over to the joined book."), "kinds": ("audio",), "default": True},
+               {"id": "separate", "name": M("Separate books lumped together"), "help": M("Audio files in a folder above other books’ folders (an author’s folder, say) make Audiobookshelf take everything under it as one book. The files of the book itself move into a folder of their own, so each folder under it is a book again. The book keeps its progress; the books separated out start fresh."), "kinds": ("audio",), "default": True},
                {"id": "rename", "name": M("Clean up folder names too"), "help": M("Folders that already hold one film are looked at: one whose name doesn’t carry the film’s title and year — <code>movie.2010.1080p</code>, say, or a folder named for another film — is renamed to <code>Title (Year)</code>, everything in it moving along. A folder you named with the title and year in it is left as it is."), "kinds": ("movie",), "default": False}]
-    flag_help = M("A film loose in the library folder rather than in a folder of its own, or (with Clean up folder names) a folder not named for its film: Plex matches a film by its folder as much as by its file name, and a folder of its own is where subtitles, artwork and a second version belong. Organize Folders moves and renames without Plex losing anything.")
+    flag_help = M("A film loose in the library folder rather than in a folder of its own, or (with Clean up folder names) a folder not named for its film: Plex matches a film by its folder as much as by its file name, and a folder of its own is where subtitles, artwork and a second version belong. An audiobook whose folders don’t name its author, series and title, split across Part folders, or lumped in with other books: Audiobookshelf makes one book of each folder, and reads its details from the path. Organize Folders moves and renames without the server losing anything.")
 
     def flag_lines(self, rows):
         """Each row's line for Library Health."""
-        return [M("{file} is loose in the library folder: to {folder}", file=os.path.basename((r.get("moves") or [{}])[0].get("from") or ""), folder=r.get("folder") or "") if r.get("kind") == "loose"
-                else M("Folder {old} isn’t named for its film: to {folder}", old=r.get("from_folder") or "", folder=r.get("folder") or "") for r in rows]
+        def line(r):
+            k, folder = r.get("kind"), r.get("folder") or ""
+            if k == "loose":
+                return M("{file} is loose in the library folder: to {folder}", file=os.path.basename((r.get("moves") or [{}])[0].get("from") or ""), folder=folder)
+            if k == "loose_book":
+                return M("{file} is loose in the library folder: to {folder}", file=os.path.basename(r.get("from_folder") or ""), folder=folder)
+            if k == "layout":
+                return M("Folder {old} doesn’t name its book: to {folder}", old=r.get("from_folder") or "", folder=folder)
+            if k == "join":
+                return M("{title} is split across {n} folders in {folder}: joined as one book", title=r.get("title") or "", n=len(r.get("parts") or []), folder=folder)
+            if k == "separate":
+                return M("{folder} holds {n} other books’ folders: each a book of its own again", one="{folder} holds another book’s folder: a book of its own again", folder=r.get("from_folder") or "", n=len(r.get("subs") or []))
+            return M("Folder {old} isn’t named for its film: to {folder}", old=r.get("from_folder") or "", folder=folder)
+        return [line(r) for r in rows]
+
+    def not_applicable(self, library: str) -> M | None:
+        """A podcast library: its episodes are in their podcast's folder already."""
+        if (self.app.library_info(library) or {}).get("media") == "podcast":
+            return M("Podcasts aren’t organized: each podcast’s episodes are in its folder already.")
+        return None
 
     # ------------------------------------------------------------ the plan
     def scan(self, data) -> dict:
         """A film library scanned: its loose files and the folders not named for their film."""
         library = data.key
         lib = self.app.library_info(library)
+        if lib and lib.get("kind") == "audio":
+            return self._scan_books(data, lib)
         if not lib or lib.get("type") != "movie":
             raise ValueError(M("Only movie libraries are organized: TV and music have folder layouts of their own."))
         recs = data.records
@@ -134,6 +274,77 @@ class OrganizeFolders(Tool):
         return {"library": str(library), "rows": rows[:MAX_ROWS], "total": len(rows), "records": len(recs),
                 "folders": len(folder_recs), "mirror": {"name": self.mirror_name(library)} if there is not None else None}
 
+    def _scan_books(self, data, lib: dict) -> dict:
+        """An audiobook library scanned (the server's books as the data layer read them, each with its files): the books
+        whose folder doesn't name them, those split across Part folders, and those other books are lumped into."""
+        library = str(data.key)
+        out: dict = {"library": library, "rows": [], "total": 0, "records": None, "folders": 0, "mirror": None, "books": True}
+        bk = data.books
+        if not bk:
+            out["why"] = "error" if data.errors.get("books") else "reading"
+            out["error"] = data.errors.get("books") or ""
+            return out
+        books_here = list(bk.get("here") or [])
+        roots = sorted((loc.rstrip("/") for loc in lib.get("locations") or []), key=len, reverse=True)
+        placed = []   # (book, root, its folder, lumped subfolders)
+        for i, b in enumerate(books_here):
+            if i % 50 == 0:
+                self.step(i, len(books_here))
+            paths = [str(p) for p, _size in b.get("files") or []]
+            root = next((x for x in roots if paths and all(p.startswith(x + "/") for p in paths)), None)
+            if not root:
+                continue
+            got = book_place([p[len(root) + 1:] for p in paths])
+            if got is not None:
+                placed.append((b, root, got[0], got[1]))
+        rows: list[dict] = []
+        common = lambda b, root: {"library": library, "title": b.get("title") or "", "rk": str(b.get("key") or ""), "thumb": b.get("thumb") or "",  # noqa: E731
+                                  "poster": b.get("thumb") or "", "root": root}
+        # one book split across Part folders: each part a book of its own under one folder
+        parts: dict[tuple, list] = {}
+        for b, root, base, subs in placed:
+            m = PART.match(os.path.basename(base)) if base and not subs else None
+            if m and "/" in base:
+                parts.setdefault((root, os.path.dirname(base)), []).append((int(m.group(1)), base, b))
+        bases = {(root, base) for _b, root, base, _s in placed}
+        joined = set()
+        for (root, parent), got in parts.items():
+            if len(got) < 2 or (root, parent) in bases or len({n for n, _base, _b in got}) != len(got):
+                continue   # (one part alone, a book in the folder above already, or two parts of one number: not one book's parts)
+            got.sort(key=lambda x: x[0])
+            first = got[0][2]
+            rows.append(dict(common(first, root), id="join:" + f"{root}/{parent}", kind="join", issues=["join"], rks=[str(b.get("key") or "") for _n, _base, b in got],
+                             folder=parent, parts=[{"from": base, "to": f"{parent}/Disc {n}", "book": b.get("title") or ""} for n, base, b in got]))
+            joined.update(str(b.get("key") or "") for _n, _base, b in got)
+        taken = {f"{root}/{base}".casefold() for _b, root, base, _s in placed}
+        for b, root, base, subs in placed:
+            key = str(b.get("key") or "")
+            if key in joined:
+                continue
+            if subs:
+                own = clean(str(b.get("title") or "")).replace("{", "").replace("}", "").strip(" .-")
+                if own and own.casefold() not in {x.casefold() for x in subs}:   # (its own files into a folder of its own, named for it)
+                    rows.append(dict(common(b, root), id="separate:" + f"{root}/{base}", kind="separate", issues=["separate"], folder=f"{base}/{own}", from_folder=base, subs=subs))
+                continue
+            want = book_folder(b)
+            if not want:
+                continue   # (no author or title to name its folder by)
+            if base == "":
+                rel = os.path.basename(str((b.get("files") or [[""]])[0][0]))
+                if f"{root}/{want}".casefold() in taken:
+                    continue
+                rows.append(dict(common(b, root), id="loose:" + f"{root}/{rel}", kind="loose_book", issues=["books"], folder=want, from_folder=rel,
+                                 moves=[{"from": f"{root}/{rel}", "to": f"{root}/{want}/{rel}", "media": True}]))
+                continue
+            if named_for(base, b) or f"{root}/{want}".casefold() in taken:
+                continue   # (named for it already, however it's written; or another book is where it would go)
+            rows.append(dict(common(b, root), id="layout:" + f"{root}/{base}", kind="layout", issues=["books"], folder=want, from_folder=base,
+                             inside=want.startswith(base + "/"), moves=[{"from": f"{root}/{base}", "to": f"{root}/{want}", "media": True}]))
+        order = {"separate": 0, "join": 1, "loose_book": 2, "layout": 3}
+        rows.sort(key=lambda x: (order.get(x["kind"], 9), sort_key(x["title"])))
+        out.update(rows=rows[:MAX_ROWS], total=len(rows), records=len(books_here), folders=len(bases))
+        return out
+
     def _sidecars(self, data, root: str, media_name: str) -> list[str]:
         """Files next to a loose film that belong to it (its subtitles, artwork): the same stem (from the folder tree as gathered)."""
         stem = os.path.splitext(media_name)[0]
@@ -152,12 +363,14 @@ class OrganizeFolders(Tool):
 
     def history_row(self, row: dict, outcome: dict) -> dict:
         """A row as its history shows it."""
+        if row.get("kind") in BOOK_KINDS:
+            return {"what": M("Book moved"), "folder": row.get("folder") or "", "files": len(row.get("moves") or row.get("parts") or row.get("subs") or [])}
         return {"what": M("Loose file moved") if row.get("kind") == "loose" else M("Folder renamed"), "folder": row.get("folder") or "",
                 "files": len(row.get("moves") or [])}
 
     def plex_keys(self, rows: list[dict]) -> list[str]:
         """The Plex records the rows change, to back up first."""
-        return [str(r["rk"]) for r in rows if r.get("rk")]  # (the record the new one is merged into)
+        return [str(r["rk"]) for r in rows if r.get("rk") and r.get("kind") not in BOOK_KINDS]  # (the record the new one is merged into; a book: no Plex record)
 
     def revert_row(self, row: dict, outcome: dict, backup: dict, log) -> None:
         """Each file given its old path again (a link: the same file), the new path removed, Plex asked to scan both folders."""
@@ -176,6 +389,8 @@ class OrganizeFolders(Tool):
     # ------------------------------------------------------------ doing it
     def apply_row(self, row: dict, log) -> dict:
         """A row applied: each file linked at its new path, the old one removed, Plex asked to scan."""
+        if row.get("kind") in BOOK_KINDS:
+            raise ValueError(M("Moving books isn’t built yet: Organize Folders shows what it would do, and nothing was moved."))
         library, rk, moves = row["library"], row["rk"], row["moves"]
         plex = self.app.media_server()
         for mv in moves:

@@ -59,6 +59,9 @@ class Tool:
     # any library, and its count says which the server lacks (evaluate.ToolUnit.applies) — the standard way a tool is
     # left out for a server, never a page or a rule of its own
     requires: tuple[str, ...] = ()
+    # what it needs instead on a library of one kind, where that's not the same ({"audio": (BOOKS, FOLDER_ITEMS)}: Organize
+    # Folders' books, moved on a server that follows a book's folder): requires_for says which a library is held to
+    requires_by_kind: ClassVar[dict[str, tuple[str, ...]]] = {}
     # the options, per library: [{"id", "name": M, "help": M, "kinds": the library kinds it's for, "default"}] — a switch
     # (default True/False: whether rows about that issue are live) or, with "choices": [(value, M)], a way to do it; with
     # "finds": True, a choice the scan itself goes by (what there is to find changes with it: worked out again, see finds())
@@ -301,10 +304,21 @@ class Tool:
                 n += r["stopped"]
         return n
 
+    def requires_for(self, library: str) -> tuple[str, ...]:
+        """What it needs of the media server on a library: what it needs on a library of that kind (requires_by_kind), else
+        what it requires."""
+        kind = (self.app.library_info(library) or {}).get("kind")
+        return tuple(self.requires_by_kind.get(str(kind), self.requires)) if kind else tuple(self.requires)
+
+    @classmethod
+    def requires_any(cls) -> tuple[str, ...]:
+        """Everything it may need of a media server, on a library of any kind: what each of its calls is held to."""
+        return tuple(dict.fromkeys([*cls.requires, *(c for caps in cls.requires_by_kind.values() for c in caps)]))
+
     def works_on(self, library: str) -> bool:
-        """Whether it works on the library: its kind, on a media server that has what the tool requires."""
+        """Whether it works on the library: its kind, on a media server that has what the tool requires there."""
         lib = self.app.library_info(library) or {}
-        return bool(lib.get("kind")) and lib.get("kind") in self.applies and self.app.server_lacks(self.requires, library=str(library)) is None
+        return bool(lib.get("kind")) and lib.get("kind") in self.applies and self.app.server_lacks(self.requires_for(library), library=str(library)) is None
 
     def ignored_rows(self, key: str, rows: list[dict]) -> list[dict]:
         """The rows whose items are ignored for this tool on Library Health (every item a row concerns): not counted."""

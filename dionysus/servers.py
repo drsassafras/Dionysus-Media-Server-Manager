@@ -21,6 +21,7 @@ from .i18n import M, msg
 from .mediaserver import (
     BOOKS,
     CALLS_OF,
+    FOLDER_ITEMS,
     NAMES,
     POSTERS,
     SCAN,
@@ -33,7 +34,7 @@ from .mediaserver import (
 )
 
 MAIN = "plex"          # the first server's id: the plex section's, its keys its own
-ADDED = frozenset({SCAN, POSTERS, BOOKS})   # the capabilities an added server gives through here, where its class has them
+ADDED = frozenset({SCAN, POSTERS, BOOKS, FOLDER_ITEMS})   # the capabilities an added server gives through here, where its class has them
 _KEY = re.compile(r"(s[1-9][0-9]{0,3})_(.+)", re.S)
 
 
