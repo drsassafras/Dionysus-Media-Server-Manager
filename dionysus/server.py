@@ -1673,7 +1673,7 @@ class _Handler(BaseHTTPRequestHandler):
                 raise SettingsError(M("unknown action"))
             return self._json(dict(jsonable(tool.snapshot()), started=started))
         if path == "/api/trash":
-            # a file a tool set aside (trash.py): {"path", "action": "purge" | "restore" | "keep"}
+            # a file a tool set aside (trash.py): {"path", "action": "purge" | "restore"}
             try:
                 self.app.trash.act(str(body.get("path") or ""), str(body.get("action") or ""))
             except ValueError as e:

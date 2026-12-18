@@ -4,12 +4,17 @@ state — while the others' are lost. Why: a copy added before the other was mat
 another folder, a re-added film — each ends up as a record of its own, with its own poster and
 history, and twice in every list.
 
-Two records are the same film when they hold the very same file (a link or a copy in another folder:
-the same size and running time), whatever they're matched to — or when they share a match, or,
-unmatched, when their files are named for the same title and year — and their running times agree (LEN_PCT / LEN_SECS: a little leeway for a
-different frame rate or cut of the credits; two films that merely share a title and year differ by
-more) — and they're the same edition (a Director's Cut and the theatrical cut are two records on
-purpose), unless their files are the very same file. The record kept is the one with the most edited
+Which files are one film is the file checks' to say, not this tool's: the very same file is libhealth._same_file
+(the one finder of it, for The same file on different items too: a link, or a copy with the same size and running
+time and the same bytes at both ends), and the files that are one film are libhealth.film_groups (the one finder
+of it, for Dissimilar file naming and Split Apart). Two records are the same film when they hold the very same
+file, whatever they're matched to — or when they share a match, or, unmatched, when their files are named for the
+same title and year — and their running times agree (LEN_PCT / LEN_SECS: a little leeway for a different frame
+rate or cut of the credits; two films that merely share a title and year differ by more) — and they're the same
+edition (a Director's Cut and the theatrical cut are two records on purpose), unless their files are the very
+same file. A match or a name never joins records whose files film_groups calls different films (a record matched
+to the wrong film still holds its own film's file): merged, they'd be one record Dissimilar file naming flags, and
+Split Apart would take apart again. The record kept is the one with the most edited
 fields, then the most files, then the oldest. Only this server's records: a merge changes nothing on
 the library's mirror (no file is touched), so its own duplicates are its own matter — or Sync Libraries', which
 merges them there when this server's edits win (tools/sync.py: one item here, several there).
@@ -21,7 +26,7 @@ from typing import Any, ClassVar
 
 from ..i18n import M
 from ..libdata import link_of
-from ..libhealth import file_title_year
+from ..libhealth import _file_rows, _same_file, file_title_year, film_groups
 from ..mediaserver import RECORDS, VERSIONS
 from ..paging import sort_key
 from ..sync import _compare_pair, side
@@ -47,16 +52,28 @@ def group_key(rec: dict) -> str | None:
     return f"name:{title}|{year}" if title else None
 
 
-def _files(rec: dict) -> list[tuple]:
-    """A record's files as (size, running time) — what tells the very same file."""
-    sizes = [f[1] if isinstance(f, (list, tuple)) else 0 for f in rec.get("files") or []]
-    durs = list(rec.get("durations") or [])
-    return [(s, durs[i] if i < len(durs) else 0) for i, s in enumerate(sizes)]
+def file_rows(rec: dict, file_of=None) -> list[dict]:
+    """A record's files as the file checks take them (libhealth._file_rows: {"path", "size", "duration"}), each with
+    what the data layer read of it on disk ({"ino", "dev", "local"}: ``file_of(path)``, where known), so the very same
+    file is told as the file checks tell it — one inode, or the same bytes at both ends."""
+    rows = _file_rows(rec)
+    if file_of is not None:
+        for r in rows:
+            got = file_of(r["path"]) or {}
+            r.update({k: got[k] for k in ("ino", "dev", "local") if got.get(k)})
+    return rows
 
 
-def same_file(a: tuple, b: tuple) -> bool:
-    """The very same bytes: the same size, and the running time Plex read from it (to the half second)."""
-    return bool(a[0] and a[0] == b[0] and abs(a[1] - b[1]) <= 500)
+def same_file(a: list[dict], b: list[dict]) -> bool:
+    """Whether two records hold the very same file (libhealth._same_file, the file checks' finder of it). ``a``, ``b``:
+    their file_rows."""
+    return any(_same_file(x, y) for x in a for y in b)
+
+
+def one_film(rows: list[dict]) -> bool:
+    """Whether files are all one film, as the file checks say (libhealth.film_groups: Dissimilar file naming's and Split
+    Apart's finder) — what a match or a name may join, so a merge never makes a record those would take apart."""
+    return len(film_groups(rows)) <= 1
 
 
 def plain_title(rec: dict) -> str:
@@ -88,14 +105,16 @@ def other_parts(a: dict, b: dict) -> bool:
     return bool(pa and pb and not pa & pb)
 
 
-def duplicates(a: dict, b: dict) -> bool:
-    """Whether two records of one group are one film: running times that agree, the same edition, and
-    the same title — two records matched to one entry yet titled apart were told apart on purpose: a
-    work released in parts, Henry IV Part 1 and Part 2, each its own record — unless they hold the
-    very same file."""
-    identical = any(same_file(x, y) for x in _files(a) for y in _files(b))
-    if identical:
+def duplicates(a: dict, b: dict, ra: list[dict] | None = None, rb: list[dict] | None = None) -> bool:
+    """Whether two records of one group are one film: their files one film (one_film), running times that agree, the
+    same edition, and the same title — two records matched to one entry yet titled apart were told apart on purpose: a
+    work released in parts, Henry IV Part 1 and Part 2, each its own record — unless they hold the very same file.
+    ``ra``, ``rb``: their file_rows (made here without what's on disk when not given)."""
+    ra, rb = file_rows(a) if ra is None else ra, file_rows(b) if rb is None else rb
+    if same_file(ra, rb):
         return True
+    if not one_film(ra + rb):
+        return False
     if other_parts(a, b):
         return False
     if plain_title(a) and plain_title(b) and plain_title(a) != plain_title(b):
@@ -114,10 +133,12 @@ def keep_rank(rec: dict) -> tuple:
     return (len(rec.get("locked") or []), len(rec.get("files") or []), -int(key) if str(key).isdigit() else 0)
 
 
-def clusters(recs: list[dict]) -> list[tuple[str, list[dict]]]:
+def clusters(recs: list[dict], file_of=None) -> list[tuple[str, list[dict]]]:
     """A library's records gathered into the films that are on more than one record: [(why, records)],
     why "file" (they hold the very same file), "matched" (the same match) or "named" (unmatched, named
-    for the same title and year) — union-find over the pairs that are duplicates()."""
+    for the same title and year) — union-find over the pairs that are duplicates(). ``file_of``: a file's
+    row in the data layer by its path (file_rows), so the very same file is told by its inode or bytes too."""
+    rows = [file_rows(r, file_of) for r in recs]
     parent = list(range(len(recs)))
     why: dict[int, str] = {}
     grouped = {i: [i] for i in range(len(recs))}  # (each group's records, by its root)
@@ -135,21 +156,25 @@ def clusters(recs: list[dict]) -> list[tuple[str, list[dict]]]:
             # copies, each on a record, mustn't be pulled in with the other part's by one record titled for the wrong one
             if how != "file" and any(other_parts(recs[x], recs[y]) for x in grouped[ri] for y in grouped[rj]):
                 return
+            # …nor two groups whose files, together, the file checks call different films (one_film): a record matched
+            # to the wrong film, holding another film's file, mustn't pull it in by its match
+            if how != "file" and not one_film([f for x in grouped[ri] + grouped[rj] for f in rows[x]]):
+                return
             parent[ri] = rj
             grouped[rj] += grouped.pop(ri)
         if how == "file" or rj not in why:
             why[rj] = how
     # the same file on two records: by size (then the running time), whatever they're matched to
     by_size: dict[int, list] = {}
-    for i, r in enumerate(recs):
-        for size, _ in _files(r):
-            if size:
-                by_size.setdefault(size, []).append(i)
+    for i in range(len(recs)):
+        for f in rows[i]:
+            if f["size"]:
+                by_size.setdefault(f["size"], []).append(i)
     for same in by_size.values():
         for a in range(len(same)):
             for b in range(a + 1, len(same)):
                 i, j = same[a], same[b]
-                if i != j and any(same_file(x, y) for x in _files(recs[i]) for y in _files(recs[j])):
+                if i != j and same_file(rows[i], rows[j]):
                     union(i, j, "file")
     # the same match, or the same name: with running times that agree, and the same edition
     groups: dict[str, list] = {}
@@ -161,7 +186,7 @@ def clusters(recs: list[dict]) -> list[tuple[str, list[dict]]]:
         for a in range(len(members)):
             for b in range(a + 1, len(members)):
                 i, j = members[a], members[b]
-                if duplicates(recs[i], recs[j]):
+                if duplicates(recs[i], recs[j], rows[i], rows[j]):
                     union(i, j, "matched" if k.startswith("guid:") else "named")
     out: dict[int, list] = {}
     for i, r in enumerate(recs):
@@ -183,7 +208,7 @@ class MergeDuplicates(Tool):
     applies = ("movie", "tv")
     requires = (RECORDS, VERSIONS)
     options: ClassVar[list[Any]] = [{"id": "file", "name": M("The same file on two records"), "help": M("Two records hold the very same file — a link, or a copy in another folder with the same size and running time — whatever each is matched to."), "kinds": ("movie", "tv"), "default": True},
-               {"id": "matched", "name": M("Two records with the same match"), "help": M("Two records Plex matched to the same film or show, with running times that agree and the same edition."), "kinds": ("movie", "tv"), "default": True},
+               {"id": "matched", "name": M("Two records with the same match"), "help": M("Two records Plex matched to the same film or show, with running times that agree, the same edition, and files named for one film (as Dissimilar file naming tells them): a record matched to the wrong film isn’t pulled in by its match."), "kinds": ("movie", "tv"), "default": True},
                {"id": "named", "name": M("Unmatched records named alike"), "help": M("Two unmatched records whose files are named for the same title and year, with running times that agree."), "kinds": ("movie", "tv"), "default": True}]
     flag_help = M("The same film or show on several Plex records (the same match, or files named for the same title and year): twice in every list, two posters, watched on one but not the other. Merge Duplicates makes them one record with versions, keeping its edits, poster and watched state.")
 
@@ -199,7 +224,7 @@ class MergeDuplicates(Tool):
             raise ValueError(M("Only movie and TV libraries have records to merge."))
         recs = data.records
         rows = []
-        found = clusters(recs)
+        found = clusters(recs, lambda path: data.file(self.app.map_path(path)))
         for i, (why, cluster) in enumerate(found):
             if i % 20 == 0:
                 self.step(i, len(found))

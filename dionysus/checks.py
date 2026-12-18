@@ -771,7 +771,7 @@ def _tool_items(app) -> list[dict]:
     if stuck:
         out.append(dict(item("warn", M("{n} set-aside files can’t be deleted yet", one="{n} set-aside file can’t be deleted yet", n=len(stuck)),
                              M("Plex here, or the mirror’s, still lists them after {days} days: {files}.", days=14, files=[os.path.basename(e["path"]) for e in stuck[:3]]),
-                             M("On [the Duplicate Versions page](/versions): delete it now, put it back, or keep it set aside.")),
+                             M("On [the Duplicate Versions page](/versions): delete it now, or put it back.")),
                         link={"href": "/versions", "text": M("Open Duplicate Versions")}))
     folders = (getattr(app, "tools", None) or {}).get("folders")
     late = folders.stuck() if folders else []

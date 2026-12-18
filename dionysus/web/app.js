@@ -564,9 +564,17 @@ PCI18N.ready.then(function () {
   function tile(n, label, color) {
     return '<div class="card tile"><div class="big" data-css="color:' + color + '">' + esc(n || 0) + '</div><div class="det s-m0">' + esc(label) + "</div></div>";
   }
+  // A page's title, what it's about and its buttons — with, on a page under another (a tool's, under Tools: pageParent), a
+  // back arrow beside the title to that page, hanging in the margin so the title keeps its line
   function top(title, sub, actions) {
-    return '<div class="top"><div><h1>' + esc(title) + '</h1><div class="sub">' + sub + "</div></div>" + (actions || "") + "</div>" + pairAsks();
+    const up = pageParent(page), name = up && T(up.name);
+    const back = up ? '<a class="backto" href="/' + up.page + '" data-nav title="' + H("Back to {page}", { page: name }) + '" aria-label="' + H("Back to {page}", { page: name }) + '">' +
+      '<svg class="ico" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></a>' : "";
+    return '<div class="top"><div>' + (back ? '<div class="titlerow">' + back + "<h1>" + esc(title) + "</h1></div>" : "<h1>" + esc(title) + "</h1>") +
+      '<div class="sub">' + sub + "</div></div>" + (actions || "") + "</div>" + pairAsks();
   }
+  // the page a page is under, its back arrow's (top): a tool's is Tools; the menu's own pages are under none
+  function pageParent(p) { return TOOL_PAGES[p] ? { page: "tools", name: N("Tools") } : null; }
   // Pair Now pressed on the Dionysus at a mirror's site (peerlink.py asks): said at the top of every page here, with where
   // to press it — or that no library here is mirrored by that server yet, so the Mirror page comes first
   function pairAsks() {
@@ -5621,8 +5629,8 @@ PCI18N.ready.then(function () {
   function groupTools(g) { return TOOLS.filter(function (t) { return t.group === g.id; }); }
   function toolsNav(current) {
     return '<div class="lctl s-mb14"><div class="seg small" role="tablist" aria-label="' + H("Tools") + '">' +
-      '<a role="tab" href="/tools" data-nav aria-selected="' + (current === "tools") + '">' + H("All tools") + "</a>" +
-      // a section's tools a line of their own (TOOL_GROUPS: the media file tools, then the media server's), All tools first
+      // a section's tools a line of their own (TOOL_GROUPS: the media file tools, then the media server's); the way back to
+      // the Tools page is the arrow beside the title (top)
       TOOL_GROUPS.map(function (g) {
         return groupTools(g).map(function (t) { return '<a role="tab" href="/' + t.page + '" data-nav aria-selected="' + (current === t.page) + '">' + esc(T(t.short || t.name)) + "</a>"; }).join("");
       }).join('<span class="segbreak" aria-hidden="true"></span>') + "</div></div>";
@@ -5694,7 +5702,7 @@ PCI18N.ready.then(function () {
   }
   function pageTools() {
     let out = top(T("Tools"), H("What Dionysus can do to your library beyond caching it. Each tool has a page of its own; none changes anything until you ask it to. The number on a card is what the tool has found to do, across your libraries."), "");
-    out += '<div class="stack">' + toolsNav("tools") + TOOL_GROUPS.map(function (g) {
+    out += '<div class="stack">' + TOOL_GROUPS.map(function (g) {
       return '<section><h2 class="toolgrp">' + esc(T(g.name)) + '</h2><p class="sub">' + esc(T(g.about)) + "</p>" + TOOL_PARTS.map(function (part) {
         const tools = groupTools(g).filter(function (t) { return t.part === part.id; });
         return tools.length ? '<h3 class="subh">' + esc(T(part.name)) + '</h3><div class="grid s-mt0">' + tools.map(function (t) {
@@ -6585,16 +6593,17 @@ PCI18N.ready.then(function () {
       const mname = mirrorName(e.library);
       const here = e.here ? badge("pass", T("Gone from Plex")) : badge("info", T("Plex still lists it"));
       const there = e.there === null || e.there === undefined ? "" : " " + (e.there ? badge("pass", T("Gone from {name}", { name: mname })) : badge("info", T("{name} still lists it", { name: mname })));
-      const when = e.clear_at ? '<div class="det">' + H("Deleted for good {when}", { when: fmtWhen(e.clear_at + tr.hold_days * 86400) }) + "</div>" : "";
+      // when it goes for good: once every Plex has let go, the hold; until then, the hold hasn't started
+      const when = '<div class="det">' + (e.clear_at ? H("Deleted for good {when}", { when: fmtWhen(e.clear_at + tr.hold_days * 86400) }) : H("Its {n} days start once Plex lets go of it.", { n: tr.hold_days })) + "</div>";
       return here + there + (e.stuck ? " " + badge("warn", T("Held: not deleted after {n} days", { n: 14 })) : "") + when + (e.error ? '<div class="det bad">' + esc(e.error) + "</div>" : "") + (e.note ? '<div class="det muted">' + esc(e.note) + "</div>" : "");
     };
     const act = function (e, a, label, pri) { return '<button class="btn sm' + (pri ? " pri" : "") + '" type="button" data-act="trash" data-trash="' + a + '" data-path="' + esc(e.path) + '">' + label + "</button> "; };
-    return '<section class="card">' + heading(esc(T("Set Aside")), N("Files the tools set aside, in the library’s .plexcache-trash folder, waiting until Plex no longer lists them (and the mirror’s Plex, where the library has one), then the hold. A file that never gets there is held and said so on Health: delete it now, put it back, or keep it set aside and stop following it.")) +
-      '<p class="help">' + H("Kept {n} days once every Plex has let go of them (the backup length in <a href=\"/system#prefs\" data-nav>System → Preferences</a>).", { n: tr.hold_days }) + "</p>" +
+    return '<section class="card">' + heading(esc(T("Set Aside")), N("Files the tools have already taken out of the library: moved to its .plexcache-trash folder, where they’re the backup. Each waits until Plex no longer lists it (and the mirror’s Plex, where the library has one), then is kept for the backup length and deleted for good. One that Plex still lists after 14 days is said so on Health, and can then be deleted now. Until it goes, any file can be put back.")) +
+      '<p class="help">' + H("Already moved out of the library, into its trash folder, as a backup. Each is deleted for good {n} days after every Plex has let go of it (the backup length in <a href=\"/system#prefs\" data-nav>System → Preferences</a>); until then, Put Back returns it.", { n: tr.hold_days }) + "</p>" +
       '<div class="tbl-wrap"><table class="tbl"><thead><tr><th scope="col">' + H("File") + '</th><th scope="col">' + H("Now") + '</th><th scope="col"><span class="sr-only">' + H("Actions") + '</span></th></tr></thead><tbody>' +
       items.map(function (e) {
         return "<tr><td>" + esc(e.title) + '<div class="det mono">' + esc(e.path.split("/").pop()) + '</div><div class="det">' + esc(msg(e.why)) + " · " + fmtWhen(e.at) + "</div></td><td>" + state(e) + "</td><td>" +
-          act(e, "purge", H("Delete Now")) + act(e, "restore", H("Put Back")) + act(e, "keep", H("Keep Set Aside")) + "</td></tr>";
+          act(e, "restore", H("Put Back")) + (e.stuck ? act(e, "purge", H("Delete Now")) : "") + "</td></tr>";  // (Delete Now only once it's held: said on Health)
       }).join("") + "</tbody></table></div></section>";
   }
   function pageVersions() {
@@ -7709,7 +7718,7 @@ PCI18N.ready.then(function () {
     api("/api/tools/" + el.dataset.tool, { action: "apply", ids: ids, choices: choices }).then(function () { PROC = null; load(); }).catch(function (e) { toast(e.message, true); load(); });
   }
   function actTrash(el) {
-    // a file a tool set aside: deleted now, put back, or kept set aside (trash.py)
+    // a file a tool set aside: put back, or (once held) deleted now (trash.py)
     el.disabled = true;
     api("/api/trash", { path: el.dataset.path, action: el.dataset.trash }).then(function () { load(); }).catch(function (e) { toast(e.message, true); load(); });
   }

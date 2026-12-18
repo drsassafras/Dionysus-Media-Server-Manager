@@ -7805,7 +7805,7 @@ class DataLayerTests(unittest.TestCase):
         tt = ToolsTests()
         app, plex, _client, cat, _ = tt._app(mirror=True)                                               # (Sync Libraries: a mirror to compare with)
         rootd = os.path.join(cat["root"], "Movies")
-        copy = os.path.join(rootd, "Film 1 (2011) [copy].mkv")
+        copy = os.path.join(rootd, "Movie 1 (2011) [copy].mkv")
         fakes.make_mkv(copy, 1024 * 1024)
         plex.cat["movies"].append({"path": copy, "size": 1, "kbps": 1, "key": "190", "title": "Film 1", "year": 2011, "guid": "plex://movie/1", "duration": 5401000})
         twin = os.path.join(rootd, "Movie & Friends 2 (2012)", "Movie 2 twin.mkv")
@@ -7919,7 +7919,7 @@ class DataLayerTests(unittest.TestCase):
         self.assertEqual(app.tools["merge"].counts(), {"total": 0, "ignored": 0, "libraries": {"1": 0, "2": 0}, "blocked": {"1": 0, "2": 0}, "pending": []})
         self.assertEqual(app.tools["unlink"].counts()["total"], 0)
         # Plex: a second record of Film 1 (its stamp moves); the tick sees it
-        copy = os.path.join(cat["root"], "Movies", "Film 1 (2011) [copy].mkv")
+        copy = os.path.join(cat["root"], "Movies", "Movie 1 (2011) [copy].mkv")
         fakes.make_mkv(copy, 1024 * 1024)
         plex.cat["movies"].append({"path": copy, "size": 1, "kbps": 1, "key": "190", "title": "Film 1", "year": 2011, "guid": "plex://movie/1", "duration": 5401000})
         plex.changed_at = "2"
@@ -9437,7 +9437,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
             self.assertNotIn('<p class="help">', body.group(1), f"page{name.capitalize()} explains itself in a paragraph: put it behind the card's How it works")
         # a library with something for every tool: a duplicate record, a duplicate file, a loose film, a hard link
         rootd = os.path.join(cat["root"], "Movies")
-        copy = os.path.join(rootd, "Film 1 (2011) [copy].mkv")
+        copy = os.path.join(rootd, "Movie 1 (2011) [copy].mkv")
         fakes.make_mkv(copy, 1024 * 1024)
         plex.cat["movies"].append({"path": copy, "size": 1, "kbps": 1, "key": "190", "title": "Film 1", "year": 2011, "guid": "plex://movie/1", "duration": 5401000})
         twin = os.path.join(rootd, "Movie & Friends 2 (2012)", "Movie 2 twin.mkv")
@@ -9578,7 +9578,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         tt = ToolsTests()
         app, plex, _client, cat, _ = tt._app(mirror=mirror)
         rootd = os.path.join(cat["root"], "Movies")
-        copy = os.path.join(rootd, "Film 1 (2011) [copy].mkv")
+        copy = os.path.join(rootd, "Movie 1 (2011) [copy].mkv")
         fakes.make_mkv(copy, 1024 * 1024)
         plex.cat["movies"].append({"path": copy, "size": 1, "kbps": 1, "key": "190", "title": "Film 1", "year": 2011, "guid": "plex://movie/1", "duration": 5401000})
         twin = os.path.join(rootd, "Movie & Friends 2 (2012)", "Movie 2 twin.mkv")
@@ -10517,7 +10517,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         self.assertIn("toolApply(name, t, cards.can, spec.confirm, spec.applies(sc))", js)
         # drawn with rows: the box, then the Apply row straight after it — what it does, what it changes, the backup plan
         rootd = os.path.join(cat["root"], "Movies")
-        copy = os.path.join(rootd, "Film 1 (2011) [copy].mkv")
+        copy = os.path.join(rootd, "Movie 1 (2011) [copy].mkv")
         fakes.make_mkv(copy, 1024 * 1024)
         plex.cat["movies"].append({"path": copy, "size": 1, "kbps": 1, "key": "190", "title": "Film 1", "year": 2011, "guid": "plex://movie/1", "duration": 5401000})
         twin = os.path.join(rootd, "Movie & Friends 2 (2012)", "Movie 2 twin.mkv")
@@ -10563,7 +10563,7 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         app.settings.update({"general": {"backup": "manual"}})
         self.assertNotIn("Sync", said)                                                                # (no mirror: nothing to say of one)
         app, plex, _client, cat, other = tt._app(mirror=True)
-        copy = os.path.join(cat["root"], "Movies", "Film 1 (2011) [copy].mkv")
+        copy = os.path.join(cat["root"], "Movies", "Movie 1 (2011) [copy].mkv")
         fakes.make_mkv(copy, 1024 * 1024)
         assert other is not None
         for c in (plex.cat, other.cat):
@@ -10791,10 +10791,18 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         st = app.state()
         cards = dict(re.findall(r'<section class="card toolcard"><h2><a href="/(\w+)" data-nav>.*?</h2><p>(.*?)</p></section>', self._render(st, "tools")["html"]))
         self.assertEqual(set(cards), nav)
+        # the Tools page is under no page: no arrow back, and no tabs (its cards list every tool)
+        tools_html = self._render(st, "tools")["html"]
+        self.assertNotIn('class="backto"', tools_html)
+        self.assertNotIn('role="tablist" aria-label="Tools"', tools_html)
         for name in sorted(nav):
             with self.subTest(page=name):
                 html = self._render(st, name)["html"]
-                sub = re.search(r'<div class="top"><div><h1>.*?</h1><div class="sub">(.*?)(?:<br>|</div>)', html, re.S)
+                # each tool's page: the arrow back to the Tools page beside its title (top: pageParent), named for it, and
+                # no "All tools" tab among the tools' tabs
+                self.assertIn('<div class="top"><div><div class="titlerow"><a class="backto" href="/tools" data-nav title="Back to Tools" aria-label="Back to Tools">', html)
+                self.assertNotIn(">All tools<", html)
+                sub = re.search(r'<div class="top"><div><div class="titlerow"><a class="backto"[^>]*>.*?</a><h1>.*?</h1></div><div class="sub">(.*?)(?:<br>|</div>)', html, re.S)
                 self.assertIsNotNone(sub, f"{name}: no description under the title")
                 assert sub is not None
                 self.assertEqual(sub.group(1), cards[name])
@@ -25729,8 +25737,9 @@ class ToolsTests(unittest.TestCase):
         from dionysus.tools.merge import group_key
         app, plex, client, cat, other = self._app(mirror=True)
         tool = app.tools["merge"]
-        # a second record of Film 1, with its own file; Film 1's first record has edits (kept)
-        copy = os.path.join(cat["root"], "Movies", "Film 1 (2011) [copy].mkv")
+        # a second record of Film 1, with its own file (named for the film its first record's file is: the file checks
+        # call the two one film); Film 1's first record has edits (kept)
+        copy = os.path.join(cat["root"], "Movies", "Movie 1 (2011) [copy].mkv")
         fakes.make_mkv(copy, 1024 * 1024)
         assert other is not None
         for c in (plex.cat, other.cat):
@@ -25756,8 +25765,11 @@ class ToolsTests(unittest.TestCase):
         self.assertEqual(sorted(m["key"] for m in plex.cat["movies"]), ["100", "102", "103", "190"])
         self.assertEqual(next(m for m in plex.cat["movies"] if m["key"] == "190")["more"], [path1])  # a version of the kept record now
         # a record whose versions are named for different films (Plex Checks: Dissimilar file naming) — here
-        # Film 1 and Movie 1 on 190 — stops the row (red on the page; Apply leaves it) until it's ignored there
-        copy2 = os.path.join(cat["root"], "Movies", "Again", "Film 1 (2011) [copy].mkv")
+        # Movie 1 and Film 9 on 190 — stops the row (red on the page; Apply leaves it) until it's ignored there
+        stray = os.path.join(cat["root"], "Movies", "Film 9 (2019).mkv")
+        fakes.make_mkv(stray, 1024 * 1024)
+        next(m for m in plex.cat["movies"] if m["key"] == "190")["more"].append(stray)
+        copy2 = os.path.join(cat["root"], "Movies", "Again", "Movie 1 (2011) [copy].mkv")
         fakes.make_mkv(copy2, 1024 * 1024)
         plex.cat["movies"].append({"path": copy2, "size": 1, "kbps": 1, "key": "191", "title": "Film 1", "year": 2011, "guid": "plex://movie/9", "duration": 5401000})
         app.libdata.refresh("1")
@@ -25774,17 +25786,17 @@ class ToolsTests(unittest.TestCase):
         self.assertEqual(snap["results"][0]["result"], "done")
         # another edition isn't a duplicate (unless it's the very same file); nor is a film of another length
         from dionysus.tools import merge as mg
-        rec = lambda key, **kw: dict({"key": key, "files": [("/m/%s.mkv" % key, 100 + int(key))], "durations": [5400000], "edition": "", "locked": []}, **kw)
+        rec = lambda key, **kw: dict({"key": key, "files": [("/m/%s/The Film (2001).mkv" % key, 100 + int(key))], "durations": [5400000], "edition": "", "locked": []}, **kw)
         self.assertTrue(mg.duplicates(rec("1"), rec("2")))
         self.assertFalse(mg.duplicates(rec("1"), rec("2", edition="Director’s Cut")))
-        self.assertTrue(mg.duplicates(rec("1"), rec("2", edition="Director’s Cut", files=[("/m/1.mkv", 101)])))  # (the same file: one film)
-        self.assertFalse(mg.duplicates(rec("1"), rec("2", durations=[5400000 + 5 * 60000], files=[("/m/2.mkv", 7)])))
-        self.assertTrue(mg.duplicates(rec("1"), rec("2", durations=[5400000 + 20000], files=[("/m/2.mkv", 7)])))     # (a few seconds: fine)
+        self.assertTrue(mg.duplicates(rec("1"), rec("2", edition="Director’s Cut", files=[("/m/1/The Film (2001).mkv", 101)])))  # (the same file: one film)
+        self.assertFalse(mg.duplicates(rec("1"), rec("2", durations=[5400000 + 5 * 60000], files=[("/m/2/The Film (2001).mkv", 7)])))
+        self.assertTrue(mg.duplicates(rec("1"), rec("2", durations=[5400000 + 20000], files=[("/m/2/The Film (2001).mkv", 7)])))     # (a few seconds: fine)
         self.assertEqual([w for w, _ in mg.clusters([rec("1", guid="g", matched=True), rec("2", guid="g", matched=True, durations=[9000000]), rec("3", guid="g", matched=True)])], ["matched"])
         # a work in parts, each part a record, all matched to one entry but titled apart on purpose — kept apart
         parts = [rec("1", guid="g", matched=True, title="Henry IV, Part 1", files=[("/m/Henry IV Part 1 (2012).mkv", 101)]),
                  rec("2", guid="g", matched=True, title="Henry IV Part 2", files=[("/m/Henry IV Part 2 (2012).mkv", 102)])]
-        self.assertFalse(mg.duplicates(*parts))
+        self.assertFalse(mg.duplicates(parts[0], parts[1]))
         self.assertEqual(mg.clusters(parts), [])
         # …unless a part is there twice as the very same file: those two are duplicates, the other part still apart
         parts.append(rec("3", guid="g", matched=True, title="Shakespeare’s Globe: Henry IV, Part 2", files=[("/m/Henry IV Part 2 (2012) copy.mkv", 102)]))
@@ -25806,6 +25818,37 @@ class ToolsTests(unittest.TestCase):
         # the very same file (a link, a copy) on two records matched to different entries — or one unmatched: one film
         same = [rec("1", guid="g", matched=True), rec("2", guid="local://2", matched=False, files=[("/other/1.mkv", 101)])]
         self.assertEqual([(w, [r["key"] for r in c]) for w, c in mg.clusters(same)], [("file", ["1", "2"])])
+        # one finder of what's one film, the file checks' (libhealth.film_groups, Dissimilar file naming's and Split Apart's):
+        # a match never pulls in a record holding another film's file — your library's real cases. Merged, the record
+        # would be one Dissimilar file naming flags and Split Apart takes apart again
+        jewels = [rec("1", guid="local://1", matched=False, title="Jewels Paris Ballet (2005)", durations=[5880000],
+                      files=[("/m/Jewels Paris Ballet (2005)/Jewels Paris Ballet (2005) DVDRip.mkv", 1400000000)]),
+                  rec("2", guid="j", matched=True, title="Jewels - Paris National Ballet (2005)", durations=[5760000],
+                      files=[("/m/George Balanchine - Jewels Mariinsky Theatre (2009)/George Balanchine - Jewels Mariinsky Theatre (2009).mkv", 2100000000)]),
+                  rec("3", guid="j", matched=True, title="Jewels - Paris National Ballet (2005)", durations=[5880000],
+                      files=[("/m/Jewels Paris ballet (2005) DVDRip.mkv", 1400000000)])]
+        self.assertEqual([(w, [r["key"] for r in c]) for w, c in mg.clusters(jewels)], [("file", ["1", "3"])])     # (the Mariinsky 2009 left on its own)
+        tale = [rec("1", guid="w", matched=True, title="The Winter's Tale - Royal Ballet (2014)", durations=[8460000],
+                    files=[("/m/Romeo and Juliet - Royal Ballet (2015) {imdb-tt4307540}/Romeo and Juliet - Royal Ballet (2015) {imdb-tt4307540} ROH 09.22.2015 HDTV 1080i AC3.mkv", 9000000000)]),
+                rec("2", guid="w", matched=True, title="The Winter's Tale - Royal Ballet (2014)", durations=[8520000],
+                    files=[("/m/The Winter's Tale - Royal Ballet (2014) {tmdb-319980}/The Winter's Tale - Royal Ballet (2014) {tmdb-319980} 04.28.2014 HDTV 1080i AC3.mkv", 9100000000)])]
+        self.assertEqual(mg.clusters(tale), [])                                                       # (two films, one match: not merged)
+        self.assertFalse(mg.duplicates(tale[0], tale[1]))
+        # …while the same film's copies, named alike or not at all alike but the same file, still are
+        same_film = [rec("1", guid="b", matched=True, title="La Bayadere", files=[("/m/La Bayadere (2007).mkv", 2981726354)]),
+                     rec("2", guid="b", matched=True, title="La Bayadere", files=[("/m/x/La Bayadere - Mariinsky Ballet (2007) x265 480p.mkv", 2981726354)]),
+                     rec("3", guid="b", matched=True, title="La Bayadere", files=[("/m/y/La Bayadere (2007) 1080p.mkv", 5100000000)])]
+        self.assertEqual([[r["key"] for r in c] for _, c in mg.clusters(same_film)], [["1", "2", "3"]])
+        # the very same file is the file checks' too (libhealth._same_file): with the bytes to read, the same size and
+        # length but other bytes isn't one file
+        d = tempfile.mkdtemp(dir=TMP)
+        a, b = os.path.join(d, "a.mkv"), os.path.join(d, "b.mkv")
+        for p, fill in ((a, b"a"), (b, b"b")):
+            with open(p, "wb") as fh:
+                fh.write(fill * 4096)
+        alike = [rec("1", files=[("/m/One (2001).mkv", 4096)]), rec("2", files=[("/m/Two (2002).mkv", 4096)])]
+        self.assertEqual([w for w, _ in mg.clusters(alike)], ["file"])                                # (nothing to read: size and length must do)
+        self.assertEqual(mg.clusters(alike, {"/m/One (2001).mkv": {"local": a}, "/m/Two (2002).mkv": {"local": b}}.get), [])
         # only movie and TV libraries
         snap = self._run(tool, tool.scan_async("3"))
         self.assertIn("Only movie and TV", snap["error"])
@@ -26391,7 +26434,7 @@ class ToolsTests(unittest.TestCase):
         app.settings.update({"general": {"backup": "snapshot", "backup_days": 9}})                    # (no TrueNAS: the records are still backed up)
         self.assertEqual((app.state()["plex_backup"]["kind"], app.state()["plex_backup"]["days"]), ("records", 9))
         tool = app.tools["merge"]
-        copy = os.path.join(cat["root"], "Movies", "Film 1 (2011) [copy].mkv")
+        copy = os.path.join(cat["root"], "Movies", "Movie 1 (2011) [copy].mkv")
         fakes.make_mkv(copy, 1024 * 1024)
         plex.cat["movies"].append({"path": copy, "size": 1, "kbps": 1, "key": "190", "title": "Film 1", "year": 2011, "guid": "plex://movie/1", "duration": 5401000,
                                    "collections": ["Favourites"], "labels": ["kids"]})
@@ -26618,7 +26661,7 @@ class ToolsTests(unittest.TestCase):
             revert_job(app, job["job"])                                                              # (undone already)
         app.settings.update({"general": {"backup": "manual"}})
         # Merge Duplicates: the kept record split apart again
-        copy = os.path.join(root, "Film 1 (2011) [copy].mkv")
+        copy = os.path.join(root, "Movie 1 (2011) [copy].mkv")
         fakes.make_mkv(copy, 1024 * 1024)
         plex.cat["movies"].append({"path": copy, "size": 1, "kbps": 1, "key": "190", "title": "Film 1", "year": 2011, "guid": "plex://movie/1", "duration": 5401000})
         plex.changed_at = "2"
@@ -26669,7 +26712,7 @@ class ToolsTests(unittest.TestCase):
             post("/api/tools/nothing", {"action": "scan", "library": "1"})
         cm.exception.close()
         with self.assertRaises(urllib.error.HTTPError) as cm:
-            post("/api/trash", {"path": "/nowhere", "action": "keep"})
+            post("/api/trash", {"path": "/nowhere", "action": "restore"})
         cm.exception.close()
         self.assertFalse(post("/api/tools/merge", {"action": "apply", "ids": []})["started"])
 
@@ -27657,7 +27700,7 @@ class CountStandardTests(unittest.TestCase):
         """A row of another tool on a film's several records is stopped (merge first) in whichever library — from Merge
         Duplicates' analysis of that library, worked out before the tool's, not only the library Merge last scanned."""
         app, plex, _client, cat, _other = ToolsTests()._app()
-        copy = os.path.join(cat["root"], "Movies", "Film 1 (2011) [copy].mkv")
+        copy = os.path.join(cat["root"], "Movies", "Movie 1 (2011) [copy].mkv")
         fakes.make_mkv(copy, 1024 * 1024)
         plex.cat["movies"].append({"path": copy, "size": 1, "kbps": 1, "key": "190", "title": "Film 1", "year": 2011, "guid": "plex://movie/1", "duration": 5401000})
         app.scan_library()
@@ -28538,8 +28581,9 @@ class TrashTests(unittest.TestCase):
             t.act("/media/Movies/A/a.mkv", "frobnicate")
         with self.assertRaisesRegex(ValueError, "no such file"):
             t.act("/nope", "purge")
-        t.act("/media/Movies/A/a.mkv", "keep")
-        self.assertEqual((e["state"], t.snapshot()["items"], t.snapshot()["hold_days"]), ("kept", [], 30))
+        with self.assertRaisesRegex(ValueError, "unknown action"):                                    # (Keep Set Aside is gone: the backup length is the hold)
+            t.act("/media/Movies/A/a.mkv", "keep")
+        self.assertEqual((e["state"], t.snapshot()["hold_days"]), ("waiting", 30))
 
 
 class SyncApplyTests(unittest.TestCase):
@@ -29011,8 +29055,8 @@ class ServerRouteTests(unittest.TestCase):
             self.assertEqual((status, en(body["error"])), (400, "Nothing to do."))
             self.assertEqual(self.req("POST", f"/api/tools/{name}", {"action": "frob"})[0], 400)
         with mock.patch.object(self.app.trash, "act") as act, mock.patch.object(self.app.trash, "snapshot", return_value={"items": []}):
-            self.assertEqual(self.req("POST", "/api/trash", {"path": "/a", "action": "keep"})[1], {"items": []})
-            act.assert_called_once_with("/a", "keep")
+            self.assertEqual(self.req("POST", "/api/trash", {"path": "/a", "action": "restore"})[1], {"items": []})
+            act.assert_called_once_with("/a", "restore")
         with mock.patch.object(self.app.conversions, "act") as act, mock.patch.object(self.app.conversions, "snapshot", return_value={"items": []}):
             self.assertEqual(self.req("POST", "/api/conversions", {"original": "/a", "action": "check"})[1], {"items": []})
             act.assert_called_once_with("/a", "check")

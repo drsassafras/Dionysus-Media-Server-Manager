@@ -1,11 +1,12 @@
 """Files set aside by the tools (the library's .plexcache-trash), and when they go for good.
 
-A file set aside — a duplicate version, an old path after a move — is purged only once Plex here no
+A file set aside — a duplicate version, an old path after a move — is already out of the library: moved
+to its .plexcache-trash folder, where it's the backup. It's purged only once Plex here no
 longer lists it (a scan), and, with a mirror, once its Plex no longer lists it
 either (the synced folder carries the move there as a deletion), then after the hold
 (general.backup_days: the one length every backup is kept). A file that never meets that —
 the mirror keeps listing it, say — is held, and said so: Health lists it, and the tool's page offers
-Purge Now, Put Back and Keep (held, no longer followed). Kept in trash.json.
+Delete Now for it; any file can be put back until it's purged. Kept in trash.json.
 """
 
 import os
@@ -119,7 +120,7 @@ class Trash:
         return True
 
     def act(self, path: str, action: str) -> None:
-        """"purge": now; "restore": the file back where it was; "keep": held, no longer followed."""
+        """"purge": now (the page offers it once the file is held, said on Health); "restore": the file back where it was."""
         with self.lock:
             e = next((x for x in self.items if x["path"] == path), None)
         if e is None:
@@ -132,8 +133,6 @@ class Trash:
             self.app.optimizing.client.file_action("restore", e["trashed"], root=root or "")
             e.update(state="restored")
             self.app.activity.event("tools", M("put back: {file}", file=os.path.basename(e["path"])))
-        elif action == "keep":
-            e.update(state="kept")
         else:
             raise ValueError("unknown action")
         self.save()

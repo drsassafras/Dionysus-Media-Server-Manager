@@ -430,7 +430,8 @@ def plex_checks(item: dict, on: dict) -> list[dict]:
 
 
 def _same_file(a: dict, b: dict) -> bool:
-    """Two entries that are one file: the same inode, or the very same size and running time (to the
+    """Two entries that are one file — the one finder of it, for the duplicate checks, Duplicate Versions, film_groups and
+    Merge Duplicates' The same file on two records: the same inode, or the very same size and running time (to the
     half second) and — when both can be read ("local" paths) — the same bytes at both ends. Over
     thousands of files two merely alike in size and length do turn up; the bytes settle it."""
     if a.get("ino") and a.get("ino") == b.get("ino") and a.get("dev", 0) == b.get("dev", 0):
@@ -487,8 +488,8 @@ def _file_rows(item: dict) -> list[dict]:
 
 
 def film_groups(files: list[dict]) -> list[list[dict]]:
-    """An item's files grouped by the film each is: the one finder of it, for Dissimilar file naming and Split Apart's
-    groups, so the two can't disagree. ``files``: [{"path", "size", "duration"…}] (same_file_groups' rows). Files named
+    """An item's files grouped by the film each is: the one finder of it, for Dissimilar file naming, Split Apart's groups
+    and what Merge Duplicates may join by a match or a name (tools/merge.py one_film), so they can't disagree. ``files``: [{"path", "size", "duration"…}] (same_file_groups' rows). Files named
     for one film (file_title_year) are one, and so is a file named without a year beside its title's one year; and the
     file itself settles it: the same file under two names (same_file_groups: a link, or a copy of the same size and
     length) is one film, whatever its names say ("La Bayadere (2007).mkv" and its copy "La Bayadere - Mariinsky Ballet
