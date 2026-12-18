@@ -159,6 +159,7 @@ js_conventions = true
 js_likely_bugs = true
 js_complexity = true
 html_through_policy = true
+html_as_drawn = true
 
 [dhtml.dev]
 errors = "fail"

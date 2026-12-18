@@ -356,6 +356,18 @@ if os.environ.get("DEMO_INLINE_STYLES"):
     import dionysus.server as _srv
     # (only 'self' beside it: a browser ignores 'unsafe-inline' where a hash or nonce is given)
     _srv.CSP = _re.sub(r"style-src [^;]*", "style-src 'self' 'unsafe-inline'", _srv.CSP, count=1)
+# DEMO_PAGE: one of the pages that aren't the app's own, drawn for the accessibility check (tests/webplan.py) — "signin",
+# the sign-in page (/login) as it's drawn once a password is chosen (a made-up one, never anyone's); "trust", the trust
+# page, as a device that reaches the app over plain HTTP sees it where the app answers HTTPS of its own (every page's
+# address gives it then: server.py's do_GET)
+DEMO_PAGE = os.environ.get("DEMO_PAGE", "")
+if DEMO_PAGE == "signin":
+    _said = app.auth.set_password("Harbour-Street-demo-7391")
+    if _said:
+        raise SystemExit(f"the demo's sign-in page: no password ({_said})")
+elif DEMO_PAGE == "trust":
+    import dionysus.server as _srv_plain
+    _mock.patch.object(_srv_plain._Handler, "_plain", lambda self: True).start()
 httpd = serve(app, "127.0.0.1", port)
 print(f"demo on http://127.0.0.1:{port}", flush=True)
 httpd.serve_forever()

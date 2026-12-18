@@ -8,7 +8,8 @@ check (callboard tool webcheck) runs first and reads as JSON.
 makes (/theme.js) and every page as the app draws it (tests/render.js: PageStructureTests.PAGES_DRAWN), before the
 first checks have run and after, each the whole document (its head, its body as drawn, its scripts: what
 html-validate:document holds a page to). "a11y": the pages axe-core draws — every page of the app (app.js's PAGES) on the two
-demos (tests/demo.py: the showcase, mostly set up well, and the one with problems to show), in each look (Classic and
+demos (tests/demo.py: the showcase, mostly set up well, and the one with problems to show), and the sign-in and trust
+pages (each on a demo of its own: DEMO_PAGE), in each look (Classic and
 Dionysus, light and dark), each waited for until its title is drawn and its decorations painted (decor.js paints on
 the next frames).
 """
@@ -22,6 +23,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(ROOT, "dionysus", "web")
 LOOKS = (("classic", "Classic", "light"), ("classic", "Classic", "dark"), ("dionysus", "Dionysus", "light"), ("dionysus", "Dionysus", "dark"))
 DEMOS = {"showcase": {"DEMO_SHOWCASE": "1"}, "problems": {"DEMO_PROBLEMS": "1"}}
+# the pages that aren't the app's own, each on a demo of its own (tests/demo.py's DEMO_PAGE): the sign-in page (a
+# password chosen) and the trust page (plain HTTP where the app answers HTTPS) — each by an address that draws it
+OTHER_PAGES = {"signin": ("/login", "the sign-in page"), "trust": ("/health", "the trust page")}
 DRAWN = 1500   # ms: the page's first draw and its decorations
 
 
@@ -35,11 +39,16 @@ def app_pages() -> list[str]:
 
 
 def a11y() -> dict:
-    """The accessibility check's pages: each page of the app, on each demo, in each look."""
-    servers = {name: {"cmd": [sys.executable, os.path.join(ROOT, "tests", "demo.py"), "{port}"], "env": env, "ready": "/api/state"} for name, env in DEMOS.items()}
-    pages = [{"server": demo, "path": f"/{page}", "label": f"/{page} ({demo}) {name} {mode}", "scheme": mode,
+    """The accessibility check's pages: each page of the app, on each demo, and the sign-in and trust pages, in each look."""
+    demo = [sys.executable, os.path.join(ROOT, "tests", "demo.py"), "{port}"]
+    servers = {name: {"cmd": demo, "env": env, "ready": "/api/state"} for name, env in DEMOS.items()}
+    servers.update({name: {"cmd": demo, "env": {"DEMO_PAGE": name}, "ready": "/healthz"} for name in OTHER_PAGES})   # (/api/state: signed in only)
+    pages = [{"server": demo_, "path": f"/{page}", "label": f"/{page} ({demo_}) {name} {mode}", "scheme": mode,
               "storage": {"pc-theme": json.dumps({"theme": theme, "mode": mode})}}
-             for demo in DEMOS for page in app_pages() for theme, name, mode in LOOKS]
+             for demo_ in DEMOS for page in app_pages() for theme, name, mode in LOOKS]
+    pages += [{"server": server, "path": path, "label": f"{what} {name} {mode}", "scheme": mode,
+               "storage": {"pc-theme": json.dumps({"theme": theme, "mode": mode})}}
+              for server, (path, what) in OTHER_PAGES.items() for theme, name, mode in LOOKS]
     return {"servers": servers, "pages": pages, "wait_for": "h1", "settle": DRAWN}
 
 

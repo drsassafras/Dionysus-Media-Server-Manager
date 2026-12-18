@@ -10363,14 +10363,9 @@ const settle = () => new Promise((ok) => setTimeout(ok, 30));
         name = lambda k: "Audiobookshelf" if k.startswith("s1:") else "Plex"
         got = servers.shared_folders(libs, where, name)
         self.assertEqual(set(got), {"1", "s1:abc", "s1:k"})
-        self.assertEqual(got["1"], [{"key": "s1:abc", "title": "Audiobooks (Audiobookshelf)", "server": "Audiobookshelf", "folder": "/media/Audiobooks", "same": False},
-                                    {"key": "s1:k", "title": "Kids", "server": "Audiobookshelf", "folder": "/media/Audiobooks/Kids", "same": False}])
+        self.assertEqual(got["1"], [{"key": "s1:abc", "title": "Audiobooks (Audiobookshelf)", "server": "Audiobookshelf", "folder": "/media/Audiobooks"},
+                                    {"key": "s1:k", "title": "Kids", "server": "Audiobookshelf", "folder": "/media/Audiobooks/Kids"}])
         self.assertEqual([o["key"] for o in got["s1:abc"]], ["1", "s1:k"])
-        # answered on Media Mappings: "Yes, Same Files" marks the pair, "Not the Same Files" takes it out (both ways round)
-        got = servers.shared_folders(libs, where, name, [{"keys": ["1", "s1:abc"], "same": True}, {"keys": ["1", "s1:k"], "same": False}])
-        self.assertEqual([(o["key"], o["same"]) for o in got["1"]], [("s1:abc", True)])
-        self.assertEqual([(o["key"], o["same"]) for o in got["s1:abc"]], [("1", True), ("s1:k", False)])
-        self.assertNotIn("1", [o["key"] for o in got["s1:k"]])
         # on the page: the Library page (its Health view) and the Child Dataset page's row for the folder
         app, _tt = self._tools_library(mirror=False)
         lib = next(x for x in app.libraries if str(x["key"]) == "1")
@@ -19849,12 +19844,6 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(self.s.section("general")["path_map"], [{"plex": "/a", "local": "/media/a", "server": "s2"}])
         self.bad({"general": {"path_map": [{"server": "other", "plex": "/a", "local": "/media/a"}]}})
         self.bad({"general": {"path_map": [{"server": 1, "plex": "/a", "local": "/media/a"}]}})
-        self.s.update({"general": {"shared_answers": [{"keys": ["s1_2", "1"], "same": True}, {"keys": ["1", "s1_2"], "same": False}]}})
-        self.assertEqual(self.s.section("general")["shared_answers"], [{"keys": ["1", "s1_2"], "same": False}])   # (the last answer for a pair)
-        self.bad({"general": {"shared_answers": [{"keys": ["1"], "same": True}]}})
-        self.bad({"general": {"shared_answers": [{"keys": ["1", "1"], "same": True}]}})
-        self.bad({"general": {"shared_answers": [{"keys": ["1", "2"], "same": "yes"}]}})
-        self.bad({"general": {"shared_answers": "x"}})
         self.bad({"nextepisode": {"libraries": {"1": {"start": "forever"}}}})
         self.bad({"nextepisode": {"libraries": {"../1": {"start": "off"}}}})
         self.bad({"nextepisode": {"libraries": ["off"]}})
@@ -23917,7 +23906,8 @@ class WebBuildTests(unittest.TestCase):
         graceful = self._settings()["graceful"]
         self.assertEqual(set(graceful), {"css-focus-visible", "css-has", "css3-cursors", "css-touch-action",
                                          "html.global_attributes.autofocus", "html.global_attributes.autocapitalize",
-                                         "html.elements.img.loading", "js.trustedTypes", "js.navigator.serviceWorker"})
+                                         "html.elements.img.loading", "js.trustedTypes", "js.navigator.serviceWorker",
+                                         "html.global_attributes.popover"})
         for feature, why in graceful.items():
             self.assertGreater(len(why), 20, feature)
         # what an old Safari can't read throws out a whole rule: a selector it lacks (:focus-visible before 15.4, :has()
@@ -24026,7 +24016,7 @@ class WebCheckTests(unittest.TestCase):
 
     def test_pages_pass_the_accessibility_check(self):
         """callboard tool webcheck --only axe: axe-core's standard rules, none turned off, on every page of the app as the
-        two demos draw it (the showcase and the one with problems), in Classic and Dionysus, light and dark
+        two demos draw it (the showcase and the one with problems), and the sign-in and trust pages, in Classic and Dionysus, light and dark
         (tests/webplan.py's pages). A finding is fixed in the code; a colour's contrast is a look, so its fix goes through
         the style sample and the maintainer's OK."""
         got = self._webcheck("--only", "axe", timeout=900)
@@ -24036,7 +24026,7 @@ class WebCheckTests(unittest.TestCase):
     def test_web_passes_its_checks(self):
         """callboard tool webcheck: Stylelint on dionysus/web/*.css, ESLint on dionysus/web/*.js and the script the server
         makes (/theme.js), TypeScript on the app's own scripts, html-validate on dionysus/web/*.html and every page as the
-        app draws it, with dev/package.json's settings: every recommended check of each (none turned off), no browser
+        app draws it and as Chromium draws it (html_as_drawn), with dev/package.json's settings: every recommended check of each (none turned off), no browser
         prefixes, and no feature a target lacks but the graceful ones. Every tool of DHTML's is on (callboard.toml)."""
         import tomllib
         web = os.path.join(ROOT, "dionysus", "web")
@@ -24095,9 +24085,11 @@ class WebCheckTests(unittest.TestCase):
         a11y = plan["a11y"]
         pages = re.findall(r"([a-z]+):\s*page[A-Z]", some(re.search(r"const PAGES = \{([\s\S]*?)\};", _read(os.path.join(ROOT, "dionysus", "web", "app.js"), encoding="utf-8"))).group(1))
         self.assertGreaterEqual(len(pages), 20)
-        self.assertEqual(sorted(a11y["servers"]), ["problems", "showcase"])
-        self.assertEqual(len(a11y["pages"]), len(pages) * 2 * 4)
-        self.assertEqual({(p["server"], p["path"]) for p in a11y["pages"]}, {(d, f"/{p}") for d in ("showcase", "problems") for p in pages})
+        self.assertEqual(sorted(a11y["servers"]), ["problems", "showcase", "signin", "trust"])
+        self.assertEqual([a11y["servers"][s]["env"] for s in ("signin", "trust")], [{"DEMO_PAGE": "signin"}, {"DEMO_PAGE": "trust"}])
+        self.assertEqual(len(a11y["pages"]), len(pages) * 2 * 4 + 2 * 4)   # (the sign-in and trust pages: each in every look too)
+        self.assertEqual({(p["server"], p["path"]) for p in a11y["pages"]},
+                         {(d, f"/{p}") for d in ("showcase", "problems") for p in pages} | {("signin", "/login"), ("trust", "/health")})
         self.assertEqual({(json.loads(p["storage"]["pc-theme"])["theme"], p["scheme"]) for p in a11y["pages"]},
                          {("classic", "light"), ("classic", "dark"), ("dionysus", "light"), ("dionysus", "dark")})
         self.assertEqual((a11y["wait_for"], a11y["settle"]), ("h1", 1500))

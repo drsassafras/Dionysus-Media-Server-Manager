@@ -505,7 +505,6 @@ NOT_OVER_MQTT = {
     "general.lan_only": "who may reach the web UI: never changed from outside it",
     "general.excluded_libraries": "which libraries are cached: set up in the web UI",
     "general.path_map": "media mappings: set up in the web UI",
-    "general.shared_answers": "Shared Folders: answered in the web UI",
     "general.client_id": "this installation's id, not a setting",
     "warmup.time": "warm-up's schedule, on the SSD Cache page",
     "warmup.weekday": "warm-up's schedule, on the SSD Cache page",

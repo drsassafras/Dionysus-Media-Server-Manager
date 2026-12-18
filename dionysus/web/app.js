@@ -6005,11 +6005,9 @@ PCI18N.ready.then(function () {
         }
         return light(st, l.status === "ok" ? l.local_path : T("Not found"), detail, mapBusy);
       }).join("");
+      // (a Shared Folder is known, not guessed: two servers' folders that come to one folder here are the same files)
       const shared = sharedOf(key).map(function (/** @type {Row} */ o) {
-        const pair = [String(key), String(o.key)].sort().join("|");
-        return '<div class="det s-mt8">' + badge("info", T("Shared Folder")) + " " + (o.same ? H("Shared with {library} on {server}", { library: o.title, server: o.server })
-          : H("Same files as {library} on {server}?", { library: o.title, server: o.server }) + ' <button class="btn sm" type="button" data-shared="' + esc(pair) + '" data-same="1">' + H("Yes, Same Files") + "</button>" +
-            ' <button class="btn sm" type="button" data-shared="' + esc(pair) + '" data-same="0">' + H("Not the Same Files") + "</button>") + "</div>";
+        return '<div class="det s-mt8">' + badge("info", T("Shared Folder")) + " " + H("Shared with {library} on {server}", { library: o.title, server: o.server }) + "</div>";
       }).join("");
       out += '<tr class="' + (excluded ? "excl" : "") + '"><td>' + tick + "</td><td>" + esc(first.library) +
         (libRows.length > 1 ? '<div class="muted s-fs12">' + PH(libRows.length, "{n} folder", "{n} folders") + "</div>" : "") + "</td><td>" + brand(serverKind(server)) + esc(serverLabel(server)) + "</td><td>" + folders + shared + "</td></tr>";
@@ -7931,8 +7929,6 @@ PCI18N.ready.then(function () {
     }
     const mu = e.target.closest("[data-map-use]");
     if (mu) { saveMapping(mu.dataset.mapServer || "plex", /** @type {string} */ (mu.dataset.mapUse), /** @type {string} */ (mu.dataset.mapLocal)); return; }   // (a server card's or Health's Use: a library's folder mapped where TrueNAS mounts it or its files were found)
-    const sh = e.target.closest("[data-shared]");
-    if (sh) { saveShared(/** @type {string} */ (sh.dataset.shared), sh.dataset.same === "1"); return; }   // (Media Mappings: a Shared Folder answered)
     const sl = e.target.closest("[data-skips-lib]");
     if (sl) { skipsLib = /** @type {string} */ (sl.dataset.skipsLib); render(); return; }
     const lr = e.target.closest("[data-lasts-range]");
@@ -8871,15 +8867,6 @@ PCI18N.ready.then(function () {
     if (local) pm.push({ server: sid, plex: plexPath, local: local });
     mapPending[mapKey(sid, plexPath)] = Date.now() / 1000;
     queueSave("general", "path_map", pm, true);
-    render();
-  }
-  // a Shared Folder answered (Media Mappings): the pair's answer replaced
-  /** @param {string} pair two libraries' keys, sorted, joined by | @param {boolean} same */
-  function saveShared(pair, same) {
-    const keys = pair.split("|");
-    const answers = (S.general.shared_answers || []).filter(function (/** @type {Row} */ a) { return a.keys.join("|") !== pair; });
-    answers.push({ keys: keys, same: same });
-    queueSave("general", "shared_answers", answers, true);
     render();
   }
 

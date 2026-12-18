@@ -120,9 +120,6 @@ DEFAULTS: dict = {
         # Optional rewrites when Plex sees media at a different path than
         # this app does: [{"plex": "/data", "local": "/media"}]
         "path_map": [],
-        # Shared Folders answered on System's Media Mappings: two libraries' keys (sorted) and whether they're the same
-        # files ("Yes, Same Files") or not ("Not the Same Files": no longer said to share a folder)
-        "shared_answers": [],
         "client_id": "",
     },
     "warmup": {
@@ -423,8 +420,8 @@ def _coerce(section: str, key: str, value, current):
         return _prefetch_libraries(value)
     if key == "disk_speeds":
         return _disk_speeds(section, key, value)
-    if key in _LIST_ROWS:
-        return _LIST_ROWS[key](section, key, value)
+    if key == "path_map":
+        return _path_map(section, key, value)
     raise SettingsError(M("{setting} can’t be changed", setting=where))  # anything not covered above
 
 
@@ -590,23 +587,6 @@ def _disk_speeds(section: str, key: str, value):
     return out
 
 
-def _shared_answers(section: str, key: str, value):
-    """Shared Folders answered: [{"keys": [two libraries' keys, sorted], "same": whether they're the same files}], the
-    last answer for a pair kept."""
-    if not isinstance(value, list) or len(value) > MAX_ITEMS:
-        raise SettingsError(M("shared_answers must be a list"))
-    got: dict[tuple[str, str], bool] = {}
-    for row in value:
-        keys = row.get("keys") if isinstance(row, dict) else None
-        if not (isinstance(keys, list) and len(keys) == 2 and isinstance(row.get("same"), bool)):
-            raise SettingsError(M("each Shared Folder answer must name two libraries and whether they’re the same files"))
-        a, b = sorted(_text(section, key, k, 200) for k in keys)
-        if a == b:
-            raise SettingsError(M("each Shared Folder answer must name two libraries and whether they’re the same files"))
-        got[(a, b)] = row["same"]
-    return [{"keys": [a, b], "same": same} for (a, b), same in got.items()]
-
-
 _SERVER_ID = re.compile(r"plex|s[1-9][0-9]{0,3}")   # (servers.MAIN, or an added server's id: servers._KEY)
 
 
@@ -631,10 +611,6 @@ def _path_map(section: str, key: str, value):
                 out["server"] = server
             rows.append(out)
     return rows
-
-
-# The settings that are lists of rows, each checked by its own function (_coerce).
-_LIST_ROWS = {"path_map": _path_map, "shared_answers": _shared_answers}
 
 
 # A saved secret goes only to the host it was saved for. Each keyed service: its address setting, its secret, and its

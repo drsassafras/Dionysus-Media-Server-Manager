@@ -11,6 +11,7 @@
     "not and_qq >= 1"
   ],
   "graceful": {
+    "html.global_attributes.popover": "where a browser has no popovers, the info bubble (bubble.js) asks first and is placed over the page as an ordinary element instead",
     "css-focus-visible": "Safari before 15.4 draws its own focus ring instead: each :focus-visible rule stands alone, so nothing goes with it (WebBuildTests)",
     "css-has": "the one :has() rule only nudges a name 4px off its ⓘ, and stands alone",
     "css3-cursors": "a phone has no pointer to show a cursor on",
@@ -80,7 +81,8 @@
         "error",
         {
           "exclude": [
-            "progressbar"
+            "progressbar",
+            "listbox"
           ]
         }
       ],

@@ -34,17 +34,38 @@
 const fs = require("fs");
 const path = require("path");
 
+// (the plan, its servers' specs and what Playwright hands back are JSON or Playwright's, whose types aren't fetched with
+// TypeScript: read as they come, each field as the check that uses it reads it)
+/** @typedef {Record<string, any>} Spec */
+/** @typedef {{ name: string, needed: boolean, kind: string }} RouteField */
+/** @typedef {{ key: string, method: string, path: string, under: boolean, query: RouteField[], body: RouteField[] | "any" | null, max: number }} Route */
+/** @typedef {{ url: string, stop: () => void, name: string, spec: Spec, tmp: string, kept: string, door: string, dirs: string[], table: Route[] | null, said: () => string,
+ *   times?: Map<string, number>, watch?: ReturnType<typeof setInterval> }} Server */
+/** @typedef {{ name: string, value: string }} Header */
+/** @typedef {Map<string, string>} Snapshot */
+// (Playwright's own objects, a browser's context, a page, a request or answer: Playwright is the tools' own, loaded where
+// they're kept, so its types aren't at hand where these scripts are checked)
+/** @typedef {any} Pw */
+/** @typedef {Record<string, any>} Job */
+/** @typedef {(p: Pw, label: string, fresh: () => Promise<{ ctx: Pw, p: Pw }>, tables: () => Route[] | null) => Promise<void>} Check */
+/** @typedef {{ responses: Array<Promise<any> | any>, origins: Set<string>, blocked: Map<string, boolean>, asked: Set<string>, used: Set<string>,
+ *   loose: Set<string>, changes: Map<string, { method: string, url: string, data: Buffer | null }>, foreign: Map<string, number | null>,
+ *   neighbour: Map<string, number | null>, wrong_host: Map<string, number | null>, cors: Map<string, string>, path: string, scans: Pw[],
+ *   deprecated: Map<string, boolean>, known?: string[] | null }} Ear */
+
 // How a server of the plan is reached by this file's own requests and sockets: over TLS where its address is https:
 // (its plan's "https"), else plain. Its certificate is the tests' own, so it isn't checked here (tls_modern looks at it).
+/** @param {string | URL} at */
 function wire(at) {
   const tls = new URL(String(at)).protocol === "https:";
   const trust = tls ? { rejectUnauthorized: false } : {};
   return {
     http: require(tls ? "https" : "http"), trust,
-    connect: (o, done) => (tls ? require("tls").connect({ ...o, ...trust, ALPNProtocols: ["http/1.1"] }, done) : require("net").connect(o, done)),
+    connect: (/** @type {{ host?: string, port: number }} */ o, /** @type {() => void} */ done) => (tls ? require("tls").connect({ ...o, ...trust, ALPNProtocols: ["http/1.1"] }, done) : require("net").connect(o, done)),
   };
 }
 
+/** @param {string} name @param {Spec} spec @param {string} root @param {{ tmp?: boolean, strict?: boolean, inject?: string }} [guard] @returns {Promise<Server>} */
 async function startServer(name, spec, root, guard = {}) {
   const net = require("net"), { spawn } = require("child_process");
   // (a temp folder of the server's own, where the reads are held: what a demo keeps it keeps there (TMPDIR), so it can be
@@ -55,16 +76,17 @@ async function startServer(name, spec, root, guard = {}) {
   if (tmp) fs.mkdirSync(data);
   const held = { ...(tmp ? { TMPDIR: data, TMP: data, TEMP: data, SAFEWRITES_LOG: kept, ROUTES_LOG: door, ...(guard.strict ? { SAFEWRITES_STRICT: "1" } : {}) } : {}),
     ...(guard.inject ? { PAGECHECKS_INJECT: guard.inject } : {}) };
-  const port = await new Promise((ok) => { const srv = net.createServer().listen(0, "127.0.0.1", () => { const p = /** @type {import("net").AddressInfo} */ (srv.address()).port; srv.close(() => ok(p)); }); });
-  const cmd = spec.cmd.map((a) => String(a).replace("{port}", String(port)));
+  const port = await new Promise(/** @param {(p: number) => void} ok */ (ok) => { const srv = net.createServer().listen(0, "127.0.0.1", () => { const p = /** @type {import("net").AddressInfo} */ (srv.address()).port; srv.close(() => ok(p)); }); });
+  /** @type {string[]} */
+  const cmd = spec.cmd.map((/** @type {unknown} */ a) => String(a).replace("{port}", String(port)));
   // What the server prints is kept (its last few thousand characters), so a server that didn't start says why here:
   // its own error, not only that it didn't; and how far it got, one still starting when the minute was up. (A Python
   // server's printing let through as it prints, not held till its buffer fills: PYTHONUNBUFFERED, where the plan doesn't
   // say otherwise.)
   const began = Date.now();
-  const proc = spawn(cmd[0], cmd.slice(1), { cwd: root, env: { ...process.env, PYTHONUNBUFFERED: "1", ...held, ...(spec.env || {}) }, stdio: ["ignore", "pipe", "pipe"] });
+  const proc = spawn(cmd[0] || "", cmd.slice(1), { cwd: root, env: { ...process.env, PYTHONUNBUFFERED: "1", ...held, ...(spec.env || {}) }, stdio: ["ignore", "pipe", "pipe"] });
   let printed = "", spawned = "", tried = "", all = "";   // (all: what it's printed since it started, its last two million characters — read by secrets_unsaid)
-  for (const out of [proc.stdout, proc.stderr]) out.on("data", (d) => { printed = (printed + d).slice(-4000); all = (all + d).slice(-2e6); });
+  for (const out of [proc.stdout, proc.stderr]) out.on("data", (/** @type {Buffer} */ d) => { printed = (printed + d).slice(-4000); all = (all + d).slice(-2e6); });
   proc.on("error", (e) => { spawned = e.message; });   // (the command itself couldn't be run: not found, not allowed)
   const url = `${spec.https === true ? "https" : "http"}://127.0.0.1:${port}`, ready = spec.ready || "/";
   const stop = () => {
@@ -72,13 +94,13 @@ async function startServer(name, spec, root, guard = {}) {
     if (tmp) try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 2 }); } catch { /* still in use: the system's to clear */ }
   };
   // (the folders its data is in: its temp folder, and the ones the plan names — "data", from the project's folder)
-  const dirs = tmp ? [data, ...(Array.isArray(spec.data) ? spec.data.map((d) => path.resolve(root, String(d))) : [])] : [];
+  const dirs = tmp ? [data, ...(Array.isArray(spec.data) ? spec.data.map((/** @type {unknown} */ d) => path.resolve(root, String(d))) : [])] : [];
   let i = 0;
   for (; i < 120; i++) {
     if (spawned || proc.exitCode !== null || proc.signalCode) break;
-    const up = await new Promise((ok) => {
-      const req = wire(url).http.get(url + ready, wire(url).trust, (res) => { res.resume(); tried = `${ready} answered ${res.statusCode}`; ok(res.statusCode < 500); });
-      req.on("error", (e) => { tried = `nothing answered at ${url}${ready} (${e.code || e.message})`; ok(false); });
+    const up = await new Promise(/** @param {(up: boolean) => void} ok */ (ok) => {
+      const req = wire(url).http.get(url + ready, wire(url).trust, (/** @type {import("http").IncomingMessage} */ res) => { res.resume(); tried = `${ready} answered ${res.statusCode}`; ok((res.statusCode || 0) < 500); });
+      req.on("error", (/** @type {NodeJS.ErrnoException} */ e) => { tried = `nothing answered at ${url}${ready} (${e.code || e.message})`; ok(false); });
       req.setTimeout(10000, () => req.destroy(Object.assign(new Error("no answer in 10 seconds"), { code: "no answer in 10 seconds" })));
     });
     if (up) return { url, stop, name, spec, tmp: data, kept, door, dirs, table: tableOf(spec, root, name), said: () => all };
@@ -342,6 +364,7 @@ async function startServer(name, spec, root, guard = {}) {
 //   repeats_refused     of a server with a table of routes: a field sent twice (twice in a reading route's address,
 //                       and in a changing route's address as well as its body) is refused at the door, so no handler
 //                       picks one of the two (HTTP parameter pollution)
+/** @type {Record<string, string>} */
 const PROBE_SAYS = {
   steady_clicks: "moved on the screen when clicked", stays_open: "closed by itself while the page updated",
   survives_reload: "was lost on a reload", keeps_typing: "lost what was typed", search_holds: "was cut off while typing",
@@ -429,7 +452,7 @@ const PROBE_SAYS = {
 // The marker of text_stays_text: text with tags in it that do nothing (no address to fetch, no script), each with an
 // attribute of its own, so one that's in the page as an element was drawn as HTML. ``from``: where it was put.
 const INJECT_ATTR = "data-cbinj";
-const INJECT = (from) => `cb-${from}<b ${INJECT_ATTR}="${from}">b</b><img ${INJECT_ATTR}="${from}" alt="">`;
+const INJECT = (/** @type {string} */ from) => `cb-${from}<b ${INJECT_ATTR}="${from}">b</b><img ${INJECT_ATTR}="${from}" alt="">`;
 // (what the project declares, held to what's sent and used; and how the server answers the pages' own requests)
 // What every Trusted Types policy that makes HTML must refuse, each handed to it as it's made (policies_refuse)
 const REFUSED_HTML = [["a <script> tag", "<script>cb()</script>"], ["an on… attribute", "<img src=x onerror=cb()>"], ["a javascript: address", "<a href=\"javascript:cb()\">x</a>"], ["a frame", "<iframe src=about:blank></iframe>"], ["a <style> tag", "<style>b{color:red}</style>"], ["a stylesheet <link>", "<link rel=stylesheet href=/cb.css>"], ["a style attribute", "<b style=\"position:fixed\">x</b>"]];
@@ -464,12 +487,14 @@ const FEATURES = ["accelerometer", "aria-notify", "autoplay", "bluetooth", "came
   "sync-xhr", "translator", "unload", "usb", "web-app-installation", "web-share", "window-management",
   "xr-spatial-tracking"];
 // (each header that's sent whole, as [its check, its name, what the standard says])
+/** @type {Array<[string, string, string]>} */
 const PLAIN = [["no_sniffing", "X-Content-Type-Options", "nosniff"], ["frame_refused", "X-Frame-Options", "DENY"], ["no_referrer", "Referrer-Policy", "no-referrer"],
   ["same_origin_only", "Cross-Origin-Resource-Policy", "same-origin"], ["no_plugin_policies", "X-Permitted-Cross-Domain-Policies", "none"], ["own_agent_cluster", "Origin-Agent-Cluster", "?1"],
   ["opener_isolated", "Cross-Origin-Opener-Policy", "same-origin"], ["embedder_isolated", "Cross-Origin-Embedder-Policy", "require-corp"], ["no_dns_prefetch", "X-DNS-Prefetch-Control", "off"]];
 const FETCH = ["script-src", "style-src", "img-src", "font-src", "connect-src", "media-src", "manifest-src", "worker-src"];
 // The features a Permissions-Policy (its value, as sent) doesn't say of those the browser knows (``known``: its own
 // document.featurePolicy.features()), its client hints (ch-…) aside
+/** @param {unknown} value @param {Iterable<string> | null | undefined} known */
 function featuresUnsaid(value, known) {
   const said = new Set(String(value || "").split(",").map((part) => part.slice(0, Math.max(0, part.indexOf("="))).trim().toLowerCase()).filter(Boolean));
   return [...new Set(known || [])].filter((name) => !name.startsWith("ch-") && !said.has(name)).sort();
@@ -515,15 +540,18 @@ const NOT_SENT = /** @type {[string, string|null, string, string][]} */ ([
   ["Permissions-Policy", "interest-cohort", "FLoC, long gone: Chromium says Unrecognized feature on every page", "nothing"]
 ]);
 // What a response sends that NOT_SENT names, as [check, what] ("headers_retired")
+/** @param {Map<string, string[]>} got @param {boolean} https */
 function retiredSent(got, https) {
+  /** @type {Array<[string, string]>} */
   const out = [];
   for (const [header, part, why, instead] of NOT_SENT) {
     const values = got.get(header.toLowerCase());
     if (!values) continue;
     if (part === null) { out.push(["headers_retired", `${header} sent (${why}; instead: ${instead})`]); continue; }
+    /** @type {Set<string>} */
     const parts = new Set();
     for (const v of values) for (const piece of v.split(header === "Content-Security-Policy" ? ";" : ",")) {
-      const w = piece.trim().split(header === "Content-Security-Policy" ? /\s+/ : "=")[0].trim().toLowerCase();
+      const w = (piece.trim().split(header === "Content-Security-Policy" ? /\s+/ : "=")[0] || "").trim().toLowerCase();
       if (w) parts.add(w);
     }
     if (!parts.has(part) || (part === "report-uri" && (!https || parts.has("report-to")))) continue;
@@ -531,11 +559,15 @@ function retiredSent(got, https) {
   }
   return out;
 }
+/** @param {Header[]} sent @param {boolean} [https] @returns {Array<[string, string]>} */
 function headerProblems(sent, https = false) {
+  /** @type {Map<string, string[]>} */
   const got = new Map();
   for (const { name, value } of sent) { const k = name.toLowerCase(); got.set(k, [...(got.get(k) || []), String(value).trim()]); }
-  const one = (name) => (got.has(name.toLowerCase()) ? got.get(name.toLowerCase()).join(", ") : null);
+  const one = (/** @type {string} */ name) => { const v = got.get(name.toLowerCase()); return v ? v.join(", ") : null; };
+  /** @type {Array<[string, string]>} */
   const out = [];
+  /** @param {string} check @param {string} name @param {(have: string) => boolean} ok */
   const plain = (check, name, ok) => { const have = one(name); if (have === null) out.push([check, `no ${name}`]); else if (!ok(have.toLowerCase())) out.push([check, `${name}: ${have}`]); };
   for (const [check, name, want] of PLAIN) plain(check, name, (have) => have === want.toLowerCase());
   plain("no_shared_cache", "Cache-Control", (have) => have.split(/[,\s]+/).some((w) => ["no-store", "no-cache", "private"].includes(w)));
@@ -543,15 +575,16 @@ function headerProblems(sent, https = false) {
   if (!policies) out.push(["csp_one", "no Content-Security-Policy"]);   // (the rest about the policy need one to read: template.toml's [needs])
   else {
     if (policies.length > 1) out.push(["csp_one", "a second Content-Security-Policy"]);
+    /** @type {Map<string, string[]>} */
     const d = new Map();
-    for (const part of policies[0].split(";")) { const w = part.trim().split(/\s+/).filter(Boolean); if (w.length && !d.has(w[0].toLowerCase())) d.set(w[0].toLowerCase(), w.slice(1)); }
-    const is = (name, want) => d.has(name) && d.get(name).length === 1 && d.get(name)[0] === want;
-    const said = (name) => (d.has(name) ? `${name} ${d.get(name).join(" ")}` : `no ${name}`);
-    const scripted = (name) => name === "script-src" || name === "style-src";
+    for (const part of (policies[0] || "").split(";")) { const [w0, ...rest] = part.trim().split(/\s+/).filter(Boolean); if (w0 && !d.has(w0.toLowerCase())) d.set(w0.toLowerCase(), rest); }
+    const is = (/** @type {string} */ name, /** @type {string} */ want) => { const v = d.get(name); return !!v && v.length === 1 && v[0] === want; };
+    const said = (/** @type {string} */ name) => { const v = d.get(name); return v ? `${name} ${v.join(" ")}` : `no ${name}`; };
+    const scripted = (/** @type {string} */ name) => name === "script-src" || name === "style-src";
     // (scripts and styles by a nonce or a hash alone; the rest 'self', and data: for pictures and fonts)
-    const source = (name, t) => (scripted(name) ? /^'nonce-[A-Za-z0-9+/_-]{16,}={0,2}'$/.test(t) || /^'sha(256|384|512)-[A-Za-z0-9+/_-]{43,}={0,2}'$/.test(t)
+    const source = (/** @type {string} */ name, /** @type {string} */ t) => (scripted(name) ? /^'nonce-[A-Za-z0-9+/_-]{16,}={0,2}'$/.test(t) || /^'sha(256|384|512)-[A-Za-z0-9+/_-]{43,}={0,2}'$/.test(t)
       : t === "'self'" || ((name === "img-src" || name === "font-src") && t === "data:"));
-    for (const [check, name] of [["csp_default_none", "default-src"], ["csp_base_uri", "base-uri"], ["csp_frame_ancestors", "frame-ancestors"]]) if (!is(name, "'none'")) out.push([check, `a Content-Security-Policy with ${said(name)}`]);
+    for (const [check, name] of /** @type {Array<[string, string]>} */ ([["csp_default_none", "default-src"], ["csp_base_uri", "base-uri"], ["csp_frame_ancestors", "frame-ancestors"]])) if (!is(name, "'none'")) out.push([check, `a Content-Security-Policy with ${said(name)}`]);
     if (!is("form-action", "'none'") && !is("form-action", "'self'")) out.push(["csp_form_action", `a Content-Security-Policy with ${said("form-action")}`]);
     if (!is("report-uri", REPORTS)) out.push(["csp_reports", `a Content-Security-Policy with ${said("report-uri")}`]);
     // (HTTPS's: the Reporting API told too, at the same address; over plain HTTP it's never said)
@@ -569,17 +602,18 @@ function headerProblems(sent, https = false) {
     // (a page's own script runs, so it's never sandboxed; what isn't a page is, bare: opened on its own it runs nothing)
     const page = /^\s*text\/html\s*(;|$)/i.test(one("Content-Type") || "");
     if (page && d.has("sandbox")) out.push(["csp_sandbox", `a page's Content-Security-Policy with ${said("sandbox")}`]);
-    else if (!page && !(d.has("sandbox") && !d.get("sandbox").length)) out.push(["csp_sandbox", `a Content-Security-Policy with ${d.has("sandbox") ? said("sandbox") : "no sandbox"} on what isn't a page`]);
+    else if (!page && !(d.has("sandbox") && !(d.get("sandbox") || []).length)) out.push(["csp_sandbox", `a Content-Security-Policy with ${d.has("sandbox") ? said("sandbox") : "no sandbox"} on what isn't a page`]);
     if (!is("require-trusted-types-for", "'script'")) out.push(["trusted_types_required", "a Content-Security-Policy with no require-trusted-types-for 'script'"]);
     const names = d.get("trusted-types") || [];
     if (!names.length) out.push(["trusted_types_named", "a Content-Security-Policy with no trusted-types"]);
     else if (!is("trusted-types", "'none'")) for (const t of names) if (!/^[A-Za-z0-9#=_/@.%-]+$/.test(t) || t === "default" || t === "allow-duplicates") out.push(["trusted_types_named", `a Content-Security-Policy with trusted-types ${t}`]);
   }
   const integrity = one("Integrity-Policy"), blocking = /^\s*blocked-destinations=\(([a-z ]*)\)/.exec(integrity || "");
-  if (!blocking || !blocking[1].split(/\s+/).includes("script")) out.push(["integrity_policy", integrity === null ? "no Integrity-Policy" : `Integrity-Policy: ${integrity}`]);
+  if (!blocking || !(blocking[1] || "").split(/\s+/).includes("script")) out.push(["integrity_policy", integrity === null ? "no Integrity-Policy" : `Integrity-Policy: ${integrity}`]);
   const features = one("Permissions-Policy");
   if (features === null) out.push(["permissions_policy", "no Permissions-Policy"]);
   else {
+    /** @type {Map<string, string>} */
     const f = new Map();
     for (const part of features.split(",")) { const i = part.indexOf("="); if (i > 0) f.set(part.slice(0, i).trim().toLowerCase(), part.slice(i + 1).trim()); }
     const lacks = FEATURES.filter((name) => !f.has(name));
@@ -590,12 +624,15 @@ function headerProblems(sent, https = false) {
 }
 // What a response's headers let in, each as "<kind> <what>" ("img data:", "policies app", "features clipboard-write"):
 // the kinds tests/secureheaders.json's "allow" declares them by. A nonce is the response's own, never declared.
+/** @param {Header[]} sent */
 function allowances(sent) {
-  const out = new Set(), get = (name) => sent.filter((h) => h.name.toLowerCase() === name).map((h) => String(h.value));
+  /** @type {Set<string>} */
+  const out = new Set();
+  const get = (/** @type {string} */ name) => sent.filter((h) => h.name.toLowerCase() === name).map((h) => String(h.value));
   for (const part of (get("content-security-policy")[0] || "").split(";")) {
     const w = part.trim().split(/\s+/).filter(Boolean);
     if (!w.length) continue;
-    const name = w[0].toLowerCase();
+    const name = (w[0] || "").toLowerCase();
     const kind = name === "form-action" ? "form" : name === "trusted-types" ? "policies" : name.endsWith("-src") && name !== "default-src" ? name.slice(0, -4) : null;
     if (kind) for (const t of w.slice(1)) if (t !== "'none'" && !/^'nonce-/.test(t)) out.add(`${kind} ${t}`);
   }
@@ -606,7 +643,9 @@ function allowances(sent) {
   return out;
 }
 // What the project declares it lets in ("allow": {kind: {what: why, or {"why", "used"}}}), as {"<kind> <what>": {why, used}}
+/** @param {unknown} allow @returns {Map<string, { why: string, used: string }>} */
 function declaredAllow(allow) {
+  /** @type {Map<string, { why: string, used: string }>} */
   const out = new Map();
   for (const [kind, said] of Object.entries(allow && typeof allow === "object" ? allow : {})) {
     for (const [what, v] of Object.entries(said && typeof said === "object" ? said : {})) {
@@ -618,6 +657,7 @@ function declaredAllow(allow) {
 }
 // A browser feature a script of the page's calls, found in the scripts the page loads (a feature isn't used till a
 // person does something: a copy button's click), by what calling it looks like. One with no pattern here can't be seen.
+/** @type {Record<string, RegExp>} */
 const FEATURE_USE = {
   "clipboard-write": /\bclipboard\s*\.\s*write(Text)?\b|execCommand\(\s*["']copy/, "clipboard-read": /\bclipboard\s*\.\s*read(Text)?\b/,
   geolocation: /\bnavigator\s*\.\s*geolocation\b/, camera: /\bgetUserMedia\b/, microphone: /\bgetUserMedia\b/, "display-capture": /\bgetDisplayMedia\b/,
@@ -629,44 +669,52 @@ const FEATURE_USE = {
   accelerometer: /\bAccelerometer\b|devicemotion/, gyroscope: /\bGyroscope\b|devicemotion/, magnetometer: /\bMagnetometer\b/,
 };
 // (a file's kind as Playwright names it -> the kind its source is declared by)
+/** @type {Record<string, string>} */
 const SOURCE_KIND = { script: "script", stylesheet: "style", image: "img", font: "font", fetch: "connect", xhr: "connect", eventsource: "connect", websocket: "connect", media: "media", manifest: "manifest" };
+/** @type {Record<string, string>} */
 const PROBE_SEVERITY = { info_buttons: "warning", info_popovers: "warning", revert_buttons: "warning", no_default_words: "warning", nothing_spare: "warning", signin_said: "warning" };
 const MOVED = 4;   // px: more than this is a move a person sees
 
 // In the page: the controls a check works on, each with a fingerprint that finds it again after the page draws it anew
+/** @typedef {{ tag: string, w: string, k: string, n?: number }} Print */
+/** @param {string[]} [leave] */
 function inPage(leave) {
   // (what the project's callboard.toml says the checks pass over, each with why: --leave-out, as if it weren't there)
-  const over = (el) => (leave || []).some((sel) => { try { return !!el.closest(sel); } catch { return false; } });
+  const over = (/** @type {Element} */ el) => (leave || []).some((sel) => { try { return !!el.closest(sel); } catch { return false; } });
   // (inside a closed <details> an element still has a size, but isn't drawn: checkVisibility says so)
-  const shown = (el) => { if (over(el)) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden" && (!el.checkVisibility || el.checkVisibility({ visibilityProperty: true })); };
-  const words = (el) => (el.getAttribute("aria-label") || el.getAttribute("title") || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 60);
+  const shown = (/** @type {Element} */ el) => { if (over(el)) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden" && (!el.checkVisibility || el.checkVisibility({ visibilityProperty: true })); };
+  const words = (/** @type {Element} */ el) => (el.getAttribute("aria-label") || el.getAttribute("title") || el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 60);
   // (what finds it again: its id or its data- attributes, which its own click leaves as they are, else its words, which a
   // click can change: "How it works" turns into "Hide how it works")
-  const key = (el) => el.id || Object.entries(el.dataset).filter(([, v]) => v !== "true" && v !== "false").map(([k, v]) => `${k}=${v}`).sort().join(" ");
-  const same = (el, f) => el.tagName === f.tag && (f.k ? key(el) === f.k : words(el) === f.w);
-  const fp = (el, all) => { const f = { tag: el.tagName, w: words(el), k: key(el) }; f.n = all.filter((x) => same(x, f)).indexOf(el); return f; };
+  const key = (/** @type {HTMLElement} */ el) => el.id || Object.entries(el.dataset).filter(([, v]) => v !== "true" && v !== "false").map(([k, v]) => `${k}=${v}`).sort().join(" ");
+  const same = (/** @type {HTMLElement} */ el, /** @type {Print} */ f) => el.tagName === f.tag && (f.k ? key(el) === f.k : words(el) === f.w);
+  const fp = (/** @type {HTMLElement} */ el, /** @type {HTMLElement[]} */ all) => { const f = /** @type {Print} */ ({ tag: el.tagName, w: words(el), k: key(el) }); f.n = all.filter((x) => same(x, f)).indexOf(el); return f; };
   const togglers = () => [...document.querySelectorAll("[aria-expanded], details > summary")].filter(shown);
   const typing = () => [...document.querySelectorAll("input, textarea")].filter((el) => shown(el) && !el.disabled && !el.readOnly
     && (el.tagName === "TEXTAREA" || ["", "text", "search", "email", "url", "tel", "number"].includes((el.getAttribute("type") || "").toLowerCase())));
-  const isSearch = (el) => el.type === "search" || el.getAttribute("role") === "searchbox" || /search|find|filter/i.test((el.placeholder || "") + " " + (el.getAttribute("aria-label") || ""));
+  const isSearch = (/** @type {Field} */ el) => el.type === "search" || el.getAttribute("role") === "searchbox" || /search|find|filter/i.test((el.placeholder || "") + " " + (el.getAttribute("aria-label") || ""));
   window.__cb = {
     shown, words, key, togglers, typing, isSearch, over,
     // (the pages the menu reaches: each link in a <nav>, as the browser resolves it)
     menu: () => [...document.querySelectorAll("nav a[href], [role=navigation] a[href]")].filter((a) => !over(a)).map((a) => a.href),
-    list: (what) => { const all = what === "toggle" ? togglers() : typing(); return all.map((el) => fp(el, all)); },
-    find: (what, f) => { const all = what === "toggle" ? togglers() : typing(); return all.filter((el) => same(el, f))[f.n] || null; },
+    list: (/** @type {string} */ what) => { const all = what === "toggle" ? togglers() : typing(); return all.map((el) => fp(el, all)); },
+    find: (/** @type {string} */ what, /** @type {Print} */ f) => { const all = what === "toggle" ? togglers() : typing(); return all.filter((el) => same(el, f))[f.n || 0] || null; },
     // a bubble or menu that opens for a moment (an info button's, a picker's list): what a reload brings back is what's
     // shown open on the page itself (a section, a "How it works"), not one of these
-    passing: (el) => { if (el.hasAttribute("aria-haspopup") || el.hasAttribute("popovertarget")) return true; const c = el.getAttribute("aria-controls"); const t = c && document.getElementById(c); return !!t && (t.getAttribute("role") === "tooltip" || t.hasAttribute("popover")); },
-    open: (el) => el.tagName === "SUMMARY" ? !!(el.parentElement && el.parentElement.open) : el.getAttribute("aria-expanded") === "true",
+    passing: (/** @type {Element} */ el) => { if (el.hasAttribute("aria-haspopup") || el.hasAttribute("popovertarget")) return true; const c = el.getAttribute("aria-controls"); const t = c && document.getElementById(c); return !!t && (t.getAttribute("role") === "tooltip" || t.hasAttribute("popover")); },
+    open: (/** @type {Element} */ el) => el.tagName === "SUMMARY" ? el.parentElement instanceof HTMLDetailsElement && el.parentElement.open : el.getAttribute("aria-expanded") === "true",
   };
 }
 
 // A server's data as it stands: each file under its folders, {path: "size:when it was last written"} (the guard's own
 // file aside). Not what's in a file: a file written again with the same words was still written.
+/** @param {string[]} dirs @returns {Snapshot} */
 function snapshot(dirs) {
+  /** @type {Snapshot} */
   const out = new Map();
+  /** @param {string} dir @param {number} depth */
   const walk = (dir, depth) => {
+    /** @type {import("fs").Dirent[]} */
     let names = [];
     try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const d of names) {
@@ -680,7 +728,9 @@ function snapshot(dirs) {
   return out;
 }
 // What changed between two of them: [[path, "added" | "changed" | "removed"]]
+/** @param {Snapshot} before @param {Snapshot} after */
 function changed(before, after) {
+  /** @type {Array<[string, string]>} */
   const out = [];
   for (const [file, was] of before) if (!after.has(file)) out.push([file, "removed"]); else if (after.get(file) !== was) out.push([file, "changed"]);
   for (const file of after.keys()) if (!before.has(file)) out.push([file, "added"]);
@@ -688,6 +738,7 @@ function changed(before, after) {
 }
 // What safewrites kept of a server's reads (its SAFEWRITES_LOG, a line of JSON each), from a line on: [{method, path,
 // write, detail} a write a read made, or {allowed, why, path} one it was let make]
+/** @param {{ kept: string }} server @param {number} [from] @returns {Record<string, any>[]} */
 function keptBy(server, from = 0) {
   let text = "";
   try { text = fs.readFileSync(server.kept, "utf8"); } catch { return []; }
@@ -695,40 +746,45 @@ function keptBy(server, from = 0) {
 }
 // What a server's door said of what it was asked (its ROUTES_LOG, a line of JSON each), from a line on: [{method, path,
 // status, why, refused}] each request its table doesn't allow
+/** @param {Server} server @param {number} [from] */
 function saidBy(server, from = 0) { return keptBy({ kept: server.door }, from); }
 // A server's table of routes (the plan's "table": the file its door is held to, MyStandards' routes), read: [{key,
 // method, path, under: it ends in /*, query: [{name, needed, kind}], body: the same, "any" or null, max: bytes}]; null
 // where the plan names none
+/** @param {Spec} spec @param {string} root @param {string} name @returns {Route[] | null} */
 function tableOf(spec, root, name) {
   if (!spec.table) return null;
   let data;
-  try { data = JSON.parse(fs.readFileSync(path.resolve(root, String(spec.table)), "utf8")); } catch (e) { throw new Error(`the ${name} server's table of routes (${spec.table}) can't be read: ${e.message}`); }
+  try { data = JSON.parse(fs.readFileSync(path.resolve(root, String(spec.table)), "utf8")); } catch (e) { throw new Error(`the ${name} server's table of routes (${spec.table}) can't be read: ${e instanceof Error ? e.message : e}`); }
   const said = data && data.routes && typeof data.routes === "object" ? data.routes : data;
-  const fields = (f) => Object.entries(f && typeof f === "object" ? f : {}).map(([n, k]) => ({ name: n.replace(/!$/, ""), needed: n.endsWith("!"), kind: String(k) }));
-  return Object.entries(said && typeof said === "object" ? said : {}).map(([key, e]) => {
-    const [method, at] = key.split(" ");
+  const fields = (/** @type {unknown} */ f) => Object.entries(f && typeof f === "object" ? f : {}).map(([n, k]) => ({ name: n.replace(/!$/, ""), needed: n.endsWith("!"), kind: String(k) }));
+  return Object.entries(said && typeof said === "object" ? said : {}).map(([key, /** @type {any} */ e]) => {
+    const [method = "", at] = key.split(" ");
     return { key, method, path: at || "", under: (at || "").endsWith("/*"), query: fields(e.query), body: e.body === "any" ? "any" : e.body === undefined || e.body === null ? null : fields(e.body), max: Number(e.max) || 1048576 };
   });
 }
 // A value of a kind, as the table says kinds (routes): one that fits it, and one past its limit (null: it has none)
+/** @param {string} kind @returns {unknown} */
 function fitting(kind) {
   let m;
   if ((m = /^(?:int|number) (-?\d+)\.\./.exec(kind))) return Number(m[1]);
-  if ((m = /^one of (.+)$/.exec(kind))) return m[1].split("|")[0].trim();
-  if ((m = /^list of (.+)$/.exec(kind))) return [fitting(m[1])];
+  if ((m = /^one of (.+)$/.exec(kind))) return (String(m[1]).split("|")[0] || "").trim();
+  if ((m = /^list of (.+)$/.exec(kind))) return [fitting(String(m[1]))];
   return kind === "bool" ? true : kind === "url" ? "http://127.0.0.1/" : kind === "object" ? {} : kind === "json" ? null : "a";
 }
+/** @param {string} kind @returns {unknown} */
 function past(kind) {
   let m;
   if ((m = /^text (\d+)$/.exec(kind))) return Number(m[1]) < 200000 ? "a".repeat(Number(m[1]) + 1) : null;
   if ((m = /^(?:int|number) -?\d+\.\.(-?\d+)$/.exec(kind))) return Number(m[1]) + 1;
-  if ((m = /^list of (.+)$/.exec(kind))) { const one = past(m[1]); return one === null ? null : [one]; }
+  if ((m = /^list of (.+)$/.exec(kind))) { const one = past(String(m[1])); return one === null ? null : [one]; }
   return /^one of /.test(kind) ? "cb-not-one-of-them" : kind === "id" ? "a".repeat(129) : kind === "bool" ? "cb-not-a-bool" : kind === "url" ? "cb-not-an-address" : kind === "path" ? "../cb" : null;
 }
 // A route's address with its query: the fields it needs, each with a value that fits, and ``more`` ({field: value})
+/** @param {Route} route @param {Record<string, unknown>} [more] */
 function asking(route, more = {}) {
   const q = new URLSearchParams();
-  const put = (n, v) => { for (const one of Array.isArray(v) ? v : [v]) q.append(n, String(one)); };
+  const put = (/** @type {string} */ n, /** @type {unknown} */ v) => { for (const one of Array.isArray(v) ? v : [v]) q.append(n, String(one)); };
   for (const f of route.query) if (f.needed && !(f.name in more)) put(f.name, fitting(f.kind));
   for (const [n, v] of Object.entries(more)) put(n, v);
   const text = q.toString();
@@ -736,26 +792,29 @@ function asking(route, more = {}) {
 }
 // A path as a finding says it: under the server's temp folder as {tmp}, a folder made there with a name of chance
 // (mkdtemp) without it, under the project's folder from there — the same words on every page and every run
+/** @param {string} file @param {{ tmp?: string }} server @param {string} root */
 function tidy(file, server, root) {
   let said = String(file);
   if (server.tmp && said.startsWith(server.tmp)) {
     const rest = said.slice(server.tmp.length).replace(/^[\\/]+/, "").split(/[\\/]/);
-    rest[0] = rest[0].replace(/([-._])(?:[A-Za-z0-9_]{8}|\d{6,12})$/, "$1…");
+    rest[0] = (rest[0] || "").replace(/([-._])(?:[A-Za-z0-9_]{8}|\d{6,12})$/, "$1…");
     said = ["{tmp}", ...rest].join("/");
   } else if (said.startsWith(root + path.sep)) said = said.slice(root.length + 1);
   return said;
 }
 // The addresses a server's own code names (the plan's "routes_from": its files, as globs from the project's folder;
 // each quoted "/path" in them) and the ones the plan names itself ("routes"): every GET it could answer, to ask
+/** @param {Spec} spec @param {string} root */
 function routesOf(spec, root) {
-  const out = new Set((Array.isArray(spec.routes) ? spec.routes : []).map(String).filter((r) => r.startsWith("/")));
+  const out = new Set((Array.isArray(spec.routes) ? spec.routes : []).map(String).filter((/** @type {string} */ r) => r.startsWith("/")));
   for (const pattern of Array.isArray(spec.routes_from) ? spec.routes_from : []) {
+    /** @type {string[]} */
     let files = [];
     try { files = fs.globSync ? fs.globSync(String(pattern), { cwd: root }) : [String(pattern)]; } catch { files = [String(pattern)]; }
     for (const file of files) {
       let text = "";
       try { text = fs.readFileSync(path.resolve(root, file), "utf8"); } catch { continue; }
-      for (const m of text.matchAll(/["'`](\/[A-Za-z0-9_\-./]{0,80})["'`]/g)) if (!m[1].includes("//") && !m[1].includes("..")) out.add(m[1]);
+      for (const [, at = ""] of text.matchAll(/["'`](\/[A-Za-z0-9_\-./]{0,80})["'`]/g)) if (!at.includes("//") && !at.includes("..")) out.add(at);
     }
   }
   for (const route of tableOf(spec, root, "") || []) if (!route.under) out.add(route.path);   // (and each route of its table)
@@ -764,9 +823,13 @@ function routesOf(spec, root) {
 }
 const SAFE = ["GET", "HEAD", "OPTIONS", "TRACE"];   // (HTTP's own word: the methods that only read)
 
+/**
+ * @param {Record<string, any>} plan
+ * @param {Record<string, any>} [opts]
+ */
 async function run(plan, opts = {}) {
   const skip = new Set([...(opts.skip || []), ...(plan.skip || [])]);
-  const want = new Set((opts.probes || plan.probes || Object.keys(PROBE_SAYS)).filter((name) => !skip.has(name)));
+  const want = new Set((opts.probes || plan.probes || Object.keys(PROBE_SAYS)).filter((/** @type {string} */ name) => !skip.has(name)));
   const live = Number(plan.live_wait) || 4000;
   const root = opts.root || process.cwd();
   if (!(plan.pages || []).length) return { pages: 0, findings: [] };   // (no page named: nothing to draw, no browser started)
@@ -778,15 +841,16 @@ async function run(plan, opts = {}) {
     const sealed = Object.values(plan.servers || {}).some((s) => s && s.https === true);
     browser = await chromium.launch({ ...(opts.chromium ? { executablePath: opts.chromium } : {}), ...(sealed ? { args: ["--ignore-certificate-errors", "--short-reporting-delay"] } : {}) });
   } catch (e) {
-    return { error: `Chromium won't start for Playwright (npx playwright install chromium): ${String(e.message || e).split("\n")[0]}` };
+    return { error: `Chromium won't start for Playwright (npx playwright install chromium): ${String(e instanceof Error ? e.message : e).split("\n")[0]}` };
   }
   const named = new Map();   // a running server's origin -> its name in the plan
   // (the pages are checked side by side, so each finding is kept with the page it came from, and they're put together at
   // the end in the order one page after another would have found them: the same findings, said the same way, however
   // they ran)
   const task = new (require("async_hooks").AsyncLocalStorage)();
+  /** @type {Array<[number, number, number, string, string, string]>} */
   const heard = [];
-  const say = (probe, what, page) => { const [n, k] = task.getStore() || [0, 0]; heard.push([n, k, heard.length, probe, what, page]); };
+  const say = (/** @type {string} */ probe, /** @type {string} */ what, /** @type {string} */ page) => { const [n, k] = task.getStore() || [0, 0]; heard.push([n, k, heard.length, probe, what, page]); };
   const injected = new Map();   // (text_stays_text: the fields the marker was typed in, by page)
   let pages = 0;
   // What the page's server sends and what its policy blocks, heard on every copy of a page the checks draw: kept by
@@ -799,18 +863,19 @@ async function run(plan, opts = {}) {
      quiets = QUIET_CHECKS.some((k) => want.has(k)), doors = DOOR_CHECKS.some((k) => want.has(k)) || want.has("text_stays_text");   // (text_stays_text: a table's routes are sent the marker too)
   const doorOf = new Map();   // (what was tried at the door of the page's server, by page: how many asks, how many refused)
   const sent = SENT_CHECKS.some((k) => want.has(k)) || asks || told, blocked = want.has("nothing_blocked"), dated = want.has("deprecated_unused");
-  const usedByAny = new Set(), security = {};   // (what any page used, for nothing_spare; and what was heard of each page, by its label)
+  const usedByAny = new Set(), security = /** @type {Record<string, any>} */ ({});   // (what any page used, for nothing_spare; and what was heard of each page, by its label)
+  /** @type {Map<Job, Ear>} */
   const heardOf = new Map();   // job -> what was heard of the page: its responses, what its policy blocked, what it used, what it asked
-  const ears = (job) => { if (!heardOf.has(job)) heardOf.set(job, { responses: [], origins: new Set(), blocked: new Map(), asked: new Set(), used: new Set(), loose: new Set(), changes: new Map(), foreign: new Map(), neighbour: new Map(), wrong_host: new Map(), cors: new Map(), path: "", scans: [], deprecated: new Map() }); return heardOf.get(job); };
-  const short = (url) => { try { const u = new URL(url); return u.pathname.split("/").pop() || u.pathname; } catch { return String(url); } };
-  const fresh = async (job, servers) => {
+  const ears = (/** @type {Job} */ job) => { let ear = heardOf.get(job); if (!ear) { ear = { responses: [], origins: new Set(), blocked: new Map(), asked: new Set(), used: new Set(), loose: new Set(), changes: new Map(), foreign: new Map(), neighbour: new Map(), wrong_host: new Map(), cors: new Map(), path: "", scans: [], deprecated: new Map() }; heardOf.set(job, ear); } return ear; };
+  const short = (/** @type {string} */ url) => { try { const u = new URL(url); return u.pathname.split("/").pop() || u.pathname; } catch { return String(url); } };
+  const fresh = async (/** @type {Job} */ job, /** @type {Record<string, Server>} */ servers) => {
     const ctx = await browser.newContext({ colorScheme: job.scheme === "dark" ? "dark" : "light", viewport: { width: 1280, height: 900 },
       ignoreHTTPSErrors: Object.values(servers || {}).some((s) => /^https:/.test(s.url)) });   // (the tests' own certificate: tls_modern looks at it)
-    if (job.storage) await ctx.addInitScript((o) => { try { for (const [k, v] of Object.entries(o)) localStorage.setItem(k, v); } catch { /* none */ } }, job.storage);
+    if (job.storage) await ctx.addInitScript((/** @type {Record<string, string>} */ o) => { try { for (const [k, v] of Object.entries(o)) localStorage.setItem(k, v); } catch { /* none */ } }, job.storage);
     await ctx.addInitScript(inPage, opts.leave || []);
     const ear = ears(job);
     if (blocked) {
-      await ctx.exposeBinding("__cbBlocked", (_, v) => {
+      await ctx.exposeBinding("__cbBlocked", (/** @type {unknown} */ _, /** @type {{ directive: string, blocked: string, sample: string, file: string, line: number }} */ v) => {
         if (String(v.blocked).includes(REPORT_MARK)) return;   // (reports_arrive's own: a rule broken on purpose)
         const what = `${v.directive}: ${v.blocked}${v.sample ? ` "${v.sample}"` : ""}${v.file ? ` (${short(v.file)}${v.line ? ":" + v.line : ""})` : ""}`;
         ear.blocked.set(what, true);
@@ -822,9 +887,9 @@ async function run(plan, opts = {}) {
       });
     }
     if (told || want.has("policies_refuse")) {   // (a Trusted Types policy made by a script of the page's: used, by its name — and, as it's made, handed what it must refuse (policies_refuse): what it hands back is never put in the page)
-      await ctx.exposeBinding("__cbUsed", (_, what) => { ear.used.add(String(what)); });
-      await ctx.exposeBinding("__cbLoose", (_, what) => { ear.loose.add(String(what)); });
-      await ctx.addInitScript((bad) => {
+      await ctx.exposeBinding("__cbUsed", (/** @type {unknown} */ _, /** @type {unknown} */ what) => { ear.used.add(String(what)); });
+      await ctx.exposeBinding("__cbLoose", (/** @type {unknown} */ _, /** @type {unknown} */ what) => { ear.loose.add(String(what)); });
+      await ctx.addInitScript((/** @type {Array<[string, string]>} */ bad) => {
         const tt = window.trustedTypes;
         if (!tt || !tt.createPolicy) return;
         const make = tt.createPolicy.bind(tt);
@@ -855,26 +920,26 @@ async function run(plan, opts = {}) {
       });
     }
     const p = await ctx.newPage();
-    p.on("dialog", (d) => d.dismiss().catch(() => {}));
-    if (dated) p.on("console", (m) => { const t = m.text(); if (/^\[Deprecation\]/.test(t)) ear.deprecated.set(`deprecation: ${t.replace(/^\[Deprecation\]\s*/, "").slice(0, 200)}`, true); });
+    p.on("dialog", (/** @type {Pw} */ d) => d.dismiss().catch(() => {}));
+    if (dated) p.on("console", (/** @type {Pw} */ m) => { const t = m.text(); if (/^\[Deprecation\]/.test(t)) ear.deprecated.set(`deprecation: ${t.replace(/^\[Deprecation\]\s*/, "").slice(0, 200)}`, true); });
     // (a script refused by the page's Integrity-Policy, or one whose integrity hash isn't its file's: the browser fails the request)
-    if (blocked) p.on("requestfailed", (req) => { if (/integrity/i.test((req.failure() || {}).errorText || "")) ear.blocked.set(`integrity: ${short(req.url())} (a script loaded without its integrity hash and crossorigin, or with a hash that isn't the file's)`, true); });
+    if (blocked) p.on("requestfailed", (/** @type {Pw} */ req) => { if (/integrity/i.test((req.failure() || {}).errorText || "")) ear.blocked.set(`integrity: ${short(req.url())} (a script loaded without its integrity hash and crossorigin, or with a hash that isn't the file's)`, true); });
     if (sent) {
-      p.on("response", (res) => {
+      p.on("response", (/** @type {Pw} */ res) => {
         const req = res.request(), type = req.resourceType();
         // (a script's or a page's own text, kept where a feature's use is looked for in it; JSON sent as a page, by its text)
         const body = (told && (type === "script" || type === "document")) || (want.has("json_not_page") && (type === "fetch" || type === "xhr") && /text\/html/i.test(res.headers()["content-type"] || ""))
           ? res.text().catch(() => "") : Promise.resolve("");
         ear.responses.push(Promise.all([res.headersArray(), body]).then(([h, text]) => [res.url(), req.method(), h, type, res.status(), text], () => null));
       });
-      p.on("request", (req) => {
+      p.on("request", (/** @type {Pw} */ req) => {
         const type = req.resourceType(), url = req.url();
         if (url.startsWith("data:")) { if (SOURCE_KIND[type]) ear.used.add(`${SOURCE_KIND[type]} data:`); return; }
         if (!WAYS.length || ["GET", "HEAD", "OPTIONS"].includes(req.method())) return;
         try { const u = new URL(url); if (!ear.changes.has(`${req.method()} ${u.pathname}`)) ear.changes.set(`${req.method()} ${u.pathname}`, { method: req.method(), url, data: req.postDataBuffer() }); } catch { /* not an address */ }
       });
     }
-    await p.goto(job.url || `${servers[job.server].url}${job.path}`);
+    await p.goto(job.url || `${(servers[job.server] || { url: "" }).url}${job.path}`);
     if (sent && /^https?:$/.test(new URL(p.url()).protocol)) {   // (a page that's a file has no server to send anything)
       const origin = new URL(p.url()).origin;
       ear.origins.add(origin);
@@ -883,7 +948,7 @@ async function run(plan, opts = {}) {
       if (want.has("permissions_policy") && !ear.known) ear.known = await p.evaluate(() => (document.featurePolicy ? document.featurePolicy.features() : null)).catch(() => null);
       if (!ear.asked.has(origin)) {   // (and an address that isn't there, once: what's refused or not found sends them too)
         ear.asked.add(origin);
-        ear.responses.push(await ctx.request.get(origin + "/pagechecks-nothing-here", { maxRedirects: 0, failOnStatusCode: false }).then((res) => [res.url(), "GET", res.headersArray()], () => null));
+        ear.responses.push(await ctx.request.get(origin + "/pagechecks-nothing-here", { maxRedirects: 0, failOnStatusCode: false }).then((/** @type {Pw} */ res) => [res.url(), "GET", res.headersArray()], () => null));
       }
     }
     await drawn(p);
@@ -892,11 +957,11 @@ async function run(plan, opts = {}) {
   };
   // What a copy of the page shows of what it uses, looked for before it's shut: a picture or a font given as data:, a
   // form sent to the page's own server, a manifest of its own, a <style> by its hash
-  const scan = async (p, ear) => {
+  const scan = async (/** @type {Pw} */ p, /** @type {Ear} */ ear) => {
     if (dated && !p.isClosed()) {   // (deprecated_unused: what the page's ReportingObserver heard, those not yet handed to it too)
       const reports = await p.evaluate(() => {
         const o = window.__cbDatedObserver;
-        const late = o ? o.takeRecords().map((r) => ({ type: r.type, id: r.body && /** @type {any} */ (r.body).id, message: r.body && /** @type {any} */ (r.body).message })) : [];
+        const late = o ? o.takeRecords().map((/** @type {Report} */ r) => ({ type: r.type, id: r.body && /** @type {any} */ (r.body).id, message: r.body && /** @type {any} */ (r.body).message })) : [];
         return [...(window.__cbDated || []), ...late];
       }).catch(() => []);
       for (const v of reports) ear.deprecated.set(`${v.type}: ${String(v.id || "").slice(0, 60)}${v.message ? ` (${String(v.message).slice(0, 160)})` : ""}`, true);
@@ -904,13 +969,14 @@ async function run(plan, opts = {}) {
     if (!told || p.isClosed()) return;
     const got = await p.evaluate(() => {
       const used = [], styles = [], own = location.origin;
-      const data = (v) => /url\(\s*["']?data:/i.test(v || "");
+      const data = (/** @type {string} */ v) => /url\(\s*["']?data:/i.test(v || "");
       if (document.querySelector("img[src^='data:'], link[rel~='icon'][href^='data:'], image[href^='data:'], input[type=image][src^='data:']")) used.push("img data:");
       for (const el of document.querySelectorAll("*")) {
         const cs = getComputedStyle(el);
         if (data(cs.backgroundImage) || data(cs.maskImage) || data(cs.webkitMaskImage) || data(cs.listStyleImage) || data(cs.content) || data(cs.borderImageSource)) { used.push("img data:"); break; }
       }
       for (const sheet of document.styleSheets) {
+        /** @type {CSSRule[]} */
         let rules = [];
         try { rules = [...sheet.cssRules]; } catch { /* another origin's */ }
         for (const r of rules) if (r.type === 5 && data(r.cssText)) used.push("font data:");
@@ -935,20 +1001,23 @@ async function run(plan, opts = {}) {
   // computer's address (DNS rebinding), so the browser takes its page for the server's own: that name as the Host and
   // the Origin, which only the server knowing its own names refuses (the page itself asked that way too: reading it)
   const REBOUND = "rebound.another-site.example";
+  /** @type {Record<string, (u: URL) => Record<string, string>>} */
   const AS = {
     foreign: () => ({ Origin: "https://another-site.example", Referer: "https://another-site.example/", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "empty", "Content-Type": "text/plain;charset=UTF-8" }),
     neighbour: (u) => { const o = `${u.protocol}//${u.hostname}:${Number(u.port || 80) === 65535 ? 65534 : Number(u.port || 80) + 1}`; return { Origin: o, Referer: o + "/", "Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "empty", "Content-Type": "text/plain;charset=UTF-8" }; },
     wrong_host: (u) => { const h = REBOUND + (u.port ? ":" + u.port : ""); return { Host: h, Origin: `${u.protocol}//${h}`, Referer: `${u.protocol}//${h}/`, "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty", "Content-Type": "application/json" }; },
   };
-  const WAYS = [["foreign", "foreign_refused"], ["neighbour", "neighbour_refused"], ["wrong_host", "wrong_host_refused"]].filter(([, check]) => want.has(check));
+  const WAYS = /** @type {Array<["foreign" | "neighbour" | "wrong_host", string]>} */ ([["foreign", "foreign_refused"], ["neighbour", "neighbour_refused"], ["wrong_host", "wrong_host_refused"]]).filter(([, check]) => want.has(check));
   const resent = new Set();   // (each request sent again as another would send it: "METHOD /path")
-  const sendAs = (ctx, way, method, url, data) => resent.add(`${method} ${new URL(url).pathname}`) && ctx.request.fetch(url, { method, data: data || undefined, maxRedirects: 0, failOnStatusCode: false, timeout: 15000, headers: AS[way](new URL(url)) }).then((res) => res.status(), () => null);
+  /** @param {Pw} ctx @param {string} way @param {string} method @param {string} url @param {Buffer | string | null} [data] @returns {Promise<number | null>} */
+  const sendAs = (ctx, way, method, url, data) => resent.add(`${method} ${new URL(url).pathname}`) && ctx.request.fetch(url, { method, data: data || undefined, maxRedirects: 0, failOnStatusCode: false, timeout: 15000, headers: (AS[way] || AS.foreign || (() => ({})))(new URL(url)) }).then((/** @type {Pw} */ res) => res.status(), () => null);
   // (cors_closed: what another site's page may read of an answer — the Access-Control-Allow-Origin it's given, asked
   // with that site's Origin: the site's own address, * or null each let it read; the server's own address doesn't)
   const ELSEWHERE = "https://another-site.example";
+  /** @param {Pw} ctx @param {string} method @param {string} url @param {Record<string, string>} extra @returns {Promise<string>} */
   const corsAsk = (ctx, method, url, extra) => ctx.request.fetch(url, { method, maxRedirects: 0, failOnStatusCode: false, timeout: 15000, headers: { Origin: ELSEWHERE, "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors", ...extra } })
-    .then((res) => { const v = String(res.headers()["access-control-allow-origin"] || "").trim(); return [ELSEWHERE, "*", "null"].includes(v) ? v : ""; }, () => "");
-  const corsCheck = async (ctx, ear) => {
+    .then((/** @type {Pw} */ res) => { const v = String(res.headers()["access-control-allow-origin"] || "").trim(); return [ELSEWHERE, "*", "null"].includes(v) ? v : ""; }, () => "");
+  const corsCheck = async (/** @type {Pw} */ ctx, /** @type {Ear} */ ear) => {
     const gets = new Set(ear.origins.size ? [...ear.origins].map((o) => o + (ear.path || "/")) : []);
     for (const got of await Promise.all(ear.responses)) if (got && got[1] === "GET" && ear.origins.has(new URL(got[0]).origin) && gets.size < 60) gets.add(got[0]);
     for (const url of gets) {
@@ -963,7 +1032,7 @@ async function run(plan, opts = {}) {
       ear.cors.set(key, await corsAsk(ctx, "OPTIONS", ask.url, { "Access-Control-Request-Method": ask.method, "Access-Control-Request-Headers": "content-type" }));
     }
   };
-  const foreign = async (ctx, ear) => {
+  const foreign = async (/** @type {Pw} */ ctx, /** @type {Ear} */ ear) => {
     if (want.has("cors_closed")) await corsCheck(ctx, ear);
     for (const [key, ask] of ear.changes) {
       if (!ear.origins.has(new URL(ask.url).origin)) continue;
@@ -983,12 +1052,12 @@ async function run(plan, opts = {}) {
     }
   };
   // What was heard of a page, said: each response of its own server's held to the standard, and what its policy blocked
-  const sayHeard = async (job, label) => {
+  const sayHeard = async (/** @type {Job} */ job, /** @type {string} */ label) => {
     const ear = heardOf.get(job);
     if (!ear) return;
     // (each thing wrong said once, with the responses that sent it: "every response", where every one did)
     const found = new Map(), wrong = new Map(), all = new Set();
-    const note = (check, what, who) => {
+    const note = (/** @type {string} */ check, /** @type {string} */ what, /** @type {string} */ who) => {
       if (!want.has(check)) return;
       if (!wrong.has(`${check}\t${what}`)) wrong.set(`${check}\t${what}`, new Set());
       wrong.get(`${check}\t${what}`).add(who);
@@ -997,7 +1066,7 @@ async function run(plan, opts = {}) {
     let texts = "";
     for (const got of await Promise.all(ear.responses)) {
       if (!got) continue;   // (a response of a page already shut)
-      const [url, method, headers, type, status, text] = got;
+      const [url, method, headers, type, status = 0, text = ""] = /** @type {[string, string, Header[], string?, number?, string?]} */ (got);   // (the address that isn't there: no type, status or text kept)
       const u = new URL(url), who = `${method} ${u.pathname}`;
       if (!ear.origins.has(u.origin)) continue;
       all.add(who);
@@ -1015,7 +1084,7 @@ async function run(plan, opts = {}) {
         const name = h.name.toLowerCase();
         if (name === "content-security-policy") policies.add(String(h.value).replace(/'nonce-[^']+'/g, "'nonce-…'"));
         if (name !== "set-cookie") continue;
-        const parts = String(h.value).split(";").map((x) => x.trim()), cookie = parts[0].split("=")[0];
+        const parts = String(h.value).split(";").map((x) => x.trim()), cookie = (parts[0] || "").split("=")[0] || "";
         const http = parts.slice(1).some((x) => /^httponly$/i.test(x)), same = (parts.slice(1).find((x) => /^samesite=/i.test(x)) || "").split("=")[1] || "";
         // (and which requests set it: one set by a request that only reads is a change a read made in the browser — a
         // sign-in by a link is one — shown, never found against)
@@ -1027,7 +1096,8 @@ async function run(plan, opts = {}) {
       }
       const acao = String((headers.find((h) => h.name.toLowerCase() === "access-control-allow-origin") || {}).value || "").trim();
       if (acao && acao !== u.origin) note("cors_closed", `Access-Control-Allow-Origin: ${acao}`, who);
-      if (SOURCE_KIND[type] && status < 400) ear.used.add(`${SOURCE_KIND[type]} 'self'`);
+      const kind = SOURCE_KIND[type || ""];
+      if (kind && status < 400) ear.used.add(`${kind} 'self'`);
       if (type !== undefined && (want.has("type_said") || want.has("json_not_page") || want.has("data_not_stored")) && ![204, 205, 304].includes(status) && !(status >= 300 && status < 400)) {
         const ctype = (headers.find((h) => h.name.toLowerCase() === "content-type") || {}).value || "";
         if (!ctype.trim()) note("type_said", "no Content-Type", who);
@@ -1038,9 +1108,9 @@ async function run(plan, opts = {}) {
       if (type === "script" || type === "document") texts += "\n" + (text || "");
     }
     for (const [what] of declared || []) {   // (a feature some script of the page's calls: used)
-      const m = /^features (.+)$/.exec(what);
-      if (m && FEATURE_USE[m[1]] && FEATURE_USE[m[1]].test(texts)) ear.used.add(what);
-      if (m && !FEATURE_USE[m[1]]) ear.used.add(what);   // (one that can't be seen: never called spare)
+      const m = /^features (.+)$/.exec(what), use = m ? FEATURE_USE[m[1] || ""] : undefined;
+      if (m && use && use.test(texts)) ear.used.add(what);
+      if (m && !use) ear.used.add(what);   // (one that can't be seen: never called spare)
     }
     for (const [way, check] of WAYS) for (const [key, status] of ear[way]) if (status !== null && status < 400) note(check, `${key} (answered ${status})`, key);
     for (const [key, v] of ear.cors) if (v) note("cors_closed", `${key}, asked as another site's page would ask, said Access-Control-Allow-Origin: ${v}`, key);
@@ -1061,19 +1131,19 @@ async function run(plan, opts = {}) {
     for (const key of [...found.keys()].sort()) say(found.get(key)[0], found.get(key)[1], label);
     heardOf.delete(job);
   };
-  const drawn = async (p) => {
+  const drawn = async (/** @type {Pw} */ p) => {
     if (plan.wait_for) await p.waitForSelector(plan.wait_for, { timeout: 30000 }).catch(() => {});
     await p.waitForTimeout(plan.settle || 300);
   };
-  const top = (p, what, f) => p.evaluate(([w, x]) => { const el = window.__cb.find(w, x); return el ? el.getBoundingClientRect().top : null; }, [what, f]);
-  const name = (f) => f.w ? `"${f.w}"` : `a ${f.tag.toLowerCase()}`;
+  const top = (/** @type {Pw} */ p, /** @type {string} */ what, /** @type {Print} */ f) => p.evaluate((/** @type {[string, Print]} */ [w, x]) => { const el = window.__cb.find(w, x); return el ? el.getBoundingClientRect().top : null; }, [what, f]);
+  const name = (/** @type {Print} */ f) => f.w ? `"${f.w}"` : `a ${f.tag.toLowerCase()}`;
   // (a page as the checks know it: its server's origin, its path and its #place; a ?query is the same page)
   // (a page of the plan's own servers by that server's name, as each page has servers of its own, on ports of their own)
-  const where = (url) => { const u = new URL(url); return (named.has(u.origin) ? `{${named.get(u.origin)}}` : u.origin) + u.pathname + u.hash; };
+  const where = (/** @type {string} */ url) => { const u = new URL(url); return (named.has(u.origin) ? `{${named.get(u.origin)}}` : u.origin) + u.pathname + u.hash; };
   const listed = new Set();
 
   const CHECKS = {
-    async all_pages(p, label) {
+    async all_pages(/** @type {Pw} */ p, /** @type {string} */ label) {
       const here = new URL(p.url()).origin;
       for (const href of await p.evaluate(() => window.__cb.menu())) {
         if (!/^https?:/.test(href) || new URL(href).origin !== here || listed.has(where(href))) continue;
@@ -1081,14 +1151,14 @@ async function run(plan, opts = {}) {
         say("all_pages", `"${u.pathname + u.hash}"`, label);
       }
     },
-    async steady_clicks(p, label) {
+    async steady_clicks(/** @type {Pw} */ p, /** @type {string} */ label) {
       for (const f of (await p.evaluate(() => window.__cb.list("toggle"))).slice(0, 10)) {
         const url = p.url();
-        await p.evaluate(([x]) => { const el = window.__cb.find("toggle", x); if (el) el.scrollIntoView({ block: "center" }); }, [f]);
+        await p.evaluate((/** @type {[Print]} */ [x]) => { const el = window.__cb.find("toggle", x); if (el) el.scrollIntoView({ block: "center" }); }, [f]);
         const was = await top(p, "toggle", f);
         if (was === null) continue;
         const y0 = await p.evaluate(() => scrollY);
-        await p.evaluate(([x]) => window.__cb.find("toggle", x).click(), [f]);
+        await p.evaluate((/** @type {[Print]} */ [x]) => window.__cb.find("toggle", x).click(), [f]);
         await p.waitForTimeout(400);
         if (p.url() !== url) { await p.goBack().catch(() => {}); await drawn(p); continue; }
         const now = await top(p, "toggle", f);
@@ -1097,11 +1167,11 @@ async function run(plan, opts = {}) {
         if (now !== null && Math.abs(now - was) > MOVED) say("steady_clicks", `${name(f)} (${Math.round(now - was)}px: ${scrolled ? `the page scrolled ${scrolled}px` : "what's above it changed height"})`, label);
       }
     },
-    async stays_open(p, label, again) {
-      const isOpen = (f) => p.evaluate(([x]) => { const el = window.__cb.find("toggle", x); return !!el && window.__cb.open(el); }, [f]);
+    async stays_open(/** @type {Pw} */ p, /** @type {string} */ label, /** @type {Pw} */ again) {
+      const isOpen = (/** @type {Print} */ f) => p.evaluate((/** @type {[Print]} */ [x]) => { const el = window.__cb.find("toggle", x); return !!el && window.__cb.open(el); }, [f]);
       // (opened by the click: open as soon as it's clicked, or a moment after where the page opens it itself; one the page
       // shuts again before that moment is opened all the same, and is what this check is for)
-      const open = (f) => p.evaluate(([x]) => { const el = window.__cb.find("toggle", x); if (!el) return false; if (!window.__cb.open(el)) el.click(); return window.__cb.open(el); }, [f]);
+      const open = (/** @type {Print} */ f) => p.evaluate((/** @type {[Print]} */ [x]) => { const el = window.__cb.find("toggle", x); if (!el) return false; if (!window.__cb.open(el)) el.click(); return window.__cb.open(el); }, [f]);
       const opened = [];
       for (const f of (await p.evaluate(() => window.__cb.list("toggle"))).slice(0, 5)) {
         if (await open(f)) opened.push(f);
@@ -1116,8 +1186,8 @@ async function run(plan, opts = {}) {
       const lost = await Promise.all(shut.map(async (f) => {
         const { ctx, p: q } = await again();
         try {
-          const isOpen = (f) => q.evaluate(([x]) => { const el = window.__cb.find("toggle", x); return !!el && window.__cb.open(el); }, [f]);
-          const opened = await q.evaluate(([x]) => { const el = window.__cb.find("toggle", x); if (!el) return false; if (!window.__cb.open(el)) el.click(); return window.__cb.open(el); }, [f]);
+          const isOpen = (/** @type {Print} */ f) => q.evaluate((/** @type {[Print]} */ [x]) => { const el = window.__cb.find("toggle", x); return !!el && window.__cb.open(el); }, [f]);
+          const opened = await q.evaluate((/** @type {[Print]} */ [x]) => { const el = window.__cb.find("toggle", x); if (!el) return false; if (!window.__cb.open(el)) el.click(); return window.__cb.open(el); }, [f]);
           if (!opened) { await q.waitForTimeout(200); if (!(await isOpen(f))) return false; }
           await q.waitForTimeout(live);
           return !(await isOpen(f));
@@ -1125,40 +1195,40 @@ async function run(plan, opts = {}) {
       }));
       shut.forEach((f, k) => { if (lost[k]) say("stays_open", name(f), label); });
     },
-    async survives_reload(p, label) {
+    async survives_reload(/** @type {Pw} */ p, /** @type {string} */ label) {
       // a tab first, then something opened on what it shows (opened first, a tab could hide it); a tab that's a link to
       // another page isn't one to pick here
       const url = p.url();
       let tab = await p.evaluate(() => { const tabs = [...document.querySelectorAll('[role="tab"]')].filter(window.__cb.shown); const t = tabs.find((x) => x.getAttribute("aria-selected") !== "true" && !x.hasAttribute("href")); if (!t) return null; t.click(); return { w: window.__cb.words(t), k: window.__cb.key(t) }; });
       await p.waitForTimeout(300);
       if (p.url() !== url) { await p.goto(url); await drawn(p); tab = null; }
-      const f = (await p.evaluate(() => window.__cb.list("toggle").filter((x) => { const el = window.__cb.find("toggle", x); return !window.__cb.open(el) && !window.__cb.passing(el); })))[0];
-      if (f) await p.evaluate(([x]) => window.__cb.find("toggle", x).click(), [f]);
+      const f = (await p.evaluate(() => window.__cb.list("toggle").filter((/** @type {Print} */ x) => { const el = window.__cb.find("toggle", x); return !window.__cb.open(el) && !window.__cb.passing(el); })))[0];
+      if (f) await p.evaluate((/** @type {[Print]} */ [x]) => window.__cb.find("toggle", x).click(), [f]);
       await p.waitForTimeout(300);
       const y = await p.evaluate(() => { const y = Math.floor(((document.scrollingElement || document.documentElement).scrollHeight - innerHeight) / 2); scrollTo(0, y); return scrollY; });
       await p.waitForTimeout(300);
       await p.reload();
       await drawn(p);
-      if (f && !(await p.evaluate(([x]) => { const el = window.__cb.find("toggle", x); return !!el && window.__cb.open(el); }, [f]))) say("survives_reload", `${name(f)}, opened`, label);
+      if (f && !(await p.evaluate((/** @type {[Print]} */ [x]) => { const el = window.__cb.find("toggle", x); return !!el && window.__cb.open(el); }, [f]))) say("survives_reload", `${name(f)}, opened`, label);
       // (found again by its data- attributes, else its words: a count beside its name can change meanwhile)
-      if (tab && !(await p.evaluate(([x]) => [...document.querySelectorAll('[role="tab"]')].some((t) => (x.k ? window.__cb.key(t) === x.k : window.__cb.words(t) === x.w) && t.getAttribute("aria-selected") === "true"), [tab]))) say("survives_reload", `the "${tab.w}" tab, picked`, label);
+      if (tab && !(await p.evaluate((/** @type {[Print]} */ [x]) => [...document.querySelectorAll('[role="tab"]')].some((t) => (x.k ? window.__cb.key(t) === x.k : window.__cb.words(t) === x.w) && t.getAttribute("aria-selected") === "true"), [tab]))) say("survives_reload", `the "${tab.w}" tab, picked`, label);
       // (the place scrolled to: a page can only scroll back once what it draws is tall enough again, which on a busy
       // computer can take far more than the moment drawn() waits — so that's waited for, as long as a page is given to
       // draw (30 s), and then the page has a few seconds more to put its place back; one that never comes back is still lost)
       if (y > 100) {
-        await p.waitForFunction((want) => (document.scrollingElement || document.documentElement).scrollHeight - innerHeight >= want || Math.abs(scrollY - want) <= 50, y, { timeout: 30000, polling: 100 }).catch(() => {});
-        await p.waitForFunction((want) => Math.abs(scrollY - want) <= 50, y, { timeout: 5000, polling: 100 }).catch(() => {});
+        await p.waitForFunction((/** @type {number} */ want) => (document.scrollingElement || document.documentElement).scrollHeight - innerHeight >= want || Math.abs(scrollY - want) <= 50, y, { timeout: 30000, polling: 100 }).catch(() => {});
+        await p.waitForFunction((/** @type {number} */ want) => Math.abs(scrollY - want) <= 50, y, { timeout: 5000, polling: 100 }).catch(() => {});
         if (Math.abs((await p.evaluate(() => scrollY)) - y) > 50) say("survives_reload", "the place scrolled to", label);
       }
     },
-    async keeps_typing(p, label) {
-      const fields = (await p.evaluate(() => window.__cb.list("type").filter((x) => !window.__cb.isSearch(window.__cb.find("type", x))))).slice(0, 5);
+    async keeps_typing(/** @type {Pw} */ p, /** @type {string} */ label) {
+      const fields = (await p.evaluate(() => window.__cb.list("type").filter((/** @type {Print} */ x) => !window.__cb.isSearch(window.__cb.find("type", x))))).slice(0, 5);
       const typed = [];
       for (const [i, f] of fields.entries()) {
-        const el = await p.evaluateHandle(([x]) => window.__cb.find("type", x), [f]);
+        const el = await p.evaluateHandle((/** @type {[Print]} */ [x]) => window.__cb.find("type", x), [f]);
         // (what the field takes, so it's a change a page keeps: a number inside its min and max that it doesn't hold now;
         // an address where it holds or shows one, an email address where it wants one; else words)
-        const text = await el.evaluate((e, i) => {
+        const text = await el.evaluate((/** @type {HTMLInputElement} */ e, /** @type {number} */ i) => {
           if (e.type === "url" || /^https?:\/\//i.test(e.value || e.placeholder || "")) return `http://192.0.2.${10 + i}:8080`;
           if (e.type === "email") return `callboard${i}@example.com`;
           if (e.type !== "number") return `callboard ${i}`;
@@ -1171,23 +1241,23 @@ async function run(plan, opts = {}) {
         typed.push([f, text]);
       }
       await p.waitForTimeout(live);
-      const kept = (f, text) => p.evaluate(([x, t]) => { const el = window.__cb.find("type", x); return !!el && el.value === t; }, [f, text]);
+      const kept = (/** @type {Print} */ f, /** @type {string} */ text) => p.evaluate((/** @type {[Print, string]} */ [x, t]) => { const el = window.__cb.find("type", x); return !!el && el.value === t; }, [f, text]);
       for (const [f, text] of typed) if (!(await kept(f, text))) say("keeps_typing", `${name(f)}, while the page updated`, label);
       await p.reload();
       await drawn(p);
       for (const [f, text] of typed) if (!(await kept(f, text))) say("keeps_typing", `${name(f)}, on a reload`, label);
     },
-    async text_stays_text(p, label, _fresh, tables) {
+    async text_stays_text(/** @type {Pw} */ p, /** @type {string} */ label, /** @type {unknown} */ _fresh, /** @type {() => Route[] | null} */ tables) {
       // (each element of the marker's in the page, by where the marker was put: said once each, with what it's in)
       const said = new Set();
       const FROM = { server: "what the server was handed (PAGECHECKS_INJECT)", url: "what was put in the page's address" };
-      const look = async (when, names) => {
-        const got = await p.evaluate((attr) => [...document.querySelectorAll(`[${attr}]`)].map((e) => {
+      const look = async (/** @type {string} */ when, /** @type {Map<string, string>} */ names) => {
+        const got = await p.evaluate((/** @type {string} */ attr) => [...document.querySelectorAll(`[${attr}]`)].map((e) => {
           const box = e.parentElement, cls = box && typeof box.className === "string" ? box.className.trim().split(/\s+/).filter(Boolean).slice(0, 2).join(".") : "";
           return [e.getAttribute(attr), box ? box.tagName.toLowerCase() + (box.id ? "#" + box.id : cls ? "." + cls : "") : "the page"];
         }), INJECT_ATTR);
         for (const [from, box] of got) {
-          const what = `${FROM[from] || `what was typed in ${names.get(from) || "a field"}`} (in <${box}>${when})`;
+          const what = `${FROM[/** @type {keyof typeof FROM} */ (from)] || `what was typed in ${names.get(from) || "a field"}`} (in <${box}>${when})`;
           if (!said.has(from + " " + box)) { said.add(from + " " + box); say("text_stays_text", what, label); }   // (once for each place it's drawn)
         }
       };
@@ -1207,9 +1277,9 @@ async function run(plan, opts = {}) {
         if (!res || res.status() >= 400) { await p.goto(was).catch(() => {}); await drawn(p); }
       }
       // (and typed in, on the page as it is now, its address and all — a page drawn once more is a page's worth of work: each field that takes words — a number, an address or a date takes none of it)
-      const fields = (await p.evaluate(() => window.__cb.list("type").filter((x) => { const e = window.__cb.find("type", x); return e && (e.tagName === "TEXTAREA" || /^(text|search|)$/.test(e.getAttribute("type") || "")); }))).slice(0, 200);   // (every one: they're filled together, and looked at once)
+      const fields = (await p.evaluate(() => window.__cb.list("type").filter((/** @type {Print} */ x) => { const e = window.__cb.find("type", x); return e && (e.tagName === "TEXTAREA" || /^(text|search|)$/.test(e.getAttribute("type") || "")); }))).slice(0, 200);   // (every one: they're filled together, and looked at once)
       for (const [i, f] of fields.entries()) {
-        const el = await p.evaluateHandle(([x]) => window.__cb.find("type", x), [f]);
+        const el = await p.evaluateHandle((/** @type {[Print]} */ [x]) => window.__cb.find("type", x), [f]);
         names.set(`f${i}`, name(f));
         await el.asElement()?.fill(INJECT(`f${i}`)).catch(() => {});
         await el.asElement()?.dispatchEvent("change").catch(() => {});
@@ -1221,9 +1291,9 @@ async function run(plan, opts = {}) {
       await drawn(p);
       await look(", on a reload", names);
     },
-    async no_script_urls(p, label) {
+    async no_script_urls(/** @type {Pw} */ p, /** @type {string} */ label) {
       const look = () => p.evaluate(() => {
-        const out = [], ATTRS = [["a", "href"], ["area", "href"], ["form", "action"], ["iframe", "src"], ["frame", "src"], ["embed", "src"], ["object", "data"], ["button", "formaction"], ["input", "formaction"], ["base", "href"]];
+        const out = [], ATTRS = /** @type {Array<[string, string]>} */ ([["a", "href"], ["area", "href"], ["form", "action"], ["iframe", "src"], ["frame", "src"], ["embed", "src"], ["object", "data"], ["button", "formaction"], ["input", "formaction"], ["base", "href"]]);
         for (const [tag, attr] of ATTRS) for (const el of document.querySelectorAll(`${tag}[${attr}]`)) {
           const v = String(el.getAttribute(attr) || "").replace(/[\u0000-\u0020]/g, "").toLowerCase();
           if (/^(?:javascript|vbscript):/.test(v) || v.startsWith("data:")) out.push(`a <${tag}> whose ${attr} is ${(el.getAttribute(attr) || "").trim().slice(0, 40)}`);
@@ -1235,7 +1305,7 @@ async function run(plan, opts = {}) {
       for (const what of await look()) seen.add(what);
       for (const what of [...seen].sort()) say("no_script_urls", what, label);
     },
-    async no_clobbering(p, label) {
+    async no_clobbering(/** @type {Pw} */ p, /** @type {string} */ label) {
       const look = () => p.evaluate(() => {
         const out = [], blank = document.implementation.createHTMLDocument(""), form = blank.createElement("form");
         // (what a document is given by name: an embed, form, iframe, img or object by its name; an object by its id, and
@@ -1255,12 +1325,12 @@ async function run(plan, opts = {}) {
       for (const what of await look()) seen.add(what);
       for (const what of [...seen].sort()) say("no_clobbering", what, label);
     },
-    async storage_holds_no_secrets(p, label) {
+    async storage_holds_no_secrets(/** @type {Pw} */ p, /** @type {string} */ label) {
       await p.waitForTimeout(live);
       // (the secrets it's held to: each password a sign-in of the plan's sends, and each cookie the browser holds for it)
       const words = Object.values(plan.servers || {}).flatMap((spec) => (spec && typeof spec.sign_in === "object" ? [spec.sign_in.body || {}] : []))
         .flatMap((b) => Object.entries(b).filter(([k, v]) => /pass|secret|token|key|code|pin/i.test(k) && typeof v === "string" && v.length >= 6).map(([, v]) => v));
-      const cookies = (await p.context().cookies().catch(() => [])).map((c) => c.value).filter((v) => v.length >= 12);
+      const cookies = /** @type {string[]} */ ((await p.context().cookies().catch(() => [])).map((/** @type {{ value: string }} */ c) => c.value).filter((/** @type {string} */ v) => v.length >= 12));
       const kept = await p.evaluate(async () => {
         const out = [];
         for (const [name, store] of /** @type {[string, Storage][]} */ ([["localStorage", localStorage], ["sessionStorage", sessionStorage]])) {
@@ -1287,25 +1357,25 @@ async function run(plan, opts = {}) {
         if (what) say("storage_holds_no_secrets", `${what}, in ${where},`, label);
       }
     },
-    async search_holds(p, label) {
-      for (const f of (await p.evaluate(() => window.__cb.list("type").filter((x) => window.__cb.isSearch(window.__cb.find("type", x))))).slice(0, 2)) {
-        const el = await p.evaluateHandle(([x]) => window.__cb.find("type", x), [f]);
+    async search_holds(/** @type {Pw} */ p, /** @type {string} */ label) {
+      for (const f of (await p.evaluate(() => window.__cb.list("type").filter((/** @type {Print} */ x) => window.__cb.isSearch(window.__cb.find("type", x))))).slice(0, 2)) {
+        const el = await p.evaluateHandle((/** @type {[Print]} */ [x]) => window.__cb.find("type", x), [f]);
         await el.asElement()?.click().catch(() => {});
         const text = "callboard";
         await p.keyboard.type(text, { delay: Math.ceil(live / text.length) });
-        const got = await p.evaluate(([t]) => { const a = document.activeElement; return { value: a && "value" in a ? a.value : null, at: a && "selectionStart" in a ? a.selectionStart : null }; }, [text]);
+        const got = await p.evaluate((/** @type {[string]} */ [t]) => { const a = document.activeElement; return { value: a && "value" in a ? a.value : null, at: a && "selectionStart" in a ? a.selectionStart : null }; }, [text]);
         if (got.value !== text) say("search_holds", `${name(f)}: typed "${text}", has "${got.value === null ? "lost the focus" : got.value}"`, label);
         else if (got.at !== text.length) say("search_holds", `${name(f)}: the cursor moved`, label);
       }
     },
-    async focus_holds(p, label) {
+    async focus_holds(/** @type {Pw} */ p, /** @type {string} */ label) {
       const f = (await p.evaluate(() => window.__cb.list("type")))[0];
       if (!f) return;
-      await p.evaluate(([x]) => window.__cb.find("type", x).focus(), [f]);
+      await p.evaluate((/** @type {[Print]} */ [x]) => window.__cb.find("type", x).focus(), [f]);
       await p.waitForTimeout(live);
-      if (!(await p.evaluate(([x]) => document.activeElement === window.__cb.find("type", x), [f]))) say("focus_holds", name(f), label);
+      if (!(await p.evaluate((/** @type {[Print]} */ [x]) => document.activeElement === window.__cb.find("type", x), [f]))) say("focus_holds", name(f), label);
     },
-    async no_surprise_scroll(p, label) {
+    async no_surprise_scroll(/** @type {Pw} */ p, /** @type {string} */ label) {
       const at = await p.evaluate(() => {
         scrollTo(0, Math.floor(((document.scrollingElement || document.documentElement).scrollHeight - innerHeight) / 2));
         const el = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
@@ -1316,10 +1386,10 @@ async function run(plan, opts = {}) {
       });
       if (!at) return;
       await p.waitForTimeout(live);
-      const now = await p.evaluate(([w, nth]) => { const el = document.querySelector("[data-callboard-here]") || [...document.querySelectorAll("body *")].filter((x) => window.__cb.words(x) === w)[nth]; return el ? el.getBoundingClientRect().top : null; }, [at.w, at.nth]);
+      const now = await p.evaluate((/** @type {[string, number]} */ [w, nth]) => { const el = document.querySelector("[data-callboard-here]") || [...document.querySelectorAll("body *")].filter((x) => window.__cb.words(x) === w)[nth]; return el ? el.getBoundingClientRect().top : null; }, [at.w, at.nth]);
       if (now !== null && Math.abs(now - at.top) > MOVED) say("no_surprise_scroll", `the page, by ${Math.round(now - at.top)}px`, label);
     },
-    async keeps_selection(p, label) {
+    async keeps_selection(/** @type {Pw} */ p, /** @type {string} */ label) {
       const text = await p.evaluate(() => {
         const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.textContent || "").trim().length >= 12 && n.parentElement && window.__cb.shown(n.parentElement)
           && !n.parentElement.closest("button, a, input, textarea, select, script, style") ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT });
@@ -1342,6 +1412,7 @@ async function run(plan, opts = {}) {
   // Whether a setting's info button, clicked, shows its words in a popover of the browser's (an element with the
   // popover attribute, open: :popover-open). null where it can't be told (the page drew the button anew, or a popover
   // was open already); the bubble is closed again after (Escape, else the button once more).
+  /** @param {Pw} p @param {number} n @param {() => Promise<void>} look */
   async function opensPopover(p, n, look) {
     const open = () => p.evaluate(() => [...document.querySelectorAll("[popover]")].some((x) => { try { return x.matches(":popover-open"); } catch { return false; } }));
     const mark = p.locator(`[data-cb-info="${n}"]`).first();
@@ -1357,16 +1428,17 @@ async function run(plan, opts = {}) {
   }
   // What's wrong with the open bubble's parts (info_paragraphs), "" for nothing, null where no bubble is open: the
   // browser popover open, else the page's own (role=tooltip) shown
-  const bubbleParts = (p) => p.evaluate(() => {
-    const open = (x) => { try { return x.matches(":popover-open"); } catch { return false; } };
+  const bubbleParts = (/** @type {Pw} */ p) => p.evaluate(() => {
+    const open = (/** @type {Element} */ x) => { try { return x.matches(":popover-open"); } catch { return false; } };
     const pop = [...document.querySelectorAll("[popover]")].find(open) || [...document.querySelectorAll('[role="tooltip"]')].find((x) => window.__cb.shown(x));
     if (!pop) return null;
-    const said = (x) => x.textContent.replace(/\s+/g, " ").trim();
+    const said = (/** @type {Node} */ x) => (x.textContent || "").replace(/\s+/g, " ").trim();
     const paras = [...pop.querySelectorAll("p")];
     if (!paras.length) return said(pop) ? "isn't in paragraphs" : null;
     // (a list right under a paragraph is that paragraph's: its items, as "What MKV wouldn't keep:" and what follows)
-    const listed = (x) => /^(UL|OL)$/.test(x.tagName) && !!x.previousElementSibling && /^(P|UL|OL)$/.test(x.previousElementSibling.tagName) && !x.querySelector("p");
-    const loose = (el) => [...el.childNodes].some((x) => x.nodeType === 3 ? x.textContent.trim() : x.nodeType === 1 && x.tagName !== "P" && !listed(x) && (x.querySelector("p") ? loose(x) : said(x)));
+    const listed = (/** @type {Element} */ x) => /^(UL|OL)$/.test(x.tagName) && !!x.previousElementSibling && /^(P|UL|OL)$/.test(x.previousElementSibling.tagName) && !x.querySelector("p");
+    /** @param {Element} el @returns {boolean} */
+    const loose = (el) => [...el.childNodes].some((x) => x instanceof Element ? x.tagName !== "P" && !listed(x) && !!(x.querySelector("p") ? loose(x) : said(x)) : x.nodeType === 3 && !!(x.textContent || "").trim());
     if (loose(pop)) return "has words outside its paragraphs";
     for (const para of paras) {
       const text = said(para), lead = para.firstElementChild, label = lead ? said(lead) : "";
@@ -1380,9 +1452,9 @@ async function run(plan, opts = {}) {
     return "";
   });
   const SETTING_CHECKS = ["info_buttons", "info_popovers", "info_paragraphs", "revert_buttons", "no_default_words"];
-  async function settings(p, label) {
+  async function settings(/** @type {Pw} */ p, /** @type {string} */ label) {
     const s = plan.settings || {};
-    const rows = await p.evaluate(([s]) => {
+    const rows = await p.evaluate((/** @type {[Record<string, any>]} */ [s]) => {
       const C = window.__cb;
       const fields = [...document.querySelectorAll("input, select, textarea")].filter((el) => C.shown(el) && el.type !== "hidden" && !C.isSearch(el));
       const rows = s.row ? [...document.querySelectorAll(s.row)].filter(C.shown) : [...new Set(fields.map((el) => {
@@ -1390,21 +1462,21 @@ async function run(plan, opts = {}) {
         while (row.parentElement && row.parentElement !== document.body && row.parentElement.querySelectorAll("input, select, textarea").length === 1) row = row.parentElement;
         return row;
       }))];
-      const find = (row, sel, re) => sel ? row.querySelector(sel) : [...row.querySelectorAll("button, a, [role=button]")].find((b) =>
+      const find = (/** @type {Element} */ row, /** @type {string | undefined} */ sel, /** @type {RegExp} */ re) => sel ? row.querySelector(sel) : [...row.querySelectorAll("button, a, [role=button]")].find((b) =>
         re.test(`${b.getAttribute("aria-label") || ""} ${b.getAttribute("title") || ""} ${b.textContent || ""}`.trim()));
-      const button = (row, sel, re) => !!find(row, sel, re);
+      const button = (/** @type {Element} */ row, /** @type {string | undefined} */ sel, /** @type {RegExp} */ re) => !!find(row, sel, re);
       return rows.map((row, n) => {
         const mark = find(row, s.info, /\b(info|help|about|details?|what)\b|ⓘ|ℹ|^\?$/i);
         if (mark) mark.setAttribute("data-cb-info", String(n));   // (found again to be clicked: info_popovers)
         const copy = row.cloneNode(true);
-        copy.querySelectorAll("button, a, [role=button], option, select, input, textarea").forEach((x) => x.remove());
+        copy.querySelectorAll("button, a, [role=button], option, select, input, textarea").forEach((/** @type {Element} */ x) => x.remove());
         const said = copy.textContent.replace(/\s+/g, " ").trim();
         return { name: said.slice(0, 60) || C.words(row), said, n,
           info: button(row, s.info, /\b(info|help|about|details?|what)\b|ⓘ|ℹ|^\?$/i),
           revert: button(row, s.revert, /\b(revert|reset|restore|undo)\b|back to|↺|⟲/i) };
       });
     }, [s]);
-    const ok = (plan.settings || {}).default_ok || [];
+    const ok = /** @type {string[]} */ ((plan.settings || {}).default_ok || []);
     for (const r of rows) {
       if (!r.info && want.has("info_buttons")) say("info_buttons", `"${r.name}"`, label);
       if (r.info && (want.has("info_popovers") || want.has("info_paragraphs"))) {
@@ -1417,11 +1489,11 @@ async function run(plan, opts = {}) {
       if (want.has("no_default_words") && /\bdefaults?\b/i.test(r.said) && !ok.some((t) => r.said.includes(t))) say("no_default_words", `"${r.name}"`, label);
     }
   }
-  const run = [...Object.keys(CHECKS).filter((k) => want.has(k)).map((k) => [k, CHECKS[k]]),
-               ...(SETTING_CHECKS.some((k) => want.has(k)) ? [["settings", settings]] : [])].map(([n, check], k) => [n, check, k]);
+  const run = [...Object.entries(CHECKS).filter(([k]) => want.has(k)),
+               ...(SETTING_CHECKS.some((k) => want.has(k)) ? [["settings", settings]] : [])].map(([n, check], k) => /** @type {[string, Check, number]} */ ([n, check, k]));
   // (what the server sends and what's blocked are heard on the copies the others draw; none of them asked for, one drawn
   // for it, and left to update itself a while)
-  if (!run.length && (sent || blocked || want.has("policies_refuse") || want.has("reports_arrive") || LIMIT_CHECKS.some((k) => want.has(k)))) run.push(["heard", async (p) => { await p.waitForTimeout(live); }, 0]);
+  if (!run.length && (sent || blocked || want.has("policies_refuse") || want.has("reports_arrive") || LIMIT_CHECKS.some((k) => want.has(k)))) run.push(["heard", async (/** @type {Pw} */ p) => { await p.waitForTimeout(live); }, 0]);
   // (the requests that change something are the ones a person makes: where no other check runs to make them, none is heard)
   // (what changes what the page's server keeps runs on its own, after the rest, one after another: a tab picked (a
   // tool's tab can be kept by the server, and every copy of the page then draws it anew) and what's typed in a field
@@ -1431,10 +1503,11 @@ async function run(plan, opts = {}) {
   const up = new Set();   // (every server running, stopped at the end whatever happens)
   // (and stopped when the run is: a test runner that stops it part way, Ctrl-C — the servers never left running, their
   // folders filling the disk)
-  const ended = (sig) => { for (const s of up) s.stop(); process.exit(sig === "SIGINT" ? 130 : 143); };
+  const ended = (/** @type {string} */ sig) => { for (const s of up) s.stop(); process.exit(sig === "SIGINT" ? 130 : 143); };
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.once(sig, ended);
   let spared = false;
   const start = async () => {
+    /** @type {Record<string, Server>} */
     const servers = {};
     // (a server no page is drawn from — one there to have its sign-in tried — is started once, with the first page's)
     const once = !spared;
@@ -1448,15 +1521,15 @@ async function run(plan, opts = {}) {
       // read; a file it wrote in two of them or more is its own work going on — a clock it keeps, a job's state — and
       // isn't put down to a read)
       if (want.has("nothing_changed_on_read")) {
-        s.times = new Map();
+        const times = s.times = new Map();
         let was = snapshot(s.dirs);
-        s.watch = setInterval(() => { const now = snapshot(s.dirs); for (const [file] of changed(was, now)) s.times.set(file, (s.times.get(file) || 0) + 1); was = now; }, 1000);
+        s.watch = setInterval(() => { const now = snapshot(s.dirs); for (const [file] of changed(was, now)) times.set(file, (times.get(file) || 0) + 1); was = now; }, 1000);
         s.watch.unref();
       }
     }
     return servers;
   };
-  const SELF = (s) => new Set([...(s.times || [])].filter(([, n]) => n >= 2).map(([file]) => file));
+  const SELF = (/** @type {Server} */ s) => new Set([...(s.times || [])].filter(([, n]) => n >= 2).map(([file]) => file));
   // A page only read, and what its servers keep looked at before and after: nothing asked of them but reads (a page
   // that sends something that changes as it's drawn isn't only read, and isn't held here), so nothing's changed — but
   // what the server changes by itself, and what a read is let write (a log, a cache: safewrites says which files)
@@ -1467,7 +1540,7 @@ async function run(plan, opts = {}) {
   // down to the read. Looked at each second, as from its start, so a file it keeps writing is its own all the same; a
   // server that never goes still is read after a minute, what it was still writing then put down to it as before.)
   const STILL = Number(plan.still) || Math.max(2000, 2 * QUIET);
-  const goStill = async (mine) => {
+  const goStill = async (/** @type {Server[]} */ mine) => {
     for (const s of mine) clearInterval(s.watch);
     const until = Date.now() + 60000;
     let was = mine.map((s) => snapshot(s.dirs)), still = Date.now();
@@ -1475,27 +1548,27 @@ async function run(plan, opts = {}) {
       await new Promise((ok) => setTimeout(ok, 1000));
       const now = mine.map((s) => snapshot(s.dirs));
       mine.forEach((s, n) => {
-        const self = SELF(s), moved = changed(was[n], now[n]).filter(([file, how]) => !(file.endsWith(path.sep) && how === "changed"));
-        for (const [file] of moved) s.times.set(file, (s.times.get(file) || 0) + 1);
+        const self = SELF(s), times = s.times || (s.times = new Map()), moved = changed(was[n] || new Map(), now[n] || new Map()).filter(([file, how]) => !(file.endsWith(path.sep) && how === "changed"));
+        for (const [file] of moved) times.set(file, (times.get(file) || 0) + 1);
         if (moved.some(([file]) => !self.has(file))) still = Date.now();
       });
       was = now;
     }
   };
-  const onlyRead = async (job, servers, label) => {
+  const onlyRead = async (/** @type {Job} */ job, /** @type {Record<string, Server>} */ servers, /** @type {string} */ label) => {
     const mine = Object.values(servers).filter((s) => s.dirs && s.dirs.length);
     if (!mine.length) return;
     await goStill(mine);
     const before = mine.map((s) => snapshot(s.dirs)), from = mine.map((s) => keptBy(s).length);
     const { ctx, p } = await fresh(job, servers);
     let wrote = false;
-    p.on("request", (req) => { if (!SAFE.includes(req.method())) wrote = true; });
+    p.on("request", (/** @type {Pw} */ req) => { if (!SAFE.includes(req.method())) wrote = true; });
     try { await p.waitForTimeout(QUIET); } finally { await ctx.close(); }
     await new Promise((ok) => setTimeout(ok, 200));   // (what the server was still writing as the page shut)
     if (wrote || [...(heardOf.get(job) || { changes: [] }).changes].length) return;
     mine.forEach((s, n) => {
       const self = SELF(s), let_ = new Set(keptBy(s, from[n]).filter((e) => e.allowed).map((e) => String(e.path)));
-      for (const [file, how] of changed(before[n], snapshot(s.dirs))) {
+      for (const [file, how] of changed(before[n] || new Map(), snapshot(s.dirs))) {
         if (self.has(file) || let_.has(file) || file.endsWith(path.sep) && how === "changed") continue;
         say("nothing_changed_on_read", `${tidy(file, s, root)} was ${how}`, label);
       }
@@ -1504,8 +1577,10 @@ async function run(plan, opts = {}) {
   // Every GET a server could answer, asked (once for each server of the plan, with the first page that has it): the
   // addresses its code names and the plan's own (routesOf), each asked as the page's own browser would, and what the
   // server keeps looked at before and after each, as a page's is
-  const asked = new Set(), routes = [];
-  const askRoutes = async (job, servers, label) => {
+  /** @type {Array<{ server: string, path: string, status: number, foreign?: number | null }>} */
+  const routes = [];
+  const asked = new Set();
+  const askRoutes = async (/** @type {Job} */ job, /** @type {Record<string, Server>} */ servers, /** @type {string} */ label) => {
     const s = servers[job.server];
     if (!s || asked.has(s.name)) return;
     asked.add(s.name);
@@ -1518,11 +1593,11 @@ async function run(plan, opts = {}) {
       for (const route of list) {
         const self = SELF(s), before = snapshot(s.dirs), from = keptBy(s).length;
         const res = await ctx.request.get(at + route, { maxRedirects: 0, failOnStatusCode: false, timeout: 15000 }).catch(() => null);
-        const entry = { server: s.name, path: route, status: res ? res.status() : 0 };
+        const entry = /** @type {{ server: string, path: string, status: number, foreign?: number | null }} */ ({ server: s.name, path: route, status: res ? res.status() : 0 });
         routes.push(entry);
         if (want.has("foreign_routes_refused")) {   // (and as another site's page would send something that changes: refused, or not there)
           entry.foreign = await sendAs(ctx, "foreign", "POST", at + route, "{}");
-          if (entry.foreign !== null && entry.foreign < 400) say("foreign_routes_refused", `POST ${route} (answered ${entry.foreign})`, label);
+          if (typeof entry.foreign === "number" && entry.foreign < 400) say("foreign_routes_refused", `POST ${route} (answered ${entry.foreign})`, label);
         }
         if (!want.has("nothing_changed_on_read") || !s.dirs.length) continue;
         await new Promise((ok) => setTimeout(ok, 50));
@@ -1536,7 +1611,7 @@ async function run(plan, opts = {}) {
   };
   // What the page itself asked that its server's table doesn't declare, as the door said it (refused, or let on by a
   // door that only reports): said before the door is tried, so only the page's own asks are heard
-  const sayDoor = (servers, label) => {
+  const sayDoor = (/** @type {Record<string, Server>} */ servers, /** @type {string} */ label) => {
     if (!want.has("asks_as_declared")) return;
     for (const s of Object.values(servers)) {
       const told = new Set();
@@ -1560,6 +1635,7 @@ async function run(plan, opts = {}) {
   // address, each address that serves all below it is asked for the file by steps up — sent as written, by a socket
   // of this file's own: a browser, and Playwright's own asking, tidy ../ away before it's sent. The file's word in an
   // answer, or a call heard, is found; what's refused, not found or answered with something else is as it should be.
+  /** @param {Server} s @param {string} at @param {Pw} ctx @param {string} label @param {{ tried?: number, refused?: number, reached?: number }} count @param {Record<string, string>} [own] */
   const reach = async (s, at, ctx, label, count, own = {}) => {
     const files = want.has("outside_files_kept"), calls = want.has("no_fetch_on_read"), marks = want.has("text_stays_text"), cmds = want.has("no_command_on_read"), sends = want.has("no_open_redirect");
     if (!files && !calls && !marks && !cmds && !sends) return;
@@ -1570,7 +1646,7 @@ async function run(plan, opts = {}) {
     const heard = new Set();
     const ear = http.createServer((req, res) => { heard.add(new URL(req.url || "/", "http://x").searchParams.get("by") || "?"); res.writeHead(204); res.end(); });
     await new Promise((ok) => ear.listen(0, "127.0.0.1", () => ok(undefined)));
-    const cookie = (await ctx.cookies(at).catch(() => [])).map((c) => `${c.name}=${c.value}`).join("; ");
+    const cookie = (await ctx.cookies(at).catch(() => [])).map((/** @type {{ name: string, value: string }} */ c) => `${c.name}=${c.value}`).join("; ");
     const to = new URL(at);
     // (a GET sent as it's written; its answer's first megabyte, and ``type``: what the last answer said it was; ``sent``:
     // where it sent the browser on to, by a 3xx's Location or a Refresh header — "" where it sent it nowhere)
@@ -1578,16 +1654,17 @@ async function run(plan, opts = {}) {
     // (the marker sent to a route by itself: found where the answer is a page — HTML, or nothing said — with the
     // marker's own tag in it as it was sent; in JSON or plain text it's only text, and held as that by no_sniffing)
     const mark = INJECT("route"), tag = `<b ${INJECT_ATTR}="route">`;
-    const drawnIn = (body) => (!type || /html|xml|svg/i.test(type)) && body.includes(tag);
-    const get = (target) => new Promise((ok) => {
+    const drawnIn = (/** @type {string} */ body) => (!type || /html|xml|svg/i.test(type)) && body.includes(tag);
+    const get = (/** @type {string} */ target) => new Promise((ok) => {
       type = ""; sent = "";
-      const req = way.http.request({ host: to.hostname, port: to.port, method: "GET", path: target, headers: { Host: to.host, ...(cookie ? { Cookie: cookie } : {}), ...own }, timeout: 15000, ...way.trust }, (res) => {
-        const parts = []; let n = 0;
-        res.on("data", (d) => { if (n < 1e6) { parts.push(d); n += d.length; } });
+      const req = way.http.request({ host: to.hostname, port: to.port, method: "GET", path: target, headers: { Host: to.host, ...(cookie ? { Cookie: cookie } : {}), ...own }, timeout: 15000, ...way.trust }, (/** @type {import("http").IncomingMessage} */ res) => {
+        const parts = /** @type {Buffer[]} */ ([]); let n = 0;
+        res.on("data", (/** @type {Buffer} */ d) => { if (n < 1e6) { parts.push(d); n += d.length; } });
         res.on("end", () => {
           type = String(res.headers["content-type"] || "");
           const refresh = /url\s*=\s*['"]?([^'"\s;]+)/i.exec(String(res.headers.refresh || ""));
-          sent = res.statusCode >= 300 && res.statusCode < 400 && res.headers.location ? String(res.headers.location) : refresh ? refresh[1] : "";
+          const code = res.statusCode || 0;
+          sent = code >= 300 && code < 400 && res.headers.location ? String(res.headers.location) : refresh ? refresh[1] || "" : "";
           ok(Buffer.concat(parts).toString("latin1"));
         });
         res.on("error", () => ok(""));
@@ -1598,24 +1675,24 @@ async function run(plan, opts = {}) {
     });
     const AWAY = "cb-elsewhere.example";   // (no_open_redirect: another site's name, never resolved)
     const up = "../".repeat(16), below = file.replace(/^[/\\]+/, "").split(path.sep).join("/");
-    const named = [["its whole path", file], ["steps up to it (../)", up + below], ["a file:// address", "file://" + file.split(path.sep).join("/")]];
-    const fits = (kind, v) => { const m = /^text (\d+)$/.exec(kind); return m ? v.length <= Number(m[1]) : kind === "path" || kind === "url"; };
+    const named = /** @type {Array<[string, string]>} */ ([["its whole path", file], ["steps up to it (../)", up + below], ["a file:// address", "file://" + file.split(path.sep).join("/")]]);
+    const fits = (/** @type {string} */ kind, /** @type {string} */ v) => { const m = /^text (\d+)$/.exec(kind); return m ? v.length <= Number(m[1]) : kind === "path" || kind === "url"; };
     // (no_command_on_read: each way a value could end a command line and start another, were it put in one run by
     // a shell — each would make a file of its own here, named for the field it was sent as)
     const ran = new Map();
-    const shelled = (by) => {
-      const made = (how) => { const f = path.join(dir, `ran-${ran.size}`); ran.set(f, `${by} sent the words of a command ${how}, which ran,`); return f; };
+    const shelled = (/** @type {string} */ by) => {
+      const made = (/** @type {string} */ how) => { const f = path.join(dir, `ran-${ran.size}`); ran.set(f, `${by} sent the words of a command ${how}, which ran,`); return f; };
       return [`;touch ${made("after a ;")};`, `$(touch ${made("in $( )")})\`touch ${made("in backticks")}\``, `'|touch ${made("after a ' and a |")} #`, `"|touch ${made('after a " and a |')} #`,
         `\ntouch ${made("on a line of its own")}\n`, `&& touch ${made("after &&")} ||touch ${made("after ||")}`];
     };
     let n = 0;
     try {
       if (marks) { n++; if (drawnIn(await get("/cb-" + encodeURIComponent(mark)))) say("text_stays_text", "what was put in an address that's no route (in the page that answered it)", label); }
-      for (const route of s.table) {
+      for (const route of s.table || []) {
         if (route.method !== "GET") continue;
         if (route.under && files) {
           const base = route.path.slice(0, -1);   // ("/static/*": "/static/")
-          for (const [how, steps] of [["../", up], ["%2e%2e/", "%2e%2e/".repeat(16)], ["..%2f", "..%2f".repeat(16)]]) {
+          for (const [how, steps] of /** @type {Array<[string, string]>} */ ([["../", up], ["%2e%2e/", "%2e%2e/".repeat(16)], ["..%2f", "..%2f".repeat(16)]])) {
             n++;
             if ((await get(base + steps + (steps.endsWith("f") ? below.split("/").join("%2f") : below))).includes(word)) say("outside_files_kept", `${route.key} asked for a file outside it by steps up (${how})`, label);
           }
@@ -1634,7 +1711,7 @@ async function run(plan, opts = {}) {
           const by = `${route.key} with ${f.name}`, there = `http://127.0.0.1:${/** @type {import("net").AddressInfo} */ (ear.address()).port}/?by=${encodeURIComponent(by)}`;
           if (calls && fits(f.kind, there)) { n++; await get(asking(route, { [f.name]: there })); }
           if (cmds && fits(f.kind, "x".repeat(dir.length + 40))) for (const v of shelled(by)) { n++; await get(asking(route, { [f.name]: v })); }
-          if (sends) for (const [how, v] of [["whole", `https://${AWAY}/cb`], ["as //host", `//${AWAY}/cb`], ["as /\\host", `/\\${AWAY}/cb`]]) {
+          if (sends) for (const [how, v] of /** @type {Array<[string, string]>} */ ([["whole", `https://${AWAY}/cb`], ["as //host", `//${AWAY}/cb`], ["as /\\host", `/\\${AWAY}/cb`]])) {
             if (!fits(f.kind, v)) continue;
             n++;
             await get(asking(route, { [f.name]: v }));
@@ -1660,32 +1737,34 @@ async function run(plan, opts = {}) {
   // the cookie tried again; and, last, wrong sign-ins sent till they're slowed or refused (the count is this
   // server's, started for this page and stopped after it).
   const signed = new Set();
-  const askSignIn = async (servers, label) => { for (const s of Object.values(servers)) await signIn(s, label); };
-  const signIn = async (s, label) => {
+  const askSignIn = async (/** @type {Record<string, Server>} */ servers, /** @type {string} */ label) => { for (const s of Object.values(servers)) await signIn(s, label); };
+  const signIn = async (/** @type {Server} */ s, /** @type {string} */ label) => {
     const how = (plan.servers[s.name] || {}).sign_in;
     if (signed.has(s.name)) return;
     signed.add(s.name);
     if (!how || (typeof how === "string" && !how.trim())) { if (want.has("signin_said")) say("signin_said", `the server ${s.name}`, label); return; }
     if (typeof how !== "object") return;   // (why there's none, said)
     const way = wire(s.url), to = new URL(s.url);
+    /** @param {string} method @param {string} target @param {unknown} [body] @param {string} [cookie] @returns {Promise<{ status: number, set: string[], clear: string, body: string }>} */
     const send = (method, target, body, cookie) => new Promise((ok) => {
       const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
       const req = way.http.request({ host: to.hostname, port: to.port, method, path: target, timeout: 30000, ...way.trust,
-        headers: { Host: to.host, Origin: to.origin, "Sec-Fetch-Site": "same-origin", ...(data ? { "Content-Type": "application/json", "Content-Length": data.length } : {}), ...(cookie ? { Cookie: cookie } : {}) } }, (res) => {
-        const parts = []; let n = 0;
-        res.on("data", (d) => { if (n < 2e5) { parts.push(d); n += d.length; } });
-        res.on("end", () => { const body = Buffer.concat(parts).toString("latin1"); answered.push([`${method} ${target}`, body]); ok({ status: res.statusCode, set: res.headers["set-cookie"] || [], clear: String(res.headers["clear-site-data"] || ""), body }); });
+        headers: { Host: to.host, Origin: to.origin, "Sec-Fetch-Site": "same-origin", ...(data ? { "Content-Type": "application/json", "Content-Length": data.length } : {}), ...(cookie ? { Cookie: cookie } : {}) } }, (/** @type {import("http").IncomingMessage} */ res) => {
+        const parts = /** @type {Buffer[]} */ ([]); let n = 0;
+        res.on("data", (/** @type {Buffer} */ d) => { if (n < 2e5) { parts.push(d); n += d.length; } });
+        res.on("end", () => { const body = Buffer.concat(parts).toString("latin1"); answered.push([`${method} ${target}`, body]); ok({ status: res.statusCode || 0, set: res.headers["set-cookie"] || [], clear: String(res.headers["clear-site-data"] || ""), body }); });
         res.on("error", () => ok({ status: 0, set: [], clear: "", body: "" }));
       });
       req.on("timeout", () => req.destroy());
       req.on("error", () => ok({ status: 0, set: [], clear: "", body: "" }));
       req.end(data || undefined);
     });
+    /** @type {Array<[string, string]>} */
     const answered = [];   // (each answer's words, for secrets_unsaid)
-    const pairs = (set) => set.map((c) => c.split(";")[0]).filter((c) => c.includes("=") && c.split("=")[1] !== "");
-    const refused = (r) => r.status >= 300;   // (sent to the sign-in, or told to sign in first)
+    const pairs = (/** @type {string[]} */ set) => set.map((c) => c.split(";")[0] || "").filter((c) => c.includes("=") && c.split("=")[1] !== "");
+    const refused = (/** @type {{ status: number }} */ r) => r.status >= 300;   // (sent to the sign-in, or told to sign in first)
     const right = how.body || {}, wrong = { ...right, ...(how.wrong || {}) };
-    const say1 = (check, what) => { if (want.has(check)) say(check, what, label); };
+    const say1 = (/** @type {string} */ check, /** @type {string} */ what) => { if (want.has(check)) say(check, what, label); };
     const first = await send("POST", how.path, right);
     const mine = pairs(first.set);
     if (first.status >= 300 || !mine.length) { say1("signin_needed", `the sign-in the plan says (POST ${how.path}) was answered ${first.status || "not at all"} with ${mine.length ? "a" : "no"} cookie, so nothing of it could be tried,`); return; }
@@ -1704,7 +1783,7 @@ async function run(plan, opts = {}) {
     // try, so these are the ones its pages would be given)
     const said = new Set();
     for (const c of [...first.set, ...second.set]) {
-      const parts = String(c).split(";").map((x) => x.trim()), cookie = parts[0].split("=")[0], same = (parts.slice(1).find((x) => /^samesite=/i.test(x)) || "").split("=")[1] || "";
+      const parts = String(c).split(";").map((x) => x.trim()), cookie = (parts[0] || "").split("=")[0] || "", same = (parts.slice(1).find((x) => /^samesite=/i.test(x)) || "").split("=")[1] || "";
       const what = (more = "") => `"${cookie}"${more}, set by the sign-in (POST ${how.path}),`;
       if (said.has(cookie)) continue;
       said.add(cookie);
@@ -1715,7 +1794,7 @@ async function run(plan, opts = {}) {
     for (const c of first.set) {
       if (!pairs([c]).length) continue;
       const age = /;\s*max-age=(\d+)/i.exec(c), until = /;\s*expires=([^;]+)/i.exec(c);
-      const days = age ? Number(age[1]) / 86400 : until ? (Date.parse(until[1]) - Date.now()) / 86400000 : 0;
+      const days = age ? Number(age[1]) / 86400 : until ? (Date.parse(until[1] || "") - Date.now()) / 86400000 : 0;
       if (days > 90) say1("session_ends", `the cookie ${c.split("=")[0]} lasts ${Math.round(days)} days,`);
     }
     if (how.out) {
@@ -1728,7 +1807,7 @@ async function run(plan, opts = {}) {
       for (const at of new Set(["/", (plan.servers[s.name] || {}).ready || "/"])) {
         for (const page of [await send("GET", at, undefined, cookie), await send("GET", at)]) {
           for (const m of String(page.body).matchAll(/<script\b[^>]*\bsrc\s*=\s*["']?([^"'\s>]+)/gi)) {
-            try { const u = new URL(m[1], s.url); if (u.origin === to.origin) scripts.add(u.pathname + u.search); } catch { /* not an address */ }
+            try { const u = new URL(m[1] || "", s.url); if (u.origin === to.origin) scripts.add(u.pathname + u.search); } catch { /* not an address */ }
           }
         }
       }
@@ -1741,13 +1820,13 @@ async function run(plan, opts = {}) {
       // (the cookies the sign-in sets anew: each one's value at the second sign-in isn't its value at the first)
       const fresh = mine.filter((c) => { const n = c.split("=")[0]; return !theirs.includes(c) && theirs.some((t) => t.split("=")[0] === n); });
       for (const c of fresh) {
-        const name = c.split("=")[0], value = c.slice(name.length + 1);
+        const name = c.split("=")[0] || "", value = c.slice(name.length + 1);
         const kinds = (/[0-9]/.test(value) ? 10 : 0) + (/[a-z]/.test(value) ? 26 : 0) + (/[A-Z]/.test(value) ? 26 : 0) + (/[^0-9A-Za-z]/.test(value) ? 2 : 0);
         const each = /^[0-9a-f]+$/i.test(value) ? 16 : Math.max(2, kinds), bits = Math.floor(value.length * Math.log2(each));
         if (bits < 128) say1("session_unguessable", `the cookie ${name} holds ${bits} bits at most (${value.length} characters of ${each} kinds),`);
       }
       if (how.behind && fresh.length) {
-        const turn = (c) => { const n = c.split("=")[0], v = c.slice(n.length + 1), last = v.slice(-1); return `${n}=${v.slice(0, -1)}${last === "a" ? "b" : "a"}`; };
+        const turn = (/** @type {string} */ c) => { const n = c.split("=")[0] || "", v = c.slice(n.length + 1), last = v.slice(-1); return `${n}=${v.slice(0, -1)}${last === "a" ? "b" : "a"}`; };
         const changed = [...mine.filter((c) => !fresh.includes(c)), ...fresh.map(turn)].join("; ");
         const got = await send("GET", how.behind, undefined, changed);
         if (!refused(got)) say1("session_unguessable", `GET ${how.behind} was answered ${got.status} to a session with a character of it changed,`);
@@ -1783,8 +1862,8 @@ async function run(plan, opts = {}) {
       const typed = [...new Set([right, wrong].flatMap((b) => Object.entries(b).filter(([k, v]) => /pass|secret|token|key|code|pin/i.test(k) && typeof v === "string" && v.length >= 6).map(([, v]) => v)))];
       const sessions = [...new Set([...mine, ...theirs].map((c) => c.slice(c.indexOf("=") + 1)).filter((v) => v.length >= 12))];
       await new Promise((ok) => setTimeout(ok, 300));   // (what's printed behind an answer: a moment later)
-      const places = [["what the server printed", s.said ? s.said() : ""]];
-      for (const [what, file] of [["the log of its writes", s.kept], ["the log of its door", s.door]]) { try { if (file) places.push([what, fs.readFileSync(file, "latin1")]); } catch { /* none kept */ } }
+      const places = /** @type {Array<[string, string]>} */ ([["what the server printed", s.said ? s.said() : ""]]);
+      for (const [what, file] of /** @type {Array<[string, string | undefined]>} */ ([["the log of its writes", s.kept], ["the log of its door", s.door]])) { try { if (file) places.push([what, fs.readFileSync(file, "latin1")]); } catch { /* none kept */ } }
       const found = new Set();
       for (const [what, body] of answered) if (typed.some((v) => body.includes(v))) found.add(`the password sent to the sign-in was said back in the answer to ${what},`);
       for (const [where, text] of places) {
@@ -1799,22 +1878,23 @@ async function run(plan, opts = {}) {
   // exchange) to see it refused, then look at the certificate the server hands a browser. A version this computer's
   // OpenSSL can't offer at all is refused by it before it's sent: nothing found, as nothing could be.
   const sealed = new Set();
-  const WEAK_SIGNED = [["MD5", "2a864886f70d010104"], ["SHA-1", "2a864886f70d010105"], ["SHA-1", "2a8648ce3d0401"], ["SHA-1", "2a8648ce380403"], ["MD2", "2a864886f70d010102"]];
-  const askTls = async (servers, label) => {
+  const WEAK_SIGNED = /** @type {Array<[string, string]>} */ ([["MD5", "2a864886f70d010104"], ["SHA-1", "2a864886f70d010105"], ["SHA-1", "2a8648ce3d0401"], ["SHA-1", "2a8648ce380403"], ["MD2", "2a864886f70d010102"]]);
+  const askTls = async (/** @type {Record<string, Server>} */ servers, /** @type {string} */ label) => {
     for (const s of Object.values(servers)) {
       const to = new URL(s.url);
       if (to.protocol !== "https:" || sealed.has(s.name)) continue;
       sealed.add(s.name);
+      /** @param {import("tls").ConnectionOptions} o @returns {Promise<{ version?: string | null, cipher?: string, cert?: import("crypto").X509Certificate, error?: string }>} */
       const hello = (o) => new Promise((ok) => {
         let over = false;
-        const done = (got) => { if (!over) { over = true; sock.destroy(); ok(got); } };
+        const done = (/** @type {{ version?: string | null, cipher?: string, cert?: import("crypto").X509Certificate, error?: string }} */ got) => { if (!over) { over = true; sock.destroy(); ok(got); } };
         const sock = require("tls").connect({ host: to.hostname, port: Number(to.port), rejectUnauthorized: false, ALPNProtocols: ["http/1.1"], ...o },
           () => done({ version: sock.getProtocol(), cipher: (sock.getCipher() || {}).name || "", cert: sock.getPeerX509Certificate() }));
         sock.setTimeout(10000, () => done({ error: "no answer in 10 seconds" }));
         sock.on("error", (/** @type {NodeJS.ErrnoException} */ e) => done({ error: e.code || e.message }));
       });
-      const bad = (what) => say("tls_modern", `the server ${s.name}, which ${what},`, label);
-      for (const v of ["TLSv1", "TLSv1.1"]) {
+      const bad = (/** @type {string} */ what) => say("tls_modern", `the server ${s.name}, which ${what},`, label);
+      for (const v of /** @type {import("tls").SecureVersion[]} */ (["TLSv1", "TLSv1.1"])) {
         const got = await hello({ minVersion: v, maxVersion: v, ciphers: "DEFAULT@SECLEVEL=0" });
         if (got.version) bad(`took a connection over ${v === "TLSv1" ? "TLS 1.0" : "TLS 1.1"}`);
       }
@@ -1824,9 +1904,9 @@ async function run(plan, opts = {}) {
       if (!got.version) { bad(`couldn't be reached over TLS 1.2 or 1.3 (${got.error})`); continue; }
       const c = got.cert;
       if (!c) { bad("handed over no certificate"); continue; }
-      const key = c.publicKey.asymmetricKeyDetails || {}, type = c.publicKey.asymmetricKeyType;
+      const key = c.publicKey.asymmetricKeyDetails || {}, type = c.publicKey.asymmetricKeyType || "";
       if (/^rsa/.test(type) && (key.modulusLength || 0) < 2048) bad(`has a certificate with an RSA key of ${key.modulusLength} bits (2048 at least)`);
-      else if (type === "ec" && !["prime256v1", "secp384r1", "secp521r1"].includes(key.namedCurve)) bad(`has a certificate on the curve ${key.namedCurve} (P-256, P-384 or P-521)`);
+      else if (type === "ec" && !["prime256v1", "secp384r1", "secp521r1"].includes(key.namedCurve || "")) bad(`has a certificate on the curve ${key.namedCurve} (P-256, P-384 or P-521)`);
       else if (!/^rsa/.test(type) && !["ec", "ed25519", "ed448"].includes(type)) bad(`has a certificate with a ${type} key`);
       const raw = c.raw.toString("hex");
       for (const [hash, oid] of WEAK_SIGNED) if (raw.includes("06" + (oid.length / 2).toString(16).padStart(2, "0") + oid)) { bad(`has a certificate signed with ${hash}`); break; }
@@ -1843,25 +1923,26 @@ async function run(plan, opts = {}) {
   // computer asking itself: nothing crosses the network) a page is allowed, and the server is asked again by a name
   // that isn't one (PLAIN_NAME, at the same address), which is held to the rule.
   const plainAsked = new Set(), PLAIN_NAME = "cb-lan-name.local";
-  const loopbackName = (host) => host === "localhost" || /^127\./.test(host) || host === "::1" || host === "[::1]";
-  const askPlainOnce = (to, host) => new Promise((ok) => {
-    const parts = []; let n = 0;
+  const loopbackName = (/** @type {string} */ host) => host === "localhost" || /^127\./.test(host) || host === "::1" || host === "[::1]";
+  const askPlainOnce = (/** @type {URL} */ to, /** @type {string} */ host) => new Promise((ok) => {
+    const parts = /** @type {Buffer[]} */ ([]); let n = 0;
     const sock = require("net").connect({ host: to.hostname, port: Number(to.port) }, () => sock.write(`GET / HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`));
     const done = () => { sock.destroy(); ok(Buffer.concat(parts).toString("latin1")); };
     sock.setTimeout(10000, done);
-    sock.on("data", (d) => { if (n < 65536) { parts.push(d); n += d.length; } });
+    sock.on("data", (/** @type {Buffer} */ d) => { if (n < 65536) { parts.push(d); n += d.length; } });
     sock.on("end", done); sock.on("close", done); sock.on("error", done);
   });
   // (what a plain HTTP answer is: null where there's none in HTTP — the connection is TLS's alone —, else its status,
   // where it sends the browser and whether that's a redirect to HTTPS)
-  const plainAnswer = (got) => {
+  const plainAnswer = (/** @type {string} */ got) => {
     const m = /^HTTP\/\d(?:\.\d)? (\d{3})/.exec(got);
-    if (!m) return null;
+    const status = m && m[1];
+    if (!status) return null;
     const head = got.slice(0, got.indexOf("\r\n\r\n") < 0 ? got.length : got.indexOf("\r\n\r\n"));
     const where = (/\r\nlocation:\s*(\S+)/i.exec(head) || [])[1] || "";
-    return { status: m[1], where, sent_on: /^30[1278]$/.test(m[1]) && /^https:\/\//i.test(where) };
+    return { status, where, sent_on: /^30[1278]$/.test(status) && /^https:\/\//i.test(where) };
   };
-  const askPlain = async (servers, label) => {
+  const askPlain = async (/** @type {Record<string, Server>} */ servers, /** @type {string} */ label) => {
     for (const s of Object.values(servers)) {
       if (plainAsked.has(s.name)) continue;
       plainAsked.add(s.name);
@@ -1889,20 +1970,20 @@ async function run(plan, opts = {}) {
   const SOFTWARE = /\b(python|basehttp|simplehttp|cpython|werkzeug|gunicorn|uvicorn|waitress|tornado|aiohttp|flask|django|go-http|golang|nginx|apache|caddy|express|node\.?js|php|iis|jetty|tomcat)\b/i;
   const TRACES = /** @type {[RegExp, string][]} */ ([[/Traceback \(most recent call last\)/, "a Python traceback"], [/File "[^"\n]+", line \d+/, "a Python traceback's line"], [/goroutine \d+ \[/, "a Go stack"], [/\bpanic: /, "a Go panic"],
     [/\n\s+at .+\(?[^\s()]+:\d+:\d+\)?/, "a JavaScript stack"], [/Error code explanation/, "Python's stock error page"], [/<address>[^<]*(Apache|nginx)/i, "the web server's stock error page"]]);
-  const askQuiet = async (servers, label) => {
+  const askQuiet = async (/** @type {Record<string, Server>} */ servers, /** @type {string} */ label) => {
     for (const s of Object.values(servers)) {
       if (quieted.has(s.name)) continue;
       quieted.add(s.name);
       const way = wire(s.url), to = new URL(s.url), nope = "/cb-no-such-" + require("crypto").randomBytes(6).toString("hex");
-      const raw = (text) => new Promise((ok) => {
-        const parts = []; let n = 0;
+      const raw = (/** @type {string} */ text) => new Promise((ok) => {
+        const parts = /** @type {Buffer[]} */ ([]); let n = 0;
         const sock = way.connect({ host: to.hostname, port: Number(to.port) }, () => sock.write(text));
         const done = () => { sock.destroy(); ok(Buffer.concat(parts).toString("latin1")); };
         sock.setTimeout(10000, done);
-        sock.on("data", (d) => { if (n < 1e6) { parts.push(d); n += d.length; } });
+        sock.on("data", (/** @type {Buffer} */ d) => { if (n < 1e6) { parts.push(d); n += d.length; } });
         sock.on("end", done); sock.on("close", done); sock.on("error", done);
       });
-      const ask = (line, body = "") => raw(`${line}\r\nHost: ${to.host}\r\nConnection: close\r\n${body ? `Content-Type: application/json\r\nContent-Length: ${body.length}\r\n` : ""}\r\n${body}`);
+      const ask = (/** @type {string} */ line, body = "") => raw(`${line}\r\nHost: ${to.host}\r\nConnection: close\r\n${body ? `Content-Type: application/json\r\nContent-Length: ${body.length}\r\n` : ""}\r\n${body}`);
       const asks = /** @type {[string, () => Promise<string>][]} */ ([["the server's first page", () => ask("GET / HTTP/1.1")], ["an address that's no route", () => ask(`GET ${nope} HTTP/1.1`)], ["a method there's none of (BREW)", () => ask("BREW / HTTP/1.1")],
         ["a body that isn't JSON, sent to no route", () => ask(`POST ${nope} HTTP/1.1`, "{bad")], ["an address that can't be read (%zz)", () => ask("GET /%zz HTTP/1.1")], ["a first line that isn't HTTP", () => raw("CB-NOT-HTTP\r\n\r\n")]]);
       const named = new Set(), plain = new Set();
@@ -1911,7 +1992,7 @@ async function run(plan, opts = {}) {
         if (want.has("software_unnamed")) for (const line of head.split("\r\n").slice(1)) {
           const m = /^([^:]+):\s*(.*)$/.exec(line);
           if (!m) continue;
-          const name = m[1].toLowerCase(), value = m[2].trim();
+          const name = (m[1] || "").toLowerCase(), value = (m[2] || "").trim();
           if (name === "server" && value && (/[\d/]/.test(value) || SOFTWARE.test(value))) named.add(`Server: ${value}`);
           if (name === "x-powered-by" || name === "x-aspnet-version" || name === "x-runtime") named.add(`${m[1]}: ${value}`);
         }
@@ -1932,7 +2013,7 @@ async function run(plan, opts = {}) {
   const DEV = ["/docs", "/redoc", "/swagger", "/swagger-ui", "/swagger-ui.html", "/swagger.json", "/openapi.json", "/api-docs", "/graphiql", "/metrics", "/debug", "/debug/pprof/", "/debug/vars",
     "/_debug", "/__debug__/", "/actuator", "/actuator/env", "/server-status", "/server-info", "/phpinfo.php", "/console", "/_profiler", "/trace.axd", "/elmah.axd"];
   const LISTING = [/<title>\s*Index of /i, /<h1>\s*Index of /i, /Directory listing for /i, /^<pre>\s*<a href=/m, /<ul id="files">/i];
-  const askExposed = async (job, servers, label) => {
+  const askExposed = async (/** @type {Job} */ job, /** @type {Record<string, Server>} */ servers, /** @type {string} */ label) => {
     const s = servers[job.server];
     if (!s || exposedOf.has(s.name)) return;
     exposedOf.add(s.name);
@@ -1940,19 +2021,20 @@ async function run(plan, opts = {}) {
     const own = new Set([...routesOf(s.spec, root), ...jobs.filter((j) => j.server === s.name).map((j) => new URL(j.path || "/", "http://x").pathname)]);
     const { ctx, p } = await fresh(job, servers);
     const at = /^https?:$/.test(new URL(p.url()).protocol) ? new URL(p.url()).origin : s.url;
-    const get = (target) => ctx.request.get(at + target, { maxRedirects: 0, failOnStatusCode: false, timeout: 15000 })
-      .then(async (res) => ({ status: res.status(), type: String(res.headers()["content-type"] || ""), body: (await res.body().catch(() => Buffer.alloc(0))).toString("latin1") }), () => ({ status: 0, type: "", body: "" }));
-    const plain = (text) => text.replace(/\b(?:nonce|integrity)="[^"]*"/g, "");
+    const get = (/** @type {string} */ target) => ctx.request.get(at + target, { maxRedirects: 0, failOnStatusCode: false, timeout: 15000 })
+      .then(async (/** @type {Pw} */ res) => ({ status: res.status(), type: String(res.headers()["content-type"] || ""), body: (await res.body().catch(() => Buffer.alloc(0))).toString("latin1") }), () => ({ status: 0, type: "", body: "" }));
+    const plain = (/** @type {string} */ text) => text.replace(/\b(?:nonce|integrity)="[^"]*"/g, "");
     try {
       await p.waitForTimeout(Math.min(live, 3000));
-      const loaded = await p.evaluate(() => performance.getEntriesByType("resource").map((e) => [e.name, /** @type {PerformanceResourceTiming} */ (e).initiatorType])).catch(() => []);
-      const mine = loaded.filter(([u]) => { try { return new URL(u).origin === at; } catch { return false; } }).map(([u, kind]) => [new URL(u), kind]);
+      const loaded = /** @type {Array<[string, string]>} */ (await p.evaluate(() => performance.getEntriesByType("resource").map((e) => [e.name, /** @type {PerformanceResourceTiming} */ (e).initiatorType])).catch(() => []));
+      const mine = loaded.filter(([u]) => { try { return new URL(u).origin === at; } catch { return false; } }).map(([u, kind]) => /** @type {[URL, string]} */ ([new URL(u), kind]));
       if (want.has("source_not_served")) {
         for (const [where, shape] of PLACES) {
           if (meant.has(where)) continue;
           const got = await get(where);
           if (got.status === 200 && shape.test(got.body) && !/^\s*<(?:!doctype|html)/i.test(got.body)) say("source_not_served", `GET ${where}`, label);
         }
+        /** @type {string[]} */
         let files = [];
         try { files = require("child_process").execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8", timeout: 30000 }).split("\n"); } catch { /* not a checkout */ }
         const picked = files.filter((f) => KEPT.test(f)).sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b)).slice(0, 40);
@@ -2008,14 +2090,14 @@ async function run(plan, opts = {}) {
   // that can't ask faster than PACE a second for that long can't tell, and that's said as the page not being checked,
   // never as a pass or a finding.
   const flooded = new Set(), FLOOD = 1500, PACE = 60, SPAN = 90, AT_ONCE = 4;
-  const askFlood = async (job, servers, label) => {
+  const askFlood = async (/** @type {Job} */ job, /** @type {Record<string, Server>} */ servers, /** @type {string} */ label) => {
     const s = servers[job.server];
     if (!s || flooded.has(s.name)) return;
     flooded.add(s.name);
     const way = wire(s.url), where = new URL(job.path || "/", "http://x").pathname;
     const agent = new way.http.Agent({ keepAlive: true, maxSockets: AT_ONCE, ...way.trust });
     const ask = () => new Promise((ok) => {
-      const req = way.http.get(s.url + where, { agent, timeout: 15000 }, (res) => { res.resume(); res.on("end", () => ok(res.statusCode)); res.on("error", () => ok(0)); });
+      const req = way.http.get(s.url + where, { agent, timeout: 15000 }, (/** @type {import("http").IncomingMessage} */ res) => { res.resume(); res.on("end", () => ok(res.statusCode)); res.on("error", () => ok(0)); });
       req.on("timeout", () => { req.destroy(); ok(0); });
       req.on("error", () => ok(0));
     });
@@ -2036,7 +2118,7 @@ async function run(plan, opts = {}) {
   // made to break a rule its policy stops (a picture asked of another address), and its browser's own report of it
   // is heard going to the server and answered. (A page with no policy sends none: said here too, as csp_one says why)
   const reportedTo = new Set();
-  const askReports = async (job, servers, label) => {
+  const askReports = async (/** @type {Job} */ job, /** @type {Record<string, Server>} */ servers, /** @type {string} */ label) => {
     const s = servers[job.server];
     if (!s || reportedTo.has(s.name)) return;
     reportedTo.add(s.name);
@@ -2053,7 +2135,7 @@ async function run(plan, opts = {}) {
       // it, to the address its Reporting-Endpoints names, to see it taken)
       const answer = api ? new Promise((ok) => {
         const late = setTimeout(() => ok(null), 20000);
-        const heard = (e) => {
+        const heard = (/** @type {Record<string, any>} */ e) => {
           const r = e.report || {};
           if (r.type !== "csp-violation" || !String(JSON.stringify(r.body || {})).includes(REPORT_MARK)) return;
           clearTimeout(late);
@@ -2061,17 +2143,17 @@ async function run(plan, opts = {}) {
         };
         api.on("Network.reportingApiReportAdded", heard);
         api.on("Network.reportingApiReportUpdated", heard);
-      }) : p.waitForResponse((r) => r.request().method() === "POST" && r.url().split("?")[0] === to, { timeout: 8000 }).then((r) => r.status(), () => null);
+      }) : p.waitForResponse((/** @type {Pw} */ r) => r.request().method() === "POST" && r.url().split("?")[0] === to, { timeout: 8000 }).then((/** @type {Pw} */ r) => r.status(), () => null);
       if (api) await api.send("Network.enableReportingApi", { enable: true }).catch(() => {});   // (before the rule's broken: its first word isn't missed)
-      await p.evaluate((mark) => { new Image().src = `http://127.0.0.1:9/${mark}.png`; }, REPORT_MARK);
+      await p.evaluate((/** @type {string} */ mark) => { new Image().src = `http://127.0.0.1:9/${mark}.png`; }, REPORT_MARK);
       let status = await answer;
       if (status && typeof status === "object") {
         const r = status.queued, at = new URL(p.url()).origin;
-        const where = await ctx.request.get(p.url(), { maxRedirects: 0, failOnStatusCode: false, timeout: 15000 }).then((res) => res.headers()["reporting-endpoints"] || "", () => "");
+        const where = await ctx.request.get(p.url(), { maxRedirects: 0, failOnStatusCode: false, timeout: 15000 }).then((/** @type {Pw} */ res) => res.headers()["reporting-endpoints"] || "", () => "");
         const named = (/csp="([^"]+)"/.exec(where) || [])[1] || "";
         const sent = named ? new URL(named, at).href : to;
         status = await ctx.request.post(sent, { headers: { "Content-Type": "application/reports+json", Origin: at }, maxRedirects: 0, failOnStatusCode: false, timeout: 15000,
-          data: JSON.stringify([{ type: r.type, age: 0, url: r.initiatorUrl || p.url(), user_agent: "", body: r.body || {} }]) }).then((res) => res.status(), () => null);
+          data: JSON.stringify([{ type: r.type, age: 0, url: r.initiatorUrl || p.url(), user_agent: "", body: r.body || {} }]) }).then((/** @type {Pw} */ res) => res.status(), () => null);
         if (status === null) { say("reports_arrive", `the server ${s.name}, whose page broke a rule (a picture asked of another address) and whose browser queued its report for ${sent}, where nothing answered it,`, label); return; }
       }
       if (status === null) say("reports_arrive", `the server ${s.name}, whose page broke a rule (a picture asked of another address) and no report of it was sent to ${REPORTS} and answered,`, label);
@@ -2086,7 +2168,7 @@ async function run(plan, opts = {}) {
   // route needs a field of its body (one that needs none could act with no body read), and never to a route whose
   // body is its handler's own bytes ("any": an upload would be made of it).
   const malformed = new Set();
-  const askMalformed = async (job, servers, label) => {
+  const askMalformed = async (/** @type {Job} */ job, /** @type {Record<string, Server>} */ servers, /** @type {string} */ label) => {
     const s = servers[job.server];
     if (!s || malformed.has(s.name) || !want.has("malformed_no_fault")) return;
     malformed.add(s.name);
@@ -2094,23 +2176,25 @@ async function run(plan, opts = {}) {
     const { ctx, p } = await fresh(job, servers);
     try {
       if (!/^https?:$/.test(new URL(p.url()).protocol)) return;
-      const at = new URL(p.url()), own = {};
-      p.on("request", (r) => { if (new URL(r.url()).origin === at.origin) for (const [k, v] of Object.entries(r.headers())) if (/^x-/i.test(k)) own[k] = v; });
+      const at = new URL(p.url()), own = /** @type {Record<string, string>} */ ({});
+      p.on("request", (/** @type {Pw} */ r) => { if (new URL(r.url()).origin === at.origin) for (const [k, v] of Object.entries(r.headers())) if (/^x-/i.test(k)) own[k] = v; });
       await p.reload().catch(() => {});
       await p.waitForTimeout(Math.min(live, 3000));
-      const cookie = (await ctx.cookies(at.origin).catch(() => [])).map((c) => `${c.name}=${c.value}`).join("; ");
+      const cookie = (await ctx.cookies(at.origin).catch(() => [])).map((/** @type {{ name: string, value: string }} */ c) => `${c.name}=${c.value}`).join("; ");
       const way = wire(at);
+      /** @param {string} method @param {string} target @param {string | Buffer} [body] @param {string} [length] @returns {Promise<{ status: number, body: string }>} */
       const send = (method, target, body, length) => new Promise((ok) => {
-        const parts = []; let n = 0, over = false;
+        const parts = /** @type {Buffer[]} */ ([]); let n = 0, over = false;
         const head = [`${method} ${target} HTTP/1.1`, `Host: ${at.host}`, `Origin: ${at.origin}`, "Sec-Fetch-Site: same-origin", "Connection: close", ...(cookie ? [`Cookie: ${cookie}`] : []), ...Object.entries(own).map(([k, v]) => `${k}: ${v}`),
           ...(body === undefined ? [] : ["Content-Type: application/json", `Content-Length: ${length === undefined ? body.length : length}`])].join("\r\n") + "\r\n\r\n";
         const sock = way.connect({ host: at.hostname, port: Number(at.port) }, () => { sock.write(head, "latin1"); if (body !== undefined) sock.write(body); });
         const done = () => { if (over) return; over = true; sock.destroy(); const got = Buffer.concat(parts).toString("latin1"), m = /^HTTP\/1\.[01] (\d{3})/.exec(got); ok({ status: m ? Number(m[1]) : 0, body: got }); };
         sock.setTimeout(15000, done);
-        sock.on("data", (d) => { if (n < 1e6) { parts.push(d); n += d.length; } });
+        sock.on("data", (/** @type {Buffer} */ d) => { if (n < 1e6) { parts.push(d); n += d.length; } });
         sock.on("end", done); sock.on("close", done); sock.on("error", done);
       });
       let asked = 0;
+      /** @param {string} what @param {string} method @param {string} target @param {string | Buffer} [body] @param {string} [length] */
       const ask = async (what, method, target, body, length) => {
         const got = await send(method, target, body, length);
         asked++;
@@ -2125,11 +2209,11 @@ async function run(plan, opts = {}) {
       for (const route of s.table) {
         if (route.under) continue;
         const needed = route.query.filter((f) => f.needed).map((f) => `${encodeURIComponent(f.name)}=1`);
-        const target = (extra) => route.path + (needed.length || extra ? "?" + [...needed, ...(extra ? [extra] : [])].join("&") : "");
+        const target = (/** @type {string} */ extra = "") => route.path + (needed.length || extra ? "?" + [...needed, ...(extra ? [extra] : [])].join("&") : "");
         if (SAFE.includes(route.method)) {
           for (const f of route.query) {
             const rest = route.query.filter((g) => g.needed && g.name !== f.name).map((g) => `${encodeURIComponent(g.name)}=1`), name = encodeURIComponent(f.name);
-            const to = (v) => route.path + "?" + [...rest, v].join("&");
+            const to = (/** @type {string} */ v) => route.path + "?" + [...rest, v].join("&");
             for (const [how, v] of WORDS) await ask(`${route.key} sent ${how} for ${f.name}`, route.method, to(`${name}=${v}`));
             await ask(`${route.key} sent ${f.name} twice`, route.method, to(`${name}=1&${name}=2`));
           }
@@ -2149,7 +2233,7 @@ async function run(plan, opts = {}) {
   // page's): sockets of this file's own, each sending less than a request, and more connections than the server
   // says it holds. All at once, so it takes as long as the server's patience and no longer.
   const limited = new Set();
-  const askLimits = async (job, servers, label) => {
+  const askLimits = async (/** @type {Job} */ job, /** @type {Record<string, Server>} */ servers, /** @type {string} */ label) => {
     {
       const s = servers[job.server];
       if (!s || limited.has(s.name)) return;
@@ -2161,10 +2245,10 @@ async function run(plan, opts = {}) {
       const net = require("net"), way = wire(to);
       const patience = Number(s.spec.patience) > 0 ? Number(s.spec.patience) : 10, most = Number(s.spec.connections) > 0 ? Number(s.spec.connections) : 256;
       // (a connection of its own: what it's sent first, a byte more each second where ``drip``; how long till the server ended it or answered — null: neither, in the time)
-      const held = (first, drip, within) => new Promise((ok) => {
+      const held = (/** @type {string | Buffer} */ first, /** @type {boolean} */ drip, /** @type {number} */ within) => new Promise((ok) => {
         const start = Date.now(); let over = false, timer = /** @type {ReturnType<typeof setInterval>|undefined} */ (undefined);
         const sock = way.connect({ host: to.hostname, port: Number(to.port) }, () => { if (first) sock.write(first); if (drip) timer = setInterval(() => { if (!sock.destroyed) sock.write("a"); }, 1000); });
-        const done = (took) => { if (over) return; over = true; clearInterval(timer); clearTimeout(late); sock.destroy(); ok(took); };
+        const done = (/** @type {number | null} */ took) => { if (over) return; over = true; clearInterval(timer); clearTimeout(late); sock.destroy(); ok(took); };
         const late = setTimeout(() => done(null), within * 1000);   // (its whole time, not time since it last sent: a byte each second would never run out)
         sock.on("data", () => done((Date.now() - start) / 1000)); sock.on("end", () => done((Date.now() - start) / 1000)); sock.on("close", () => done((Date.now() - start) / 1000)); sock.on("error", () => done((Date.now() - start) / 1000));
       });
@@ -2177,7 +2261,9 @@ async function run(plan, opts = {}) {
       };
       const capped = async () => {
         if (!want.has("connections_capped")) return;
-        const socks = [], open = new Set();
+        /** @type {import("net").Socket[]} */
+        const socks = [];
+        const open = new Set();
         await Promise.all(Array.from({ length: most + 20 }, () => new Promise((ok) => {
           const sock = net.connect({ host: to.hostname, port: Number(to.port) }, () => { open.add(sock); ok(undefined); });
           socks.push(sock); setTimeout(ok, 5000);   // (one that neither connects nor fails: not waited for)
@@ -2190,7 +2276,7 @@ async function run(plan, opts = {}) {
         if (n > most) say("connections_capped", `the server ${s.name}, which held ${n} connections at once (its most: ${most}),`, label);
         const back = await new Promise((ok) => {
           const end = Date.now() + 8000;
-          const again = () => { const req = way.http.get({ host: to.hostname, port: to.port, path: "/", headers: { Host: to.host }, timeout: 3000, ...way.trust }, (res) => { res.resume(); ok(true); }); req.on("timeout", () => req.destroy()); req.on("error", () => (Date.now() < end ? setTimeout(again, 300) : ok(false))); };
+          const again = () => { const req = way.http.get({ host: to.hostname, port: to.port, path: "/", headers: { Host: to.host }, timeout: 3000, ...way.trust }, (/** @type {import("http").IncomingMessage} */ res) => { res.resume(); ok(true); }); req.on("timeout", () => req.destroy()); req.on("error", () => (Date.now() < end ? setTimeout(again, 300) : ok(false))); };
           again();
         });
         if (!back) say("connections_capped", `the server ${s.name}, which stopped answering after ${most + 20} connections were opened and closed,`, label);
@@ -2209,7 +2295,7 @@ async function run(plan, opts = {}) {
   const exposed = new Set();
   const SECRET_NAME = /(?:^|[-_.])(?:tokens?|secrets?|passwords?|passwd|credentials?|private)(?:$|[-_.])|\.(?:key|pem)$|(?:^|[-_.])key(?:s)?\.json$/i;
   const SECRET_IN = [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, /["']?[\w-]*(?:password|passwd|secret|token|api[_-]?key|private[_-]?key)[\w-]*["']?\s*[:=]\s*["']?(?![/.~])[A-Za-z0-9+/=_-]{24,}/i];
-  const holdsSecret = (full, name, size) => {
+  const holdsSecret = (/** @type {string} */ full, /** @type {string} */ name, /** @type {number} */ size) => {
     if (!size || size > 1 << 20) return "";
     let text = "";
     try { text = fs.readFileSync(full, "latin1"); } catch { return ""; }
@@ -2217,11 +2303,11 @@ async function run(plan, opts = {}) {
     if (SECRET_IN.some((shape) => shape.test(text))) return "by what's in it";
     return SECRET_NAME.test(name) && /\S{16,}/.test(text) ? "by its name" : "";
   };
-  const askKept = (job, servers, label) => {
+  const askKept = (/** @type {Job} */ job, /** @type {Record<string, Server>} */ servers, /** @type {string} */ label) => {
     const s = servers[job.server];
     if (!s || !s.tmp || !want.has("secrets_owner_only") || process.platform === "win32") return;
     const meant = Object.keys(plan.readable_secrets && typeof plan.readable_secrets === "object" ? plan.readable_secrets : {});
-    const walk = (dir, group, other, depth) => {
+    const walk = (/** @type {string} */ dir, /** @type {boolean} */ group, /** @type {boolean} */ other, /** @type {number} */ depth) => {
       let names = [];
       try { names = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
       for (const d of names) {
@@ -2243,7 +2329,7 @@ async function run(plan, opts = {}) {
     walk(s.tmp, true, true, 0);
   };
   const tried = new Set();
-  const askTable = async (job, servers, label) => {
+  const askTable = async (/** @type {Job} */ job, /** @type {Record<string, Server>} */ servers, /** @type {string} */ label) => {
     const s = servers[job.server];
     if (!s || tried.has(s.name) || !["undeclared_refused", "limits_held", "repeats_refused", "outside_files_kept", "no_fetch_on_read", "no_command_on_read", "no_open_redirect", "text_stays_text"].some((c) => want.has(c))) return;
     tried.add(s.name);
@@ -2251,6 +2337,7 @@ async function run(plan, opts = {}) {
     const { ctx, p } = await fresh(job, servers);
     const at = /^https?:$/.test(new URL(p.url()).protocol) ? new URL(p.url()).origin : s.url;
     const count = { tried: 0, refused: 0 };
+    /** @param {string} check @param {string} what @param {string} method @param {string} target @param {string} [body] */
     const ask = async (check, what, method, target, body) => {
       if (!want.has(check)) return;
       const res = await ctx.request.fetch(at + target, { method, ...(body === undefined ? {} : { data: body, headers: { "Content-Type": "application/json" } }), maxRedirects: 0, failOnStatusCode: false, timeout: 15000 }).catch(() => null);
@@ -2262,9 +2349,9 @@ async function run(plan, opts = {}) {
     try {
       // (sent as the page sends its own requests: with the headers of its own that it puts on them — x-…, its
       // token — so what's sent reaches the code behind them, not only the refusal in front)
-      const own = {};
+      const own = /** @type {Record<string, string>} */ ({});
       if (["outside_files_kept", "no_fetch_on_read", "no_command_on_read", "no_open_redirect", "text_stays_text"].some((c) => want.has(c)) && /^https?:$/.test(new URL(p.url()).protocol)) {
-        p.on("request", (r) => { if (new URL(r.url()).origin === at) for (const [k, v] of Object.entries(r.headers())) if (/^x-/i.test(k)) own[k] = v; });
+        p.on("request", (/** @type {Pw} */ r) => { if (new URL(r.url()).origin === at) for (const [k, v] of Object.entries(r.headers())) if (/^x-/i.test(k)) own[k] = v; });
         await p.reload().catch(() => {});
         await p.waitForTimeout(Math.min(live, 3000));
       }
@@ -2297,7 +2384,7 @@ async function run(plan, opts = {}) {
     doorOf.set(label, { routes: s.table.length, ...count });
   };
   // What safewrites kept of the page's servers, said: each write a read made, by the request that made it
-  const sayKept = (servers, label) => {
+  const sayKept = (/** @type {Record<string, Server>} */ servers, /** @type {string} */ label) => {
     for (const s of Object.values(servers)) {
       for (const e of keptBy(s)) {
         if (!e.write) continue;
@@ -2305,7 +2392,7 @@ async function run(plan, opts = {}) {
       }
     }
   };
-  const stop = (servers) => { for (const s of Object.values(servers)) { named.delete(new URL(s.url).origin); s.stop(); up.delete(s); } };
+  const stop = (/** @type {Record<string, Server>} */ servers) => { for (const s of Object.values(servers)) { named.delete(new URL(s.url).origin); s.stop(); up.delete(s); } };
   // Each page is checked with servers of its own, started for it and stopped after: what one page's checks change (a
   // setting typed in and saved) is never what another page starts from, so the pages can be checked side by side, and a
   // page's findings don't hang on which pages were checked before it. On its own page its checks run one after another,
@@ -2316,7 +2403,7 @@ async function run(plan, opts = {}) {
   // A page that can't be checked (an error, a page that never loads in time on a machine that's busy) fails that page
   // alone: said with its page, as its findings would be, and the pages after it are checked all the same; the run as a
   // whole fails at the end, naming every page it couldn't check.
-  const jobs = plan.pages || [];
+  const jobs = /** @type {Job[]} */ (plan.pages || []);
   const workers = Math.max(1, Math.floor(Number(process.env.PAGECHECKS_WORKERS || plan.workers) || Math.min(6, Math.max(2, require("os").cpus().length))));
   // How many of them now: what runs it may say so as it goes, in the file PAGECHECKS_PAGES_FILE (the copy's tests: the
   // pages borrowed of the computer's workers — more as the rest of the run's workers are done, fewer as the pages run
@@ -2341,8 +2428,8 @@ async function run(plan, opts = {}) {
   // didn't, each within its minute)
   const ahead = new Map();   // page's index -> its servers, starting: {started: Promise<servers>, at}
   let starting = Promise.resolve();
-  const startFor = (i) => {
-    if (i >= jobs.length || !jobs[i].server || ahead.has(i)) return;
+  const startFor = (/** @type {number} */ i) => {
+    if (i >= jobs.length || !(jobs[i] || {}).server || ahead.has(i)) return;
     const got = { at: 0, started: /** @type {Promise<any>|null} */ (null) };
     got.started = starting.then(() => start()).then((servers) => { got.at = Date.now(); return servers; });
     starting = got.started.catch(() => {});   // (said where the page waits on it)
@@ -2350,7 +2437,7 @@ async function run(plan, opts = {}) {
   };
   let next = 0;
   const lost = new Map();   // page's index -> why it couldn't be checked (the first line of its error)
-  const why = (e) => String((e && e.message) || e).split("\n")[0];
+  const why = (/** @type {unknown} */ e) => String(e instanceof Error ? e.message : e).split("\n")[0];
   try {
     for (const job of jobs) listed.add(job.url ? where(job.url) : `{${job.server}}` + new URL(job.path, "http://page.invalid").pathname + new URL(job.path, "http://page.invalid").hash);
     await new Promise((done) => {
@@ -2362,8 +2449,8 @@ async function run(plan, opts = {}) {
         running++;
         try {
           while (next < jobs.length && running <= atOnce()) {
-            const i = next++, job = jobs[i], label = job.label || job.url || job.path;
-            let servers = {}, failed = null;   // (this page's: the first of its checks to fail; the rest of it not started)
+            const i = next++, job = /** @type {Job} */ (jobs[i]), label = job.label || job.url || job.path;
+            let servers = /** @type {Record<string, Server>} */ ({}), failed = /** @type {unknown} */ (null);   // (this page's: the first of its checks to fail; the rest of it not started)
             try {
               await (async () => {
                 for (let k = i; k <= i + atOnce(); k++) startFor(k);   // (this page's, and the next ones', ahead)
@@ -2376,7 +2463,7 @@ async function run(plan, opts = {}) {
                 // page's server keeps, one after another: what one types in and saves is never what another is watching)
                 // (first of all, the page only read: nothing has been asked of its servers yet but to start)
                 if (want.has("nothing_changed_on_read") && job.server) await task.run([i + 1, -1], () => onlyRead(job, servers, label));
-                const one = async (/** @type {any[]} */ [, check, k]) => {
+                const one = async (/** @type {[string, Check, number]} */ [, check, k]) => {
                   if (failed) return;
                   try {
                     const { ctx, p } = await fresh(job, servers);
@@ -2428,7 +2515,8 @@ async function run(plan, opts = {}) {
       task.run([jobs.length + 1, 0], () => { for (const [what, said] of declared) if (!usedByAny.has(what) && !said.used) say("nothing_spare", what, TOGETHER); });
     }
     const short = unchecked.length ? `${unchecked.length} of ${jobs.length} page${jobs.length === 1 ? "" : "s"} couldn't be checked` : "";
-    if (opts.onPage) opts.onPage({ page: jobs.length, label: TOGETHER, findings: fold(heard.filter((h) => h[0] === jobs.length + 1)), security: null, ...(short ? { error: `not checked: ${short}` } : {}) });
+    // (each page not checked named, with why: a test of the pages together run without those pages' own tests says which)
+    if (opts.onPage) opts.onPage({ page: jobs.length, label: TOGETHER, findings: fold(heard.filter((h) => h[0] === jobs.length + 1)), security: null, ...(short ? { error: `not checked: ${short}: ${unchecked.join("; ")}` } : {}) });
     if (unchecked.length) throw new Error(`${short}: ${unchecked.join("; ")}`);
   } finally {
     await browser.close();
@@ -2440,12 +2528,14 @@ async function run(plan, opts = {}) {
 
 // What was heard, as findings: in the order one page after another would have found them, each said once with the
 // pages it was found on
-function fold(heard) {
+function fold(/** @type {Array<[number, number, number, string, string, string]>} */ heard) {
+  /** @type {Map<string, { probe: string, what: string, where: string[] }>} */
   const found = new Map();   // probe + what -> { probe, what, where: [] }
   for (const [, , , probe, what, page] of [...heard].sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2])) {
     const key = `${probe}\t${what}`;
-    if (!found.has(key)) found.set(key, { probe, what, where: [] });
-    if (!found.get(key).where.includes(page)) found.get(key).where.push(page);
+    const f = found.get(key) || { probe, what, where: [] };
+    found.set(key, f);
+    if (!f.where.includes(page)) f.where.push(page);
   }
   return [...found.values()].map((f) => {
     const shown = f.where.slice(0, 3).join(", ") + (f.where.length > 3 ? ` and ${f.where.length - 3} more` : "");
@@ -2456,7 +2546,7 @@ function fold(heard) {
 
 // What every command line answers before anything else (the Command line checks: templates/clichecks): its help and
 // its version on stdout (0), an option it doesn't have refused on stderr (2); null where there's a run to make.
-function front(argv) {
+function front(/** @type {string[]} */ argv) {
   const own = fs.readFileSync(__filename, "utf8");
   if (argv.includes("-h") || argv.includes("--help")) {
     process.stdout.write("Page checks: how each page of the project behaves for the person using it, drawn in Chromium by Playwright.\n\n"
@@ -2479,7 +2569,7 @@ function front(argv) {
   return null;
 }
 
-async function main(argv) {
+async function main(/** @type {string[]} */ argv) {
   const answered = front(argv);
   if (answered !== null) return answered;
   const stream = argv.includes("--stream"), json = stream || argv.includes("--json");
@@ -2488,7 +2578,7 @@ async function main(argv) {
   try {
     plan = JSON.parse(fs.readFileSync(file, "utf8"));
   } catch (e) {
-    const got = { error: `${file}: ${e.message}` };
+    const got = { error: `${file}: ${e instanceof Error ? e.message : e}` };
     process.stdout.write(json ? JSON.stringify(got) + (stream ? "\n" : "") : got.error + "\n");
     return 2;
   }
@@ -2500,17 +2590,17 @@ async function main(argv) {
     let declared = null;
     try { declared = JSON.parse(fs.readFileSync(path.join(path.dirname(path.resolve(file)), "secureheaders.json"), "utf8")).allow || null; } catch { /* a project that declares nothing */ }
     got = await run(plan, { root: process.env.PAGECHECKS_ROOT || process.cwd(), chromium: process.env.CALLBOARD_CHROMIUM || "", skip, leave, declared,
-      onPage: stream ? (done) => process.stdout.write(JSON.stringify(done) + "\n") : null });
+      onPage: stream ? (/** @type {unknown} */ done) => process.stdout.write(JSON.stringify(done) + "\n") : null });
   } catch (e) {
-    got = { error: String((e && e.message) || e).split("\n")[0] };
+    got = { error: String(e instanceof Error ? e.message : e).split("\n")[0] };
   }
   if (json) process.stdout.write(JSON.stringify(got) + (stream ? "\n" : ""));   // (--stream: a line of its own, read as soon as it's said)
-  else if (got.error) process.stdout.write(`page checks couldn't run: ${got.error}\n`);
+  else if (got.error || !got.findings) process.stdout.write(`page checks couldn't run: ${got.error}\n`);
   else {
     for (const f of got.findings) process.stdout.write(`${f.severity}: ${f.message} (${f.code})\n`);
     process.stdout.write(`${got.pages} page${got.pages === 1 ? "" : "s"} checked, ${got.findings.length} found\n`);
   }
-  return got.error ? 2 : got.findings.some((f) => f.severity === "error") ? 1 : 0;
+  return got.error || !got.findings ? 2 : got.findings.some((f) => f.severity === "error") ? 1 : 0;
 }
 
 module.exports = { run, startServer, PROBE_SAYS, NOT_SENT, headerProblems, featuresUnsaid, allowances, declaredAllow };

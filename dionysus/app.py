@@ -545,8 +545,7 @@ class App:
         """Each library's Shared Folders (servers.shared_folders): the other libraries — another server's, often — over the
         same files, the folders compared as they're seen here (map_path). {key: [{"key", "title", "server", "folder"}]}."""
         libs = list(self.libraries) if libraries is None else libraries
-        return servers.shared_folders(libs, self.map_path, lambda key: self.server_offers(library=key).product,
-                                      self.settings.section("general").get("shared_answers") or [])
+        return servers.shared_folders(libs, self.map_path, lambda key: self.server_offers(library=key).product)
 
     def server_client(self, server: str, timeout: float = 30) -> MediaServer:
         """A client for one media server set up here (its id in servers()), its keys as the server itself has them."""
