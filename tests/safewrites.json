@@ -12,6 +12,7 @@
   "dionysus/activity.py": "the Activity page's history (history.json in the config folder)",
   "dionysus/app.py": "the app's own state between runs, saved in the config folder",
   "dionysus/auth.py": "the sign-in sessions and the secret they're signed with",
+  "dionysus/bookmatch.py": "the match providers' key (provider.key in the config folder, made once), and each cover compared, in a temporary file removed at once",
   "dionysus/cachelog.py": "the record of what was cached and when (the cache log)",
   "dionysus/config.py": "the settings file, and the config folder it's in",
   "dionysus/coverage.py": "how much of each library is cached, kept hour by hour",

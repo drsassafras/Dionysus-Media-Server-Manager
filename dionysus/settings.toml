@@ -264,6 +264,21 @@ default = 30
 does = "Deletes a backup the app made on this server once it's this many days old, whichever comes first with the number above."
 config = "From 1 to 365 days. 30 keeps a month of runs to go back to, while the app's backups stay a small share of the server's disk."
 
+[settings.server_match_provider]
+label = "Better matches in its Match tab"
+summary = "LibriVox, and every provider's results scored as one"
+kind = "switch"
+group = "mediaserver"
+each = "servers"
+saved = { key = "match_provider" }
+default = false
+shown_when = { feature = "server_match_provider" }
+
+[settings.server_match_provider.info]
+does = "Gives this server two providers for its books' Match tab: LibriVox, which it has none for, and Best match, which asks every provider it has and LibriVox at once. Each lists its results best first, scored on running time, title, author, narrator and cover against the book you're matching, with the score and where each came from in its subtitle."
+when = "Turn it on when the Match tab's own pick is often the wrong edition: a classic with many recordings, or a LibriVox one."
+config = "Once it's on, add each address shown here in Audiobookshelf under Settings, Item Metadata Utils, Custom Metadata Providers, with the key shown as its Authorization header value. Untick Subtitle when you apply a match, so the score isn't kept."
+
 [settings.general_poll_seconds]
 label = "Check what's playing every"
 summary = "Drives Now Playing Cache and Prefetch"

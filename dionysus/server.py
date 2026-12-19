@@ -673,10 +673,36 @@ class _Handler(BaseHTTPRequestHandler):
             extra[ANSWER] = answer_signature(key, self.headers.get("X-Plexcache-Nonce") or "", status, body)
         return self._send(status, body, "application/json", extra)
 
+    def _provider(self, path: str):
+        """Audiobookshelf's searches of the app's providers for its Match tab (bookmatch.py): from the local network
+        alone, with the key made for that server as their Authorization header — never the web UI's sign-in. Over plain
+        HTTP too, as /peer/ is: Audiobookshelf doesn't trust the app's own authority."""
+        from . import bookmatch
+        which = {"/provider/librivox/search": "librivox", "/provider/best/search": "best"}.get(path)
+        if not which:
+            return self._error("not found", 404)
+        if not self._lan():
+            return self._error("only from the local network", 403)
+        sid = bookmatch.server_for(self.app, self.headers.get("Authorization"))
+        if not sid:
+            return self._error("wrong or missing key", 401)
+        q = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+        title, author = (q.get("query") or [""])[0].strip(), (q.get("author") or [""])[0].strip()
+        if (q.get("mediaType") or ["book"])[0] != "book" or not title:
+            return self._send(200, b'{"matches": []}', "application/json", {"Cache-Control": "no-store"})
+        try:
+            matches = bookmatch.answer(self.app, sid, which, title, author)
+        except Exception:   # (Audiobookshelf shows no results for it; what went wrong stays here)
+            log.exception("a match provider's search failed")
+            return self._error("the search failed", 502)
+        return self._send(200, json.dumps({"matches": jsonable(matches)}, default=str).encode(), "application/json", {"Cache-Control": "no-store"})
+
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path.startswith("/peer/"):
             return self._peer("GET") if self._allowed(path) else None
+        if path.startswith("/provider/"):
+            return self._provider(path) if self._allowed(path) else None
         if self._plain() and not path.startswith("/static/") and path not in PLAIN_FILES:
             if not self._allowed(path):
                 return None

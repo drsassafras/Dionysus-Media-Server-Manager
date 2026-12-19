@@ -679,12 +679,13 @@ MAX_SERVERS = 12
 SERVER_ID = re.compile(r"s[1-9][0-9]{0,3}")
 SERVER_FIELDS = {"kind": "", "name": "", "url": "", "api_key": "", "verify_tls": False, "plain_http": False}
 BACKUP_FIELDS = {"backup_before_apply": False, "backups_keep": 50, "backups_days": 30}  # (a kind with backups of its own, BACKUPS: Sync Audiobooks' backup before Apply, serverbackups.py)
+PROVIDER_FIELDS = {"match_provider": False}  # (a kind whose Match tab can be given Dionysus's providers, metadata_search: bookmatch.py)
 
 
 def _server(sid: str, value, current: dict | None) -> dict:
     """An added media server's settings held to the rules: ``value`` (all of them, or only those changed) over what it
     has now (``current``; None for a new one, which says its kind). Its kind is said once, when it's added."""
-    if not SERVER_ID.fullmatch(str(sid)) or not isinstance(value, dict) or any(k not in SERVER_FIELDS and k not in BACKUP_FIELDS and not k.endswith("_set") for k in value):
+    if not SERVER_ID.fullmatch(str(sid)) or not isinstance(value, dict) or any(k not in SERVER_FIELDS and k not in BACKUP_FIELDS and k not in PROVIDER_FIELDS and not k.endswith("_set") for k in value):
         raise SettingsError(M("{setting} must map each server’s id to its settings", setting="servers"))
     out = dict(SERVER_FIELDS, **(current or {}))
     kind = value.get("kind", out["kind"])
@@ -720,12 +721,21 @@ def _server(sid: str, value, current: dict | None) -> dict:
         if not lo <= n <= hi:
             raise SettingsError(M("{setting} must be between {min} and {max}", setting=f"servers.{sid}.{k}", min=str(lo), max=str(hi)))
         extra[k] = n
+    if "match_provider" in value:
+        if not isinstance(value["match_provider"], bool):
+            raise SettingsError(M("{setting} must be true or false", setting=f"servers.{sid}.match_provider"))
+        extra["match_provider"] = value["match_provider"]
     from . import mediaserver
     whole: dict = dict(out)
     if mediaserver.BACKUPS in getattr(mediaserver.kind(kind), "capabilities", ()):  # (a kind with backups of its own alone: their settings)
         whole = {**BACKUP_FIELDS, **whole, **extra}
     else:
         for k in BACKUP_FIELDS:
+            whole.pop(k, None)
+    if getattr(mediaserver.kind(kind), "metadata_search", False):  # (a kind with a Match tab to give providers to alone: its switch)
+        whole = {**PROVIDER_FIELDS, **whole, **{k: v for k, v in extra.items() if k in PROVIDER_FIELDS}}
+    else:
+        for k in PROVIDER_FIELDS:
             whole.pop(k, None)
     return whole
 
@@ -776,7 +786,7 @@ class Settings:
                 kept = {}
                 for sid, sv in (self._data.get(sec) or {}).items():
                     try:
-                        kept[sid] = _server(sid, {k: v for k, v in sv.items() if k in SERVER_FIELDS or k in BACKUP_FIELDS} if isinstance(sv, dict) else sv, None)
+                        kept[sid] = _server(sid, {k: v for k, v in sv.items() if k in SERVER_FIELDS or k in BACKUP_FIELDS or k in PROVIDER_FIELDS} if isinstance(sv, dict) else sv, None)
                     except SettingsError:
                         pass
                 changed = changed or kept != self._data.get(sec)
@@ -852,6 +862,7 @@ class Settings:
         self._catalog.answer("server_https", lambda member: str((self._data["servers"].get(str(member[-1] if isinstance(member, (list, tuple)) and member else member)) or {}).get("url") or "").lower().startswith("https://"))
         self._catalog.answer("server_plain_http", self._plain_http_offered)
         self._catalog.answer("server_backups", self._backups_offered)
+        self._catalog.answer("server_match_provider", self._providers_offered)
         self._catalog.answer("servers", lambda member: [{"id": sid, "name": sv.get("name") or sid} for sid, sv in self._data["servers"].items()])
         self._catalog.answer("syncthing_https", https("syncthing"))
         # (automatic pacing off; the page also falls back to it while it can't read how fast ZFS fills the L2ARC)
@@ -862,6 +873,13 @@ class Settings:
         from . import mediaserver
         sv = self._data["servers"].get(str(member[-1] if isinstance(member, (list, tuple)) and member else member)) or {}
         return mediaserver.BACKUPS in getattr(mediaserver.kind(sv.get("kind") or ""), "capabilities", ())
+
+    def _providers_offered(self, member) -> bool:
+        """Whether a server's "Better matches" is offered: its kind's Match tab can be given Dionysus's providers
+        (metadata_search: bookmatch.py)."""
+        from . import mediaserver
+        sv = self._data["servers"].get(str(member[-1] if isinstance(member, (list, tuple)) and member else member)) or {}
+        return bool(getattr(mediaserver.kind(sv.get("kind") or ""), "metadata_search", False))
 
     def _plain_http_offered(self, member) -> bool:
         """Whether a server's "Send the key over plain http" is offered: its kind has no https of its own (plain_http_ok)

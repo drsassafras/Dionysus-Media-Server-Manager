@@ -5580,6 +5580,7 @@ void PCI18N.ready.then(function () {
         (String(sv.url || "").toLowerCase().indexOf("https://") === 0 ? '<div class="s-mt12">' + setRow("server_verify_tls", sid) + "</div>" : "") +
         ((((CATALOG && CATALOG.states) || {})["server_plain_http|" + sid] || {}).shown ? '<div class="s-mt12">' + setRow("server_plain_http", sid) + "</div>" : "") +   // (offered for a kind with no https, at a plain http address on the home network: settings.toml's shown_when)
         ((((CATALOG && CATALOG.states) || {})["server_backup_before_apply|" + sid] || {}).shown ? '<div class="s-mt12">' + setRow("server_backup_before_apply", sid) + "</div>" : "") +   // (a kind that makes backups of its own: Sync Audiobooks' backup before Apply, its keep and its days under it)
+        ((((CATALOG && CATALOG.states) || {})["server_match_provider|" + sid] || {}).shown ? '<div class="s-mt12">' + setRow("server_match_provider", sid) + matchProviders(sid) + "</div>" : "") +   // (a kind whose Match tab can be given the app's providers: Better matches, and once it's on their addresses and key)
         serverFolders(sid) +   // (its library folders and where they are here: serverFolders)
         '<div class="acts">' + (sv.kind === "plex" ? '<button class="btn' + (sv.api_key_set ? "" : " pri") + '" type="button" data-act="plex-signin" data-server="' + esc(sid) + '">' + (sv.api_key_set ? H("Sign In Again") : H("Sign In with Plex")) + "</button>" : "") +
         '<button class="btn" type="button" data-act="server-remove" data-server="' + esc(sid) + '" title="' + H("Takes this server, its key and its pinned certificate out of the settings. Nothing on the server changes.") + '">' + H("Remove {server}", { server: name }) + "</button></div></section>");
@@ -5930,6 +5931,18 @@ void PCI18N.ready.then(function () {
       if (l.status !== "ok" || l.excluded || (l.plex_path === except.plex_path && l.server === except.server)) return false;
       return folder === l.local_path || folder.indexOf(l.local_path.replace(/\/$/, "") + "/") === 0;
     });
+  }
+
+  // Better matches' addresses and key (bookmatch.py), as Audiobookshelf's Custom Metadata Providers take them: plain
+  // http at the address this page was opened by, which the app answers them at from the local network
+  function matchProviders(/** @type {string} */ sid) {
+    const key = /** @type {Record<string, string>} */ (ST.match_providers || {})[sid];
+    if (!key) return "";
+    const base = "http://" + location.host + "/provider/";
+    const row = function (/** @type {string} */ label, /** @type {string} */ text) {
+      return '<p class="hint">' + label + '</p><div class="cmd"><code>' + esc(text) + '</code><button class="btn" type="button" data-copy="' + esc(text) + '">' + H("Copy") + "</button></div>";
+    };
+    return row(H("LibriVox’s address"), base + "librivox") + row(H("Best match’s address"), base + "best") + row(H("Authorization header value, for both"), key);
   }
 
   // ---- A media server's folders, on its card: each of its library folders, where it is here (a light), the folder

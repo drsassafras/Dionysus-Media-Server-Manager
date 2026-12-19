@@ -2923,12 +2923,21 @@ class App:
             "syncthing": self.syncthing.snapshot(),  # the folder sync on this server: System → Syncthing (syncthing.py)
             "servers": self.servers(),  # every media server set up here: what the page's {server} names (i18n.js standing)
             "server_rows": integrations.MediaServerIntegration(self).rows(),  # each added media server's own lights, identity and TLS: its part of the Media Servers card
+            "match_providers": self._match_providers(),  # each Audiobookshelf with Better matches on: the key its Match tab's providers send (bookmatch.py)
             "integrations": integrations.snapshot(self),  # every service's lights, the standard way (integrations.py): the System cards draw these
             "health_fixes": libhealth_fixes(self),  # the checks with a fix: the Processes page names a fix's run by its check
             "health_scans": libhealth_scans(self),  # the checks that scan by themselves (Mirror Checks): what's running, when each library was checked
         }
         out["tools_red"] = self._tools_red(out)  # each tool page's red, per library: its card on the Tools page, its tabs, the menu
         return out
+
+    def _match_providers(self) -> dict:
+        """The key each server with Better matches on sends the app's providers ({id: key}), for its card to show."""
+        from . import bookmatch
+        try:
+            return {sid: bookmatch.key_for(self, sid) for sid in (self.settings.get().get("servers") or {}) if bookmatch.offered(self, sid)}
+        except OSError:   # (no provider.key could be made: a config folder that can't be written)
+            return {}
 
     def _tools_red(self, st: dict) -> dict:
         """Each tool page's red, per library — {page: [libraries]}: something red on the page that stops part of the tool

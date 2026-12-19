@@ -133,6 +133,24 @@
    },
    "serves": "the pages' own files, by name (v: the build they belong to)"
   },
+  "GET /provider/librivox/search": {
+   "serves": "LibriVox's recordings of a title, best first, to an Audiobookshelf's Match tab (bookmatch.py): its key as the Authorization header",
+   "query": {
+    "mediaType": "one of book|podcast",
+    "query": "text 500",
+    "author": "text 500",
+    "isbn": "text 64"
+   }
+  },
+  "GET /provider/best/search": {
+   "serves": "every provider's results for a title, and LibriVox's, scored as one, best first, to an Audiobookshelf's Match tab (bookmatch.py): its key as the Authorization header",
+   "query": {
+    "mediaType": "one of book|podcast",
+    "query": "text 500",
+    "author": "text 500",
+    "isbn": "text 64"
+   }
+  },
   "GET /peer/v1/hello": {
    "serves": "what the other Dionysus may know of this one before pairing: public facts only"
   },

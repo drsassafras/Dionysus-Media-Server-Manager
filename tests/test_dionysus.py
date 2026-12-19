@@ -7304,8 +7304,9 @@ class OtherServerTests(unittest.TestCase):
         self.assertEqual(app.tls_state("server:s1")["verify"], "tofu")
         # the catalog: one of each setting for each server, where it's saved said by the server
         page = app.settings.page()
-        self.assertEqual({k for k in page["states"] if k.startswith("server_")}, {f"server_{x}|s1" for x in ("name", "url", "api_key", "verify_tls", "plain_http", "backup_before_apply", "backups_keep", "backups_days")})
+        self.assertEqual({k for k in page["states"] if k.startswith("server_")}, {f"server_{x}|s1" for x in ("name", "url", "api_key", "verify_tls", "plain_http", "backup_before_apply", "backups_keep", "backups_days", "match_provider")})
         self.assertFalse(page["states"]["server_backup_before_apply|s1"]["shown"])            # (Jellyfin makes no backups of its own: not offered)
+        self.assertFalse(page["states"]["server_match_provider|s1"]["shown"])                 # (nor has it a Match tab to give providers to)
         self.assertEqual((page["settings"]["server_url"]["saved_says"]["key"], page["states"]["server_url|s1"]["value"], page["states"]["server_verify_tls|s1"]["shown"]),
                          ("servers.<server>.url", "https://192.168.1.99:8920", True))
         # added and removed: the next id free, the pin of a server that had it never the new one's; an install with none has none
@@ -17012,6 +17013,28 @@ class LoginTests(unittest.TestCase):
         cls.authmod.SCRYPT_LN = cls.saved_ln
         cls.httpd.shutdown()
         cls.httpd.server_close()
+
+    def test_match_providers_answer_audiobookshelf_with_its_key(self):
+        """Better matches' providers (bookmatch.py) answer an Audiobookshelf without the web UI's sign-in: only with the
+        key made for that server, and only once its switch is on. A podcast search, or one with no title, finds nothing."""
+        from dionysus import bookmatch
+        sid = self.app.settings.add_server("audiobookshelf")
+        self.addCleanup(self.app.settings.remove_server, sid)
+        key = bookmatch.key_for(self.app, sid)
+        path = "/provider/librivox/search?mediaType=book&query=Book&author=Author"
+        self.assertEqual(self.req("GET", path, headers={"Authorization": key})[0], 401)       # (its switch off)
+        self.app.settings.update({"servers": {sid: {"match_provider": True}}})
+        found = [{"title": "Book", "subtitle": "90% · librivox", "score": 0.9}]
+        with mock.patch.object(bookmatch, "answer", return_value=found) as answer:
+            self.assertEqual(self.req("GET", path)[0], 401)
+            self.assertEqual(self.req("GET", path, headers={"Authorization": "nope"})[0], 401)
+            status, body, _ = self.req("GET", path, headers={"Authorization": key})
+            self.assertEqual((status, json.loads(body)), (200, {"matches": found}))
+            answer.assert_called_once_with(self.app, sid, "librivox", "Book", "Author")
+            status, body, _ = self.req("GET", "/provider/best/search?mediaType=podcast&query=Cast", headers={"Authorization": key})
+            self.assertEqual((status, json.loads(body)), (200, {"matches": []}))
+            self.assertEqual(answer.call_count, 1)
+            self.assertEqual(self.req("GET", "/provider/other/search?query=Book", headers={"Authorization": key})[0], 404)
 
     def req(self, method, path, body=None, headers=None):
         r = urllib.request.Request(self.base + path, data=json.dumps(body).encode() if body is not None else None, method=method)
@@ -27289,6 +27312,62 @@ class ToolsTests(unittest.TestCase):
         failed = app.jobs.log.files(app.jobs.log.jobs()[0]["job"])["files"][0]
         self.assertEqual(failed["result"], "failed")
         self.assertIn("Changed on Audiobookshelf since the scan (genres)", en(failed["reason"]))
+
+    def test_better_matches_for_audiobookshelf(self):
+        """Better matches (bookmatch.py): LibriVox's recordings, and every provider's results with them, scored against the
+        book Audiobookshelf has by that title and author — running time, title, author, narrator, and a cover alike in look
+        only ever adding — best first, the same recording from several stores once, each store named in its subtitle.
+        Audiobookshelf's covers-only provider and its custom ones (these among them) are never asked."""
+        from dionysus import bookmatch
+        from dionysus.audiobookshelf import AudiobookshelfClient
+        app, _plex, abs_, _cat, (one, _two) = self._audiobooks()
+        sid = next(iter(app.settings.get()["servers"]))
+        abs_.items[one]["media"]["metadata"]["narrators"] = ["Rob Inglis"]
+        mins = sum(f["duration"] for f in abs_.items[one]["media"]["audioFiles"]) / 60
+        rec = lambda n, secs, reader, cover: {"id": str(n), "title": "Book", "authors": [{"first_name": "", "last_name": "Author"}], "totaltimesecs": str(int(secs)),
+                                               "coverart_jpg": cover, "sections": [{"readers": [{"reader_id": "1", "display_name": reader}]}], "language": "English"}
+        lv = {"books": [rec(1, mins * 60 + 1200, "Someone", "https://covers/other.jpg"), rec(2, mins * 60, "Rob Inglis", "https://covers/mine.jpg")]}
+        asked: list[str] = []
+
+        def fetch(url, timeout=6):
+            asked.append(url)
+            if url.startswith(bookmatch.API):
+                return json.dumps(lv if "title=Book" in url else {"error": "none"}).encode()
+            return b"MINE" if "mine" in url else b"OTHER"
+        prints = lambda b: 0 if b.startswith((b"MINE", b"COVER:")) else (1 << 64) - 1   # (the book's own cover, and its look-alike)
+        abs_.provider_results = {"audible": [{"title": "Book", "author": "Author", "narrator": "Other", "duration": round(mins) + 30, "asin": "B1", "cover": "https://covers/x.jpg"}],
+                                 "audible.ca": [{"title": "Book", "author": "Author", "narrator": "Other", "duration": round(mins) + 30, "asin": "b1"}],
+                                 "google": [{"title": "Book", "author": "Author", "publishedYear": 2001}]}
+        with mock.patch.object(bookmatch, "_fetch", fetch), mock.patch.object(bookmatch, "fingerprint", prints):
+            got = bookmatch.answer(app, sid, "best", "Book", "Author")
+            only = bookmatch.answer(app, sid, "librivox", "Book", "Author")
+        self.assertEqual(got[0]["subtitle"], "100% · librivox")                                     # (its length, narrator and cover: the one)
+        self.assertEqual(got[0]["narrator"], "Rob Inglis")
+        self.assertEqual(got[0]["parts"], {"running": 1.0, "title": 1.0, "author": 1.0, "narrator": 1.0, "cover": 1.0})
+        self.assertEqual(sorted(s for m in got for s in m["sources"]), ["audible", "audible.ca", "google", "librivox", "librivox"])
+        self.assertEqual(next(m for m in got if m.get("asin") == "B1")["sources"], ["audible", "audible.ca"])   # (one recording, two stores)
+        self.assertEqual(next(m for m in got if "google" in m["sources"])["publishedYear"], "2001")
+        self.assertEqual([m["score"] for m in got], sorted((m["score"] for m in got), reverse=True))
+        self.assertTrue(set(abs_.searched) <= {"google", "audible", "audible.ca"})                   # (never its covers-only or custom ones)
+        self.assertEqual({s for m in only for s in m["sources"]}, {"librivox"})
+        abs_.no_length = True                                                                    # (a book scanned without its total: its files' lengths added up)
+        client = app.server_client(sid)
+        assert isinstance(client, AudiobookshelfClient)
+        self.assertEqual(round((client.find_book("Book", "Author") or {})["duration"]), round(mins * 60))
+        # LibriVox asked by the title, then its first words, then the author's name: each only when the one before found nothing
+        asked.clear()
+        self.assertEqual(bookmatch.search("The Lost Book of Tales", "Jane Q. Writer", fetch), [])
+        self.assertEqual([u.split("?", 1)[1].split("&")[0] for u in asked], ["title=The+Lost+Book+of+Tales", "title=%5Elost+book+of", "author=writer"])
+        # the parts: Audiobookshelf's curve for running time, Levenshtein for words
+        self.assertEqual([round(bookmatch.running(d), 6) for d in (0, 1, 5, 10, 30)], [1.0, 1.0, 0.6, 0.0, 0.0])
+        self.assertEqual(bookmatch.clean_title("20,000 Leagues Under the Sea (Version 2): A Novel"), "20000 leagues under the sea")
+        self.assertAlmostEqual(bookmatch.similarity("kitten", "sitting"), 1 - 3 / 7)
+        # each server's own key, from the app's own secret: offered only once its switch is on
+        self.assertIsNone(bookmatch.server_for(app, bookmatch.key_for(app, sid)))
+        app.settings.update({"servers": {sid: {"match_provider": True}}})
+        self.assertEqual(bookmatch.server_for(app, bookmatch.key_for(app, sid)), sid)
+        self.assertIsNone(bookmatch.server_for(app, "wrong"))
+        self.assertEqual(app.state()["match_providers"], {sid: bookmatch.key_for(app, sid)})
 
     def test_sync_audiobooks_backs_audiobookshelf_up_first(self):
         """Where an Audiobookshelf's card asks for it (off unless turned on), Sync Audiobooks' Apply has it make one of its

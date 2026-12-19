@@ -685,6 +685,11 @@ class FakeAudiobookshelf(_JsonFake):
         # its own backups, as its BackupManager keeps them: past backups_to_keep, each one made deletes its oldest
         self.backups: list[dict] = [{"id": "2026-12-01T0300", "createdAt": 1764558000000, "fileSize": 7000000}]
         self.backups_to_keep = 2
+        # its Match tab's providers and what each finds (GET /api/search/books), whatever the title
+        self.providers = ["google", "audible", "audible.ca", "audiobookcovers", "custom-prov1"]
+        self.provider_results: dict[str, list[dict]] = {}
+        self.searched: list[str] = []
+        self.no_length = False   # (its books' totals missing, as a book scanned without one has: its files' lengths alone)
         root = cat["root"]
         self.libraries = [{"id": "11111111-aaaa-4aaa-8aaa-000000000001", "name": "Books", "mediaType": "book", "createdAt": 1700000000000, "lastUpdate": 1700000500000,
                            "folders": [{"id": "fold1", "fullPath": os.path.join(root, "Audiobooks")}]}]
@@ -756,6 +761,11 @@ class FakeAudiobookshelf(_JsonFake):
         if path == "/api/settings" and method == "PATCH":
             self.backups_to_keep = int(body.get("backupsToKeep") or self.backups_to_keep)
             return {"success": True, "serverSettings": {"backupsToKeep": self.backups_to_keep}}
+        if path == "/api/search/providers":
+            return {"providers": {"books": [{"value": p, "text": p} for p in self.providers if p != "audiobookcovers"], "podcasts": [{"value": "itunes", "text": "iTunes"}]}}
+        if path == "/api/search/books":
+            self.searched.append(str(query.get("provider") or ""))
+            return list(self.provider_results.get(str(query.get("provider") or ""), []))
         if path == "/api/items/batch/get" and method == "POST":
             return {"libraryItems": [self._whole(self.items[i]) for i in body.get("libraryItemIds") or [] if i in self.items]}
         parts = path.strip("/").split("/")
@@ -767,6 +777,11 @@ class FakeAudiobookshelf(_JsonFake):
             shown = mine[page * limit:(page + 1) * limit] if limit else mine
             return {"results": [{"id": i["id"], "mediaType": i["mediaType"], "media": {"metadata": {"title": i["media"]["metadata"]["title"]}}} for i in shown],
                     "total": len(mine), "limit": limit, "page": page}
+        if parts[:2] == ["api", "libraries"] and len(parts) == 4 and parts[3] == "search":   # (its search box: books whose title has the words)
+            q = str(query.get("q") or "").casefold()
+            hits = [i for i in self.items.values() if i["libraryId"] == parts[2] and i["mediaType"] == "book" and q and q in i["media"]["metadata"]["title"].casefold()]
+            return {"book": [{"libraryItem": dict(self._whole(i), media=dict(self._whole(i)["media"], duration=0 if self.no_length else sum(f["duration"] for f in i["media"]["audioFiles"])))} for i in hits],
+                    "narrators": [], "tags": [], "genres": [], "series": [], "authors": []}
         if parts[:2] == ["api", "items"] and len(parts) == 4 and parts[3] == "media" and method == "PATCH":  # a book's details edited (its editor's call)
             item = self.items.get(parts[2])
             if item is None:

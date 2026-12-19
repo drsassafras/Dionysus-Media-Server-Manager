@@ -110,6 +110,7 @@ class AudiobookshelfClient(RestServer):
     # (App.find_server) and held to its pinned certificate like every keyed service (Trust This Certificate): the switch
     # is then never needed.
     plain_http_ok = True
+    metadata_search = True   # its Match tab can be given Dionysus's providers (bookmatch.py): find_book, metadata_providers, provider_search
     CALLS: ClassVar[dict[str, str]] = {"the server's status": "/status", "the libraries": "/api/libraries", "a library's items": "/api/libraries/{library}/items?limit=1&minified=1",
              "an item": "/api/items/{item}?expanded=1", "what's playing": "/api/sessions/open"}
     OPEN = ("/status",)
@@ -229,6 +230,49 @@ class AudiobookshelfClient(RestServer):
         """One book, read now."""
         item = self._item(key)
         return book_of(item) if item and item.get("mediaType") == "book" else None
+
+    def find_book(self, title: str, author: str = "") -> dict | None:
+        """The book whose title (and author, where given) is closest to these, among every book library's own search,
+        if one is close enough: {"id", "duration": seconds, "narrators", "cover": its cover's path or ""} — for
+        bookmatch.py's score."""
+        from .bookmatch import clean_name, clean_title, similarity
+        want_t, want_a = clean_title(title), clean_name(author)
+        best, best_score = None, 0.8
+        for lib in self._libraries():
+            if lib.get("mediaType") != "book":
+                continue
+            got = self._json(f"/api/libraries/{quoted(lib['id'])}/search", {"q": title[:200], "limit": 10}) or {}
+            for hit in (got.get("book") if isinstance(got, dict) else None) or []:
+                item = (hit or {}).get("libraryItem") if isinstance(hit, dict) else None
+                meta = ((item or {}).get("media") or {}).get("metadata") or {}
+                if not item or not meta.get("title"):
+                    continue
+                names = [str(a.get("name") or "") for a in meta.get("authors") or [] if isinstance(a, dict)]
+                t = similarity(want_t, clean_title(str(meta["title"])))
+                a = max((similarity(want_a, clean_name(n)) for n in names), default=0.0) if want_a else 1.0
+                s = 0.7 * t + 0.3 * a
+                if s > best_score:
+                    best, best_score = item, s
+        if not best:
+            return None
+        media = best.get("media") or {}
+        length = float(media.get("duration") or 0) or sum(t["duration_ms"] for t in tracks_of(best)) / 1000   # (its total, else its files': a book scanned without one)
+        return {"id": str(best.get("id") or ""), "duration": length,
+                "narrators": [str(n) for n in (media.get("metadata") or {}).get("narrators") or [] if n], "cover": cover_of(best)}
+
+    def metadata_providers(self) -> list[str]:
+        """The providers its Match tab offers for books (its own, and custom ones: "custom-…")."""
+        got = self._json("/api/search/providers") or {}
+        books = ((got.get("providers") or {}).get("books") if isinstance(got, dict) else None) or []
+        return [str(p["value"]) for p in books if isinstance(p, dict) and p.get("value")]
+
+    def provider_search(self, provider: str, title: str, author: str = "") -> list[dict]:
+        """One provider's results for a title, as its Match tab gets them."""
+        params = {"provider": provider, "title": title[:500]}
+        if author:
+            params["author"] = author[:500]
+        got = self._json("/api/search/books", params)
+        return [r for r in got if isinstance(r, dict)] if isinstance(got, list) else []
 
     def edit_book(self, section_key: str, key: str, values: dict) -> None:
         """A book's fields set through the server's own editor's call (PATCH /api/items/<id>/media: it saves them in its
