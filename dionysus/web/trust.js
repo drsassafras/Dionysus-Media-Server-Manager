@@ -12,7 +12,7 @@
   function byId(id) { const el = document.getElementById(id); if (!el) throw new Error("the page has no #" + id); return el; }
   const target = "https://" + location.host + location.pathname + location.search + location.hash;
   const checking = byId("checking"), setup = byId("setup");
-  PCI18N.ready.then(function () {
+  void PCI18N.ready.then(function () {
     document.title = T("Dionysus – Secure Connection");
     byId("langslot").appendChild(PCI18N.picker());
   });

@@ -1,12 +1,38 @@
 // The web app's scripts as TypeScript's check reads them (dev/jsconfig.json): the page's own globals, and the types their
 // JSDoc names. Nothing here ships: it's what the scripts already are, written down for the check.
 
-// i18n.js, bubble.js and decor.js, and what the server puts in the page (the theme script, the build's data)
-declare const PCI18N: any;
-declare const PCDECOR: any;
-declare const PCBubble: any;
-declare const PCPROVE: any;
-interface Window { PCI18N: any; PCDECOR: any; PCBubble: any; PCPROVE: any; PCTHEME: any; PCINFO: any; PCBLOCKS: any; }
+// i18n.js, bubble.js, decor.js and prove.js, each what it hands the page (window.PC…, as it sets it there: checked against
+// these), and what the server puts in the page (the theme script, dionysus/themes.py script())
+interface I18n {
+  T(s: string, vars?: Row | null): string; H(s: string, vars?: Row | null): string;
+  P(n: number, one: string, other: string, vars?: Row | null): string; PH(n: number, one: string, other: string, vars?: Row | null): string;
+  N(s: string): string; msg(v: unknown): string; standing: Record<string, () => string>; esc(v: unknown): string;
+  lang: string; locale: string; choice: string; ready: Promise<void>; picker(): HTMLDivElement;
+  match(tag: string | null | undefined): string | null; LANGUAGES: [string, string][]; PREVIEW: string[]; html(html: unknown): string;
+  howto(id: string, vars?: Row | null): string; howtoH(id: string, vars?: Row | null): string; howtoData: Row;
+  howtoVersion(software: string): string; howtoPick(software: string, version: string): void; versionCmp(a: string, b: string): number;
+  system(): { os: string; firefox: boolean }; save(blob: Blob, name: string): void;
+}
+interface Bubble {
+  INFO: Record<string, unknown>; paras(html: unknown): string; click(e: On<MouseEvent>): boolean; listen(): void; reattach(): void;
+  use(how: { words?: (v: unknown) => string; set?: (el: HTMLElement, html: string) => void }): void;
+}
+interface Decor { paint(given?: Element): void; themed(): void; tab(px: number): string; }
+interface Prove {
+  or(): string; fields(o: Row): string; given(ids: Row): { way: string; value: string } | null; keyHtml(key: unknown): string;
+  mount(slot: Element, o: Row): boolean; setup(o: Row): string; passkeyButton(o: Row): string;
+  passkey(o: Row): Promise<{ id: string; client: string; auth: string; signature: string; user: string }>;
+  create(o: Row): Promise<{ client: string; attestation: string; name: string }>; passkeyName(): string;
+  digits(text: unknown): string; b64url(buf: ArrayBuffer): string; unb64url(text: unknown): Uint8Array; LEN: number;
+}
+// A theme and mode as chosen ({"theme", "mode"}: this device's own, or the settings')
+type ThemeChoice = Record<string, string>;
+interface Theme { apply(): void; use(sel: { theme: string; mode: string }, info?: Record<string, { spots: number; vines: boolean; film: boolean; grapes: boolean }>): void; own(): ThemeChoice | null; setOwn(o: ThemeChoice | null): void; }
+declare const PCI18N: I18n;
+declare const PCDECOR: Decor | undefined;
+declare const PCBubble: Bubble;
+declare const PCPROVE: Prove;
+interface Window { PCI18N: I18n; PCDECOR?: Decor; PCBubble: Bubble; PCPROVE: Prove; PCTHEME?: Theme; PCINFO: Record<string, unknown>; PCBLOCKS: Row; }
 // The settings' drawer (/static/settings.js: MyStandards' settingslib, served from dionysus/settingslib): make() gives the
 // page its rows, each drawn by a setting's id (and its member, for one in a set)
 type SettingDef = { id: string; label: string; kind: string; group?: string; under?: string; saved_says?: { file?: string; key: string } } & Record<string, any>;
@@ -18,7 +44,7 @@ interface Window { SettingsLib: { make(opts: {
   tag?(setting: SettingDef, member?: any): Node | null; extra?(setting: SettingDef, member?: any): any[][]; savedSays?(setting: SettingDef, member?: any): Node | string | null;
 }): SettingsDrawer; CLASSES: Record<string, string>; SHARED: string }; }
 // Trusted Types, where the browser has them (the scripts ask first): a policy's own name, and what it hands the page
-interface Window { trustedTypes?: { createPolicy(name: string, rules: { createHTML?(s: string): string; createScriptURL?(s: string): string }): { createHTML(s: string): any; createScriptURL(s: string): any } }; }
+interface Window { trustedTypes?: { createPolicy(name: string, rules: { createHTML?(s: string): string; createScriptURL?(s: string): string }): { createHTML(s: string): string; createScriptURL(s: string): string } }; }
 
 // The element an event came from or a lookup found, as the scripts read it: a form field, a <details>, a link, or anything
 // with data-*. The pages are HTML (the SVG they draw isn't looked up), so a lookup's Element is one of these.

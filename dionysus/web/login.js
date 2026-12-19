@@ -20,7 +20,7 @@
     byId(box).hidden = !open;
     const b = byId(btn);
     b.setAttribute("aria-expanded", open ? "true" : "false");
-    b.textContent = T(open ? words[1] : words[0]);
+    b.textContent = T((open ? words[1] : words[0]) || "");
   }
   const HOW = [N("How to trust it"), N("Hide how to trust it")];
   // How to trust the certificate, in a box on this page (it came over HTTPS, so the certificate is fetched over it too):
@@ -36,7 +36,7 @@
       link.setAttribute("href", "/authority.mobileconfig");
       link.setAttribute("download", "dionysus-authority.mobileconfig");
       link.removeAttribute("data-fetch-download");   // (opened as a link: iOS offers a profile only from Safari's own download)
-      PCI18N.ready.then(function () { link.textContent = T("Download the Profile"); });
+      void PCI18N.ready.then(function () { link.textContent = T("Download the Profile"); });
     }
     // (the fingerprint as the trust page's probe answers it: no probe of its own, so no word asked after)
     void fingerprint().then(function (fp) {
@@ -72,7 +72,7 @@
     trusted = false;
     void Promise.resolve().then(draw);   // (once the script has run: this can be said before the form's state is set up)
     unsure = !sure;
-    PCI18N.ready.then(info);
+    void PCI18N.ready.then(info);
     trustSteps();
     if (location.hash === "#steps") disclose("trust-btn", "trust-steps", true, HOW);
   }
@@ -96,7 +96,7 @@
         function (e) { untrusted(refused(e)); }).catch(function () { return null; });
     } catch { untrusted(false); }   // (no service workers, or no Trusted Types policy for one: it can't be told)
   }
-  PCI18N.ready.then(function () {
+  void PCI18N.ready.then(function () {
     document.title = T("Dionysus – Sign In");
     info();
     disclose("trust-btn", "trust-steps", !byId("trust-steps").hidden, HOW);
@@ -191,7 +191,7 @@
   function draw() {
     const choosing = !!temporary, coding = !!pending, inStep = !!recovering;
     const ways = waysNow(), none = noWays(ways);
-    const fresh = PCPROVE.mount(document.getElementById("proof"), { ids: IDS, ways: ways, mode: coding ? "code" : "all",
+    const fresh = PCPROVE.mount(byId("proof"), { ids: IDS, ways: ways, mode: coding ? "code" : "all",
       labels: { password: PCI18N.H(ways.keyToo ? "Password or recovery key" : "Password") } });
     const p = document.getElementById("p"), c = document.getElementById("c"), k = document.getElementById("k");
     const first = p || c || k;
@@ -307,7 +307,7 @@
       void passkeyReady();
     });
   }
-  PCI18N.ready.then(draw);
+  void PCI18N.ready.then(draw);
   draw();
   // (the recovery step's own: its choices redraw it; the authenticator's set up anew asks for its setup once, a
   // passkey's for its challenge, ahead of the press; Copy puts the new key, or the authenticator's, on the clipboard)
@@ -420,7 +420,7 @@
           if (r.ok && data.recover) {
             // the recovery key: kept for the steps after, and a new key asked for to show (recover "key")
             if (!recovering) {
-              recovering = body.password;
+              recovering = body.password || "";
               cfgRecoverPasskey = !!data.passkey;
               recoverTotp = !!data.totp;
               recoverPage = "ways";
@@ -439,7 +439,7 @@
           if (r.ok && data.choose) {
             // the temporary password: kept for the next step, and the new-password field opened
             totp = !!data.totp || !!data.passkeys;
-            temporary = body.password;
+            temporary = body.password || "";
             clear();
             btn.disabled = false;
             draw();

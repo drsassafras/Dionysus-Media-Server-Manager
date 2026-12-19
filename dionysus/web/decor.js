@@ -151,10 +151,10 @@
     }
     return { d: path, deco: deco };
   }
-  /** @type {Record<string, any>} */
+  /** @type {Record<string, unknown>} */
   let drawn = {};  // vines already worked out, by size and seed: a page draws again every few seconds, the same each time
   /** @template T @param {string} key @param {() => T} make @returns {T} */
-  function cached(key, make) { if (!drawn[key]) { if (Object.keys(drawn).length > 400) drawn = {}; drawn[key] = make(); } return drawn[key]; }
+  function cached(key, make) { if (!drawn[key]) { if (Object.keys(drawn).length > 400) drawn = {}; drawn[key] = make(); } return /** @type {T} */ (drawn[key]); }
   // No page's policy takes a data-style="…" from markup (F-1-2026-058), so a drawing writes its own styles as data-style="…", and
   // they're set here by script, which the policy allows: only in the drawing just made (el, decor's own element), never
   // on anything else in the page.

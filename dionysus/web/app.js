@@ -3,7 +3,7 @@
 // itself: the page that opened it can't, as it lets go of a window that's gone to another site (the pages'
 // Cross-Origin-Opener-Policy: same-origin). Anywhere else the address is the app's own page, and is drawn.
 if (location.search === "?plexauth=done") window.close();
-PCI18N.ready.then(function () {
+void PCI18N.ready.then(function () {
   "use strict";
 
   const T = PCI18N.T, H = PCI18N.H, P = PCI18N.P, PH = PCI18N.PH, N = PCI18N.N, msg = PCI18N.msg, howto = PCI18N.howto, howtoH = PCI18N.howtoH;
@@ -541,6 +541,7 @@ PCI18N.ready.then(function () {
 
 
   // Media Datasets table: each column's explanation sits behind an ⓘ in its header.
+  /** @type {[string, string][]} */
   const DS_COLUMNS = [
     [H("In use"), H("Which libraries are on the dataset. A dataset mounted in this app with no {server} library on it is flagged, " +
       "in case a mount is pointing at the wrong place. Libraries unticked in <a href=\"/system#mappings\" data-nav>System → Media Mappings</a> show as “caching off”: " +
@@ -977,6 +978,7 @@ PCI18N.ready.then(function () {
     const kbps = function (v) { return v >= 1000 ? T("{n} Mbps", { n: dec(v / 1000, 1) }) : T("{n} kbps", { n: Math.round(v) }); };
     const notChecked = '<span class="muted">' + H("Not checked") + "</span>";
     const cell = /** @param {Row | null | undefined} z @param {string} [sub] @param {boolean} [est] */ function (z, sub, est) { return '<td class="nw' + (est ? " estc" : "") + '">' + (z ? esc(fmtBytes(z.bytes)) + (sub ? ' <span class="muted">· ' + esc(sub) + "</span>" : "") : notChecked) + "</td>"; };
+    /** @type {[string, string][]} */
     const head4 = [[H("Target minimum"), H("Each file optimized, at the record size recommended for the library: its first record (enough for 60% of a record of video), and the whole records its metadata at the end takes — the index, tags, fonts and cover art. The least warm-up could cache, if the files were laid out that way.")],
       [H("Your minimum"), H("Each file as it is, at your dataset’s record size: whole records through the metadata in front of the video and 60% of a record of video, plus the whole records its metadata at the end takes. The least warm-up caches: when the L2ARC is too small, it shortens lead-ins toward this.")],
       [H("Target"), H("Each file optimized, at the recommended record size, at the lead-in lengths on the sliders above. All the way down is the Target minimum.")],
@@ -987,7 +989,7 @@ PCI18N.ready.then(function () {
       "Sizes are for your libraries as they are today: leave room on top for how much they’ll grow.",
       { video: w.padding_video, audio: w.padding_audio, how: ST.index_avg ? T("measured by warm-up") : T("estimated until warm-up has measured yours") });
     // each heading a word to a line, so the columns stay narrow
-    /** @param {Row} t */
+    /** @param {string} t */
     const wordy = function (t) { return String(t).split(/\s+/).join("<br>"); };
     let table = '<div class="tbl-wrap"><table class="tbl"><thead><tr><th scope="col"><span class="sr-only">' + H("Library") + '</span></th><th scope="col">' + H("Titles") + '</th><th scope="col">' + wordy(H("Avg bitrate")) + "</th>" +
       '<th scope="col">' + wordy(H("Avg file")) + "</th>" + head4.map(function (h, i) { return '<th scope="col"' + (i === 2 ? ' class="estc"' : "") + ">" + wordy(h[0]) + info(h[1], h[0]) + "</th>"; }).join("") + "</tr></thead><tbody>";
@@ -1886,6 +1888,7 @@ PCI18N.ready.then(function () {
   }
   // Converting to MKV (tools/convert.py, optimize/convert.py, converting.py): which kinds, and the converted files on their
   // way into Plex. Each kind: [key, name, what it is, what could be lost, how converting handles it] — for its ⓘ
+  /** @type {[string, string, string, string[], string][]} */
   const CONVERT_TYPES = [
     ["avi", N("AVI"), N("Old DivX and Xvid files. MKV keeps every frame’s timing better and adds a proper index."),
       [N("DivX subtitles (XSUB): MKVToolNix can’t carry them."), N("The file’s own notes (comments, software) beyond a title.")],
@@ -1931,7 +1934,7 @@ PCI18N.ready.then(function () {
   // Each kind's ⓘ on the Convert to MKV page's options (the standard block draws the tool's options; this is the help it shows)
   const TOOL_OPTION_HELP = { convert: /** @type {Record<string, string>} */ ({}) };
   CONVERT_TYPES.forEach(function (t) {
-    TOOL_OPTION_HELP.convert[t[0]] = "<strong>" + H("What it is") + "</strong><br>" + H(t[2]) + "<br><br><strong>" + H("What MKV wouldn’t keep") + "</strong><ul>" + t[3].map(function (/** @type {Row} */ x) { return "<li>" + H(x) + "</li>"; }).join("") + "</ul>" +
+    TOOL_OPTION_HELP.convert[t[0]] = "<strong>" + H("What it is") + "</strong><br>" + H(t[2]) + "<br><br><strong>" + H("What MKV wouldn’t keep") + "</strong><ul>" + t[3].map(function (x) { return "<li>" + H(x) + "</li>"; }).join("") + "</ul>" +
       "<strong>" + H("How converting handles it") + "</strong><br>" + H(t[4]);
   });
   // The converted files on their way into Plex, under the tool's runs: where Plex is with each, and the originals gone
@@ -3009,7 +3012,7 @@ PCI18N.ready.then(function () {
   // metadata, and what optimizing takes out (now: read and cached like the rest; optimized: gone, so its
   // bar is that much shorter — one scale per column); above it, a line as long as the bar, with its total.
   // Each part says what's in it when pointed at.
-  /** @param {Row} kinds @param {Row} unit */
+  /** @param {Row} kinds @param {string} [unit] */
   function kindLines(kinds, unit) {
     return Object.keys(kinds || {}).sort(function (a, b) { return kinds[b] - kinds[a]; }).map(function (k) {
       return "\n" + T(PART_NAMES[k] || k) + ": " + fmtBytesShort(kinds[k]) + (unit || "");
@@ -3028,6 +3031,7 @@ PCI18N.ready.then(function () {
     const hasRound = rows.some(function (/** @type {Row} */ r) { return r[1].cache.round; });
     const hasOut = rows.some(function (/** @type {Row} */ r) { return r[1].stream.out && !r[1].gone; }), hasTail = rows.some(function (/** @type {Row} */ r) { return r[1].stream.tail; });
     // one scale for every bar: Streamed, Meaningful and Cached stacked, so they compare directly
+    /** @type {[string, string][]} */
     const groups = [["stream", T("Streamed")], ["cache", T("Cached")]];
     const scale = Math.max.apply(null, [1].concat.apply([1], groups.map(function (g) { return rows.map(function (/** @type {Row} */ r) { return r[1][g[0]].total; }); })));
     /** @param {string} key @param {MixRow} r */
@@ -4245,7 +4249,7 @@ PCI18N.ready.then(function () {
     const when = at ? new Date(d.t[at.i] * 1000).toLocaleString(LOCALE, { weekday: "short", month: "short", day: "numeric", hour: "numeric" }) : "";
     // the shares first, then the hour on the right: a changing date doesn't push the numbers about
     const legend = '<div class="covlegend">' + [4, 3, 2, 1, 0].map(function (k) {
-      return '<span><i class="covsw cov' + k + '"></i>' + esc(T(COV_NAMES[k])) + " <b>" + (at ? (Math.round(at.v[k] * 10) / 10) + "%" : "—") + "</b></span>";
+      return '<span><i class="covsw cov' + k + '"></i>' + esc(T(COV_NAMES[k] || "")) + " <b>" + (at ? (Math.round(at.v[k] * 10) / 10) + "%" : "—") + "</b></span>";
     }).join("") + '<span class="covwhen">' + esc(at && covHover != null ? when : T("Now")) + "</span></div>";
     const W = 700, Hh = 260, L = covMode === "lines" ? 44 : 10, R = 10, Tp = 10, B = 26;
     /** @param {number} i */
@@ -4632,7 +4636,7 @@ PCI18N.ready.then(function () {
     out += rtile(T("Plays started from cache"), t.lead.pct == null ? "—" : H("{n}%", { n: t.lead.pct }),
       t.lead.streams ? PH(t.lead.streams, "expected, over {n} play", "expected, over {n} plays") : H("no plays yet"),
       t.lead.pct == null ? "none" : (t.lead.pct >= 50 ? "ok" : "warn"),
-      T("Of everything played, how much started from a lead-in (or whole file) that was already cached — by warm-up, Prefetch, or an earlier play. Each play counts by how likely that lead-in was still there, from how long ago it was cached and how long cached data lasts in its library.", "lasts:fresh"));
+      T("Of everything played, how much started from a lead-in (or whole file) that was already cached — by warm-up, Prefetch, or an earlier play. Each play counts by how likely that lead-in was still there, from how long ago it was cached and how long cached data lasts in its library."), "lasts:fresh");
     out += rtile(T("Data cached ahead"), t.preloaded.bytes ? esc(fmtBytes(t.preloaded.bytes)) : "—",
       (t.preloaded.cached_pct != null ? H("{pct}% was in cache already", { pct: t.preloaded.cached_pct }) : H("by Now Playing Cache and Prefetch")) +
         (t.preloaded.ssd_bytes ? " · " + H("{size} more to the SSD", { size: fmtBytes(t.preloaded.ssd_bytes) }) : ""), t.preloaded.bytes ? "ok" : "none",
@@ -5668,8 +5672,9 @@ PCI18N.ready.then(function () {
     }
   }
 
+  /** @type {[string, string][]} */
   const MQTT_STEPS = [["broker", T("Broker found")], ["tls", T("Encrypted (TLS)")], ["login", T("Login accepted")], ["publish", T("Publishing")]];
-  /** @type {Row} */
+  /** @type {Record<string, string>} */
   const MQTT_WAITING = { broker: T("Looking for the broker…"), tls: T("Starting TLS…"), login: T("Signing in…"), publish: T("Sending…") };
   // the paired Dionysus at each mirror's site and its build: asked to update from here once this one is up to date
   // (peerlink._offer_update; off on the side asked with Mirror Dionysus's "The other Dionysus may start updates here")
@@ -5723,7 +5728,7 @@ PCI18N.ready.then(function () {
         detail = detail + (m.last_publish ? " · " + T("last update {when}", { when: ago(m.last_publish) }) : "") +
           (m.ha_seen ? " · " + T("Home Assistant last said hello {when}", { when: ago(m.ha_seen) }) : "");
       }
-      if (r.status === "testing") return light("testing", st[1], MQTT_WAITING[st[0]]);
+      if (r.status === "testing") return light("testing", st[1], MQTT_WAITING[st[0]] || "");
       if (r.status === "off") return light("off", st[1], detail || (m.state === "error" ? T("Waiting for the step before") : ""));
       return light(r.status, st[1], detail);
     }).join("");
@@ -6467,7 +6472,7 @@ PCI18N.ready.then(function () {
       fix: N("Merge the records with <a href=\"/merge\" data-nav>Merge Duplicates</a> first: this row is free once they’re one."),
       ok: N("If they’re meant to be separate records — two films Plex matched alike, say — ignore it: this record is then done on its own."),
       ignored: N("It’s one of several Plex records, but that’s ignored: this record is done on its own.") } };
-  /** @param {string} label @param {Row} fix */
+  /** @param {string} label @param {string} fix */
   function mirrorBlock(label, fix) {
     return { page: "mirrorchecks", label: label,
       /** @param {Row} x */
@@ -7616,7 +7621,7 @@ PCI18N.ready.then(function () {
   }
 
   function pageConvert() {
-    /** @type {Row} */
+    /** @type {Record<string, [string, string, string, string[], string]>} */
     const kindOf = {};
     CONVERT_TYPES.forEach(function (t) { kindOf[t[0]] = t; });
     return toolPage({ name: "convert", title: "Convert to MKV", types: ["movie", "show"],
@@ -7631,7 +7636,7 @@ PCI18N.ready.then(function () {
       card: function (r) {
         // the MKV's name as it will be written: "<name> MKV-<EXT>.mkv", or the next free one, no two rows the same (r.new_name, from the scan)
         const t = kindOf[r.kind] || [r.kind, (r.kind || "").toUpperCase(), "", [], ""], mkv = r.new_name || r.name.replace(/\.([^./]*)$/, function (/** @type {Row} */ m, /** @type {string} */ ext) { return " MKV-" + ext.toUpperCase() + ".mkv"; }), mkvPath = r.path.replace(/[^/]*$/, "") + mkv;
-        /** @type {Row[]} */ const checks = [{ id: "kind", issue: r.kind, label: T(t[1]), text: H(t[2]) + (t[3].length ? "<br><strong>" + H("What MKV wouldn’t keep") + "</strong>" : ""), lines: t[3].map(function (/** @type {Row} */ x) { return H(x); }).concat(t[4] ? ["<strong>" + H("How converting handles it") + "</strong> " + H(t[4])] : []) }];
+        /** @type {Row[]} */ const checks = [{ id: "kind", issue: r.kind, label: T(t[1]), text: H(t[2]) + (t[3].length ? "<br><strong>" + H("What MKV wouldn’t keep") + "</strong>" : ""), lines: t[3].map(function (x) { return H(x); }).concat(t[4] ? ["<strong>" + H("How converting handles it") + "</strong> " + H(t[4])] : []) }];
         if (r.skipped) checks.push({ id: "skip", status: "info", label: T("Left as it is"), text: H("Converting would lose something, so the file was left as it is last time: {why}. It isn’t tried again while it stays as it is — untick it, or leave it ticked to try once more.", { why: msg(r.skipped) }) });
         return { checks: checks,
           left: [{ kind: "drop", label: T("Original file deleted"), poster: r.poster, what: esc(r.title), lines: ['<span class="mono">' + esc(r.name) + "</span>"],
@@ -7682,7 +7687,7 @@ PCI18N.ready.then(function () {
   try {
     if (localStorage.getItem("pc-side") === "collapsed") {
       setSideCollapsed(true);
-      PCI18N.ready.then(function () { setSideCollapsed(true); });  // again once the names are translated
+      void PCI18N.ready.then(function () { setSideCollapsed(true); });  // again once the names are translated
     }
   } catch { /* storage unavailable */ }
 

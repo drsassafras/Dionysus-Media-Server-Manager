@@ -137,3 +137,4 @@ how = "the parser and rules ESLint reads the scripts' types with, for a standard
 [tseslint.with]
 "@typescript-eslint/eslint-plugin" = "8.76.0"
 "typescript" = "6.0.3"
+"@types/node" = "26.6.12"

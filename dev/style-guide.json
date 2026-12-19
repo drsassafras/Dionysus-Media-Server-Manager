@@ -1217,16 +1217,22 @@
    "sample": "b4160ce5b9979e0df2669e010715efb0e420258ad16f831b5dfed329415ef846",
    "looks": 58,
    "on": "review page"
+  },
+  {
+   "date": "2026-12-18",
+   "sample": "fac7c3ed70f1fdfd2216c7d28aab5d35c9f5425cce7d0ea9feca8ac730672f51",
+   "looks": 1,
+   "on": "review page"
   }
  ],
- "seal": "4c681b132d23ec88383e053f667f49ab0a68896d0c58a5b044eb4f8a86fd98b7",
+ "seal": "8f4bccf12deaec1213c5c786e005f98ec5d8de70d69481440c0bf05d3fd2f900",
  "files": {
-  "dionysus/themes.py": "a4978d17af5c47459092a466958f22576c741d3e",
+  "dionysus/themes.py": "e6e8b77f3057f32bef799da4db2859c850fe3fee",
   "dionysus/web/app.css": "13ac44cbfbb7f55777c5937b5851de9a2b671108",
-  "dionysus/web/app.js": "6765d6559fb9050b1c0ac6174ffcdf035b7c6229",
+  "dionysus/web/app.js": "3bf9c14647081c5f3e0b3a74e34e7af194bee34b",
   "dionysus/web/apple-touch-icon.png": "5c81853ad26b960043b08ce08002ba01fc43e8c1",
   "dionysus/web/bubble.js": "c2acc88277a755b9f10dd035eb5b02a311936174",
-  "dionysus/web/decor.js": "1e1b53d27f4fa570b6ac9bb1951bccbad6e87765",
+  "dionysus/web/decor.js": "865b31657aaf16d2a4e0c1adb0b6627c716c9d76",
   "dionysus/web/favicon.ico": "e42931ec410a8ef8cc1a2499eae89962913f4b2c",
   "dionysus/web/fonts/cinzel-latin-ext.woff2": "3cfa50b430ef22ec529317ff0cfc63c633d45f44",
   "dionysus/web/fonts/cinzel-latin.woff2": "a54fd00bf0e964d4d13688d8e8907cf04350e214",
@@ -1244,7 +1250,7 @@
   "dionysus/web/icon-maskable-512.png": "b2830ebae60c2f8dc2471cbd5ad5b2e6d194145b",
   "dionysus/web/index.html": "d3d40dadc6ac97d7d9d8b4d3bc5691a3fb405bf8",
   "dionysus/web/login.html": "22df702b2617767a0074b413b385b0228fc597cb",
-  "dionysus/web/login.js": "00649202059ab05aaaeebafb808da569095998f7",
+  "dionysus/web/login.js": "fa21ba6c6668f92ce95d2858f39d6ac612b49934",
   "dionysus/web/logo.svg": "d5101a6c1a005ce8cae715aa9023130f259b8a17",
   "dionysus/web/prove.js": "c01014cfe1609a9579a531d9e0232473731a42c3",
   "dionysus/web/theatre-light.svg": "202b54b9e55f327a291a7321766dc4d9f22d193b",
@@ -1252,7 +1258,7 @@
   "dionysus/web/theatre-tab.svg": "2960114dfa2b1a068e03c38607563da17072b28b",
   "dionysus/web/theatre.svg": "1bc61987ef35c3e501fbebd756fe5498700d5039",
   "dionysus/web/trust.html": "889d41f6c24f11b6dafd9f59b352f4c535314d32",
-  "dionysus/web/trust.js": "7d52c5dad64c6574033a85e83d1f3a20ce6244e7"
+  "dionysus/web/trust.js": "58fbee2ccb1e16c1bf3cf3eb25105492a0388115"
  },
  "looks": {
   "css #convert select[data-convhold]": "width:auto",
@@ -2228,7 +2234,7 @@
   "mark decor.js draws | phone, decorations on: body > div.shell > div.main[1] | filmline at 1": "70b52ed50faa6ae6483b6418beac9a0aee16644295ff95fbcd3cc00835287265",
   "mark decor.js draws | phone, decorations on: body > div.shell | seamvine across at 2": "33ac47dcae4c1baec130a90686b2b9e96da249555e7864e6f1118e506ba7ffb3",
   "mark themes.py css": "def css(themes_settings: dict | None) -> str: out = [\"/* Dionysus themes (dionysus/themes.py): the page shows the one named by <html data-theme data-mode> */\"] for t in everything((themes_settings or {}).get(\"custom\")): for mode in (\"light\", \"dark\"): props = [f\"--{k}:{_short_hex(v)}\" for k, v in t[mode][\"colors\"].items()] props += [f\"--sans:{_FONT_STACK[t['fonts']['text']]}\", f\"--head:{_FONT_STACK[t['fonts']['headings']]}\", f\"--spots-a:{t['decor']['spots'] / 100:g}\", f\"color-scheme:{mode}\"] out.append(f':root[data-theme=\"{t[\"id\"]}\"][data-mode=\"{mode}\"]{{{\";\".join(props)}}}') return \"\\n\".join(out) + \"\\n\"",
-  "mark themes.py script": "def script(themes_settings: dict | None) -> str: v = \"?v=__BUILD__\" info = {t[\"id\"]: t[\"decor\"] for t in everything((themes_settings or {}).get(\"custom\"))} return (\"(function(){let INFO=/** @type {Record<string,{spots:number,vines:boolean,film:boolean,grapes:boolean}>} */(\" + json.dumps(info, separators=(\",\", \":\")) + \"),SEL=\" + json.dumps(resolve(themes_settings), separators=(\",\", \":\")) + \";\\n\" \"const d=document.documentElement,mq=window.matchMedia?window.matchMedia(\\\"(prefers-color-scheme: dark)\\\"):null;\\n\" \"const ME=document.currentScript,NONCE=ME&&ME.nonce||\\\"\\\",ASSETS=\" + json.dumps(ASSETS, separators=(\",\", \":\")) + \",GOT=/** @type {Record<string,boolean>} */({});\\n\" \"/** @type {Record<string,string>} */const INTEGRITY=\" + json.dumps({name: f\"__SRI_{name}__\" for name in ASSETS}, separators=(\",\", \":\")) + \";\\n\" \"let TT=/** @type {{createScriptURL(s: string): any}|null} */(null);function SRC(/** @type {string} */ u){if(!TT&&window.trustedTypes&&window.trustedTypes.createPolicy)TT=window.trustedTypes.createPolicy(\\\"dionysus-theme\\\",{createScriptURL:function(x){if(!/^\\\\/static\\\\/\\\\w[\\\\w.-]*\\\\.js(\\\\?v=[\\\\w.+-]*)?$/.test(x))throw new TypeError(\\\"not one of the app's files\\\");return x;}});return TT?TT.createScriptURL(u):u;}\\n\" \"/** @param {Record<string,any>} x */function need(x){const A=/** @type {Record<string,string[]>} */(ASSETS);Object.keys(A).forEach(function(f){if(GOT[f]||!(A[f]||[]).some(function(k){return x[k];}))return;GOT[f]=true;\\n\" \"const s=document.createElement(\\\"script\\\");s.src=SRC(\\\"/static/\\\"+f+\" + json.dumps(v) + \");if(NONCE)s.nonce=NONCE;if(INTEGRITY[f]){s.integrity=INTEGRITY[f];s.crossOrigin=\\\"anonymous\\\";}(document.head||d).appendChild(s);});}\\n\" \"function own(){try{const o=JSON.parse(localStorage.getItem(\\\"pc-theme\\\")||\\\"null\\\");return o&&typeof o===\\\"object\\\"?o:null;}catch{return null;}}\\n\" \"function apply(){const o=own()||{};let id=INFO[o.theme]?o.theme:SEL.theme,m=o.mode||SEL.mode;if(!INFO[id])id=\\\"\" + DEFAULT + \"\\\";\\n\" \"if(m===\\\"auto\\\")m=mq&&mq.matches?\\\"dark\\\":\\\"light\\\";if(m!==\\\"dark\\\")m=\\\"light\\\";const x=INFO[id]||{spots:0,vines:false,film:false,grapes:false};\\n\" \"d.setAttribute(\\\"data-theme\\\",id);d.setAttribute(\\\"data-mode\\\",m);d.setAttribute(\\\"data-vines\\\",x.vines?\\\"on\\\":\\\"off\\\");d.setAttribute(\\\"data-film\\\",x.film?\\\"on\\\":\\\"off\\\");d.setAttribute(\\\"data-spots\\\",x.spots?\\\"on\\\":\\\"off\\\");d.setAttribute(\\\"data-grapes\\\",x.grapes?\\\"on\\\":\\\"off\\\");\\n\" \"need(x);if(window.PCDECOR)window.PCDECOR.themed();}\\n\" \"apply();if(mq){if(mq.addEventListener)mq.addEventListener(\\\"change\\\",apply);else if(mq.addListener)mq.addListener(apply);}\\n\" \"window.PCTHEME={apply:apply,use:/** @param {{theme:string,mode:string}} sel @param {typeof INFO} [info] */function(sel,info){if(info)INFO=info;SEL=sel;apply();},own:own,\\n\" \"setOwn:/** @param {Record<string,any>|null} o */function(o){try{if(o)localStorage.setItem(\\\"pc-theme\\\",JSON.stringify(o));else localStorage.removeItem(\\\"pc-theme\\\");}catch{/* storage unavailable */}apply();}};})();\\n\")",
+  "mark themes.py script": "def script(themes_settings: dict | None) -> str: v = \"?v=__BUILD__\" info = {t[\"id\"]: t[\"decor\"] for t in everything((themes_settings or {}).get(\"custom\"))} return (\"(function(){let INFO=/** @type {Record<string,{spots:number,vines:boolean,film:boolean,grapes:boolean}>} */(\" + json.dumps(info, separators=(\",\", \":\")) + \"),SEL=\" + json.dumps(resolve(themes_settings), separators=(\",\", \":\")) + \";\\n\" \"const d=document.documentElement,mq=window.matchMedia?window.matchMedia(\\\"(prefers-color-scheme: dark)\\\"):null;\\n\" \"const ME=document.currentScript,NONCE=ME&&ME.nonce||\\\"\\\",ASSETS=\" + json.dumps(ASSETS, separators=(\",\", \":\")) + \",GOT=/** @type {Record<string,boolean>} */({});\\n\" \"/** @type {Record<string,string>} */const INTEGRITY=\" + json.dumps({name: f\"__SRI_{name}__\" for name in ASSETS}, separators=(\",\", \":\")) + \";\\n\" \"let TT=/** @type {{createScriptURL(s: string): string}|null} */(null);function SRC(/** @type {string} */ u){if(!TT&&window.trustedTypes&&window.trustedTypes.createPolicy)TT=window.trustedTypes.createPolicy(\\\"dionysus-theme\\\",{createScriptURL:function(x){if(!/^\\\\/static\\\\/\\\\w[\\\\w.-]*\\\\.js(\\\\?v=[\\\\w.+-]*)?$/.test(x))throw new TypeError(\\\"not one of the app's files\\\");return x;}});return TT?TT.createScriptURL(u):u;}\\n\" \"/** @param {Record<string,any>} x */function need(x){const A=/** @type {Record<string,string[]>} */(ASSETS);Object.keys(A).forEach(function(f){if(GOT[f]||!(A[f]||[]).some(function(k){return x[k];}))return;GOT[f]=true;\\n\" \"const s=document.createElement(\\\"script\\\");s.src=SRC(\\\"/static/\\\"+f+\" + json.dumps(v) + \");if(NONCE)s.nonce=NONCE;if(INTEGRITY[f]){s.integrity=INTEGRITY[f];s.crossOrigin=\\\"anonymous\\\";}(document.head||d).appendChild(s);});}\\n\" \"/** @returns {Record<string,string>|null} */function own(){try{const o=/** @type {unknown} */(JSON.parse(localStorage.getItem(\\\"pc-theme\\\")||\\\"null\\\"));return o&&typeof o===\\\"object\\\"?/** @type {Record<string,string>} */(o):null;}catch{return null;}}\\n\" \"function apply(){const o=own()||{};let id=o.theme&&INFO[o.theme]?o.theme:SEL.theme,m=o.mode||SEL.mode;if(!INFO[id])id=\\\"\" + DEFAULT + \"\\\";\\n\" \"if(m===\\\"auto\\\")m=mq&&mq.matches?\\\"dark\\\":\\\"light\\\";if(m!==\\\"dark\\\")m=\\\"light\\\";const x=INFO[id]||{spots:0,vines:false,film:false,grapes:false};\\n\" \"d.setAttribute(\\\"data-theme\\\",id);d.setAttribute(\\\"data-mode\\\",m);d.setAttribute(\\\"data-vines\\\",x.vines?\\\"on\\\":\\\"off\\\");d.setAttribute(\\\"data-film\\\",x.film?\\\"on\\\":\\\"off\\\");d.setAttribute(\\\"data-spots\\\",x.spots?\\\"on\\\":\\\"off\\\");d.setAttribute(\\\"data-grapes\\\",x.grapes?\\\"on\\\":\\\"off\\\");\\n\" \"need(x);if(window.PCDECOR)window.PCDECOR.themed();}\\n\" \"apply();if(mq){if(mq.addEventListener)mq.addEventListener(\\\"change\\\",apply);else if(mq.addListener)mq.addListener(apply);}\\n\" \"window.PCTHEME={apply:apply,use:/** @param {{theme:string,mode:string}} sel @param {typeof INFO} [info] */function(sel,info){if(info)INFO=info;SEL=sel;apply();},own:own,\\n\" \"setOwn:/** @param {Record<string,any>|null} o */function(o){try{if(o)localStorage.setItem(\\\"pc-theme\\\",JSON.stringify(o));else localStorage.removeItem(\\\"pc-theme\\\");}catch{/* storage unavailable */}apply();}};})();\\n\")",
   "scripted --lstick": "",
   "scripted left": "",
   "scripted minHeight": "",
