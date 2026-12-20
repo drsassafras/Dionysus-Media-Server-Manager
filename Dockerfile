@@ -2,11 +2,11 @@
 # dev/upkeep.py moves it to the tag's newest at each look, which is how patch releases arrive). The tag is an argument so
 # Callboard's Previews (callboard tool previews) build the same image on the next Python (--build-arg PYTHON_TAG=3.16-rc-slim-trixie, digest and all).
 # Debian, because MKVToolNix's own repository (mkvtoolnix.download) builds for it: each release there within days.
-ARG PYTHON_TAG=3.15-slim-trixie@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
+ARG PYTHON_TAG=3.15-slim-trixie@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
 # The Debian that jpegtran and ffmpeg are built on (the stages below): the Python image's own, without Python — neither
 # uses it, so a new Python (the Previews' alpha, or the image refreshed upstream) doesn't build ffmpeg again (minutes).
 # Moved with PYTHON_TAG's Debian (the suite checks the two agree).
-ARG DEBIAN_TAG=trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+ARG DEBIAN_TAG=trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747
 
 # The tools the optimizer service (the app's second container) runs. MKVToolNix (mkvmerge, mkvpropedit, mkvextract)
 # rewrites files; ffmpeg checks every stream is unchanged before a swap; oxipng and jpegtran (libjpeg-turbo) compress cover
@@ -24,7 +24,7 @@ ARG FFMPEG_SOURCE=""
 ARG FFMPEG_STAMP=""
 # The Node that builds the web app's CSS, scripts and pages (the web stage below): its current LTS release. Only the build uses
 # it; the image has none.
-ARG NODE_TAG=26-slim@sha256:733cc443cf6497f7bbaa3e522c0367f36a806b53713eae68cbc28bfbc5e8849b
+ARG NODE_TAG=26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
 
 # What each download must hash to (SHA-256) before it's unpacked, and the signing key's fingerprint: a compromised release
 # or a man in the middle on the build network fails the build instead of reaching the image. Each hash moves with its

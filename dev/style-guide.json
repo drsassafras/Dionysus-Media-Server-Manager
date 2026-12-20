@@ -1229,13 +1229,19 @@
    "sample": "e46ddce8708b35f2872cbcc5035e64873ca6b049164670fd542d3ec489ef4794",
    "looks": 1,
    "on": "review page"
+  },
+  {
+   "date": "2026-12-19",
+   "files": "kept again",
+   "looks": 0,
+   "on": "no look changed"
   }
  ],
- "seal": "d50f5bd7b7ed1dc6df156366d56cfd8c40b3c05bfb2da842690efdf1ff096fa3",
+ "seal": "280b943d9c69d287473e47344a8648b41498b0d5e05c30e05a41dd653022ef07",
  "files": {
   "dionysus/themes.py": "471397c818608dae7528b46fc7fb544e03871238",
   "dionysus/web/app.css": "13ac44cbfbb7f55777c5937b5851de9a2b671108",
-  "dionysus/web/app.js": "542c5f64edbc41841ec611705afafe17f40624b6",
+  "dionysus/web/app.js": "86a2cef070b088ba9adf063f6a9e5bee943f5b38",
   "dionysus/web/apple-touch-icon.png": "5c81853ad26b960043b08ce08002ba01fc43e8c1",
   "dionysus/web/bubble.js": "c2acc88277a755b9f10dd035eb5b02a311936174",
   "dionysus/web/decor.js": "865b31657aaf16d2a4e0c1adb0b6627c716c9d76",

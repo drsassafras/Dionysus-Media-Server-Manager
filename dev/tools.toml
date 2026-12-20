@@ -84,7 +84,7 @@ binary = "actionlint"
 [hadolint]
 name = "hadolint"
 config = ".hadolint.yaml"
-version = "2.16.1"
+version = "2.17.0"
 get = "release"
 upstream = "github:hadolint/hadolint"
 url = "https://github.com/hadolint/hadolint/releases/download/v{version}/hadolint-{asset}"
@@ -96,10 +96,10 @@ url = "https://github.com/hadolint/hadolint/releases/download/v{version}/hadolin
 "linux-arm64" = "linux-arm64"
 
 [hadolint.sha256]
-"darwin-arm64" = "9c04539bd0eb6306b07bb42431013ddc2099f3d3e2363449df11709008d61712"
-"darwin-x86_64" = "a92fe0bfefe1d4aa5082c54ad051f1e9c8b5b21f0a9cfa475867ee1cd5882672"
-"linux-x86_64" = "a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244"
-"linux-arm64" = "1456de767eff1cdd566a4a2f73d600f98d9f7af7e010212de98b40a02e02802e"
+"darwin-arm64" = "bb33421eb8104943f62039656aeb8396a2fbc129a3f83f658217c54ca10c04f2"
+"darwin-x86_64" = "e72f0589bdc81a19cc83e4f5ca2f8c74be812fc6c158aacc04a3b56cfe944dc4"
+"linux-x86_64" = "f6b18723466c74b16396a3d9a7018a7822592978a7246ddb6f4e2de1357706b3"
+"linux-arm64" = "10253e832d05a2a0abeae267260d2b046517b7e6249340f55672b6eb300f6ecf"
 
 # The dependency check's image scan (dev/cves.py, in callboard's Dependency Versions block): the CVEs in what the published
 # images carry (Debian's packages, the Python and pip of the base image).
