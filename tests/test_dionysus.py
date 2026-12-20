@@ -5253,8 +5253,11 @@ class TestRunnerTests(unittest.TestCase):
                     said = [c.value for c in ast.walk(n) if isinstance(c, ast.Constant) and isinstance(c.value, str)]
                     if name in ("run", "Popen", "check_output", "check_call", "call"):
                         why |= {"it runs dev/" + js for js in launches if js in said}
-                    if name == "_webcheck" and said[:2] == ["--only", "axe"]:
-                        why.add("it runs callboard's accessibility check")   # (the web check's axe-core: no other test runs it with that in)
+                    # (the web check's axe-core: run alone, or with the rest — the project's whole web check, no tool named
+                    # and in its own folder; one run in a folder of the test's own checks what's there, with no plan)
+                    whole = not said and not any(k.arg == "cwd" for k in n.keywords)
+                    if name == "_webcheck" and (said[:2] == ["--only", "axe"] or whole):
+                        why.add("it runs callboard's accessibility check")
                 if why:
                     found[f"{cls.name}.{fn.name}"] = sorted(why)
         extra = {k: v for k, v in found.items() if k not in self.BROWSER_TESTS}
@@ -5813,12 +5816,12 @@ class DevToolsUITests(unittest.TestCase):
         _assert_in_page(self, "table[k] = v; EDITED(); };", page)       # (Save and Undo follow the draft without a redraw)
         # the Integration card edits [integrations.<id>] itself (enabled, title, cmd, letter, after) and can remove it;
         # the Integrations page adds one and lists the check tools it runs
-        for part in ('"Remove from callboard.toml"', "delete data.integrations[id]", 'data.integrations[f.id] = Object.assign', "function toolsSec(e, draft, put, folded, bdraft)",
-                     "= JSON.parse(JSON.stringify(DRAFT._spec[dkey || id]));"):
+        for part in ('"Remove from callboard.toml"', "delete tbl(data.integrations)[id]", 'tableAt(data, "integrations")[f.id] = Object.assign', "function toolsSec(e, draft, put, folded, bdraft)",
+                     "spec = (DRAFT._spec || {})[dkey || id];", 'if (mineToo && spec) tableAt(data, "integrations")[id] = copyOf(spec);'):
             _assert_in_page(self, part, page)
         _assert_in_page(self, "catch (e) { throw Object.assign(e instanceof Error ? e : new Error(String(e)), {gone: true}); }", page)
         _assert_in_page(self, "if (VIEW.run !== SHOWN) { SHOWN = VIEW.run; LOGS = {}; DETAILS = {}; }", page)
-        _assert_in_page(self, "if (kept[id] && kept[id].gone) delete kept[id];", page)
+        _assert_in_page(self, 'for (const id of Object.keys(kept)) { const k = kept[id]; if (k && "error" in k && k.gone) delete kept[id]; }', page)
         self.assertEqual(page.count("gone: !!err.gone"), 1)   # (every read of a block's output or detail goes by ask: said in one place)
 
     def test_the_config_tabs_and_the_gates_page(self):
@@ -8292,6 +8295,110 @@ const settle = () => new Promise((ok) => setTimeout(ok, 300));
         self.assertEqual(got["update"]["asked"], ["/api/updates/apply"], "Update now asks for the update, once")
         self.assertEqual(got["update"]["went"], [], "Update now stays on the page")
         self.assertIn("Updating…", got["update"]["shows"])
+
+    def test_the_version_link_keeps_the_focus_when_the_page_refreshes(self):
+        """The version under the logo (its link to System's Updates) reached by Tab keeps the focus while the page
+        refreshes: the header is drawn anew only when what it says changed, never on every refresh. Run in node on the
+        shared stand-in page (tests/dom.js), with the app's own script, through two of the page's own refreshes."""
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node isn't installed")
+        state = jsonable(ToolsTests()._app()[0].state())
+        state["updates"] = {"checked": time.time(), "available": False, "channel": "stable", "repo": "https://github.com/x/y"}
+        state["testing"] = False
+        script = r"""
+const fs = require("fs"), path = require("path"), [dom, web, file] = process.argv.slice(2), { page } = require(dom);
+const st = JSON.parse(fs.readFileSync(file, "utf-8"));
+let loads = 0, poll = null;
+const answer = (got) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(got))) });
+const p = page(/<body[^>]*>([\s\S]*?)<script\b/i.exec(fs.readFileSync(path.join(web, "index.html"), "utf-8"))[1], {
+  base: "http://localhost/tools",
+  fetch: (u) => { const w = new URL(u).pathname; if (w.startsWith("/api/state")) { loads += 1; return answer(st); } return new Promise(() => {}); },
+  globals: { location: { pathname: "/tools", hash: "", search: "", origin: "http://localhost", href: "http://localhost/tools", reload() {} },
+    setInterval: (fn, ms) => { if (ms === 4000) poll = fn; return 0; },   // (the page's own refresh, stepped here)
+    navigator: { language: "en-CA", languages: ["en-CA"] } } });
+for (const f of ["i18n.js", "bubble.js", "prove.js", "app.js"]) p.run(fs.readFileSync(path.join(web, f), "utf-8"));
+const ver = () => p.document.getElementById("version");
+const settle = () => new Promise((ok) => setTimeout(ok, 300));
+(async () => {
+  const out = {};
+  await p.wait(() => ver().querySelector("a.verlink"), "the header's version");
+  const link = ver().querySelector("a.verlink");
+  link.focus();                                     // (as Tab reaches it)
+  for (let i = 0; i < 2; i++) { const from = loads; poll(); await p.wait(() => loads > from, "the page's own refresh"); await settle(); }
+  out.same = ver().querySelector("a.verlink") === link;
+  out.inPage = p.document.body.contains(link);
+  out.focused = p.document.activeElement === link;
+  out.errors = p.errors.map(String);
+  p.close();
+  console.log(JSON.stringify(out));
+  process.exit(0);
+})().catch((e) => { console.error((e && e.stack || e) + "\nThe header: " + p.text(ver())); process.exit(1); });
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "state.json"), "w", encoding="utf-8") as fh:
+                json.dump(state, fh)
+            with open(os.path.join(tmp, "run.js"), "w", encoding="utf-8") as fh:
+                fh.write(script)
+            r = subprocess.run([node, os.path.join(tmp, "run.js"), os.path.join(ROOT, "tests", "dom.js"), os.path.join(ROOT, "dionysus", "web"),
+                                os.path.join(tmp, "state.json")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        self.assertEqual(got["errors"], [])
+        self.assertEqual((got["same"], got["inPage"], got["focused"]), (True, True, True), "the version link, drawn anew, lost the focus")
+
+    def test_a_reload_goes_back_to_the_place_scrolled_to_even_when_the_page_is_drawn_late(self):
+        """A reload goes back to the place scrolled to once the page is drawn tall enough to have it, even when that takes
+        longer than the few seconds it takes on an idle computer (a busy one draws a page's lists far later): scrollBack
+        waits by the clock, not by a count of tries a slow computer runs through first. Run in node on the shared stand-in
+        page (tests/dom.js), with the app's own script: the page grows tall enough only ten seconds after it's drawn."""
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node isn't installed")
+        state = jsonable(ToolsTests()._app()[0].state())
+        state["testing"] = False
+        script = r"""
+const fs = require("fs"), path = require("path"), [dom, web, file] = process.argv.slice(2), { page } = require(dom);
+const st = JSON.parse(fs.readFileSync(file, "utf-8"));
+const answer = (got) => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(JSON.parse(JSON.stringify(got))) });
+const went = [];
+const p = page(/<body[^>]*>([\s\S]*?)<script\b/i.exec(fs.readFileSync(path.join(web, "index.html"), "utf-8"))[1], {
+  base: "http://localhost/tools",
+  fetch: (u) => { const w = new URL(u).pathname; if (w.startsWith("/api/state")) return answer(st); return new Promise(() => {}); },
+  globals: { location: { pathname: "/tools", hash: "", search: "", origin: "http://localhost", href: "http://localhost/tools", reload() {} },
+    setInterval: () => 0,   // (no refresh of its own: only the scroll back is looked at)
+    scrollTo: (x, y) => { if (y > 0) went.push(y); },
+    navigator: { language: "en-CA", languages: ["en-CA"] } } });
+p.run('sessionStorage.setItem("pc-kept", JSON.stringify({ scroll: { tools: 2000 } }));');   // (scrolled to 2000 before the reload)
+let tall = 0;   // (the page short till its lists are in: ten seconds on a busy computer)
+Object.defineProperty(p.document.documentElement, "scrollHeight", { get: () => tall, configurable: true });
+for (const f of ["i18n.js", "bubble.js", "prove.js", "app.js"]) p.run(fs.readFileSync(path.join(web, f), "utf-8"));
+(async () => {
+  await p.wait(() => p.document.getElementById("version").querySelector("a.verlink"), "the page drawn");
+  await new Promise((ok) => setTimeout(ok, 10000));
+  const early = went.slice();
+  tall = 6000;
+  const by = Date.now() + 3000;
+  while (!went.length && Date.now() < by) await new Promise((ok) => setTimeout(ok, 100));
+  console.log(JSON.stringify({ early, went, errors: p.errors.map(String) }));
+  p.close();
+  process.exit(0);
+})().catch((e) => { console.error(e && e.stack || e); process.exit(1); });
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "state.json"), "w", encoding="utf-8") as fh:
+                json.dump(state, fh)
+            with open(os.path.join(tmp, "run.js"), "w", encoding="utf-8") as fh:
+                fh.write(script)
+            r = subprocess.run([node, os.path.join(tmp, "run.js"), os.path.join(ROOT, "tests", "dom.js"), os.path.join(ROOT, "dionysus", "web"),
+                                os.path.join(tmp, "state.json")], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        self.assertEqual(got["errors"], [])
+        self.assertEqual(got["early"], [], "scrolled before the page was tall enough")
+        self.assertEqual(got["went"][:1], [2000], "the place scrolled to was lost: the page was drawn tall enough only ten seconds after it was drawn")
 
     def test_mirror_page_lists_each_library_with_its_state(self):
         """The Mirror page: one card, Mirrored Libraries — one row per library, its mirror chosen from a list: not decided, no
@@ -24077,32 +24184,51 @@ class WebCheckTests(unittest.TestCase):
             self.assertTrue(os.path.isdir(os.path.join(dev, "node_modules", package)), f"{package} isn't installed: npm ci --prefix dev")
         # (by hand, as `callboard tool webcheck` in that folder: no block's context, so the DHTML integration's own rules)
         env = {k: v for k, v in os.environ.items() if k not in ("CALLBOARD_INTEGRATION", *_policy_env())}
-        return subprocess.run([sys.executable, os.path.join(DEVLIB, "webcheck.py"), *args], cwd=cwd, capture_output=True, text=True, timeout=timeout,
+        # (``timeout`` is for a computer at rest: one already busy — the rest of the suite running beside, other projects'
+        # tests — draws every page slower, so it's given more, as busy as it is, up to three times as long; a run that
+        # hangs is still stopped)
+        try:
+            busy = min(3.0, max(1.0, os.getloadavg()[0] / (os.cpu_count() or 1)))
+        except (AttributeError, OSError):
+            busy = 1.0
+        return subprocess.run([sys.executable, os.path.join(DEVLIB, "webcheck.py"), *args], cwd=cwd, capture_output=True, text=True, timeout=timeout * busy,
                               env=dict(env, CALLBOARD_PROJECT=cwd, PYTHON=sys.executable))
 
     def _settings(self):
         return json.loads(_read(os.path.join(ROOT, "dev", "package.json"), encoding="utf-8"))
 
+    def test_the_web_check_is_given_longer_on_a_busy_computer(self):
+        """_webcheck's time limit is for a computer at rest: on one already busy (its load past its cores) it's given more,
+        as busy as it is, up to three times as long — never less, and never without one."""
+        import subprocess
+        got = []
+        for load, cores in ((2.0, 8), (16.0, 8), (100.0, 8)):
+            with mock.patch.object(shutil, "which", return_value="/usr/bin/node"), mock.patch.object(os.path, "isdir", return_value=True), \
+                    mock.patch.object(os, "getloadavg", return_value=(load, load, load)), mock.patch.object(os, "cpu_count", return_value=cores), \
+                    mock.patch.object(subprocess, "run", side_effect=lambda *a, **kw: got.append(kw["timeout"])):
+                self._webcheck("--only", "stylelint", timeout=600)
+        self.assertEqual(got, [600, 1200, 1800])
+
     def test_pages_pass_the_accessibility_check(self):
-        """callboard tool webcheck --only axe: axe-core's standard rules, none turned off, on every page of the app as the
+        """callboard tool webcheck, the whole of it: axe-core's standard rules, none turned off, on every page of the app as the
         two demos draw it (the showcase and the one with problems), and the sign-in and trust pages, in Classic and Dionysus, light and dark
         (tests/webplan.py's pages). A finding is fixed in the code; a colour's contrast is a look, so its fix goes through
-        the style sample and the maintainer's OK."""
-        got = self._webcheck("--only", "axe", timeout=900)
+        the style sample and the maintainer's OK. The rest of DHTML's tools in the same run (test_web_passes_its_checks
+        says what they hold the web to): its one drawing of each page is what axe-core and html-validate's pages as
+        drawn both read, so they're drawn once, not once for each."""
+        got = self._webcheck(timeout=900)
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
-        self.assertIn("0 axe-core findings", got.stdout)
+        self.assertIn("0 Stylelint findings · 0 ESLint findings · 0 TypeScript findings · 0 html-validate findings · 0 axe-core findings", got.stdout)
 
     def test_web_passes_its_checks(self):
         """callboard tool webcheck: Stylelint on dionysus/web/*.css, ESLint on dionysus/web/*.js and the script the server
         makes (/theme.js), TypeScript on the app's own scripts, html-validate on dionysus/web/*.html and every page as the
         app draws it and as Chromium draws it (html_as_drawn), with dev/package.json's settings: every recommended check of each (none turned off), no browser
-        prefixes, and no feature a target lacks but the graceful ones. Every tool of DHTML's is on (callboard.toml)."""
+        prefixes, and no feature a target lacks but the graceful ones. Every tool of DHTML's is on (callboard.toml). Their
+        run is test_pages_pass_the_accessibility_check's: the pages drawn once for axe-core and html-validate alike."""
         import tomllib
         web = os.path.join(ROOT, "dionysus", "web")
         self.assertEqual(sorted(n for n in os.listdir(web) if n.endswith(".js")), sorted(WebBuildTests.SCRIPTS))  # (a new one: ship it built too)
-        got = self._webcheck("--skip", "axe")
-        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
-        self.assertIn("0 Stylelint findings · 0 ESLint findings · 0 TypeScript findings · 0 html-validate findings", got.stdout)
         with open(os.path.join(ROOT, "callboard.toml"), "rb") as fh:
             toml = tomllib.load(fh)
         self.assertEqual(toml["integrations"]["dhtml"]["cmd"], "callboard tool webcheck")

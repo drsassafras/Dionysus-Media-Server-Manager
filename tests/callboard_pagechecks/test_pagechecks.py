@@ -154,6 +154,16 @@ def _launch() -> dict:
             asked = min(6, max(2, os.cpu_count() or 1))
         lent = _Pages(budget.Borrowed(asked), len(pages) if isinstance(pages, list) else 0)
         env["PAGECHECKS_WORKERS"], env["PAGECHECKS_PAGES_FILE"] = str(lent.held.asked), lent.file   # (the most it may draw; how many now)
+    # (the last whole run that found nothing, said again where nothing it ran with has changed — what the pages'
+    # servers read, the plan, this template's code, the tools: callboard's readset, where it's there to say)
+    ran_as = _said(left, over, env) if pages else None
+    if ran_as is not None:
+        again = _again(ran_as)
+        if again is not None:
+            if lent is not None:
+                lent.close()
+            return again
+        env = _recording(env)
     try:
         proc = subprocess.Popen(["node", os.path.join(HERE, "pagechecks.js"), SETTINGS, "--stream", *([f"--skip={left}"] if left else []), *over],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=ROOT)
@@ -161,10 +171,88 @@ def _launch() -> dict:
         if lent is not None:
             lent.close()
         raise
-    stream = _Stream(proc, lent.close if lent is not None else None)
+    stream = _Stream(proc, lent.close if lent is not None else None, ran_as, env.get("CALLBOARD_READS", ""))
     if lent is not None:
         lent.follow(stream)
     return {"pages": stream.page, "stop": lambda: (stream.finish(), _stop(proc))}
+
+
+KEPT_AS = "pagechecks-clean"   # (the last clean whole run's name in the project's cache: callboard/checks.py's answer_file)
+
+
+def _node_version() -> str:
+    """The Node that runs the checks, as it says ("v22.11.0"); "" where it can't."""
+    try:
+        return subprocess.run(["node", "--version"], capture_output=True, text=True, timeout=30, check=False).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _said(left: str, over: list[str], env: dict) -> list | None:
+    """What a run is told and runs with, beside what its servers read (callboard's readset.context): this template's
+    files, the plan, what's left out, the Playwright it draws with, Node. None where callboard isn't here to keep it,
+    or it can't be known: the run is simply made."""
+    if checks is None or os.path.realpath(str(getattr(checks, "ROOT", ""))) != os.path.realpath(ROOT):   # (callboard's cache is its project's)
+        return None
+    try:
+        from callboard import readset
+        node = _node_version()
+        drawer = next((p for p in env.get("NODE_PATH", "").split(os.pathsep) if p), "")
+        files = [(n, os.path.join(HERE, n)) for n in ("pagechecks.js", "test_pagechecks.py", "template.toml")] + [("pagechecks.json", SETTINGS)]
+        installs = [os.path.join(drawer, "playwright-core", "package.json"), os.path.join(drawer, "playwright", "package.json")] if drawer else []
+        told = sorted((k, v) for k, v in env.items() if k.startswith("PAGECHECKS_") and k not in ("PAGECHECKS_WORKERS", "PAGECHECKS_PAGES_FILE"))
+        return readset.context(_plan().get("servers") or {}, files, installs, node, [NAME, left, over, told])
+    except (ImportError, AttributeError, OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _recording(env: dict) -> dict:
+    """The run's environment, its servers each saying what they read as it goes (callboard's readset), in a folder of
+    its own; as it was where that can't be."""
+    try:
+        from callboard import readset
+        return readset.recording(tempfile.mkdtemp(prefix="pagechecks-reads-"), env)
+    except (ImportError, AttributeError, OSError):
+        return env
+
+
+def _again(said: list) -> dict | None:
+    """The last whole run that found nothing, where it ran as ``said`` and all its servers read is as it was then (within
+    the day; never with callboard --fresh): each page's answer as it was said, nothing drawn. None where there's none."""
+    try:
+        from callboard import readset
+        kept = readset.kept(KEPT_AS, said)
+    except (ImportError, AttributeError, OSError, ValueError):
+        return None
+    answer = (kept or {}).get("answer")
+    if not isinstance(answer, dict) or not isinstance(answer.get("done"), dict):
+        return None
+    done = {int(k): v for k, v in answer["done"].items()}
+    return {"pages": lambda i: done.get(i) or {"fail": "the page checks ended with this page not checked"}, "stop": lambda: None}
+
+
+def _errors(said: dict) -> bool:
+    """Whether a page's answer (or the run's) found an error: what fails its test (a warning doesn't)."""
+    return any(not isinstance(f, dict) or f.get("severity") == "error" for f in said.get("findings") or [])
+
+
+def _keep_clean(said: list | None, records: str, done: dict, end: dict | None, started: float) -> None:
+    """A whole run with no error on any page (what fails a test here: a warning is said, and said again as it was), kept
+    for the next with all its servers read (callboard's readset): only where every server said what it read; an error
+    found, a page not checked, or a run cut short, nothing."""
+    if said is None or not records or not isinstance(end, dict) or _errors(end) or end.get("fail") or end.get("skip") or end.get("error"):
+        return
+    try:
+        pages = _plan().get("pages") or []
+        from callboard import readset
+    except (ImportError, OSError, ValueError, AttributeError):
+        return
+    if any(i not in done or _errors(done[i]) or done[i].get("error") for i in range(len(pages) + 1)):
+        return
+    got = readset.collect(records)
+    if got is None or not readset.covers(got, _plan().get("servers") or {}):
+        return
+    readset.keep(KEPT_AS, said, got, {"done": {str(k): v for k, v in done.items()}}, started=started)
 
 
 def _stop(proc: subprocess.Popen) -> None:
@@ -201,9 +289,12 @@ class _Stream:
     """pagechecks.js --stream as it runs: each page's findings kept as its line comes ({page, label, findings}), and the
     last line, the run's own, read as _ended reads it."""
 
-    def __init__(self, proc: subprocess.Popen, ended: Callable[[], None] | None = None) -> None:
-        """``ended``: called once the run has ended (its pages given back to the computer's workers: budget.Borrowed)."""
+    def __init__(self, proc: subprocess.Popen, ended: Callable[[], None] | None = None, said: list | None = None, records: str = "") -> None:
+        """``ended``: called once the run has ended (its pages given back to the computer's workers: budget.Borrowed);
+        ``said`` and ``records``: what it runs with and where its servers say what they read, for a clean run to be
+        kept (_keep_clean)."""
         self.proc, self.done, self.end, self.err, self.kept, self.ended = proc, {}, None, [], False, ended
+        self.said, self.records, self.started = said, records, time.time()
         _STARTED["served"] = _served()   # (what the servers are started from, as this run starts: kept with its record)
         self.until = time.monotonic() + TIMEOUT
         self.cond = threading.Condition()
@@ -257,6 +348,9 @@ class _Stream:
             self.end = _ended(last, "".join(self.err))
             self.cond.notify_all()
         _keep(self.done, self.end)
+        _keep_clean(self.said, self.records, self.done, self.end, self.started)
+        if self.records:
+            shutil.rmtree(self.records, ignore_errors=True)
         with self.cond:
             self.kept = True
             self.cond.notify_all()

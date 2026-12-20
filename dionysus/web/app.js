@@ -7882,13 +7882,15 @@ void PCI18N.ready.then(function () {
       // the stages: updating (asked of TrueNAS, until this page comes back on the new build), checking (just started, GitHub not
       // asked yet), an update to have (a button when TrueNAS can do it, else a link), or nothing to say
       const stage = updateStage(up);
-      setHtml(ver, '<a class="verlink" href="/system#updates" data-nav title="' + H("Updates") + '">v' + esc(ST.version) + "</a>" +  // (to System's Updates card)
+      // (drawn anew only when it changed: redrawn on every refresh, the version link Tab reached would lose the focus)
+      const html = '<a class="verlink" href="/system#updates" data-nav title="' + H("Updates") + '">v' + esc(ST.version) + "</a>" +  // (to System's Updates card)
         (stage === "updating" ? '<span class="update quiet">' + H("Updating…") + "</span>"
           : stage === "checking" ? '<span class="update quiet">' + H("checking…") + "</span>"
           : stage === "button" ? '<button type="button" class="update" data-act="updates-apply">' + H("Update now") + "</button>"
           : stage === "needkey" ? '<a class="update" href="/system#updates" data-nav>' + H("Update available") + "</a>"
           : stage === "link" ? '<a class="update" href="' + esc(up.repo) + (up.channel === "dev" ? "/commits/dev" : "/releases") + '" target="_blank" rel="noopener">' +
-            (up.latest && up.latest !== ST.version.replace(/-dev$/, "") ? H("v{version} available ↗", { version: up.latest }) : H("newer dev build ↗")) + "</a>" : ""));
+            (up.latest && up.latest !== ST.version.replace(/-dev$/, "") ? H("v{version} available ↗", { version: up.latest }) : H("newer dev build ↗")) + "</a>" : "");
+      if (ver && ver.dataset.html !== html) { ver.dataset.html = html; setHtml(ver, html); }
     }
     function drawUserbar() {   // top right, made once: the language menu and the sign-out button
       let bar = /** @type {HTMLElement | null} */ (document.getElementById("userbar"));
@@ -9329,17 +9331,20 @@ void PCI18N.ready.then(function () {
       sessionStorage.setItem("pc-kept", JSON.stringify({ open: KEPT, lib: { key: LIB.key, view: LIB.view }, tools: tools, scroll: keptScroll, mark: keptMark }));
     } catch { /* storage unavailable */ }
   });
-  // the place scrolled to, once the page is long enough to have it (a list still coming in draws it a little later);
-  // a scroll, key or touch of your own first, and it's left where you put it. What was in the middle of the window (mid:
-  // middleMark) is put back where it was, where it's drawn: what's above it still being worked out (a light being
-  // checked, shorter for now) doesn't move it, and once that's in, the redraw holds it still (middle) — the place again.
+  // the place scrolled to, once the page is long enough to have it (a list still coming in draws it a little later, and
+  // on a busy computer far later: waited for up to SCROLL_BACK_MOST, by the clock, not a count of tries a slow computer
+  // runs through before the page is drawn); a scroll, key or touch of your own first, and it's left where you put it.
+  // What was in the middle of the window (mid: middleMark) is put back where it was, where it's drawn: what's above it
+  // still being worked out (a light being checked, shorter for now) doesn't move it, and once that's in, the redraw
+  // holds it still (middle) — the place again.
+  const SCROLL_BACK_MOST = 30000;   // ms
   /** @param {number} y @param {Row} mid */
   function scrollBack(y, mid) {
-    let left = 50;
-    const stop = function () { left = 0; };
+    let until = Date.now() + SCROLL_BACK_MOST;
+    const stop = function () { until = 0; };
     ["wheel", "touchstart", "keydown", "pointerdown"].forEach(function (ev) { window.addEventListener(ev, stop, { once: true, passive: true }); });
     (function tryIt() {
-      if (left-- <= 0) return;
+      if (Date.now() > until) return;
       const el = mid && saidAgain(mid), to = el ? Math.round(window.scrollY + el.getBoundingClientRect().top - mid.at) : y;
       if ((document.scrollingElement || document.documentElement).scrollHeight - window.innerHeight >= to) { window.scrollTo(0, to); return; }
       setTimeout(tryIt, 100);

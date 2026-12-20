@@ -700,6 +700,7 @@ const STREAMS = new Set(["eventsource", "websocket"]);   // (requests that stay 
 const SHOWN = { waitUntil: /** @type {"domcontentloaded"} */ ("domcontentloaded") };
 const SETTLE_MOST = 10000;   // ms
 const NARROW = 320;   // px: the width a page is read at with no sideways scrolling (WCAG 2.2's reflow, 1.4.10: 320 CSS px)
+const TAB_ROUNDS = 3;   // times round a page at most with Tab, while a control shown wasn't reached (one drawn late)
 const TAB_MOST = 200;   // Tab presses at most to go round a page (four times its controls, where it has more)
 const MOTION_MOST = 200;   // ms: the longest an animation or transition runs once where motion is reduced (one that repeats never is)
 
@@ -1231,36 +1232,60 @@ async function run(plan, opts = {}) {
     // (as many presses as there are controls that could take the focus, four times over — a page that loses the focus
     // part way is gone round again — and TAB_MOST at least; gone round once the focus is back on the first control reached,
     // that element itself: two controls alike, one in the menu and one on the page, are two)
-    const most = Math.max(TAB_MOST, 4 * await p.evaluate(() => document.querySelectorAll("a[href], button, input, select, textarea, summary, [tabindex], [contenteditable=true]").length));
-    let last = /** @type {string | null} */ (null), again = false;
     const lost = new Set();
-    for (let i = 0; i < most; i++) {
-      await p.keyboard.press("Tab");
-      const id = await at().catch(() => null);
-      // (past the page's last control the focus leaves the page, that control still in it: the way round, not a loss)
-      if (id === null && last !== null && !(await p.evaluate(() => !!window.__cbTabEl && !window.__cbTabEl.isConnected).catch(() => false))) continue;
-      if (id === null && last !== null) {
-        // (the focus gone from the control it was on, with nobody touching the page but to press Tab, and the control
-        // gone from the page: the page drew itself anew and dropped it, and a person using the keyboard is sent back to the start — said, and the focus
-        // put back where it was to go on from there)
-        let back = false;
-        for (let tries = 0; tries < 3 && !back; tries++) {   // (a page part way through drawing itself has it again a moment later)
-          if (tries) await p.waitForTimeout(300);
-          back = await p.evaluate((/** @type {string} */ was) => {
-            const el = /** @type {HTMLElement[]} */ ([...document.querySelectorAll("*")]).find((x) => window.__cbTabId(x) === was);
-            if (!el) return false;
-            el.focus();
-            return document.activeElement === el;
-          }, last).catch(() => false);
-        }
-        const [tag = "", , words = ""] = last.split("|");
-        lost.add(words || tag.toLowerCase());
-        if (!back) again = true;   // (gone for good: on from the top, past the first control again)
-        continue;
+    // (the controls shown that can take the focus and weren't reached yet: what another time round is for)
+    const unreached = () => p.evaluate(() => {
+      const C = window.__cb, seen = window.__cbTabbed;
+      const all = /** @type {HTMLElement[]} */ ([...document.querySelectorAll("a[href], button, input, select, textarea, summary, [tabindex], [contenteditable=true]")]).filter((el) => C.shown(el));
+      const groups = new Set(all.filter((el) => el instanceof HTMLInputElement && el.type === "radio" && seen.has(window.__cbTabId(el))).map((el) => /** @type {HTMLInputElement} */ (el).name));
+      return all.filter((el) => !seen.has(window.__cbTabId(el)) && el.tabIndex >= 0 && !el.closest("[inert]") && !(/** @type {any} */ (el).disabled) &&
+        !(el instanceof HTMLInputElement && el.type === "hidden") && !(el instanceof HTMLInputElement && el.type === "radio" && el.name && groups.has(el.name))).length;
+    }).catch(() => 0);
+    // Round the page from the top, and again while a control shown wasn't reached: a page still drawing as it's gone
+    // round (its lists in late on a busy computer, or drawn anew as it updates itself) has controls Tab went past
+    // before they were there. TAB_ROUNDS at most: one Tab never reaches is said all the same, every time round.
+    for (let round = 0; round < TAB_ROUNDS; round++) {
+      if (round) {
+        await settled(p, SETTLE_MOST);
+        await p.waitForTimeout(plan.settle || 300);
+        await p.evaluate(() => {
+          if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+          const start = document.getElementById("cb-tab-start");
+          if (start) start.focus();
+          window.__cbTabFirst = null;
+        }).catch(() => {});
       }
-      if (id === "\u0000round" && again) { again = false; continue; }
-      if (id === "\u0000round") break;
-      if (id !== null) last = id;
+      const most = Math.max(TAB_MOST, 4 * await p.evaluate(() => document.querySelectorAll("a[href], button, input, select, textarea, summary, [tabindex], [contenteditable=true]").length));
+      let last = /** @type {string | null} */ (null), again = false;
+      for (let i = 0; i < most; i++) {
+        await p.keyboard.press("Tab");
+        const id = await at().catch(() => null);
+        // (past the page's last control the focus leaves the page, that control still in it: the way round, not a loss)
+        if (id === null && last !== null && !(await p.evaluate(() => !!window.__cbTabEl && !window.__cbTabEl.isConnected).catch(() => false))) continue;
+        if (id === null && last !== null) {
+          // (the focus gone from the control it was on, with nobody touching the page but to press Tab, and the control
+          // gone from the page: the page drew itself anew and dropped it, and a person using the keyboard is sent back to the start — said, and the focus
+          // put back where it was to go on from there)
+          let back = false;
+          for (let tries = 0; tries < 3 && !back; tries++) {   // (a page part way through drawing itself has it again a moment later)
+            if (tries) await p.waitForTimeout(300);
+            back = await p.evaluate((/** @type {string} */ was) => {
+              const el = /** @type {HTMLElement[]} */ ([...document.querySelectorAll("*")]).find((x) => window.__cbTabId(x) === was);
+              if (!el) return false;
+              el.focus();
+              return document.activeElement === el;
+            }, last).catch(() => false);
+          }
+          const [tag = "", , words = ""] = last.split("|");
+          lost.add(words || tag.toLowerCase());
+          if (!back) again = true;   // (gone for good: on from the top, past the first control again)
+          continue;
+        }
+        if (id === "\u0000round" && again) { again = false; continue; }
+        if (id === "\u0000round") break;
+        if (id !== null) last = id;
+      }
+      if (!(await unreached())) break;
     }
     const out = await p.evaluate(() => {
       const C = window.__cb, seen = window.__cbTabbed;
